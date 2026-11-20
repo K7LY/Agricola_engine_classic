@@ -1,0 +1,202 @@
+//! A skipped turn changes scheduling, never the person's placement history.
+use crate::occupation_sources::RuleSource;
+use crate::rounds::LifecycleEffect;
+use crate::*;
+
+impl Game {
+    fn skip_turn_source(&self, player: usize) -> Option<RuleSource> {
+        self.state
+            .card_table
+            .rule_cards(player)
+            .ok()?
+            .into_iter()
+            .find_map(|card| {
+                cards::card(card)
+                    .is_ok_and(|definition| {
+                        definition
+                            .modifiers
+                            .contains(&cards::Modifier::SkipWorkTurn)
+                    })
+                    .then(|| self.state.card_table.rule_source(player, card))
+                    .flatten()
+            })
+    }
+
+    fn skip_turn_eligible(&self, player: usize, source: RuleSource) -> bool {
+        self.state.phase == Phase::Work
+            && self.state.current_player == Some(player)
+            && self.state.pending.is_none()
+            && self.active_work_movement_window().is_none()
+            && self.skip_turn_source(player) == Some(source)
+            && (self.has_committed_temporary_guest(player)
+                || self.state.players[player]
+                    .people()
+                    .into_iter()
+                    .any(|person| {
+                        self.person_availability(player, person)
+                            .is_ok_and(|a| a.is_available())
+                            && self.early_work_worker_allowed(player, person)
+                    }))
+            && (0..PLAYER_COUNT).any(|other| other != player && self.has_qualified_person(other))
+            && source.user() == player
+            && self.state.card_table.rule_source_live(source)
+            && !self.source_used_in_round(source.use_key())
+    }
+
+    pub(crate) fn skip_work_turn_choices(&self, player: usize) -> Vec<Command> {
+        if !self.state.lifecycle.is_empty() {
+            return vec![];
+        }
+        let Some(source) = self
+            .skip_turn_source(player)
+            .filter(|source| self.skip_turn_eligible(player, *source))
+        else {
+            return vec![];
+        };
+        [Good::Food, Good::Wood]
+            .into_iter()
+            .map(|good| Command::SkipWorkTurn {
+                player,
+                source,
+                good,
+            })
+            .collect()
+    }
+
+    pub(crate) fn skip_work_turn(
+        &mut self,
+        player: usize,
+        source: RuleSource,
+        good: Good,
+    ) -> Result<(), RuleError> {
+        check_player(player)?;
+        if !self.state.lifecycle.is_empty()
+            || !self.skip_turn_eligible(player, source)
+            || !matches!(good, Good::Food | Good::Wood)
+        {
+            return Err(RuleError::InvalidDecision(
+                "work-turn skip is unavailable".into(),
+            ));
+        }
+        self.begin_attempt(player);
+        let turn = self.operation("work-turn", None)?;
+        self.state.card_table.bind_occupation_lease_turn(
+            self.state.round_context.work_id,
+            player,
+            turn.event_id,
+        );
+        let operation = self.operation("work-turn-skip", Some(turn.event_id))?;
+        Self::queue_operation(
+            &mut self.state.lifecycle,
+            Phase::Work,
+            self.state.round,
+            &operation,
+            Some(player),
+            LifecycleEffect::SkipWorkTurn {
+                player,
+                source,
+                good,
+            },
+        );
+        self.state.lifecycle.push_back(LifecycleStep::new(
+            Phase::Work,
+            self.state.round,
+            &turn,
+            None,
+            Some(player),
+            LifecycleEffect::EndSkippedWorkTurn { player },
+        ));
+        Ok(())
+    }
+
+    pub(crate) fn resolve_work_turn_skip(
+        &mut self,
+        player: usize,
+        source: RuleSource,
+        good: Good,
+        operation: &OperationRef,
+    ) -> Result<LifecycleResult, RuleError> {
+        if !self.skip_turn_eligible(player, source) || !matches!(good, Good::Food | Good::Wood) {
+            return Err(RuleError::InvalidDecision(
+                "work-turn skip source or permission changed".into(),
+            ));
+        }
+        let receive = self.operation("goods-receive", Some(operation.event_id))?;
+        let bundle_id = self.allocate_id()?;
+        let goods = goods(&[(good, 1)]);
+        let mut steps = std::collections::VecDeque::new();
+        Self::queue_operation(
+            &mut steps,
+            Phase::Work,
+            self.state.round,
+            &receive,
+            Some(player),
+            LifecycleEffect::ReceiveWorkTurnSkip {
+                player,
+                bundle_id,
+                source,
+                skip_event_id: operation.event_id,
+                good,
+            },
+        );
+        for step in &mut steps {
+            step.event.subject = Some(LifecycleSubject::WorkTurnSkipReceipt {
+                bundle_id,
+                source,
+                skip_event_id: operation.event_id,
+                goods: goods.clone(),
+            });
+        }
+        self.record_source_use(source.use_key(), operation.parent_event_id)?;
+        steps.append(&mut self.state.lifecycle);
+        self.state.lifecycle = steps;
+        Ok(LifecycleResult::WorkTurnSkipped { source, good })
+    }
+
+    pub(crate) fn receive_work_turn_skip(
+        &mut self,
+        player: usize,
+        source: RuleSource,
+        skip_event_id: u64,
+        good: Good,
+        operation: &OperationRef,
+    ) -> Result<Inventory, RuleError> {
+        check_player(player)?;
+        let successful_skip = self.state.lifecycle_trace.iter().any(|event| {
+            event.operation.event_id == skip_event_id
+                && event.operation.target == "work-turn-skip"
+                && event.boundary.is_none()
+                && event.actor == Some(player)
+                && event.round == self.state.round
+                && self.source_used_in_turn(source.use_key(), event.operation.parent_event_id)
+                && matches!(event.result,
+                    Some(LifecycleResult::WorkTurnSkipped { source: used, good: earned })
+                        if used == source && earned == good)
+        });
+        let already_received = self.state.lifecycle_trace.iter().any(|event| {
+            event.boundary.is_none()
+                && matches!(event.result,
+                    Some(LifecycleResult::WorkTurnSkipReceipt { skip_event_id: used, .. })
+                        if used == skip_event_id)
+        });
+        if self.state.phase != Phase::Work
+            || !matches!(good, Good::Food | Good::Wood)
+            || source.user() != player
+            || !self.state.card_table.rule_source_live(source)
+            || operation.target != "goods-receive"
+            || operation.parent_event_id != Some(skip_event_id)
+            || !successful_skip
+            || already_received
+        {
+            return Err(RuleError::InvalidDecision(
+                "skipped turn receipt lost its source or successful operation".into(),
+            ));
+        }
+        let goods = goods(&[(good, 1)]);
+        crate::shared_conversions::checked_receive(
+            &mut self.state.players[player].inventory,
+            &goods,
+        )?;
+        Ok(goods)
+    }
+}

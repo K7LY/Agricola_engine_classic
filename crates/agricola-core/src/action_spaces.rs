@@ -1,0 +1,1074 @@
+//! Card permissions and additional spaces share the ordinary placement boundary.
+use crate::{
+    Good, Inventory, LifecycleResult, Stage,
+    cards::CardId,
+    occupation_sources::{PhysicalRuleSource, RuleSource},
+};
+use serde::{Deserialize, Serialize};
+
+pub const CHAPEL_SPACE: &str = "chapel";
+
+pub const CLAY_DIGGER_SPACE: &str = "clay_digger";
+pub const MASTER_FORESTER_SPACE: &str = "master_forester";
+pub const CLAY_DEPOSIT_SPACE: &str = "clay_deposit";
+pub const TAVERN_SPACE: &str = "tavern";
+pub const SPIELEFEST_SPACE: &str = "spielefest";
+pub const COFFEE_HOUSE_SPACE: &str = "coffee_house";
+pub const PRIVATE_SCHOOL_SPACE: &str = "private_school";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+pub struct AdditionalActionSpaceRule {
+    pub id: &'static str,
+    pub name: &'static str,
+    pub reward: AdditionalActionSpaceReward,
+    pub other_player_food_fee: u32,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum AdditionalActionSpaceReward {
+    PlayOccupation {
+        occupation_food_cost: u32,
+    },
+    ReturnBegging,
+    ReceiveForUserAndOwner {
+        good: Good,
+        amount: u32,
+    },
+    BonusPoints {
+        points: u32,
+    },
+    Accumulate {
+        good: Good,
+        amount: u32,
+        initial_amount: u32,
+    },
+    Receive {
+        good: Good,
+        amount: u32,
+        owner_bonus_points: Option<u32>,
+    },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
+pub enum CardActionSpaceChoice {
+    ReturnBegging { amount: u8 },
+    Goods,
+    BonusPoints,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CardActionSpaceBonus {
+    pub source: CardActionSpaceRef,
+    pub points: u32,
+}
+
+/// A completed visit retains the real card source and visiting person.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CardActionSpaceVisit {
+    pub source: CardActionSpaceRef,
+    pub visitor: crate::WorkerIdentity,
+}
+
+/// Successful bodies are the single source of earned action-space points.
+pub(crate) fn earned_card_action_space_points(trace: &[crate::TraceEntry], player: usize) -> i32 {
+    let mut completed = std::collections::BTreeSet::new();
+    trace
+        .iter()
+        .filter_map(|event| {
+            if event.actor != player || event.stage != crate::Stage::ActionUseBody {
+                return None;
+            }
+            let bonus = event.action_use.as_ref()?.card_space_bonus?;
+            let operation = event.operation.as_ref()?;
+            completed
+                .insert(operation.event_id)
+                .then_some(bonus.points as i32)
+        })
+        .sum()
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CardActionSpaceRef {
+    pub card: CardId,
+    pub owner: usize,
+    pub activation_event_id: u64,
+}
+
+impl CardActionSpaceRef {
+    pub(crate) fn physical_rule_source(self) -> RuleSource {
+        RuleSource::Physical {
+            source: PhysicalRuleSource {
+                card: self.card,
+                owner: self.owner,
+                activation_event_id: self.activation_event_id,
+            },
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum ActionSpaceSource {
+    Board,
+    Card { source: CardActionSpaceRef },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ActionSpaceFee {
+    pub space: String,
+    pub source: CardActionSpaceRef,
+    pub goods: Inventory,
+}
+
+impl crate::Game {
+    pub(crate) fn create_card_action_space(
+        &mut self,
+        owner: usize,
+        card: CardId,
+        activation_event_id: u64,
+    ) -> Result<(), crate::RuleError> {
+        let definition = crate::cards::card(card)
+            .map_err(|error| crate::RuleError::InvalidDecision(format!("card: {error}")))?;
+        for modifier in definition.modifiers {
+            let crate::cards::Modifier::AdditionalActionSpace { rule } = modifier else {
+                continue;
+            };
+            let source = CardActionSpaceRef {
+                card,
+                owner,
+                activation_event_id,
+            };
+            self.validate_owned_action_source(source)?;
+            if let Some(existing) = self.state.spaces.iter().find(|space| space.id == rule.id) {
+                if existing.source != (ActionSpaceSource::Card { source }) {
+                    return Err(crate::RuleError::InvalidDecision(
+                        "additional space already has another source".into(),
+                    ));
+                }
+                continue;
+            }
+            let (accumulation, refill, immediate) = match rule.reward {
+                AdditionalActionSpaceReward::ReturnBegging
+                | AdditionalActionSpaceReward::PlayOccupation { .. }
+                | AdditionalActionSpaceReward::BonusPoints { .. } => {
+                    (Inventory::new(), Inventory::new(), Inventory::new())
+                }
+                AdditionalActionSpaceReward::Accumulate {
+                    good,
+                    amount,
+                    initial_amount,
+                } => (
+                    if initial_amount == 0 {
+                        Inventory::new()
+                    } else {
+                        crate::goods(&[(good, initial_amount)])
+                    },
+                    crate::goods(&[(good, amount)]),
+                    Inventory::new(),
+                ),
+                AdditionalActionSpaceReward::Receive { good, amount, .. }
+                | AdditionalActionSpaceReward::ReceiveForUserAndOwner { good, amount } => (
+                    Inventory::new(),
+                    Inventory::new(),
+                    crate::goods(&[(good, amount)]),
+                ),
+            };
+            self.state.spaces.push(crate::ActionSpace {
+                id: rule.id.into(),
+                name: rule.name.into(),
+                accumulation,
+                refill,
+                immediate,
+                source: ActionSpaceSource::Card { source },
+                implementation: crate::ImplementationStatus::Supported,
+            });
+        }
+        Ok(())
+    }
+
+    pub(crate) fn validate_owned_action_source(
+        &self,
+        source: CardActionSpaceRef,
+    ) -> Result<(), crate::RuleError> {
+        let owned = self
+            .state
+            .card_table
+            .active_owned(source.owner)
+            .map_err(|error| crate::RuleError::InvalidDecision(format!("card: {error}")))?;
+        if !owned.contains(&source.card)
+            || !self
+                .state
+                .card_table
+                .activation(source.card)
+                .is_some_and(|activation| activation.event_id == source.activation_event_id)
+        {
+            return Err(crate::RuleError::InvalidDecision(
+                "inactive action-space permission source".into(),
+            ));
+        }
+        Ok(())
+    }
+
+    pub(crate) fn additional_space_owner_rule_source(
+        &self,
+        player: usize,
+        space_id: &str,
+    ) -> Option<RuleSource> {
+        let space = self
+            .state
+            .spaces
+            .iter()
+            .find(|space| space.id == space_id)?;
+        let ActionSpaceSource::Card { source } = space.source else {
+            return None;
+        };
+        self.validate_owned_action_source(source).ok()?;
+        let rule = self.state.card_table.rule_source(player, source.card)?;
+        (rule.physical()
+            == PhysicalRuleSource {
+                card: source.card,
+                owner: source.owner,
+                activation_event_id: source.activation_event_id,
+            }
+            && self.state.card_table.rule_source_live(rule))
+        .then_some(rule)
+    }
+    pub(crate) fn additional_space_occupation_fee(&self, space_id: &str) -> Option<u32> {
+        let space = self
+            .state
+            .spaces
+            .iter()
+            .find(|space| space.id == space_id)?;
+        let ActionSpaceSource::Card { source } = space.source else {
+            return None;
+        };
+        self.validate_owned_action_source(source).ok()?;
+        crate::cards::card(source.card)
+            .ok()?
+            .modifiers
+            .into_iter()
+            .find_map(|modifier| match modifier {
+                crate::cards::Modifier::AdditionalActionSpace { rule } if rule.id == space_id => {
+                    match rule.reward {
+                        AdditionalActionSpaceReward::PlayOccupation {
+                            occupation_food_cost,
+                        } => Some(occupation_food_cost),
+                        _ => None,
+                    }
+                }
+                _ => None,
+            })
+    }
+    pub(crate) fn validate_additional_space_owner_rule(
+        &self,
+        pending: &crate::Pending,
+    ) -> Result<(), crate::RuleError> {
+        if let Some(space) = self
+            .state
+            .spaces
+            .iter()
+            .find(|space| space.id == pending.space)
+            && let ActionSpaceSource::Card { source } = space.source
+        {
+            self.validate_owned_action_source(source)?;
+        }
+        let frozen = pending.action_use.additional_space_owner_rule;
+        if frozen.is_some_and(|source| !self.state.card_table.rule_source_live(source))
+            || frozen != self.additional_space_owner_rule_source(pending.player, &pending.space)
+        {
+            return Err(crate::RuleError::InvalidDecision(
+                "additional-space owner rule changed".into(),
+            ));
+        }
+        Ok(())
+    }
+
+    pub(crate) fn action_space_fee(
+        &self,
+        player: usize,
+        space_id: &str,
+    ) -> Result<Option<ActionSpaceFee>, crate::RuleError> {
+        let space = self
+            .state
+            .spaces
+            .iter()
+            .find(|space| space.id == space_id)
+            .ok_or_else(|| crate::RuleError::UnknownSpace(space_id.into()))?;
+        let (source, amount) = match space.source {
+            ActionSpaceSource::Board => {
+                let mut permission = None;
+                for owner in 0..self.state.players.len() {
+                    for &card in &self.state.card_table.active_owned(owner).map_err(|error| {
+                        crate::RuleError::InvalidDecision(format!("card: {error}"))
+                    })? {
+                        let definition = crate::cards::card(card).map_err(|error| {
+                            crate::RuleError::InvalidDecision(format!("card: {error}"))
+                        })?;
+                        for modifier in definition.modifiers {
+                            if let crate::cards::Modifier::ActionSpaceFoodFee { space, amount } =
+                                modifier
+                                && space == space_id
+                            {
+                                let activation =
+                                    self.state.card_table.activation(card).ok_or_else(|| {
+                                        crate::RuleError::InvalidDecision(
+                                            "inactive action-space fee source".into(),
+                                        )
+                                    })?;
+                                permission = Some((
+                                    CardActionSpaceRef {
+                                        card,
+                                        owner,
+                                        activation_event_id: activation.event_id,
+                                    },
+                                    amount,
+                                ));
+                            }
+                        }
+                    }
+                }
+                let Some(permission) = permission else {
+                    return Ok(None);
+                };
+                permission
+            }
+            ActionSpaceSource::Card { source } => {
+                self.validate_owned_action_source(source)?;
+                let definition = crate::cards::card(source.card)
+                    .map_err(|error| crate::RuleError::InvalidDecision(format!("card: {error}")))?;
+                let rule = definition
+                    .modifiers
+                    .iter()
+                    .find_map(|modifier| match modifier {
+                        crate::cards::Modifier::AdditionalActionSpace { rule }
+                            if rule.id == space_id =>
+                        {
+                            Some(*rule)
+                        }
+                        _ => None,
+                    })
+                    .ok_or_else(|| {
+                        crate::RuleError::InvalidDecision(
+                            "additional space does not match its card".into(),
+                        )
+                    })?;
+                if matches!(rule.reward, AdditionalActionSpaceReward::Accumulate { .. })
+                    && space.accumulation.is_empty()
+                {
+                    return Err(crate::RuleError::NoLegalAction(space_id.into()));
+                }
+                (source, rule.other_player_food_fee)
+            }
+        };
+        self.validate_owned_action_source(source)?;
+        if player == source.owner
+            || amount == 0
+            || self
+                .additional_space_owner_rule_source(player, space_id)
+                .is_some()
+        {
+            return Ok(None);
+        }
+        let fee = ActionSpaceFee {
+            space: space_id.into(),
+            source,
+            goods: crate::goods(&[(Good::Food, amount)]),
+        };
+        let mut payer = self.state.players[player].inventory.clone();
+        crate::farm_actions::pay_inventory(&mut payer, &fee.goods)?;
+        if self.state.players[source.owner]
+            .inventory
+            .get(&Good::Food)
+            .copied()
+            .unwrap_or(0)
+            .checked_add(amount)
+            .is_none()
+        {
+            return Err(crate::RuleError::InvalidDecision(
+                "additional-space payment overflow".into(),
+            ));
+        }
+        Ok(Some(fee))
+    }
+
+    pub(crate) fn transfer_action_space_fee(
+        &mut self,
+        payer: usize,
+        fee: &ActionSpaceFee,
+    ) -> Result<(), crate::RuleError> {
+        if self.action_space_fee(payer, &fee.space)?.as_ref() != Some(fee) {
+            return Err(crate::RuleError::InvalidDecision(
+                "stale additional-space payment".into(),
+            ));
+        }
+        crate::farm_actions::pay_inventory(&mut self.state.players[payer].inventory, &fee.goods)?;
+        crate::add_goods(
+            &mut self.state.players[fee.source.owner].inventory,
+            &fee.goods,
+        );
+        Ok(())
+    }
+
+    pub(crate) fn queue_action_space_fee(
+        &mut self,
+        pending: &mut crate::Pending,
+    ) -> Result<(), crate::RuleError> {
+        if matches!(pending.space.as_str(), "farm_grant" | "card_grant") {
+            return Ok(());
+        }
+        // Ordinary free board actions need no additional-space preparation.
+        if pending.action_space_fee.is_none()
+            && self
+                .state
+                .spaces
+                .iter()
+                .find(|space| space.id == pending.space)
+                .is_some_and(|space| matches!(space.source, ActionSpaceSource::Board))
+        {
+            return Ok(());
+        }
+        let operation =
+            self.operation("action-space-fee-prepare", Some(pending.action_event_id))?;
+        let mut queue = std::collections::VecDeque::new();
+        Self::queue_operation(
+            &mut queue,
+            self.state.phase,
+            self.state.round,
+            &operation,
+            Some(pending.player),
+            crate::rounds::LifecycleEffect::PrepareActionSpaceFee {
+                action_event_id: pending.action_event_id,
+            },
+        );
+        self.state.lifecycle.extend(queue);
+        Ok(())
+    }
+
+    pub(crate) fn prepare_action_space_fee(
+        &mut self,
+        action_event_id: u64,
+    ) -> Result<(), crate::RuleError> {
+        let mut pending = self
+            .state
+            .pending
+            .take()
+            .ok_or(crate::RuleError::NoResolutionPending)?;
+        if pending.action_event_id != action_event_id {
+            return Err(crate::RuleError::InvalidDecision(
+                "additional-space preparation changed action".into(),
+            ));
+        }
+        self.queue_prepared_action_space_fee(&mut pending)?;
+        self.state.pending = Some(pending);
+        Ok(())
+    }
+
+    fn queue_prepared_action_space_fee(
+        &mut self,
+        pending: &mut crate::Pending,
+    ) -> Result<(), crate::RuleError> {
+        // ActionUse.Before may itself buy a new occupation lease. Freeze the
+        // effective owner benefit after that real choice, before its cost/body.
+        let current = self.additional_space_owner_rule_source(pending.player, &pending.space);
+        let quoted = pending.action_use.additional_space_owner_rule;
+        if quoted.is_some_and(|source| !self.state.card_table.rule_source_live(source))
+            || quoted.is_some() && quoted != current
+        {
+            return Err(crate::RuleError::InvalidDecision(
+                "additional-space owner rule changed".into(),
+            ));
+        }
+        let fee = self.action_space_fee(pending.player, &pending.space)?;
+        let new_benefit = quoted.is_none() && matches!(current, Some(RuleSource::Borrowed { .. }));
+        if !new_benefit && fee != pending.action_space_fee {
+            return Err(crate::RuleError::InvalidDecision(
+                "stale additional-space payment".into(),
+            ));
+        }
+        pending.action_use.additional_space_owner_rule = current;
+        pending.action_space_fee = fee;
+        let Some(fee) = pending.action_space_fee.as_ref() else {
+            return Ok(());
+        };
+        let operation = self.operation("goods-transfer", Some(pending.action_event_id))?;
+        let mut queue = std::collections::VecDeque::new();
+        Self::queue_operation(
+            &mut queue,
+            self.state.phase,
+            self.state.round,
+            &operation,
+            Some(pending.player),
+            crate::rounds::LifecycleEffect::TransferActionSpaceFee {
+                payer: pending.player,
+                fee: fee.clone(),
+            },
+        );
+        for step in &mut queue {
+            step.event.subject =
+                Some(crate::rounds::LifecycleSubject::ActionSpaceFee { fee: fee.clone() });
+        }
+        self.state.lifecycle.extend(queue);
+        Ok(())
+    }
+
+    pub(crate) fn space_occupants(&self, space: &str) -> Vec<crate::WorkerPlacement> {
+        self.state
+            .players
+            .iter()
+            .flat_map(|player| {
+                player.people().into_iter().filter_map(move |worker| {
+                    (player
+                        .person_location(worker)
+                        .and_then(|location| location.as_deref())
+                        == Some(space))
+                    .then_some(crate::WorkerPlacement {
+                        player: player.id,
+                        worker,
+                    })
+                })
+            })
+            .collect()
+    }
+
+    fn has_placed_person_this_round(&self, player: usize) -> bool {
+        self.state.trace.iter().any(|entry| {
+            entry.actor == player
+                && entry.stage == Stage::WorkerPlaceBody
+                && entry.work_turn.event_id >= self.state.round_context.round_id
+                && entry.action_use.as_ref().is_some_and(|action| action.placement.is_some())
+        }) || self.state.lifecycle_trace.iter().any(|event| {
+            event.round == self.state.round
+                && event.boundary.is_none()
+                && matches!(event.result, Some(LifecycleResult::CardWorkerPlacement { source, .. }) if source.user() == player)
+        })
+    }
+    pub(crate) fn placement_permission(
+        &self,
+        player: usize,
+        worker: crate::WorkerRef,
+        space: &str,
+    ) -> Result<Option<crate::stored_goods::PlacementPermission>, crate::RuleError> {
+        let first_person_source = self
+            .state
+            .card_table
+            .rule_source(player, CardId::Freeloader)
+            .and_then(|source| {
+                let definition = crate::cards::card(CardId::Freeloader).ok()?;
+                let forbidden =
+                    definition
+                        .modifiers
+                        .iter()
+                        .find_map(|modifier| match modifier {
+                            crate::cards::Modifier::FirstPersonOccupiedAccess {
+                                forbidden_space,
+                            } => Some(*forbidden_space),
+                            _ => None,
+                        })?;
+                Some((source, forbidden))
+            })
+            .filter(|_| !self.has_placed_person_this_round(player));
+        if let Some((_, forbidden)) = first_person_source {
+            let action = self
+                .state
+                .spaces
+                .iter()
+                .find(|action| action.id == space)
+                .ok_or_else(|| crate::RuleError::UnknownSpace(space.into()))?;
+            if space == forbidden
+                || (!action.refill.is_empty()
+                    && action.accumulation.values().all(|amount| *amount == 0)
+                    && action.immediate.is_empty()
+                    && space != "p5_build_room_or_traveling_players")
+            {
+                return Err(crate::RuleError::NoLegalAction(space.into()));
+            }
+        }
+        let early_source = if self
+            .scheduled_space_round(space)
+            .is_some_and(|round| round > self.state.round)
+        {
+            Some(
+                self.early_round_rule_source(player, space)
+                    .ok_or_else(|| crate::RuleError::NoLegalAction(space.into()))?,
+            )
+        } else {
+            None
+        };
+        let resident_source = if let crate::WorkerRef::Guest { index } = worker
+            && let Some(guest) = self.state.players[player].guest_workers.get(index)
+            && let crate::worker_availability::GuestPlacementTiming::RoomResident {
+                activation_event_id,
+            } = guest.timing
+            && self.state.card_table.successful_plays().any(|play| {
+                play.card == CardId::GuestWorker
+                    && play.owner == player
+                    && play.event_id == activation_event_id
+            })
+            && self
+                .round_order
+                .get(usize::from(self.state.round - 1))
+                .is_some_and(|id| id == space)
+        {
+            let action = self
+                .state
+                .spaces
+                .iter()
+                .find(|action| action.id == space)
+                .ok_or_else(|| crate::RuleError::UnknownSpace(space.into()))?;
+            if !action.refill.is_empty() && action.accumulation.values().all(|amount| *amount == 0)
+            {
+                return Err(crate::RuleError::NoLegalAction(space.into()));
+            }
+            Some(
+                CardActionSpaceRef {
+                    card: CardId::GuestWorker,
+                    owner: player,
+                    activation_event_id,
+                }
+                .physical_rule_source(),
+            )
+        } else {
+            None
+        };
+        let occupants = self.space_occupants(space);
+        let family_member = |person| match person {
+            crate::WorkerRef::Family { .. } | crate::WorkerRef::Guest { .. } => true,
+            crate::WorkerRef::ReedHut => false,
+        };
+        let second_family_source = if family_member(worker)
+            && occupants.len() == 1
+            && occupants[0].player == player
+            && family_member(occupants[0].worker)
+        {
+            self.state
+                .card_table
+                .rule_cards(player)
+                .expect("known player")
+                .into_iter()
+                .find_map(|card| {
+                    crate::cards::card(card)
+                        .ok()?
+                        .modifiers
+                        .contains(&crate::cards::Modifier::SecondFamilyOnOwnSpace)
+                        .then(|| self.state.card_table.rule_source(player, card))
+                        .flatten()
+                })
+        } else {
+            None
+        };
+        if second_family_source.is_some()
+            && self
+                .state
+                .spaces
+                .iter()
+                .find(|action| action.id == space)
+                .is_some_and(|action| {
+                    !action.refill.is_empty()
+                        && action.accumulation.values().all(|amount| *amount == 0)
+                        && action.immediate.is_empty()
+                        && space != "p5_build_room_or_traveling_players"
+                })
+        {
+            return Err(crate::RuleError::NoLegalAction(space.into()));
+        }
+        if self.claimed_space_used(player, space) && second_family_source.is_none() {
+            return Err(crate::RuleError::OccupiedSpace(space.into()));
+        }
+        let stored_permission = (occupants.len() == 1)
+            .then(|| self.bureaucrat_placement_source(player, space))
+            .flatten()
+            .map(
+                |source| crate::stored_goods::PlacementPermission::StoredFood {
+                    source,
+                    payment_event_id: None,
+                },
+            );
+        if occupants.iter().any(|occupant| occupant.player == player) {
+            return second_family_source
+                .map(crate::stored_goods::PlacementPermission::SourceAccess)
+                .or(stored_permission)
+                .map(Some)
+                .ok_or_else(|| crate::RuleError::OccupiedSpace(space.into()));
+        }
+        if occupants.is_empty() {
+            return Ok(early_source.map(crate::stored_goods::PlacementPermission::SourceAccess));
+        }
+        if resident_source.is_some() {
+            return Ok(resident_source.map(crate::stored_goods::PlacementPermission::SourceAccess));
+        }
+        let allowed = self.state.card_table.rule_cards(player).expect("known player")
+            .into_iter().find_map(|card| {
+                let definition = crate::cards::card(card).ok()?;
+                definition.modifiers.iter().any(|modifier| {
+                    matches!(modifier, crate::cards::Modifier::OccupiedActionSpaces { spaces, minimum_round }
+                        if self.state.round >= *minimum_round && spaces.contains(&space))
+                }).then(|| self.state.card_table.rule_source(player, card)).flatten()
+            });
+        allowed
+            .or_else(|| {
+                self.active_action_space_claim(space)
+                    .map(|claim| claim.source.physical_rule_source())
+            })
+            .or_else(|| first_person_source.map(|(source, _)| source))
+            .map(crate::stored_goods::PlacementPermission::SourceAccess)
+            .or(stored_permission)
+            .map(Some)
+            .ok_or_else(|| crate::RuleError::OccupiedSpace(space.into()))
+    }
+
+    pub(crate) fn card_space_visit(
+        &self,
+        player: usize,
+        space_id: &str,
+        worker: crate::WorkerRef,
+    ) -> Option<CardActionSpaceVisit> {
+        let space = self
+            .state
+            .spaces
+            .iter()
+            .find(|space| space.id == space_id)?;
+        let ActionSpaceSource::Card { source } = space.source else {
+            return None;
+        };
+        Some(CardActionSpaceVisit {
+            source,
+            visitor: self.worker_identity(player, worker)?,
+        })
+    }
+
+    pub(crate) fn card_space_immediate(
+        &self,
+        player: usize,
+        space: &crate::ActionSpace,
+    ) -> Inventory {
+        let mut goods = space.immediate.clone();
+        if let ActionSpaceSource::Card { source } = space.source
+            && self.additional_space_owner_rule_source(player,&space.id).is_some()
+            && let Ok(definition) = crate::cards::card(source.card)
+            && definition.modifiers.iter().any(|modifier| {
+                matches!(modifier, crate::cards::Modifier::AdditionalActionSpace { rule }
+                    if rule.id == space.id && matches!(rule.reward, AdditionalActionSpaceReward::ReceiveForUserAndOwner { .. }))
+            })
+        {
+            crate::add_goods(&mut goods, &space.immediate);
+        }
+        goods
+    }
+
+    pub(crate) fn queue_card_space_owner_receipt(
+        &mut self,
+        pending: &crate::Pending,
+    ) -> Result<(), crate::RuleError> {
+        let Some(visit) = pending.action_use.card_space_visit else {
+            return Ok(());
+        };
+        if visit.source.owner == pending.player {
+            return Ok(());
+        }
+        let definition = crate::cards::card(visit.source.card)
+            .map_err(|error| crate::RuleError::InvalidDecision(format!("card: {error}")))?;
+        let Some(goods) = definition.modifiers.iter().find_map(|modifier| {
+            let crate::cards::Modifier::AdditionalActionSpace { rule } = modifier else {
+                return None;
+            };
+            if rule.id != pending.space {
+                return None;
+            }
+            let AdditionalActionSpaceReward::ReceiveForUserAndOwner { good, amount } = rule.reward
+            else {
+                return None;
+            };
+            Some(crate::goods(&[(good, amount)]))
+        }) else {
+            return Ok(());
+        };
+        self.validate_owned_action_source(visit.source)?;
+        self.queue_card_receipts(
+            visit.source.card,
+            visit.source.activation_event_id,
+            pending.action_event_id,
+            vec![(visit.source.owner, goods)],
+            pending.action_cause(),
+        )
+    }
+
+    pub(crate) fn card_space_fixed_bonus(&self, space_id: &str) -> Option<CardActionSpaceBonus> {
+        let space = self
+            .state
+            .spaces
+            .iter()
+            .find(|space| space.id == space_id)?;
+        let ActionSpaceSource::Card { source } = space.source else {
+            return None;
+        };
+        self.validate_owned_action_source(source).ok()?;
+        crate::cards::card(source.card)
+            .ok()?
+            .modifiers
+            .iter()
+            .find_map(|modifier| {
+                let crate::cards::Modifier::AdditionalActionSpace { rule } = modifier else {
+                    return None;
+                };
+                if rule.id != space_id {
+                    return None;
+                }
+                let AdditionalActionSpaceReward::BonusPoints { points } = rule.reward else {
+                    return None;
+                };
+                Some(CardActionSpaceBonus { source, points })
+            })
+    }
+
+    pub(crate) fn card_space_owner_bonus(
+        &self,
+        player: usize,
+        space_id: &str,
+    ) -> Option<(CardActionSpaceRef, u32)> {
+        let space = self
+            .state
+            .spaces
+            .iter()
+            .find(|space| space.id == space_id)?;
+        let ActionSpaceSource::Card { source } = space.source else {
+            return None;
+        };
+        self.additional_space_owner_rule_source(player, space_id)?;
+        self.validate_owned_action_source(source).ok()?;
+        crate::cards::card(source.card)
+            .ok()?
+            .modifiers
+            .iter()
+            .find_map(|modifier| {
+                let crate::cards::Modifier::AdditionalActionSpace { rule } = modifier else {
+                    return None;
+                };
+                if rule.id != space_id {
+                    return None;
+                }
+                let AdditionalActionSpaceReward::Receive {
+                    owner_bonus_points: Some(points),
+                    ..
+                } = rule.reward
+                else {
+                    return None;
+                };
+                Some((source, points))
+            })
+    }
+
+    pub(crate) fn choose_card_action_space(
+        &mut self,
+        player: usize,
+        choice: CardActionSpaceChoice,
+    ) -> Result<(), crate::RuleError> {
+        if let CardActionSpaceChoice::ReturnBegging { amount } = choice {
+            return self.choose_chapel(player, amount);
+        }
+        crate::check_player(player)?;
+        if !self.state.lifecycle.is_empty() {
+            return Err(crate::RuleError::ResolutionPending);
+        }
+        let mut pending = self
+            .state
+            .pending
+            .take()
+            .ok_or(crate::RuleError::NoResolutionPending)?;
+        if pending.player != player {
+            return Err(crate::RuleError::WrongPlayer {
+                expected: pending.player,
+                actual: player,
+            });
+        }
+        let (source, points) = self
+            .card_space_owner_bonus(player, &pending.space)
+            .ok_or_else(|| {
+                crate::RuleError::InvalidDecision("space has no owner reward choice".into())
+            })?;
+        self.validate_additional_space_owner_rule(&pending)?;
+        self.action_space_fee(player, &pending.space)?;
+        if pending.stage != crate::Stage::ActionChoice || !pending.completion.is_work_turn() {
+            return Err(crate::RuleError::InvalidDecision(
+                "card action-space reward is already selected".into(),
+            ));
+        }
+        let space = self
+            .state
+            .spaces
+            .iter()
+            .find(|space| space.id == pending.space)
+            .expect("validated space")
+            .clone();
+        let mut rewards = vec![(
+            crate::GoodsSource::ActionSpace {
+                space: pending.space.clone(),
+            },
+            space.accumulation,
+        )];
+        if choice == CardActionSpaceChoice::Goods {
+            rewards.push((crate::GoodsSource::GeneralStock, space.immediate));
+        } else {
+            pending.action_use.card_space_bonus = Some(CardActionSpaceBonus { source, points });
+        }
+        for (from, goods) in rewards {
+            if goods.is_empty() {
+                continue;
+            }
+            let take_event_id = match pending.take_event_id {
+                Some(id) => id,
+                None => {
+                    let id = self.allocate_id()?;
+                    pending.take_event_id = Some(id);
+                    id
+                }
+            };
+            pending.bundles.push(crate::GoodsFact {
+                bundle_id: self.allocate_id()?,
+                goods,
+                from,
+                cause: crate::ActionCause {
+                    event_id: pending.action_event_id,
+                    space: pending.space.clone(),
+                },
+                take_event_id,
+                receive_event_id: self.allocate_id()?,
+                base: true,
+            });
+        }
+        pending.stage = if choice == CardActionSpaceChoice::BonusPoints {
+            crate::Stage::ActionUseBody
+        } else {
+            crate::Stage::GoodsTakeBefore
+        };
+        self.state.pending = Some(pending);
+        Ok(())
+    }
+
+    pub(crate) fn action_space_observations(&self) -> Vec<crate::ActionSpaceObservation> {
+        self.state
+            .spaces
+            .iter()
+            .map(|space| crate::ActionSpaceObservation {
+                early_access: self.early_round_access(&space.id),
+                id: space.id.clone(),
+                name: space.name.clone(),
+                accumulation: space.accumulation.clone(),
+                refill: space.refill.clone(),
+                immediate: space.immediate.clone(),
+                source: space.source,
+                implementation: space.implementation.clone(),
+                occupants: self.space_occupants(&space.id),
+            })
+            .collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{Command, Game, card_table::CardTable, cards};
+
+    fn owned_game(card: CardId) -> Game {
+        let mut game = Game::new(0, 0).unwrap();
+        game.state.card_table =
+            CardTable::new([vec![card], vec![], vec![], vec![], vec![]]).unwrap();
+        let prepared = game
+            .state
+            .card_table
+            .prepare_play(
+                0,
+                card,
+                &game.state.players[0].inventory,
+                cards::CostChoice::Resources,
+                Some(0),
+                1,
+            )
+            .unwrap();
+        let event = game.allocate_id().unwrap();
+        game.state.card_table.commit_play(prepared, event).unwrap();
+        game
+    }
+
+    #[test]
+    fn i_sycophant_fee_is_before_use_owner_free_and_actual_source_bound() {
+        let mut game = owned_game(CardId::Sycophant);
+        assert_eq!(game.action_space_fee(0, "grain_seeds").unwrap(), None);
+        assert_eq!(game.action_space_fee(1, "forest").unwrap(), None);
+        let fee = game.action_space_fee(1, "grain_seeds").unwrap().unwrap();
+        assert_eq!(fee.source.card, CardId::Sycophant);
+        assert_eq!(
+            game.state
+                .spaces
+                .iter()
+                .find(|s| s.id == "grain_seeds")
+                .unwrap()
+                .source,
+            ActionSpaceSource::Board
+        );
+        game.state.players[1].inventory.remove(&Good::Food);
+        assert!(game.action_space_fee(1, "grain_seeds").is_err());
+        game.state.current_player = Some(1);
+        let before = game.clone();
+        assert!(
+            game.apply(
+                "no-food",
+                Command::Place {
+                    player: 1,
+                    worker: 0,
+                    space: "grain_seeds".into()
+                }
+            )
+            .is_err()
+        );
+        assert_eq!(game, before);
+        game.state.players[1].inventory.insert(Good::Food, 1);
+        game.transfer_action_space_fee(1, &fee).unwrap();
+        assert_eq!(game.state.players[1].inventory.get(&Good::Food), None);
+        assert_eq!(game.state.players[0].inventory.get(&Good::Food), Some(&3));
+        assert!(game.transfer_action_space_fee(1, &fee).is_err());
+        assert_eq!(game.state.players[1].inventory.get(&Good::Grain), None);
+        let mut stale = fee;
+        stale.source.activation_event_id += 1;
+        game.state.players[1].inventory.insert(Good::Food, 1);
+        let before = game.clone();
+        assert!(game.transfer_action_space_fee(1, &stale).is_err());
+        assert_eq!(game, before);
+    }
+    #[test]
+    fn additional_space_fee_keeps_original_source_empty_stock_and_owner_contract() {
+        let mut game = owned_game(CardId::MasterForester);
+        let activation = game
+            .state
+            .card_table
+            .activation(CardId::MasterForester)
+            .unwrap()
+            .event_id;
+        game.create_card_action_space(0, CardId::MasterForester, activation)
+            .unwrap();
+        assert!(game.action_space_fee(1, MASTER_FORESTER_SPACE).is_err());
+        game.state
+            .spaces
+            .iter_mut()
+            .find(|space| space.id == MASTER_FORESTER_SPACE)
+            .unwrap()
+            .accumulation = crate::goods(&[(Good::Wood, 2)]);
+        assert_eq!(
+            game.action_space_fee(0, MASTER_FORESTER_SPACE).unwrap(),
+            None
+        );
+        let fee = game
+            .action_space_fee(1, MASTER_FORESTER_SPACE)
+            .unwrap()
+            .unwrap();
+        assert_eq!(fee.goods, crate::goods(&[(Good::Food, 2)]));
+        assert_eq!(fee.source.card, CardId::MasterForester);
+        game.transfer_action_space_fee(1, &fee).unwrap();
+        assert_eq!(game.state.players[0].inventory.get(&Good::Food), Some(&4));
+    }
+}

@@ -1,0 +1,1567 @@
+//! Physical identities used by the classic-edition engine. Metadata
+//! does not imply that a card's rules are executable; that separate catalog
+//! lives in `cards`.
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
+use std::{fmt, str::FromStr};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Deck {
+    Alpha,
+    Beta,
+    Bi,
+    Cz,
+    Delta,
+    E,
+    Epsilon,
+    Fl,
+    Fr,
+    I,
+    G,
+    Gamma,
+    K,
+    Nl,
+    O,
+    P,
+    Wa,
+    Z,
+}
+impl Deck {
+    /// Original base-game decks used by the default setup.
+    pub const BASE: [Self; 3] = [Self::E, Self::I, Self::K];
+    /// Every deck in the engine's card identity catalog.
+    pub const ALL_ACTIVE: [Self; 18] = [
+        Self::Alpha,
+        Self::Beta,
+        Self::Bi,
+        Self::Cz,
+        Self::Delta,
+        Self::E,
+        Self::Epsilon,
+        Self::Fl,
+        Self::Fr,
+        Self::G,
+        Self::Gamma,
+        Self::I,
+        Self::K,
+        Self::Nl,
+        Self::O,
+        Self::P,
+        Self::Wa,
+        Self::Z,
+    ];
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CardKind {
+    MajorImprovement,
+    MinorImprovement,
+    Occupation,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct CardId(u32);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct InvalidCardId;
+impl fmt::Display for InvalidCardId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("expected a canonical active AG1 card ID")
+    }
+}
+impl std::error::Error for InvalidCardId {}
+impl TryFrom<u32> for CardId {
+    type Error = InvalidCardId;
+    fn try_from(value: u32) -> Result<Self, Self::Error> {
+        METADATA
+            .binary_search_by_key(&value, |entry| entry.id.0)
+            .map(|index| METADATA[index].id)
+            .map_err(|_| InvalidCardId)
+    }
+}
+impl FromStr for CardId {
+    type Err = InvalidCardId;
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
+        if value.len() != 6 || !value.bytes().all(|c| c.is_ascii_digit()) {
+            return Err(InvalidCardId);
+        }
+        let id = Self::try_from(value.parse::<u32>().map_err(|_| InvalidCardId)?)?;
+        if id.source_id() != value {
+            return Err(InvalidCardId);
+        }
+        Ok(id)
+    }
+}
+impl fmt::Display for CardId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.source_id())
+    }
+}
+impl Serialize for CardId {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(self.source_id())
+    }
+}
+impl<'de> Deserialize<'de> for CardId {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        String::deserialize(deserializer)?
+            .parse()
+            .map_err(serde::de::Error::custom)
+    }
+}
+impl CardId {
+    pub fn source_id(self) -> &'static str {
+        metadata(self).source_id
+    }
+    pub const fn numeric(self) -> u32 {
+        self.0
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+pub struct CardMetadata {
+    pub id: CardId,
+    pub kind: CardKind,
+    pub deck: Option<Deck>,
+    pub min_players: Option<u8>,
+    #[serde(skip)]
+    source_id: &'static str,
+    #[serde(skip)]
+    bread_icon: bool,
+    #[serde(skip)]
+    pan_icon: bool,
+}
+pub fn metadata(id: CardId) -> &'static CardMetadata {
+    &METADATA[METADATA
+        .binary_search_by_key(&id.0, |entry| entry.id.0)
+        .expect("CardId membership is validated at construction")]
+}
+pub fn all_metadata() -> &'static [CardMetadata] {
+    &METADATA
+}
+
+/// Whether a card counts as a baking improvement, independent of whether
+/// this engine already implements the card's effect.
+pub fn has_bread_icon(id: CardId) -> bool {
+    metadata(id).bread_icon
+}
+
+/// Whether a card counts as having a cooking-pot icon.
+pub fn has_pan_icon(id: CardId) -> bool {
+    metadata(id).pan_icon
+}
+
+include!("card_metadata_static.rs");
+
+#[allow(non_upper_case_globals)]
+impl CardId {
+    pub const PeltRoof: Self = Self(108091);
+    pub const OldestOccupation: Self = Self(108042);
+    pub const Headmaster: Self = Self(108030);
+    pub const FishSeller: Self = Self(108017);
+    pub const AlternativeDesigner: Self = Self(108001);
+    pub const EarlyRiser: Self = Self(108014);
+    pub const GrainLover: Self = Self(108027);
+    pub const FoodCritic: Self = Self(108019);
+    pub const Astronomer: Self = Self(108007);
+    pub const Freeloader: Self = Self(108020);
+    pub const Vegetarian: Self = Self(108057);
+    pub const Opportunist: Self = Self(108043);
+    pub const LateSleeper: Self = Self(108037);
+    pub const LateBloomer: Self = Self(108036);
+    pub const MasterBakersApprentice: Self = Self(108038);
+    pub const PondWatchman: Self = Self(108046);
+    pub const Pilgrim: Self = Self(108045);
+    pub const BeerMuseum: Self = Self(112005);
+    pub const Mathematician: Self = Self(108039);
+    pub const Hobbyist: Self = Self(108032);
+    pub const Ringmaster: Self = Self(108048);
+    pub const StoneTrader: Self = Self(108052);
+    pub const Glutton: Self = Self(108023);
+    pub const Almanac: Self = Self(108061);
+    pub const Gimlet: Self = Self(108077);
+    pub const StoneCrane: Self = Self(108112);
+    pub const Chronicle: Self = Self(108068);
+    pub const BarteringHut: Self = Self(108064);
+    pub const BakingField: Self = Self(108063);
+    pub const BountifulHarvest: Self = Self(108067);
+    pub const HarvestFeast: Self = Self(108080);
+    pub const FishFarm: Self = Self(108115);
+    pub const PineForest: Self = Self(108092);
+    pub const Hammer: Self = Self(108079);
+    pub const Paddocks: Self = Self(108090);
+    pub const PrivateSchool: Self = Self(108096);
+    pub const BeehiveOven: Self = Self(108065);
+    pub const MeatPie: Self = Self(108088);
+    pub const PumpkinPie: Self = Self(108098);
+    pub const Inventor: Self = Self(108034);
+    pub const Artisan: Self = Self(108006);
+    pub const GlassBlower: Self = Self(108022);
+    pub const AnimalFarmer: Self = Self(108002);
+    pub const Grump: Self = Self(108028);
+    pub const Dunghill: Self = Self(108072);
+    pub const HorseBarn: Self = Self(108084);
+    pub const SeasonalPlants: Self = Self(108104);
+    pub const BakersDaughter: Self = Self(108009);
+    pub const CarrotCakeBaker: Self = Self(108011);
+    pub const Helper: Self = Self(108031);
+    pub const Understudy: Self = Self(108056);
+    pub const CarrotFarmer: Self = Self(108012);
+    pub const FishermansApprentice: Self = Self(108018);
+    pub const Businesswoman: Self = Self(108025);
+    pub const ExtraEffort: Self = Self(108074);
+    pub const ItinerantLaborers: Self = Self(108086);
+    pub const SeedMaster: Self = Self(108049);
+    pub const VillageFarmer: Self = Self(108058);
+    pub const Waltzer: Self = Self(105010);
+    pub const FamilySingers: Self = Self(105009);
+    pub const Neutrality: Self = Self(105016);
+    pub const CompulsoryEducation: Self = Self(105019);
+    pub const CoffeeHouse: Self = Self(105013);
+    pub const Spielefest: Self = Self(105014);
+    pub const SchnitzelMallet: Self = Self(105018);
+    pub const Lederhosen: Self = Self(105023);
+    pub const WellBuilder: Self = Self(101220);
+    pub const ClayPlasterer: Self = Self(101241);
+    pub const WritingDesk: Self = Self(101049);
+    pub const Businessman: Self = Self(101228);
+    pub const Merchant: Self = Self(101179);
+    pub const MadonnaStatue: Self = Self(101038);
+    pub const BrewingKiln: Self = Self(103315);
+    pub const SausageGrinder: Self = Self(108102);
+    pub const StoneCarversHall: Self = Self(108114);
+    pub const PotteryMaker: Self = Self(111115);
+    pub const WaterStudio: Self = Self(115048);
+    pub const Singer: Self = Self(108050);
+    pub const ClassicStoneCarrier: Self = Self(101210);
+    pub const StoneCarrier: Self = Self(108051);
+    pub const FarmersMarket: Self = Self(108075);
+    pub const MagicBeans: Self = Self(108087);
+    pub const ReedSale: Self = Self(108100);
+    pub const Bard: Self = Self(108010);
+    pub const ReedBeds: Self = Self(108099);
+    pub const StoneKitchen: Self = Self(108113);
+    pub const VegetableScoop: Self = Self(108117);
+    pub const WoodenBridge: Self = Self(108119);
+    pub const DiamondMine: Self = Self(110073);
+    pub const FlowerPot: Self = Self(110082);
+    pub const ApplePicker: Self = Self(110003);
+    pub const BuriedTreasure: Self = Self(110067);
+    pub const MountainCave: Self = Self(110095);
+    pub const Steamer: Self = Self(110108);
+    pub const LargeGreenhouse: Self = Self(111021);
+    pub const Bookcase: Self = Self(111022);
+    pub const HerringPot: Self = Self(111033);
+    pub const Underbrush: Self = Self(111038);
+    pub const PulleyWell: Self = Self(111042);
+    pub const DutchMountain: Self = Self(111045);
+    pub const Barge: Self = Self(111054);
+    pub const Excavator: Self = Self(111063);
+    pub const CloisterRuins: Self = Self(112018);
+    pub const Game: Self = Self(115057);
+    pub const SunFarmer: Self = Self(115111);
+    pub const Diary: Self = Self(115017);
+    pub const TripToTheLake: Self = Self(115053);
+    pub const VegetableHarvest: Self = Self(115055);
+    pub const GrainSpeculator: Self = Self(115084);
+    pub const FamilyCounselor: Self = Self(108015);
+    pub const Amazon: Self = Self(110001);
+    pub const Stage: Self = Self(111007);
+    pub const Brook: Self = Self(111012);
+    pub const HobbyMathematician: Self = Self(112041);
+    pub const FounderOfTheOrder: Self = Self(112048);
+    pub const Priest: Self = Self(112050);
+    pub const Recluse: Self = Self(112155);
+    pub const Necklace: Self = Self(115037);
+    pub const AnimalWelfarist: Self = Self(115062);
+    pub const ParquetSetter: Self = Self(115097);
+    pub const Fireplace2: Self = Self(101001);
+    pub const Fireplace3: Self = Self(101002);
+    pub const CookingHearth4: Self = Self(101003);
+    pub const CookingHearth5: Self = Self(101004);
+    pub const ClayOven: Self = Self(101005);
+    pub const StoneOven: Self = Self(101006);
+    pub const Joinery: Self = Self(101007);
+    pub const Pottery: Self = Self(101008);
+    pub const BasketmakersWorkshop: Self = Self(101009);
+    pub const Well: Self = Self(101010);
+    pub const FishingRod: Self = Self(101012);
+    pub const HalfTimberedHouse: Self = Self(101021);
+    pub const Manger: Self = Self(101023);
+    pub const Clogs: Self = Self(101028);
+    pub const BakersOven: Self = Self(101014);
+    pub const Raft: Self = Self(101022);
+    pub const GypsyCrock: Self = Self(101019);
+    pub const Spices: Self = Self(101025);
+    pub const MarketStall: Self = Self(101039);
+    pub const BuildingMaterial: Self = Self(101016);
+    pub const HelpfulNeighbors: Self = Self(101042);
+    pub const SimpleFireplace: Self = Self(101020);
+    pub const WoodFiredOven: Self = Self(101027);
+    pub const BakersKitchen: Self = Self(101065);
+    pub const VillageWell: Self = Self(101066);
+    pub const StrawberryPatch: Self = Self(101069);
+    pub const Bakehouse: Self = Self(101106);
+    pub const WeeklyMarket: Self = Self(101104);
+    pub const Lumber: Self = Self(101107);
+    pub const Bookshelf: Self = Self(101112);
+    pub const MinorCookingHearth: Self = Self(101128);
+    pub const CornSheaf: Self = Self(101129);
+    pub const HerbGarden: Self = Self(101130);
+    pub const BreadPaddle: Self = Self(101111);
+    pub const Mendicant: Self = Self(101153);
+    pub const MasterBaker: Self = Self(101149);
+    pub const Baker: Self = Self(101150);
+    pub const BreadSeller: Self = Self(101155);
+    pub const CharcoalBurner: Self = Self(101182);
+    pub const Patron: Self = Self(101192);
+    pub const LandingNet: Self = Self(101126);
+    pub const Canoe: Self = Self(101030);
+    pub const CarpPond: Self = Self(101031);
+    pub const ReedPond: Self = Self(101048);
+    pub const WoodCart: Self = Self(101079);
+    pub const GrainCart: Self = Self(101074);
+    pub const FeedPellets: Self = Self(101338);
+    pub const HandMill: Self = Self(101075);
+    pub const Woodcutter: Self = Self(101176);
+    pub const ClayDeliveryman: Self = Self(101187);
+    pub const ClayMixer: Self = Self(101188);
+    pub const ReedCollector: Self = Self(101205);
+    pub const WoodCollector: Self = Self(101235);
+    pub const AnimalPen: Self = Self(101024);
+    pub const ShepherdsPipe: Self = Self(101029);
+    pub const Shepherd: Self = Self(101203);
+    pub const CornScoop: Self = Self(101035);
+    pub const FruitTree: Self = Self(101043);
+    pub const PrivateForest: Self = Self(101045);
+    pub const SackCart: Self = Self(101046);
+    pub const Quarry: Self = Self(101054);
+    pub const StoneTongs: Self = Self(101056);
+    pub const Dovecote: Self = Self(101057);
+    pub const CattleMarket: Self = Self(101060);
+    pub const GoosePond: Self = Self(101072);
+    pub const ChickenCoop: Self = Self(101084);
+    pub const CookingCorner: Self = Self(101085);
+    pub const Flagon: Self = Self(101087);
+    pub const SeedSeller: Self = Self(101296);
+    pub const DuckPond: Self = Self(101114);
+    pub const Beehive: Self = Self(101108);
+    pub const Granary: Self = Self(101116);
+    pub const Sawmill: Self = Self(101122);
+    pub const SwanLake: Self = Self(101140);
+    pub const BoarBreeding: Self = Self(101141);
+    pub const StoneCart: Self = Self(101142);
+    pub const StoneExchange: Self = Self(101143);
+    pub const LandAgent: Self = Self(101147);
+    pub const MasterBrewer: Self = Self(101154);
+    pub const Undergardener: Self = Self(101166);
+    pub const Conjurer: Self = Self(101167);
+    pub const StreetMusician: Self = Self(101257);
+    pub const SeasonalWorker: Self = Self(101202);
+    pub const Greengrocer: Self = Self(101168);
+    pub const CattleWhisperer: Self = Self(101201);
+    pub const MasterShepherd: Self = Self(101204);
+    pub const Swineherd: Self = Self(101206);
+    pub const Stableman: Self = Self(101207);
+    pub const Stockman: Self = Self(101213);
+    pub const FieldWorker: Self = Self(101224);
+    pub const CornProfiteer: Self = Self(101239);
+    pub const Sycophant: Self = Self(101229);
+    pub const SocialClimber: Self = Self(101222);
+    pub const FarmSteward: Self = Self(101233);
+    pub const AdoptiveParents: Self = Self(101267);
+    pub const Lover: Self = Self(101291);
+    pub const Midwife: Self = Self(101232);
+    pub const Cowherd: Self = Self(101240);
+    pub const MarketCrier: Self = Self(101245);
+    pub const SheepWhisperer: Self = Self(101250);
+    pub const Outrider: Self = Self(101261);
+    pub const FencePlacer: Self = Self(101263);
+    pub const FenceDeliveryman: Self = Self(101265);
+    pub const FenceBuilder: Self = Self(101264);
+    pub const Slaughterman: Self = Self(101299);
+    pub const PigWhisperer: Self = Self(101302);
+    pub const SchnapsDistiller: Self = Self(101300);
+    pub const Windmill: Self = Self(101017);
+    pub const FishTrap: Self = Self(101095);
+    pub const ReedExchange: Self = Self(101096);
+    pub const Slaughterhouse: Self = Self(101097);
+    pub const ClayPit: Self = Self(101131);
+    pub const BerryPicker: Self = Self(101152);
+    pub const Turner: Self = Self(101158);
+    pub const MeatSeller: Self = Self(101162);
+    pub const DockWorker: Self = Self(101171);
+    pub const Basketmaker: Self = Self(101183);
+    pub const ClayFirer: Self = Self(101185);
+    pub const ClaySeller: Self = Self(101186);
+    pub const Quarryman: Self = Self(101209);
+    pub const Potter: Self = Self(101214);
+    pub const Butcher: Self = Self(101247);
+    pub const StoneCarver: Self = Self(101256);
+    pub const Cabinetmaker: Self = Self(101258);
+    pub const WoodDeliveryman: Self = Self(101283);
+    pub const WoodDistributor: Self = Self(101284);
+    pub const Tinsmith: Self = Self(101285);
+    pub const StorehouseClerk: Self = Self(101287);
+    pub const StorehouseKeeper: Self = Self(101288);
+    pub const Weaver: Self = Self(101309);
+    pub const Guildmaster: Self = Self(101341);
+    pub const ClayWorker: Self = Self(101290);
+    pub const Millstone: Self = Self(101041);
+    pub const Rake: Self = Self(101076);
+    pub const WoodenPath: Self = Self(101083);
+    pub const ClayPath: Self = Self(101089);
+    pub const PavedRoad: Self = Self(101094);
+    pub const WoodenStrongbox: Self = Self(101123);
+    pub const Horse: Self = Self(101135);
+    pub const Mansion: Self = Self(101144);
+    pub const Farmer: Self = Self(101160);
+    pub const Fisherman: Self = Self(101161);
+    pub const Ratcatcher: Self = Self(101198);
+    pub const HeadOfTheFamily: Self = Self(101159);
+    pub const FieldWarden: Self = Self(101163);
+    pub const ClayDigger: Self = Self(101230);
+    pub const Juggler: Self = Self(101237);
+    pub const MasterForester: Self = Self(101164);
+    pub const Pastor: Self = Self(101193);
+    pub const Grocer: Self = Self(101184);
+    pub const YeomanFarmer: Self = Self(101165);
+    pub const EstateManager: Self = Self(101170);
+    pub const Tutor: Self = Self(101174);
+    pub const WoodenHutBuilder: Self = Self(101177);
+    pub const LordOfTheManor: Self = Self(101189);
+    pub const Braggart: Self = Self(101197);
+    pub const OrganicFarmer: Self = Self(101274);
+    pub const SchnapsDistillery: Self = Self(101098);
+    pub const Brewery: Self = Self(101110);
+    pub const ResourceSeller: Self = Self(101310);
+    pub const Pieceworker: Self = Self(101268);
+    pub const Academic: Self = Self(101148);
+    pub const Cook: Self = Self(101181);
+    pub const BakingTray: Self = Self(101015);
+    pub const Ceramics: Self = Self(101033);
+    pub const Axe: Self = Self(101013);
+    pub const Carpenter: Self = Self(101218);
+    pub const ClaySupports: Self = Self(101037);
+    pub const ClayRoof: Self = Self(101036);
+    pub const StoneBreaker: Self = Self(101303);
+    pub const BuildersTrowel: Self = Self(101050);
+    pub const Conservator: Self = Self(101200);
+    pub const Renovator: Self = Self(101199);
+    pub const Stonecutter: Self = Self(101211);
+    pub const Thatcher: Self = Self(101157);
+    pub const Ladder: Self = Self(101091);
+    pub const StrawThatchedRoof: Self = Self(101099);
+    pub const Bricklayer: Self = Self(101243);
+    pub const Taster: Self = Self(101260);
+    pub const Magician: Self = Self(101311);
+    pub const Yoke: Self = Self(101124);
+    pub const Broom: Self = Self(101125);
+    pub const Smallholder: Self = Self(101286);
+    pub const OxTeam: Self = Self(101134);
+    pub const Lasso: Self = Self(101088);
+    pub const Guest: Self = Self(101073);
+    pub const ReedHut: Self = Self(101138);
+    pub const HolidayHouse: Self = Self(101071);
+    pub const CornStorehouse: Self = Self(101086);
+    pub const Layabout: Self = Self(101244);
+    pub const WaterMill: Self = Self(101103);
+    pub const Outhouse: Self = Self(101044);
+    pub const Chief: Self = Self(101172);
+    pub const ChiefDaughter: Self = Self(101173);
+    pub const Reeve: Self = Self(101217);
+    pub const VillageElder: Self = Self(101221);
+    pub const Constable: Self = Self(101276);
+    pub const HouseSteward: Self = Self(101282);
+    pub const MilkingStool: Self = Self(101133);
+    pub const Loom: Self = Self(101146);
+    pub const MilkingHand: Self = Self(101246);
+    pub const Greenhouse: Self = Self(101117);
+    pub const Maid: Self = Self(101190);
+    pub const Manservant: Self = Self(101231);
+    pub const ClayHutBuilder: Self = Self(101242);
+    pub const WaterCarrier: Self = Self(101262);
+    pub const ShepherdBoy: Self = Self(101298);
+    pub const AnimalHandler: Self = Self(101305);
+    pub const Foreman: Self = Self(101308);
+    pub const Plane: Self = Self(101026);
+    pub const WoodenCrane: Self = Self(101082);
+    pub const AnimalDealer: Self = Self(101259);
+    pub const SheepFarmer: Self = Self(101297);
+    pub const HutBuilder: Self = Self(101178);
+    pub const PloughDriver: Self = Self(101194);
+    pub const FieldWatchman: Self = Self(101225);
+    pub const Groom: Self = Self(101254);
+    pub const Scholar: Self = Self(101279);
+    pub const Ploughman: Self = Self(101293);
+    pub const TruffleDigger: Self = Self(108055);
+    pub const OverseersSon: Self = Self(110028);
+    pub const Barracks: Self = Self(111060);
+    pub const WoodCutter: Self = Self(111105);
+    pub const Winterer: Self = Self(111117);
+    pub const Porter: Self = Self(112043);
+    pub const Engraver: Self = Self(112133);
+    pub const ArtDirector: Self = Self(115063);
+    pub const Powerbroker: Self = Self(115101);
+    pub const Alms: Self = Self(101064);
+    pub const Hayrick: Self = Self(115016);
+    pub const Haystack: Self = Self(115030);
+    pub const StarMeal: Self = Self(115044);
+    pub const ButterChurn: Self = Self(101053);
+    pub const GrainFarmer: Self = Self(108026);
+    pub const PancakePan: Self = Self(111044);
+    pub const SmallFarmer: Self = Self(112040);
+    pub const LandscapePainter: Self = Self(112042);
+    pub const Freemason: Self = Self(112135);
+    pub const PicnicOnGrass: Self = Self(115010);
+    pub const PipeSmoker: Self = Self(115100);
+    pub const Digger: Self = Self(115108);
+    pub const Spindle: Self = Self(101051);
+    pub const Harbormaster: Self = Self(108029);
+    pub const Trickster: Self = Self(108059);
+    pub const LampOil: Self = Self(110094);
+    pub const MilkJug: Self = Self(111019);
+    pub const NlCornSheaf: Self = Self(111027);
+    pub const ClothMerchant: Self = Self(111088);
+    pub const WashWoman: Self = Self(111096);
+    pub const WoodGleaner: Self = Self(111110);
+    pub const Ministry: Self = Self(112118);
+    pub const VillageDruid: Self = Self(115116);
+    pub const Magnate: Self = Self(105011);
+    pub const FarmersBall: Self = Self(105015);
+    pub const Environmentalist: Self = Self(105008);
+    pub const UnusualArchitecture: Self = Self(105022);
+    pub const AnimalHolder: Self = Self(108003);
+    pub const Hermit: Self = Self(108021);
+    pub const TileMaker: Self = Self(110052);
+    pub const Apprentice: Self = Self(108004);
+    pub const Architect: Self = Self(108005);
+    pub const LeftWinger: Self = Self(111070);
+    pub const Plumber: Self = Self(111078);
+    pub const WellInspector: Self = Self(112031);
+    pub const ArdennesForest: Self = Self(112002);
+    pub const AmusementPark: Self = Self(115003);
+    pub const Orchard: Self = Self(115038);
+    pub const PlumPatch: Self = Self(110100);
+    pub const UndisturbedPond: Self = Self(110111);
+    pub const Engineer: Self = Self(110017);
+    pub const DutchWindmill: Self = Self(111001);
+    pub const ClutchDrive: Self = Self(112001);
+    pub const CarrotMuseum: Self = Self(112123);
+    pub const ServingMaid: Self = Self(114019);
+    pub const ClearCutting: Self = Self(108069);
+    pub const DebrisDealer: Self = Self(110015);
+    pub const HillFarmer: Self = Self(110029);
+    pub const JunkRoom: Self = Self(111009);
+    pub const Doula: Self = Self(112036);
+    pub const OldMaster: Self = Self(112131);
+    pub const Grafter: Self = Self(108024);
+    pub const CheeseCarrier: Self = Self(111076);
+    pub const MilkingShed: Self = Self(101093);
+    pub const Rancher: Self = Self(101340);
+    pub const BigBangTheorist: Self = Self(112058);
+    pub const PloughmansAssistant: Self = Self(111111);
+    pub const HighClassCourtesan: Self = Self(115072);
+    pub const Pulley: Self = Self(108097);
+    pub const MigrantWorkers: Self = Self(108089);
+    pub const SeedSpreader: Self = Self(108105);
+    pub const Shovel: Self = Self(108110);
+    pub const RacingStableManager: Self = Self(115104);
+    pub const Trailblazer: Self = Self(115113);
+    pub const ThreshingBoard: Self = Self(101067);
+    pub const Flail: Self = Self(101113);
+    pub const PloughMaker: Self = Self(101195);
+    pub const HoeMaker: Self = Self(108033);
+    pub const GardeningTools: Self = Self(108076);
+    pub const FenceHelper: Self = Self(108016);
+    pub const Therapist: Self = Self(105003);
+    pub const BuildingTycoon: Self = Self(105007);
+    pub const PlentifulFields: Self = Self(108093);
+    pub const Puppeteer: Self = Self(101249);
+    pub const WoodCarver: Self = Self(101301);
+    pub const FenceOverseer: Self = Self(101312);
+    pub const Cooper: Self = Self(103328);
+    pub const Portrait: Self = Self(103317);
+    pub const Ranch: Self = Self(103321);
+    pub const GameDesigner: Self = Self(103333);
+    pub const CubeCutter: Self = Self(103335);
+    pub const Wintercrafter: Self = Self(108060);
+    pub const Botanist: Self = Self(112148);
+    pub const Serf: Self = Self(101266);
+    pub const ErrantOven: Self = Self(108073);
+    pub const Lutenist: Self = Self(112044);
+    pub const PotatoHarvester: Self = Self(111118);
+    pub const Hayloft: Self = Self(108081);
+    pub const DrainedPond: Self = Self(110076);
+    pub const PrizeWinningSheep: Self = Self(110101);
+    pub const GrainHarvester: Self = Self(111112);
+    pub const ParForceHunting: Self = Self(115039);
+    pub const Field: Self = Self(101011);
+    pub const Stable: Self = Self(101052);
+    pub const StoneHouseExtension: Self = Self(101055);
+    pub const WoodenHutExtension: Self = Self(101081);
+    pub const ClayHutExtension: Self = Self(101132);
+    pub const Tavern: Self = Self(101100);
+    pub const ChurchWarden: Self = Self(101227);
+    pub const ClayDeposit: Self = Self(101337);
+    pub const Basket: Self = Self(101034);
+    pub const MushroomCollector: Self = Self(101196);
+    pub const Storyteller: Self = Self(101169);
+    pub const Manure: Self = Self(101092);
+    pub const Gardener: Self = Self(101226);
+    pub const HarvestHelper: Self = Self(101223);
+    pub const Vineyard: Self = Self(105021);
+    pub const Copse: Self = Self(101078);
+    pub const Spinney: Self = Self(101080);
+    pub const Beanfield: Self = Self(101018);
+    pub const LettucePatch: Self = Self(101047);
+    pub const Fieldsman: Self = Self(101219);
+    pub const PlanterBox: Self = Self(101090);
+    pub const PotatoDibber: Self = Self(101032);
+    pub const Dancer: Self = Self(101212);
+    pub const AnimalKeeper: Self = Self(101216);
+    pub const Stablemaster: Self = Self(101208);
+    pub const CattleBreeder: Self = Self(101295);
+    pub const PigBreeder: Self = Self(101252);
+    pub const ShepherdsCrook: Self = Self(101077);
+    pub const PigCatcher: Self = Self(101253);
+    pub const WildlifeReserve: Self = Self(101102);
+    pub const AnimalFeed: Self = Self(101101);
+    pub const AnimalYard: Self = Self(101058);
+    pub const DrinkingTrough: Self = Self(101059);
+    pub const Bust: Self = Self(103316);
+    pub const MiniPasture: Self = Self(101040);
+    pub const Sawhorse: Self = Self(101121);
+    pub const HedgeKeeper: Self = Self(101175);
+    pub const RidingPlough: Self = Self(101061);
+    pub const MoldboardPlough: Self = Self(101063);
+    pub const Harrow: Self = Self(101068);
+    pub const Punner: Self = Self(101070);
+    pub const TurnwrestPlow: Self = Self(101062);
+    pub const Forester: Self = Self(101278);
+    pub const LiquidManure: Self = Self(101118);
+    pub const Acreage: Self = Self(101105);
+    pub const TurnipField: Self = Self(101137);
+    pub const SwingPlough: Self = Self(101115);
+    pub const CrookedPlough: Self = Self(101119);
+    pub const TenantFarmer: Self = Self(101215);
+    pub const BrushMaker: Self = Self(101156);
+    pub const MasterBuilder: Self = Self(101151);
+    pub const HideFarmer: Self = Self(101236);
+    pub const HobbyFarmer: Self = Self(101180);
+    pub const Mason: Self = Self(101191);
+    pub const NetFisherman: Self = Self(101248);
+
+    pub const WoodBuyer: Self = Self(101234);
+    pub const ReedBuyer: Self = Self(101251);
+    pub const StoneBuyer: Self = Self(101255);
+
+    pub const Chamberlain: Self = Self(101238);
+    pub const HouseGoat: Self = Self(101120);
+    pub const ForestPasture: Self = Self(101145);
+    pub const AnimalTamer: Self = Self(101306);
+    pub const SleepingCorner: Self = Self(101139);
+    pub const Tanner: Self = Self(101280);
+    pub const BasinMaker: Self = Self(101273);
+    pub const Pelts: Self = Self(101339);
+    pub const SpitRoast: Self = Self(101109);
+    pub const Clapper: Self = Self(101127);
+    pub const PerpetualStudent: Self = Self(101275);
+    pub const WetNurse: Self = Self(101270);
+    pub const AnimalBreeder: Self = Self(101307);
+    pub const MarketWoman: Self = Self(101292);
+    pub const AnimalTrainer: Self = Self(101342);
+    pub const Manufacturer: Self = Self(101277);
+    pub const Veterinarian: Self = Self(101304);
+    pub const BrushwoodRoof: Self = Self(101136);
+    pub const BrushwoodCollector: Self = Self(101294);
+    pub const FrameBuilder: Self = Self(101272);
+    pub const Educator: Self = Self(101271);
+    pub const TravelingSalesman: Self = Self(101281);
+    pub const BigBacker: Self = Self(105001);
+    pub const ActionArtist: Self = Self(105002);
+    pub const Acrobat: Self = Self(101269);
+    pub const Countryman: Self = Self(101289);
+    pub const Keg: Self = Self(103314);
+    pub const Gentleman: Self = Self(103326);
+    pub const VillageBeauty: Self = Self(103325);
+    pub const Maypole: Self = Self(103320);
+    pub const DozingBull: Self = Self(103322);
+    pub const Barbecue: Self = Self(103318);
+    pub const Taxidermist: Self = Self(103330);
+    pub const PumpkinOil: Self = Self(103319);
+    pub const SeedTrader: Self = Self(103332);
+    pub const MotherOfTwins: Self = Self(103336);
+    pub const GiantPumpkin: Self = Self(103323);
+    pub const Scarecrow: Self = Self(103324);
+    pub const Herald: Self = Self(103327);
+    pub const Sower: Self = Self(103331);
+    pub const DanceInstructor: Self = Self(103334);
+    pub const MailCoachDriver: Self = Self(103329);
+    pub const LovableVagabond: Self = Self(105005);
+    pub const ChildProdigy: Self = Self(105012);
+    pub const OpinionLeader: Self = Self(105006);
+    pub const SkiInstructor: Self = Self(105004);
+    pub const StyrianOak: Self = Self(105024);
+    pub const EmergencyHousing: Self = Self(105020);
+    pub const GuestWorker: Self = Self(105017);
+
+    pub const OnlyChild: Self = Self(107009);
+    pub const BeerFestival: Self = Self(107015);
+    pub const WagonFort: Self = Self(107016);
+    pub const HopsField: Self = Self(107018);
+    pub const GoldenHands: Self = Self(107013);
+    pub const TeacherOfNations: Self = Self(107004);
+    pub const WineCellar: Self = Self(107019);
+    pub const Snitch: Self = Self(107010);
+    pub const Seeress: Self = Self(107006);
+    pub const Schoolhouse: Self = Self(107014);
+    pub const FiveYearPlan: Self = Self(107024);
+    pub const Robber: Self = Self(107011);
+    pub const JackOfAllTrades: Self = Self(107003);
+    pub const Governor: Self = Self(107001);
+    pub const WeekendWorker: Self = Self(107002);
+    pub const Bagpiper: Self = Self(107008);
+    pub const Nicholas: Self = Self(107012);
+    pub const Chapel: Self = Self(107017);
+    pub const Bureaucrat: Self = Self(107007);
+    pub const Hero: Self = Self(107005);
+    pub const Golem: Self = Self(107020);
+    pub const VenusFigure: Self = Self(107021);
+    pub const Bible: Self = Self(107022);
+    pub const HungerWall: Self = Self(107023);
+    pub const TreeHouse: Self = Self(108116);
+    pub const HolidayPresent: Self = Self(108083);
+    pub const AnimalFarm: Self = Self(108062);
+    pub const HiredHelpers: Self = Self(108082);
+    pub const PearlSeeker: Self = Self(108044);
+    pub const ResourceCollector: Self = Self(108047);
+    pub const Birthstone: Self = Self(108066);
+    pub const GrainMarket: Self = Self(108078);
+    pub const PottersWheel: Self = Self(108094);
+    pub const PrivateMarket: Self = Self(108095);
+    pub const SheepMarket: Self = Self(108107);
+    pub const SheepskinRug: Self = Self(108109);
+    pub const Sickle: Self = Self(108111);
+    pub const Auctioneer: Self = Self(108008);
+    pub const ClayStarter: Self = Self(108013);
+    pub const Corral: Self = Self(108070);
+    pub const CowBell: Self = Self(108071);
+    pub const Sheepdog: Self = Self(108108);
+    pub const Stonepiler: Self = Self(108053);
+    pub const TaxCollector: Self = Self(108054);
+    pub const JobSeeker: Self = Self(108035);
+    pub const Miner: Self = Self(108040);
+    pub const Remodeling: Self = Self(108101);
+    pub const WinterGarden: Self = Self(108118);
+    pub const Scythe: Self = Self(108103);
+    pub const IrrigationCanal: Self = Self(108085);
+    pub const Mooch: Self = Self(108041);
+    pub const SharedWall: Self = Self(108106);
+    pub const IMPLEMENTED: [Self; 600] = [
+        Self::Opportunist,
+        Self::SharedWall,
+        Self::LateSleeper,
+        Self::Mooch,
+        Self::MasterBakersApprentice,
+        Self::IrrigationCanal,
+        Self::PeltRoof,
+        Self::Scythe,
+        Self::WinterGarden,
+        Self::OldestOccupation,
+        Self::LateBloomer,
+        Self::Remodeling,
+        Self::Headmaster,
+        Self::Miner,
+        Self::BountifulHarvest,
+        Self::JobSeeker,
+        Self::PondWatchman,
+        Self::FishSeller,
+        Self::BakingField,
+        Self::Pilgrim,
+        Self::AlternativeDesigner,
+        Self::HarvestFeast,
+        Self::FishFarm,
+        Self::Vegetarian,
+        Self::TaxCollector,
+        Self::EarlyRiser,
+        Self::BarteringHut,
+        Self::HiredHelpers,
+        Self::BeerMuseum,
+        Self::Chronicle,
+        Self::GrainLover,
+        Self::PineForest,
+        Self::AnimalFarm,
+        Self::FoodCritic,
+        Self::Hammer,
+        Self::Paddocks,
+        Self::Astronomer,
+        Self::Mathematician,
+        Self::StoneCrane,
+        Self::Gimlet,
+        Self::PearlSeeker,
+        Self::ResourceCollector,
+        Self::Freeloader,
+        Self::Hobbyist,
+        Self::Ringmaster,
+        Self::StoneTrader,
+        Self::Glutton,
+        Self::Birthstone,
+        Self::GrainMarket,
+        Self::Almanac,
+        Self::Artisan,
+        Self::GlassBlower,
+        Self::PrivateSchool,
+        Self::Stonepiler,
+        Self::Corral,
+        Self::CowBell,
+        Self::Sheepdog,
+        Self::ClayStarter,
+        Self::HolidayPresent,
+        Self::TreeHouse,
+        Self::Auctioneer,
+        Self::BeehiveOven,
+        Self::MeatPie,
+        Self::PumpkinPie,
+        Self::Inventor,
+        Self::AnimalFarmer,
+        Self::Grump,
+        Self::Dunghill,
+        Self::HorseBarn,
+        Self::SeasonalPlants,
+        Self::BakersDaughter,
+        Self::CarrotCakeBaker,
+        Self::Helper,
+        Self::Understudy,
+        Self::Acreage,
+        Self::TurnipField,
+        Self::PottersWheel,
+        Self::PrivateMarket,
+        Self::SheepMarket,
+        Self::SheepskinRug,
+        Self::Sickle,
+        Self::CarrotFarmer,
+        Self::FishermansApprentice,
+        Self::Businesswoman,
+        Self::ExtraEffort,
+        Self::ItinerantLaborers,
+        Self::SeedMaster,
+        Self::VillageFarmer,
+        Self::Golem,
+        Self::VenusFigure,
+        Self::Bible,
+        Self::HungerWall,
+        Self::Hero,
+        Self::Bureaucrat,
+        Self::Chapel,
+        Self::Nicholas,
+        Self::Bagpiper,
+        Self::WeekendWorker,
+        Self::Governor,
+        Self::Robber,
+        Self::FiveYearPlan,
+        Self::Schoolhouse,
+        Self::Seeress,
+        Self::Snitch,
+        Self::WineCellar,
+        Self::TeacherOfNations,
+        Self::GoldenHands,
+        Self::WagonFort,
+        Self::HopsField,
+        Self::OnlyChild,
+        Self::BeerFestival,
+        Self::JackOfAllTrades,
+        Self::Therapist,
+        Self::Waltzer,
+        Self::GuestWorker,
+        Self::EmergencyHousing,
+        Self::FamilySingers,
+        Self::StyrianOak,
+        Self::SkiInstructor,
+        Self::Neutrality,
+        Self::OpinionLeader,
+        Self::Vineyard,
+        Self::CompulsoryEducation,
+        Self::CoffeeHouse,
+        Self::BigBacker,
+        Self::ActionArtist,
+        Self::ChildProdigy,
+        Self::SchnitzelMallet,
+        Self::Lederhosen,
+        Self::Spielefest,
+        Self::LovableVagabond,
+        Self::MailCoachDriver,
+        Self::DanceInstructor,
+        Self::Sower,
+        Self::Herald,
+        Self::Scarecrow,
+        Self::GiantPumpkin,
+        Self::MotherOfTwins,
+        Self::SeedTrader,
+        Self::PumpkinOil,
+        Self::DozingBull,
+        Self::Maypole,
+        Self::Barbecue,
+        Self::Taxidermist,
+        Self::VillageBeauty,
+        Self::Keg,
+        Self::Gentleman,
+        Self::WoodCarver,
+        Self::Acrobat,
+        Self::Countryman,
+        Self::TravelingSalesman,
+        Self::Educator,
+        Self::BrushwoodRoof,
+        Self::BrushwoodCollector,
+        Self::FrameBuilder,
+        Self::Veterinarian,
+        Self::Manufacturer,
+        Self::AnimalTrainer,
+        Self::MarketWoman,
+        Self::AnimalBreeder,
+        Self::WetNurse,
+        Self::PerpetualStudent,
+        Self::Clapper,
+        Self::Tanner,
+        Self::BasinMaker,
+        Self::Pelts,
+        Self::SpitRoast,
+        Self::Smallholder,
+        Self::Broom,
+        Self::Yoke,
+        Self::OxTeam,
+        Self::Magician,
+        Self::CattleBreeder,
+        Self::Forester,
+        Self::LiquidManure,
+        Self::SleepingCorner,
+        Self::HouseGoat,
+        Self::ForestPasture,
+        Self::AnimalTamer,
+        Self::ClayHutExtension,
+        Self::SwingPlough,
+        Self::CrookedPlough,
+        Self::Chamberlain,
+        Self::Taster,
+        Self::Lasso,
+        Self::WoodBuyer,
+        Self::ReedBuyer,
+        Self::StoneBuyer,
+        Self::Copse,
+        Self::Spinney,
+        Self::NetFisherman,
+        Self::Guest,
+        Self::ReedHut,
+        Self::HolidayHouse,
+        Self::PigBreeder,
+        Self::ShepherdsCrook,
+        Self::HideFarmer,
+        Self::Fieldsman,
+        Self::CornStorehouse,
+        Self::PlanterBox,
+        Self::PigCatcher,
+        Self::WildlifeReserve,
+        Self::WellBuilder,
+        Self::ClayPlasterer,
+        Self::Fisherman,
+        Self::Ratcatcher,
+        Self::TenantFarmer,
+        Self::BrushMaker,
+        Self::AnimalKeeper,
+        Self::Stablemaster,
+        Self::HeadOfTheFamily,
+        Self::FieldWarden,
+        Self::MasterForester,
+        Self::ClayDigger,
+        Self::Juggler,
+        Self::MiniPasture,
+        Self::HedgeKeeper,
+        Self::Sawhorse,
+        Self::RidingPlough,
+        Self::TurnwrestPlow,
+        Self::MoldboardPlough,
+        Self::Harrow,
+        Self::Punner,
+        Self::WritingDesk,
+        Self::Merchant,
+        Self::WaterMill,
+        Self::Layabout,
+        Self::Businessman,
+        Self::AnimalYard,
+        Self::DrinkingTrough,
+        Self::Mason,
+        Self::Manure,
+        Self::AnimalFeed,
+        Self::Gardener,
+        Self::HarvestHelper,
+        Self::Beanfield,
+        Self::LettucePatch,
+        Self::PotatoDibber,
+        Self::MadonnaStatue,
+        Self::MasterBuilder,
+        Self::HobbyFarmer,
+        Self::Bust,
+        Self::ShepherdsPipe,
+        Self::Shepherd,
+        Self::Basket,
+        Self::MushroomCollector,
+        Self::Storyteller,
+        Self::Dancer,
+        Self::Field,
+        Self::Stable,
+        Self::StoneHouseExtension,
+        Self::WoodenHutExtension,
+        Self::Tavern,
+        Self::ChurchWarden,
+        Self::ClayDeposit,
+        Self::Alms,
+        Self::Hayrick,
+        Self::Haystack,
+        Self::StarMeal,
+        Self::ButterChurn,
+        Self::GrainFarmer,
+        Self::PancakePan,
+        Self::SmallFarmer,
+        Self::LandscapePainter,
+        Self::Freemason,
+        Self::PicnicOnGrass,
+        Self::PipeSmoker,
+        Self::Digger,
+        Self::VillageDruid,
+        Self::Magnate,
+        Self::FarmersBall,
+        Self::Environmentalist,
+        Self::UnusualArchitecture,
+        Self::AnimalHolder,
+        Self::Hermit,
+        Self::TileMaker,
+        Self::Apprentice,
+        Self::Architect,
+        Self::LeftWinger,
+        Self::Plumber,
+        Self::WellInspector,
+        Self::ArdennesForest,
+        Self::AmusementPark,
+        Self::Orchard,
+        Self::PlumPatch,
+        Self::UndisturbedPond,
+        Self::Spindle,
+        Self::Harbormaster,
+        Self::Trickster,
+        Self::LampOil,
+        Self::MilkJug,
+        Self::NlCornSheaf,
+        Self::ClothMerchant,
+        Self::WashWoman,
+        Self::WoodGleaner,
+        Self::Ministry,
+        Self::BrewingKiln,
+        Self::TruffleDigger,
+        Self::OverseersSon,
+        Self::Barracks,
+        Self::WoodCutter,
+        Self::Winterer,
+        Self::Porter,
+        Self::Engraver,
+        Self::ArtDirector,
+        Self::Powerbroker,
+        Self::SausageGrinder,
+        Self::StoneCarversHall,
+        Self::WaterStudio,
+        Self::PotteryMaker,
+        Self::Fireplace2,
+        Self::Fireplace3,
+        Self::CookingHearth4,
+        Self::CookingHearth5,
+        Self::ClayOven,
+        Self::StoneOven,
+        Self::Joinery,
+        Self::Pottery,
+        Self::BasketmakersWorkshop,
+        Self::Well,
+        Self::FishingRod,
+        Self::HalfTimberedHouse,
+        Self::Manger,
+        Self::Clogs,
+        Self::BakersOven,
+        Self::Raft,
+        Self::GypsyCrock,
+        Self::Spices,
+        Self::BuildingMaterial,
+        Self::MarketStall,
+        Self::SimpleFireplace,
+        Self::WoodFiredOven,
+        Self::BakersKitchen,
+        Self::VillageWell,
+        Self::StrawberryPatch,
+        Self::Bakehouse,
+        Self::WeeklyMarket,
+        Self::Lumber,
+        Self::Bookshelf,
+        Self::MinorCookingHearth,
+        Self::CornSheaf,
+        Self::HerbGarden,
+        Self::BreadPaddle,
+        Self::Canoe,
+        Self::CarpPond,
+        Self::ReedPond,
+        Self::GrainCart,
+        Self::FeedPellets,
+        Self::HandMill,
+        Self::Woodcutter,
+        Self::ClayDeliveryman,
+        Self::ReedCollector,
+        Self::WoodCollector,
+        Self::AnimalPen,
+        Self::CornScoop,
+        Self::HelpfulNeighbors,
+        Self::FruitTree,
+        Self::PrivateForest,
+        Self::SackCart,
+        Self::Quarry,
+        Self::StoneTongs,
+        Self::Dovecote,
+        Self::CattleMarket,
+        Self::GoosePond,
+        Self::ChickenCoop,
+        Self::CookingCorner,
+        Self::Flagon,
+        Self::SeedSeller,
+        Self::DuckPond,
+        Self::Beehive,
+        Self::Granary,
+        Self::Sawmill,
+        Self::SwanLake,
+        Self::BoarBreeding,
+        Self::StoneCart,
+        Self::StoneExchange,
+        Self::LandAgent,
+        Self::MasterBaker,
+        Self::Mendicant,
+        Self::Baker,
+        Self::MasterBrewer,
+        Self::Undergardener,
+        Self::Conjurer,
+        Self::StreetMusician,
+        Self::SeasonalWorker,
+        Self::Greengrocer,
+        Self::CattleWhisperer,
+        Self::MasterShepherd,
+        Self::Swineherd,
+        Self::Stableman,
+        Self::Stockman,
+        Self::FieldWorker,
+        Self::CornProfiteer,
+        Self::Sycophant,
+        Self::SocialClimber,
+        Self::FarmSteward,
+        Self::AdoptiveParents,
+        Self::Lover,
+        Self::Midwife,
+        Self::Cowherd,
+        Self::MarketCrier,
+        Self::SheepWhisperer,
+        Self::Outrider,
+        Self::FenceBuilder,
+        Self::FenceOverseer,
+        Self::FencePlacer,
+        Self::FenceDeliveryman,
+        Self::PigWhisperer,
+        Self::SchnapsDistiller,
+        Self::Windmill,
+        Self::FishTrap,
+        Self::ReedExchange,
+        Self::ClayPit,
+        Self::BerryPicker,
+        Self::Turner,
+        Self::MeatSeller,
+        Self::DockWorker,
+        Self::Basketmaker,
+        Self::ClayFirer,
+        Self::ClaySeller,
+        Self::Quarryman,
+        Self::ClassicStoneCarrier,
+        Self::Potter,
+        Self::Butcher,
+        Self::StoneCarver,
+        Self::Cabinetmaker,
+        Self::WoodDeliveryman,
+        Self::WoodDistributor,
+        Self::Tinsmith,
+        Self::StorehouseClerk,
+        Self::StorehouseKeeper,
+        Self::Weaver,
+        Self::Guildmaster,
+        Self::Millstone,
+        Self::ClayMixer,
+        Self::ClayWorker,
+        Self::LandingNet,
+        Self::WoodCart,
+        Self::BreadSeller,
+        Self::CharcoalBurner,
+        Self::Patron,
+        Self::Slaughterhouse,
+        Self::Slaughterman,
+        Self::Rake,
+        Self::WoodenPath,
+        Self::ClayPath,
+        Self::PavedRoad,
+        Self::WoodenStrongbox,
+        Self::Horse,
+        Self::Mansion,
+        Self::Farmer,
+        Self::Pastor,
+        Self::Grocer,
+        Self::YeomanFarmer,
+        Self::EstateManager,
+        Self::Tutor,
+        Self::WoodenHutBuilder,
+        Self::LordOfTheManor,
+        Self::Braggart,
+        Self::OrganicFarmer,
+        Self::SchnapsDistillery,
+        Self::Brewery,
+        Self::ResourceSeller,
+        Self::Pieceworker,
+        Self::Academic,
+        Self::Cook,
+        Self::BakingTray,
+        Self::Ceramics,
+        Self::Axe,
+        Self::Carpenter,
+        Self::ClaySupports,
+        Self::Conservator,
+        Self::ClayRoof,
+        Self::BuildersTrowel,
+        Self::StoneBreaker,
+        Self::Renovator,
+        Self::Stonecutter,
+        Self::Thatcher,
+        Self::Ladder,
+        Self::StrawThatchedRoof,
+        Self::Bricklayer,
+        Self::Outhouse,
+        Self::Chief,
+        Self::ChiefDaughter,
+        Self::Reeve,
+        Self::VillageElder,
+        Self::Constable,
+        Self::HouseSteward,
+        Self::MilkingStool,
+        Self::Loom,
+        Self::MilkingHand,
+        Self::Greenhouse,
+        Self::Maid,
+        Self::Manservant,
+        Self::ClayHutBuilder,
+        Self::WaterCarrier,
+        Self::ShepherdBoy,
+        Self::AnimalHandler,
+        Self::Foreman,
+        Self::Plane,
+        Self::WoodenCrane,
+        Self::AnimalDealer,
+        Self::SheepFarmer,
+        Self::HutBuilder,
+        Self::PloughDriver,
+        Self::FieldWatchman,
+        Self::Groom,
+        Self::Scholar,
+        Self::Ploughman,
+        Self::Bard,
+        Self::ReedBeds,
+        Self::StoneKitchen,
+        Self::VegetableScoop,
+        Self::WoodenBridge,
+        Self::ApplePicker,
+        Self::BuriedTreasure,
+        Self::MountainCave,
+        Self::Steamer,
+        Self::Bookcase,
+        Self::Excavator,
+        Self::CloisterRuins,
+        Self::Diary,
+        Self::TripToTheLake,
+        Self::VegetableHarvest,
+        Self::GrainSpeculator,
+        Self::Singer,
+        Self::StoneCarrier,
+        Self::FarmersMarket,
+        Self::MagicBeans,
+        Self::ReedSale,
+        Self::DiamondMine,
+        Self::FlowerPot,
+        Self::LargeGreenhouse,
+        Self::HerringPot,
+        Self::Underbrush,
+        Self::PulleyWell,
+        Self::DutchMountain,
+        Self::Barge,
+        Self::Game,
+        Self::SunFarmer,
+        Self::FamilyCounselor,
+        Self::Amazon,
+        Self::Stage,
+        Self::Brook,
+        Self::HobbyMathematician,
+        Self::FounderOfTheOrder,
+        Self::Priest,
+        Self::Recluse,
+        Self::Necklace,
+        Self::AnimalWelfarist,
+        Self::ParquetSetter,
+        Self::Engineer,
+        Self::DutchWindmill,
+        Self::ClutchDrive,
+        Self::CarrotMuseum,
+        Self::ServingMaid,
+        Self::ClearCutting,
+        Self::DebrisDealer,
+        Self::HillFarmer,
+        Self::JunkRoom,
+        Self::Doula,
+        Self::OldMaster,
+        Self::Grafter,
+        Self::CheeseCarrier,
+        Self::MilkingShed,
+        Self::Rancher,
+        Self::BigBangTheorist,
+        Self::PloughmansAssistant,
+        Self::HighClassCourtesan,
+        Self::Pulley,
+        Self::MigrantWorkers,
+        Self::SeedSpreader,
+        Self::Shovel,
+        Self::RacingStableManager,
+        Self::Trailblazer,
+        Self::ThreshingBoard,
+        Self::Flail,
+        Self::PloughMaker,
+        Self::HoeMaker,
+        Self::GardeningTools,
+        Self::FenceHelper,
+        Self::BuildingTycoon,
+        Self::PlentifulFields,
+        Self::Puppeteer,
+        Self::Cooper,
+        Self::Portrait,
+        Self::Ranch,
+        Self::GameDesigner,
+        Self::CubeCutter,
+        Self::Wintercrafter,
+        Self::Botanist,
+        Self::Serf,
+        Self::ErrantOven,
+        Self::Lutenist,
+        Self::PotatoHarvester,
+        Self::Hayloft,
+        Self::DrainedPond,
+        Self::PrizeWinningSheep,
+        Self::GrainHarvester,
+        Self::ParForceHunting,
+    ];
+    pub const MAJORS: [Self; 10] = [
+        Self::Fireplace2,
+        Self::Fireplace3,
+        Self::CookingHearth4,
+        Self::CookingHearth5,
+        Self::ClayOven,
+        Self::StoneOven,
+        Self::Joinery,
+        Self::Pottery,
+        Self::BasketmakersWorkshop,
+        Self::Well,
+    ];
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::BTreeSet;
+
+    #[test]
+    fn every_physical_identity_round_trips_without_admitting_numeric_gaps() {
+        let mut ids = BTreeSet::new();
+        for id in CardId::ALL {
+            assert!(ids.insert(id));
+            assert_eq!(CardId::try_from(id.numeric()).unwrap(), id);
+            assert_eq!(id.to_string().parse::<CardId>().unwrap(), id);
+            assert_eq!(
+                serde_json::from_value::<CardId>(serde_json::to_value(id).unwrap()).unwrap(),
+                id
+            );
+            assert_eq!(metadata(id).id, id);
+        }
+        assert_eq!(ids.len(), 1033);
+        assert!(CardId::try_from(101312).is_ok());
+        assert!(CardId::try_from(101313).is_err());
+        assert!(CardId::try_from(101336).is_err());
+        assert!(CardId::try_from(101337).is_ok());
+        assert!(CardId::try_from(108001).is_ok());
+        assert!(CardId::try_from(104001).is_err());
+        assert!(CardId::try_from(106001).is_err());
+    }
+
+    #[test]
+    fn external_identity_and_deck_inputs_are_strict() {
+        for invalid in [
+            "101001",
+            "null",
+            "{}",
+            "\"0101001\"",
+            "\"+101001\"",
+            "\" 101001\"",
+            "\"101001 \"",
+            "\"101313\"",
+        ] {
+            assert!(
+                serde_json::from_str::<CardId>(invalid).is_err(),
+                "{invalid}"
+            );
+        }
+        assert_eq!(
+            serde_json::to_string(&CardId::Fireplace2).unwrap(),
+            "\"101001\""
+        );
+        assert_eq!(serde_json::from_str::<Deck>("\"e\"").unwrap(), Deck::E);
+        assert_eq!(serde_json::from_str::<Deck>("\"fr\"").unwrap(), Deck::Fr);
+        assert_eq!(
+            serde_json::from_str::<Deck>("\"epsilon\"").unwrap(),
+            Deck::Epsilon
+        );
+        for invalid in ["\"E\"", "\"x\"", "\"moor\"", "1"] {
+            assert!(serde_json::from_str::<Deck>(invalid).is_err());
+        }
+    }
+
+    #[test]
+    fn complete_deck_pools_are_distinct_from_executable_catalog() {
+        let counts = Deck::BASE.map(|deck| {
+            let entries: Vec<_> = all_metadata()
+                .iter()
+                .filter(|m| m.deck == Some(deck))
+                .collect();
+            (
+                entries
+                    .iter()
+                    .filter(|m| m.kind == CardKind::MinorImprovement)
+                    .count(),
+                entries
+                    .iter()
+                    .filter(|m| {
+                        m.kind == CardKind::Occupation && m.min_players.is_some_and(|n| n <= 5)
+                    })
+                    .count(),
+            )
+        });
+        assert_eq!(counts, [(53, 73), (43, 48), (43, 48)]);
+        assert_eq!(Deck::ALL_ACTIVE.len(), 18);
+        assert_eq!(all_metadata().len(), 1033);
+        assert_eq!(CardId::IMPLEMENTED.len(), 600);
+        assert_eq!(CardId::MAJORS.len(), 10);
+        assert_eq!(
+            CardId::IMPLEMENTED
+                .iter()
+                .filter(|&&id| metadata(id).deck == Some(Deck::E))
+                .count(),
+            126
+        );
+
+        assert_eq!(
+            CardId::IMPLEMENTED
+                .iter()
+                .filter(|&&id| metadata(id).deck == Some(Deck::I))
+                .count(),
+            91
+        );
+        assert_eq!(
+            CardId::IMPLEMENTED
+                .iter()
+                .filter(|&&id| metadata(id).deck == Some(Deck::K))
+                .count(),
+            91
+        );
+        assert_eq!(
+            CardId::IMPLEMENTED
+                .iter()
+                .filter(|&&id| metadata(id).deck == Some(Deck::Z))
+                .count(),
+            23
+        );
+        assert_eq!(
+            CardId::IMPLEMENTED
+                .iter()
+                .filter(|&&id| metadata(id).deck == Some(Deck::O))
+                .count(),
+            24
+        );
+        assert_eq!(
+            CardId::IMPLEMENTED
+                .iter()
+                .filter(|&&id| metadata(id).deck == Some(Deck::Cz))
+                .count(),
+            24
+        );
+        for deck in [Deck::O, Deck::Cz] {
+            let expected: std::collections::BTreeSet<_> = all_metadata()
+                .iter()
+                .filter(|entry| entry.deck == Some(deck))
+                .map(|entry| entry.id)
+                .collect();
+            let implemented: std::collections::BTreeSet<_> = CardId::IMPLEMENTED
+                .iter()
+                .copied()
+                .filter(|&id| metadata(id).deck == Some(deck))
+                .collect();
+            assert_eq!(implemented, expected, "{deck:?} card IDs differ");
+            assert_eq!(implemented.len(), 24);
+            for kind in [CardKind::Occupation, CardKind::MinorImprovement] {
+                assert_eq!(
+                    implemented
+                        .iter()
+                        .filter(|&&id| metadata(id).kind == kind)
+                        .count(),
+                    12
+                );
+            }
+        }
+        assert_eq!(metadata(CardId::LovableVagabond).min_players, Some(1));
+        assert_eq!(metadata(CardId::Fieldsman).min_players, Some(1));
+        assert_eq!(
+            metadata(CardId::PlanterBox).kind,
+            CardKind::MinorImprovement
+        );
+        assert_eq!(
+            CardId::IMPLEMENTED
+                .iter()
+                .filter(|&&id| metadata(id).kind == CardKind::Occupation)
+                .count(),
+            313
+        );
+        assert_eq!(
+            CardId::IMPLEMENTED
+                .iter()
+                .filter(|&&id| metadata(id).kind == CardKind::MinorImprovement)
+                .count(),
+            277
+        );
+        assert_eq!(CardId::IMPLEMENTED.len() - CardId::MAJORS.len(), 590);
+        for id in CardId::MAJORS {
+            assert_eq!(metadata(id).kind, CardKind::MajorImprovement);
+        }
+        let field = CardId::try_from(101011).unwrap();
+        assert_eq!(metadata(field).kind, CardKind::MinorImprovement);
+        assert!(CardId::IMPLEMENTED.contains(&field));
+    }
+
+    #[test]
+    fn card_icon_metadata_covers_the_corrected_baking_improvement() {
+        assert!(has_bread_icon(CardId::BeehiveOven));
+        assert!(!has_pan_icon(CardId::BeehiveOven));
+        assert!(has_bread_icon(CardId::CookingHearth4));
+        assert!(has_pan_icon(CardId::CookingHearth4));
+        assert!(!has_bread_icon(CardId::Field));
+        assert!(!has_pan_icon(CardId::Field));
+    }
+}

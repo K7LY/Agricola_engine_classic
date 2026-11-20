@@ -1,0 +1,5870 @@
+//! Staged ordinary farm operations. Each paid operation has a goods-pay child;
+//! a multi-room extension wraps separately resolved room-build children.
+use super::*;
+use crate::farm::FarmPlan;
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FarmFact {
+    pub plan: FarmPlan,
+    pub borrowed_modifier_source: Option<crate::occupation_sources::BorrowedRuleSource>,
+    pub sow_sources: Vec<crate::crop_fields::SowSourceRef>,
+    pub plow_source: Option<crate::ploughs::PlowUseRef>,
+    pub room_costs: Vec<cards::RoomCostChoice>,
+    pub renovation_cost: Option<cards::HouseCostPlan>,
+    pub wood_substitution: Option<cards::WoodReplacement>,
+    pub wood_carver: Option<wood_carver::FarmDiscount>,
+    pub decline_hedge_keeper: bool,
+    pub wood_carver_activation: Option<crate::occupation_sources::RuleSource>,
+    pub construction_payment: Option<ConstructionPayment>,
+    pub stable_discount: Option<StableDiscountUse>,
+    pub stored_reed: Option<cards::StoredReedPayment>,
+    pub cost: Inventory,
+    pub result: Option<Box<FarmResult>>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FarmPaymentDomain {
+    /// A true value means the action list may omit valid payment combinations.
+    pub truncated: bool,
+    pub room_cost_choices: Vec<cards::RoomCostChoice>,
+    pub wood_substitutions: Vec<Option<cards::WoodReplacement>>,
+    pub inventory: Inventory,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct FarmChoice {
+    pub plan: FarmPlan,
+    pub room_costs: Vec<cards::RoomCostChoice>,
+    pub renovation_cost: Option<cards::HouseCostPlan>,
+    pub wood_substitution: Option<cards::WoodReplacement>,
+    pub wood_carver: Option<wood_carver::FarmDiscount>,
+    pub decline_hedge_keeper: bool,
+    pub construction_payment: Option<ConstructionPayment>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct StableDiscountUse {
+    pub source: crate::occupation_sources::RuleSource,
+    pub round: u8,
+    pub stables: u32,
+    pub wood: u32,
+}
+
+/// Immutable operation evidence. Later effects read this result rather than
+/// reconstructing old counts or new pasture identity from the current farm.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FarmResult {
+    pub before: Farm,
+    pub after: Farm,
+    pub pasture_change: Option<crate::farm::PastureChange>,
+    pub sow: Option<Box<crate::crop_fields::SowResult>>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) enum FarmStep {
+    Boundary {
+        operation: OperationRef,
+        boundary: Boundary,
+        /// Immutable state before a compound operation. The aggregate result
+        /// is derived only when its final boundary is actually traced, after
+        /// every nested operation and timing continuation has completed.
+        fact: Option<FarmFact>,
+        before: Option<Box<Farm>>,
+    },
+    Operation {
+        operation: OperationRef,
+        payment: Option<OperationRef>,
+        fact: FarmFact,
+    },
+}
+
+impl Pending {
+    pub(crate) fn farm_trace_operation(&self) -> Option<OperationRef> {
+        match self.farm_steps.get(self.farm_step_index)? {
+            FarmStep::Boundary { operation, .. } => Some(operation.clone()),
+            FarmStep::Operation {
+                operation, payment, ..
+            } => {
+                if matches!(
+                    self.stage,
+                    Stage::PaymentBefore | Stage::PaymentBody | Stage::PaymentAfter
+                ) {
+                    payment.clone()
+                } else {
+                    Some(operation.clone())
+                }
+            }
+        }
+    }
+    pub(crate) fn farm_boundary(&self) -> Option<Boundary> {
+        if self.stage == Stage::FarmBoundary {
+            match self.farm_steps.get(self.farm_step_index) {
+                Some(FarmStep::Boundary { boundary, .. }) => Some(*boundary),
+                _ => None,
+            }
+        } else {
+            None
+        }
+    }
+    pub(crate) fn farm_fact(&self) -> Option<FarmFact> {
+        if !matches!(
+            self.stage,
+            Stage::FarmBefore
+                | Stage::FarmBody
+                | Stage::FarmAfter
+                | Stage::FarmBoundary
+                | Stage::PaymentBefore
+                | Stage::PaymentBody
+                | Stage::PaymentAfter
+        ) {
+            return None;
+        }
+        match self.farm_steps.get(self.farm_step_index)? {
+            FarmStep::Boundary { fact, .. } => fact.clone(),
+            FarmStep::Operation { fact, .. } => Some(fact.clone()),
+        }
+    }
+    pub(crate) fn finalize_farm_boundary(&mut self, current_farm: &Farm) {
+        if self.stage != Stage::FarmBoundary {
+            return;
+        }
+        let Some(FarmStep::Boundary {
+            operation,
+            boundary: Boundary::After,
+            before: Some(before),
+            ..
+        }) = self.farm_steps.get(self.farm_step_index)
+        else {
+            return;
+        };
+        if operation.target != "house-extend" {
+            return;
+        }
+        let parent_event_id = operation.event_id;
+        let before = before.as_ref().clone();
+        let mut rooms = Vec::new();
+        let mut cost = Inventory::new();
+        let mut room_costs = Vec::new();
+        let mut stored_reed: Option<cards::StoredReedPayment> = None;
+        for step in &self.farm_steps {
+            if let FarmStep::Operation {
+                operation, fact, ..
+            } = step
+                && operation.target == "room-build"
+                && operation.parent_event_id == Some(parent_event_id)
+                && fact.result.is_some()
+            {
+                add_goods(&mut cost, &fact.cost);
+                if let Some(payment) = fact.stored_reed {
+                    stored_reed = Some(match stored_reed {
+                        None => payment,
+                        Some(previous) => cards::StoredReedPayment {
+                            source: previous.source,
+                            amount: std::num::NonZeroU32::new(
+                                previous.amount.get() + payment.amount.get(),
+                            )
+                            .expect("positive bounded room Reed"),
+                        },
+                    });
+                }
+                room_costs.extend_from_slice(&fact.room_costs);
+                if let FarmPlan::Build { rooms: built, .. } = &fact.plan {
+                    rooms.extend_from_slice(built);
+                }
+            }
+        }
+        if let Some(FarmStep::Boundary { fact, .. }) = self.farm_steps.get_mut(self.farm_step_index)
+        {
+            *fact = Some(FarmFact {
+                decline_hedge_keeper: false,
+                stored_reed,
+                construction_payment: None,
+                wood_substitution: None,
+                wood_carver: None,
+                wood_carver_activation: None,
+                borrowed_modifier_source: None,
+                stable_discount: None,
+                sow_sources: vec![],
+                plow_source: None,
+                plan: FarmPlan::Build {
+                    rooms,
+                    stables: vec![],
+                },
+                room_costs,
+                renovation_cost: None,
+                cost,
+                result: Some(Box::new(FarmResult {
+                    before,
+                    after: current_farm.clone(),
+                    pasture_change: None,
+                    sow: None,
+                })),
+            });
+        }
+    }
+    fn next_farm_stage(&self) -> Stage {
+        match self.farm_steps.get(self.farm_step_index) {
+            Some(FarmStep::Boundary { .. }) => Stage::FarmBoundary,
+            Some(FarmStep::Operation { .. }) => Stage::FarmBefore,
+            None => match self.completion {
+                PendingCompletion::WorkHandoff
+                | PendingCompletion::PersonPairSecond { .. }
+                | PendingCompletion::WorkMovement { .. } => self.progress.farm_continuation(),
+                PendingCompletion::TimingEffect { .. }
+                | PendingCompletion::ImmediateCardEffect { .. } => Stage::Handoff,
+            },
+        }
+    }
+}
+
+#[derive(Clone, Copy, Default)]
+pub(crate) struct FarmCostContext<'a> {
+    pub(crate) wood_substitution: Option<cards::WoodReplacement>,
+    pub(crate) grant: Option<&'a cards::GrantedAction>,
+    pub(crate) work_turn: Option<u64>,
+    pub(crate) decline_hedge_keeper: bool,
+}
+
+impl Game {
+    pub(crate) fn farm_only_space(space: &str) -> bool {
+        matches!(
+            space,
+            "build_rooms_or_stables"
+                | "plow_field"
+                | "sow_and_bake"
+                | "fences"
+                | "renovate_then_improvement"
+                | "renovate_then_fences"
+                | "plow_and_sow"
+                | "p5_build_room_or_traveling_players"
+        )
+    }
+    pub(crate) fn farm_plan_matches(space: &str, plan: &FarmPlan) -> bool {
+        match (space, plan) {
+            ("build_rooms_or_stables", FarmPlan::Build { .. }) => true,
+            ("p5_build_room_or_traveling_players", FarmPlan::Build { rooms, stables }) => {
+                rooms.len() == 1 && stables.is_empty()
+            }
+            ("plow_field" | "plow_and_sow", FarmPlan::Plow { cells, .. }) => !cells.is_empty(),
+            (
+                "sow_and_bake" | "plow_and_sow",
+                FarmPlan::Sow { .. }
+                | FarmPlan::SowWithSmallholder { .. }
+                | FarmPlan::SowWithScarecrow { .. },
+            ) => true,
+            ("fences" | "renovate_then_fences", FarmPlan::Fence { .. }) => true,
+            ("renovate_then_improvement" | "renovate_then_fences", FarmPlan::Renovate { .. }) => {
+                true
+            }
+            _ => false,
+        }
+    }
+    fn granted_farm_plan_matches(
+        &self,
+        player: usize,
+        action: &cards::GrantedAction,
+        plan: &FarmPlan,
+    ) -> bool {
+        match (action.base_action(), plan) {
+            (
+                cards::GrantedAction::PlowThenSowGrain,
+                FarmPlan::Plow {
+                    source: crate::PlowSource::Ordinary,
+                    cells,
+                },
+            ) => cells.len() == 1,
+            (
+                cards::GrantedAction::SowGrainInNewField { cell },
+                FarmPlan::Sow { plantings } | FarmPlan::SowWithSmallholder { plantings },
+            ) => {
+                plantings.len() == 1
+                    && plantings[0].crop == crate::farm::Crop::Grain
+                    && plantings[0].site == (*cell).into()
+            }
+            (
+                cards::GrantedAction::Plow { maximum_fields, .. },
+                FarmPlan::Plow {
+                    source: crate::PlowSource::Ordinary,
+                    cells,
+                },
+            ) => !cells.is_empty() && cells.len() <= *maximum_fields as usize,
+            (
+                cards::GrantedAction::CopyExtension {
+                    maximum_rooms,
+                    material,
+                },
+                FarmPlan::Build { rooms, stables },
+            ) => {
+                !rooms.is_empty()
+                    && rooms.len() <= *maximum_rooms as usize
+                    && stables.is_empty()
+                    && self.state.players[player].farm.material() == *material
+            }
+            (
+                cards::GrantedAction::CopyRenovation { from },
+                FarmPlan::Renovate {
+                    route: crate::farm::RenovationRoute::NextMaterial,
+                },
+            ) => self.state.players[player].farm.material() == *from,
+            (cards::GrantedAction::BuildStable { .. }, FarmPlan::Build { rooms, stables }) => {
+                rooms.is_empty() && stables.len() == 1
+            }
+            (
+                cards::GrantedAction::BuildRoom {
+                    forbidden_material, ..
+                }
+                | cards::GrantedAction::BuildRoomAtOrdinaryCost { forbidden_material },
+                FarmPlan::Build { rooms, stables },
+            ) => {
+                rooms.len() == 1
+                    && stables.is_empty()
+                    && forbidden_material.is_none_or(|material| {
+                        self.state.players[player].farm.material() != material
+                    })
+            }
+            (
+                cards::GrantedAction::BuildRoomAfterRenovation { from, to },
+                FarmPlan::Build { rooms, stables },
+            ) => {
+                rooms.len() == 1
+                    && stables.is_empty()
+                    && self.state.players[player].farm.material() == *to
+                    && cards::weekend_room_base(*from, *to).is_ok()
+            }
+            (
+                cards::GrantedAction::Sow {
+                    maximum_plantings,
+                    crop,
+                },
+                FarmPlan::Sow { plantings }
+                | FarmPlan::SowWithSmallholder { plantings }
+                | FarmPlan::SowWithScarecrow { plantings, .. },
+            ) => {
+                !plantings.is_empty()
+                    && maximum_plantings.is_none_or(|maximum| {
+                        plantings.len() + usize::from(plan.scarecrow_cell().is_some())
+                            <= maximum as usize
+                    })
+                    && crop
+                        .is_none_or(|crop| plantings.iter().all(|planting| planting.crop == crop))
+            }
+            (
+                cards::GrantedAction::SowReducedGrain,
+                FarmPlan::Sow { plantings }
+                | FarmPlan::SowWithSmallholder { plantings }
+                | FarmPlan::SowWithScarecrow { plantings, .. },
+            ) => {
+                !plantings.is_empty()
+                    && plantings
+                        .iter()
+                        .all(|planting| planting.crop == crate::farm::Crop::Grain)
+            }
+            (
+                cards::GrantedAction::SowFiveYearPlan,
+                FarmPlan::Sow { plantings }
+                | FarmPlan::SowWithSmallholder { plantings }
+                | FarmPlan::SowWithScarecrow { plantings, .. },
+            ) => {
+                self.state.players[player].farm.claimed_field().is_some()
+                    && !plantings.is_empty()
+                    && plantings.iter().all(|planting| {
+                        matches!(
+                            planting.crop,
+                            crate::farm::Crop::Grain | crate::farm::Crop::Vegetable
+                        )
+                    })
+            }
+            (
+                cards::GrantedAction::RenovateAtOrdinaryCost { from },
+                FarmPlan::Renovate {
+                    route: crate::farm::RenovationRoute::NextMaterial,
+                },
+            ) => self.state.players[player].farm.material() == *from,
+            (
+                cards::GrantedAction::RenovateAtFixedCost { from, rooms, .. },
+                FarmPlan::Renovate {
+                    route: crate::farm::RenovationRoute::NextMaterial,
+                },
+            ) => {
+                self.state.players[player].farm.material() == *from
+                    && self.state.players[player].farm.room_count() as u32 == *rooms
+            }
+            (
+                cards::GrantedAction::Fence
+                | cards::GrantedAction::FenceAfterAction
+                | cards::GrantedAction::FenceDelivery { .. },
+                FarmPlan::Fence { edges },
+            ) => !edges.is_empty(),
+            (cards::GrantedAction::SplitPastures { .. }, FarmPlan::Fence { edges }) => {
+                !edges.is_empty()
+                    && Self::paddocks_interior_edges(&self.state.players[player].farm, edges)
+            }
+            (cards::GrantedAction::FenceNewStable { eligible_cells }, FarmPlan::Fence { .. }) => {
+                Self::free_single_pasture_base(
+                    &self.state.players[player].farm,
+                    plan,
+                    Some(eligible_cells),
+                )
+                .is_some()
+            }
+            (cards::GrantedAction::FenceSingleSpace, FarmPlan::Fence { .. }) => {
+                Self::free_single_pasture_base(&self.state.players[player].farm, plan, None)
+                    .is_some()
+            }
+            (
+                cards::GrantedAction::PlayHandCard { .. }
+                | cards::GrantedAction::PlayCard { .. }
+                | cards::GrantedAction::OriginalImprovementSequence { .. }
+                | cards::GrantedAction::AdditionalImprovementSequence { .. }
+                | cards::GrantedAction::PlayImprovement { .. }
+                | cards::GrantedAction::PlayMajorImprovement { .. },
+                _,
+            ) => false,
+            (
+                cards::GrantedAction::AfterPayingTriggerActor { .. }
+                | cards::GrantedAction::AfterPayingSourceOwner { .. }
+                | cards::GrantedAction::AfterPayingSupply { .. },
+                _,
+            ) => {
+                unreachable!("base_action removes payment wrappers")
+            }
+            _ => false,
+        }
+    }
+
+    fn granted_farm_candidates_for_stock(
+        &self,
+        player: usize,
+        action: &cards::GrantedAction,
+        stock: &Inventory,
+    ) -> Vec<FarmPlan> {
+        let actor = &self.state.players[player];
+        match action.base_action() {
+            cards::GrantedAction::CopyExtension { .. } => self
+                .copy_extension_farm_choices_for_stock(player, action, stock)
+                .into_iter()
+                .map(|choice| match choice.plan {
+                    FarmPlan::Build { rooms, .. } => rooms,
+                    _ => unreachable!(),
+                })
+                .collect::<std::collections::BTreeSet<_>>()
+                .into_iter()
+                .map(|rooms| FarmPlan::Build {
+                    rooms,
+                    stables: vec![],
+                })
+                .collect(),
+            cards::GrantedAction::PlowThenSowGrain => {
+                crate::ploughs::card_plow_plans(&actor.farm, crate::PlowSource::Ordinary, 1)
+            }
+            cards::GrantedAction::Plow { maximum_fields, .. } => crate::ploughs::card_plow_plans(
+                &actor.farm,
+                crate::PlowSource::Ordinary,
+                *maximum_fields as usize,
+            ),
+            cards::GrantedAction::SowGrainInNewField { cell } => {
+                if stock.get(&Good::Grain).copied().unwrap_or(0) == 0 {
+                    return vec![];
+                }
+                let plantings = vec![crate::farm::Planting {
+                    site: (*cell).into(),
+                    crop: crate::farm::Crop::Grain,
+                }];
+                [
+                    FarmPlan::Sow {
+                        plantings: plantings.clone(),
+                    },
+                    FarmPlan::SowWithSmallholder { plantings },
+                ]
+                .into_iter()
+                .filter(|plan| {
+                    self.plan_farm_with_crops(player, &actor.farm, plan, Some(action))
+                        .is_ok()
+                })
+                .collect()
+            }
+            cards::GrantedAction::Sow { .. } | cards::GrantedAction::SowFiveYearPlan => {
+                self.legal_sow_plans(player, stock, Some(action))
+            }
+            cards::GrantedAction::SowReducedGrain => {
+                self.legal_sow_plans(player, &Self::grain_sowing_stock(stock), Some(action))
+            }
+            cards::GrantedAction::SplitPastures { .. } => Self::paddocks_split_candidates(
+                &actor.farm,
+                self.fence_piece_budget(player, stock, Some(action), self.farm_work_turn()),
+            ),
+            cards::GrantedAction::Fence
+            | cards::GrantedAction::FenceAfterAction
+            | cards::GrantedAction::FenceDelivery { .. }
+            | cards::GrantedAction::FenceSingleSpace
+            | cards::GrantedAction::FenceNewStable { .. } => actor.farm.legal_fence_plans(
+                self.fence_piece_budget(player, stock, Some(action), self.farm_work_turn()),
+            ),
+            _ => actor.farm.legal_single_plans(),
+        }
+    }
+
+    pub(crate) fn grain_sowing_stock(stock: &Inventory) -> Inventory {
+        goods(&[
+            (Good::Grain, stock.get(&Good::Grain).copied().unwrap_or(0)),
+            (Good::Wood, stock.get(&Good::Wood).copied().unwrap_or(0)),
+        ])
+    }
+
+    fn copy_extension_farm_choices_for_stock(
+        &self,
+        player: usize,
+        action: &cards::GrantedAction,
+        stock: &Inventory,
+    ) -> Vec<FarmChoice> {
+        let cards::GrantedAction::CopyExtension { maximum_rooms, .. } = action.base_action() else {
+            return Vec::new();
+        };
+        let farm = &self.state.players[player].farm;
+        let choices = self.room_choices_for_grant(player, farm, Some(action));
+        let costs = choices
+            .iter()
+            .map(|&choice| {
+                self.room_build_cost(player, farm, choice, Some(action))
+                    .expect("generated copy cost")
+            })
+            .collect::<Vec<_>>();
+        let room_reed = choices
+            .iter()
+            .map(|choice| choice.stored_reed())
+            .collect::<Vec<_>>();
+        let stored_reed = self.pelt_roof_reed(player).map_or(0, |(_, amount)| amount);
+        farm.legal_build_plans(stock, &costs, &[vec![Inventory::new()]], crate::farm::BuildPlanOptions { wood_carver: self.wood_carver_available(player).is_some(), stable_stone_payment: false, stable_wood_costs: None, maximum_rooms: *maximum_rooms as usize, compact_designer: self.state.card_table.rule_source(player, CardId::AlternativeDesigner).is_some(), stored_reed: Some(crate::farm::StoredReedBudget { room_amounts: &room_reed, available: stored_reed }) },).into_iter().filter_map(|(plan, indices, _, wood_carver)| {
+            if !matches!(&plan, FarmPlan::Build { rooms, stables } if !rooms.is_empty() && stables.is_empty())
+                || !self.granted_farm_plan_matches(player, action, &plan) {
+                return None;
+            }
+            let choice = FarmChoice {
+                plan,
+                room_costs: indices.into_iter().map(|index| choices[index]).collect(),
+                renovation_cost: None,
+                wood_substitution: None,
+                wood_carver,
+                decline_hedge_keeper: false,
+                construction_payment: None,
+            };
+            let cost = self.quote_farm_payment(
+                player, farm, &choice.plan, &choice.room_costs, None,
+                FarmCostContext { grant: Some(action), work_turn: self.farm_work_turn(), ..FarmCostContext::default() },
+                choice.wood_carver, None,
+            ).ok()?;
+            let personal = self.personal_farm_payment(player, &choice.room_costs, None, cost).ok()?;
+            affordable(stock, &personal).then_some(choice)
+        }).collect()
+    }
+
+    pub(crate) fn granted_farm_choices_for_stock(
+        &self,
+        player: usize,
+        action: &cards::GrantedAction,
+        stock: &Inventory,
+    ) -> Vec<FarmChoice> {
+        if matches!(
+            action.base_action(),
+            cards::GrantedAction::CopyExtension { .. }
+        ) {
+            return self.copy_extension_farm_choices_for_stock(player, action, stock);
+        }
+        let actor = &self.state.players[player];
+        self.granted_farm_candidates_for_stock(player, action, stock)
+            .into_iter()
+            .filter(|plan| self.granted_farm_plan_matches(player, action, plan))
+            .flat_map(|plan| self.farm_cost_choices(player, &actor.farm, plan, Some(action)))
+            .filter(|choice| {
+                let cost = self
+                    .quote_farm_payment(
+                        player,
+                        &actor.farm,
+                        &choice.plan,
+                        &choice.room_costs,
+                        choice.renovation_cost,
+                        FarmCostContext {
+                            decline_hedge_keeper: choice.decline_hedge_keeper,
+                            wood_substitution: choice.wood_substitution,
+                            grant: Some(action),
+                            work_turn: self.farm_work_turn(),
+                        },
+                        choice.wood_carver,
+                        choice.construction_payment,
+                    )
+                    .and_then(|cost| {
+                        self.personal_farm_payment(
+                            player,
+                            &choice.room_costs,
+                            choice.renovation_cost,
+                            cost,
+                        )
+                    })
+                    .ok();
+                cost.is_some_and(|cost| affordable(stock, &cost))
+            })
+            .collect()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn granted_farm_choices(
+        &self,
+        player: usize,
+        action: &cards::GrantedAction,
+    ) -> Vec<FarmChoice> {
+        self.granted_farm_choices_for_stock(player, action, &self.state.players[player].inventory)
+    }
+
+    pub(crate) fn has_structural_granted_farm_choice(
+        &self,
+        player: usize,
+        action: &cards::GrantedAction,
+    ) -> bool {
+        if let cards::GrantedAction::CopyExtension {
+            maximum_rooms,
+            material,
+        } = action.base_action()
+        {
+            let farm = &self.state.players[player].farm;
+            return *maximum_rooms > 0
+                && farm.material() == *material
+                && !farm.legal_room_cells().is_empty();
+        }
+        self.granted_farm_candidates_for_stock(
+            player,
+            action,
+            &self.state.players[player].inventory,
+        )
+        .into_iter()
+        .any(|plan| {
+            self.granted_farm_plan_matches(player, action, &plan)
+                && (!matches!(
+                    action.base_action(),
+                    cards::GrantedAction::FenceSingleSpace
+                        | cards::GrantedAction::FenceNewStable { .. }
+                ) || self
+                    .quote_farm_cost(
+                        player,
+                        &self.state.players[player].farm,
+                        &plan,
+                        &[],
+                        None,
+                        FarmCostContext {
+                            decline_hedge_keeper: false,
+                            wood_substitution: None,
+                            grant: Some(action),
+                            work_turn: self.farm_work_turn(),
+                        },
+                    )
+                    .is_ok())
+        })
+    }
+
+    fn gimlet_stable_discount(
+        &self,
+        player: usize,
+        stable_count: usize,
+        grant: Option<&cards::GrantedAction>,
+    ) -> Option<StableDiscountUse> {
+        let source = self.state.card_table.rule_source(player, CardId::Gimlet)?;
+        let (amount, maximum) = cards::card(source.card()).ok()?.modifiers.iter().find_map(
+            |modifier| match modifier {
+                cards::Modifier::StableWoodDiscount {
+                    amount,
+                    maximum_per_round,
+                } => Some((*amount, *maximum_per_round)),
+                _ => None,
+            },
+        )?;
+        if grant
+            .and_then(cards::GrantedAction::fixed_cost)
+            .is_some_and(|cost| cost.get(&Good::Wood).copied().unwrap_or(0) == 0)
+        {
+            return None;
+        }
+        let free =
+            usize::from(stable_count > 0 && self.sawhorse_unused_activation(player).is_some());
+        let mut seen = std::collections::BTreeSet::new();
+        let used: u32 = self
+            .state
+            .trace
+            .iter()
+            .filter_map(|entry| {
+                let fact = entry.farm.as_ref()?;
+                let usage = fact.stable_discount?;
+                let operation = entry.operation.as_ref()?;
+                (entry.stage == Stage::FarmBody
+                    && fact.result.is_some()
+                    && usage.source == source
+                    && usage.round == self.state.round
+                    && seen.insert(operation.event_id))
+                .then_some(usage.stables)
+            })
+            .sum();
+        let stables = (stable_count - free) as u32;
+        let stables = stables.min(maximum.saturating_sub(used));
+        (stables > 0).then_some(StableDiscountUse {
+            source,
+            round: self.state.round,
+            stables,
+            wood: stables * amount,
+        })
+    }
+    fn stable_wood_cost(&self, player: usize, stable_count: usize) -> u32 {
+        let free =
+            usize::from(stable_count > 0 && self.sawhorse_unused_activation(player).is_some());
+        let discount = self
+            .gimlet_stable_discount(player, stable_count, None)
+            .map_or(0, |usage| usage.wood);
+        (stable_count - free) as u32 * 2 - discount
+    }
+
+    fn construction_discount_cost(
+        &self,
+        player: usize,
+        mut cost: Inventory,
+        discount: Option<Good>,
+        allowed: bool,
+    ) -> Result<Inventory, RuleError> {
+        if !allowed && discount.is_some() {
+            return Err(RuleError::InvalidDecision(
+                "construction discount requires its copied operation".into(),
+            ));
+        }
+        if allowed
+            && self
+                .state
+                .card_table
+                .rule_source(player, CardId::StoneCrane)
+                .is_none()
+        {
+            return Err(RuleError::InvalidDecision(
+                "copy requires the live Stone Crane".into(),
+            ));
+        }
+        if let Some(good) = discount {
+            if !matches!(good, Good::Wood | Good::Clay | Good::Reed | Good::Stone)
+                || cost.get(&good).copied().unwrap_or(0) == 0
+            {
+                return Err(RuleError::InvalidDecision(
+                    "select a building resource in the copied cost".into(),
+                ));
+            }
+            *cost.get_mut(&good).unwrap() -= 1;
+            cost.retain(|_, amount| *amount > 0);
+        } else if allowed
+            && cost
+                .keys()
+                .any(|good| matches!(good, Good::Wood | Good::Clay | Good::Reed | Good::Stone))
+        {
+            return Err(RuleError::InvalidDecision(
+                "select the copied construction reduction".into(),
+            ));
+        }
+        Ok(cost)
+    }
+    fn room_choices_for_grant(
+        &self,
+        player: usize,
+        farm: &Farm,
+        grant: Option<&cards::GrantedAction>,
+    ) -> Vec<cards::RoomCostChoice> {
+        let owned = self
+            .state
+            .card_table
+            .rule_cards(player)
+            .expect("known player")
+            .iter()
+            .copied()
+            .collect::<Vec<_>>();
+        let choices = if let Some(cards::GrantedAction::BuildRoomAfterRenovation { from, to }) =
+            grant.map(cards::GrantedAction::base_action)
+        {
+            cards::weekend_room_base(*from, *to)
+                .and_then(|base| cards::room_cost_choices_with_base(*to, &base, &owned))
+                .unwrap_or_default()
+        } else {
+            cards::room_cost_choices(farm.material(), &owned).expect("supported house costs")
+        };
+        if !matches!(
+            grant.map(cards::GrantedAction::base_action),
+            Some(cards::GrantedAction::CopyExtension { .. })
+        ) {
+            return choices;
+        }
+        choices
+            .into_iter()
+            .flat_map(|choice| {
+                let cost = cards::quote_room_cost(farm.material(), choice, &owned)
+                    .expect("generated ordinary cost");
+                if cost.is_empty() {
+                    return vec![choice];
+                }
+                let (base_card, mut substitutions) = match choice {
+                    cards::RoomCostChoice::Ordinary => (
+                        None,
+                        cards::HouseCostPlan {
+                            designer: None,
+                            reed: cards::ReedCostPlan::Ordinary,
+                            frame: None,
+                            construction_discount: None,
+                        },
+                    ),
+                    cards::RoomCostChoice::Card { card } => (
+                        Some(card),
+                        cards::HouseCostPlan {
+                            designer: None,
+                            reed: cards::ReedCostPlan::Ordinary,
+                            frame: None,
+                            construction_discount: None,
+                        },
+                    ),
+                    cards::RoomCostChoice::Modified {
+                        base_card,
+                        substitutions,
+                    } => (base_card, substitutions),
+                };
+                cost.keys()
+                    .filter(|good| {
+                        matches!(good, Good::Wood | Good::Clay | Good::Reed | Good::Stone)
+                    })
+                    .map(|&good| {
+                        substitutions.construction_discount = Some(good);
+                        cards::RoomCostChoice::Modified {
+                            base_card,
+                            substitutions,
+                        }
+                    })
+                    .collect()
+            })
+            .collect()
+    }
+    pub(crate) fn room_build_cost(
+        &self,
+        player: usize,
+        farm: &Farm,
+        choice: cards::RoomCostChoice,
+        grant: Option<&cards::GrantedAction>,
+    ) -> Result<Inventory, RuleError> {
+        let owned: Vec<_> = self
+            .state
+            .card_table
+            .rule_cards(player)
+            .map_err(|error| RuleError::InvalidDecision(error.to_string()))?
+            .iter()
+            .copied()
+            .collect();
+        let (choice, discount) = match choice {
+            cards::RoomCostChoice::Modified {
+                base_card,
+                mut substitutions,
+            } => {
+                let discount = substitutions.construction_discount.take();
+                let choice = if discount.is_some() && substitutions.is_ordinary() {
+                    base_card.map_or(cards::RoomCostChoice::Ordinary, |card| {
+                        cards::RoomCostChoice::Card { card }
+                    })
+                } else {
+                    cards::RoomCostChoice::Modified {
+                        base_card,
+                        substitutions,
+                    }
+                };
+                (choice, discount)
+            }
+            other => (other, None),
+        };
+        let quote = if let Some(cards::GrantedAction::BuildRoomAfterRenovation { from, to }) =
+            grant.map(cards::GrantedAction::base_action)
+        {
+            if farm.material() != *to {
+                return Err(RuleError::InvalidFarmPlan(
+                    "renovation room requires its frozen new material".into(),
+                ));
+            }
+            cards::weekend_room_base(*from, *to)
+                .and_then(|base| cards::quote_room_cost_with_base(*to, base, choice, &owned))
+        } else {
+            cards::quote_room_cost(farm.material(), choice, &owned)
+        };
+        self.construction_discount_cost(
+            player,
+            quote.map_err(|error| RuleError::InvalidDecision(error.to_string()))?,
+            discount,
+            matches!(
+                grant.map(cards::GrantedAction::base_action),
+                Some(cards::GrantedAction::CopyExtension { .. })
+            ),
+        )
+    }
+    pub(crate) fn farm_cost_choices(
+        &self,
+        player: usize,
+        farm: &Farm,
+        plan: FarmPlan,
+        grant: Option<&cards::GrantedAction>,
+    ) -> Vec<FarmChoice> {
+        let final_cost = grant.and_then(cards::GrantedAction::fixed_cost);
+        let count = match &plan {
+            FarmPlan::Build { rooms, .. } => rooms.len(),
+            _ => 0,
+        };
+        let choices = if final_cost.is_some() || count == 0 {
+            vec![cards::RoomCostChoice::Ordinary]
+        } else {
+            self.room_choices_for_grant(player, farm, grant)
+        };
+        let mut combinations = vec![Vec::new()];
+        for _ in 0..count {
+            combinations = combinations
+                .into_iter()
+                .flat_map(|prefix| {
+                    choices.iter().map(move |&choice| {
+                        let mut next = prefix.clone();
+                        next.push(choice);
+                        next
+                    })
+                })
+                .collect();
+        }
+        let choices = combinations
+            .into_iter()
+            .flat_map(|room_costs| {
+                let substitutions =
+                    if final_cost.is_none() && matches!(plan, FarmPlan::Renovate { .. }) {
+                        let owned: Vec<_> = self
+                            .state
+                            .card_table
+                            .rule_cards(player)
+                            .expect("valid owner")
+                            .iter()
+                            .copied()
+                            .collect();
+                        farm.plan(plan.clone())
+                            .ok()
+                            .and_then(|(after, base)| {
+                                cards::renovation_base_cost(base, after.material(), &owned)
+                                    .ok()
+                                    .map(|base| (base, after.material()))
+                            })
+                            .and_then(|(base, to)| {
+                                cards::house_cost_plans(
+                                    &base,
+                                    cards::CostOperation::Renovation { to },
+                                    &owned,
+                                )
+                                .ok()
+                            })
+                            .unwrap_or_default()
+                    } else {
+                        vec![None]
+                    };
+                let substitutions = if matches!(
+                    grant.map(cards::GrantedAction::base_action),
+                    Some(cards::GrantedAction::CopyRenovation { .. })
+                ) {
+                    let owned = self
+                        .state
+                        .card_table
+                        .rule_cards(player)
+                        .expect("known player")
+                        .iter()
+                        .copied()
+                        .collect::<Vec<_>>();
+                    let (after, base) = farm.plan(plan.clone()).expect("generated renovation");
+                    substitutions
+                        .into_iter()
+                        .flat_map(|ordinary| {
+                            let cost = cards::quote_renovation_cost(
+                                base.clone(),
+                                after.material(),
+                                ordinary,
+                                &owned,
+                            )
+                            .expect("generated renovation cost");
+                            if cost.is_empty() {
+                                return vec![ordinary];
+                            }
+                            let mut selected = ordinary.unwrap_or(cards::HouseCostPlan {
+                                designer: None,
+                                reed: cards::ReedCostPlan::Ordinary,
+                                frame: None,
+                                construction_discount: None,
+                            });
+                            cost.keys()
+                                .filter(|good| {
+                                    matches!(
+                                        good,
+                                        Good::Wood | Good::Clay | Good::Reed | Good::Stone
+                                    )
+                                })
+                                .map(|&good| {
+                                    selected.construction_discount = Some(good);
+                                    Some(selected)
+                                })
+                                .collect()
+                        })
+                        .collect::<Vec<_>>()
+                } else {
+                    substitutions
+                };
+                substitutions
+                    .into_iter()
+                    .map(|renovation_cost| FarmChoice {
+                        construction_payment: None,
+                        plan: plan.clone(),
+                        room_costs: room_costs.clone(),
+                        renovation_cost,
+                        wood_substitution: None,
+                        wood_carver: None,
+                        decline_hedge_keeper: false,
+                    })
+                    .collect::<Vec<_>>()
+            })
+            .collect();
+        let mut choices: Vec<FarmChoice> = choices;
+        if self
+            .state
+            .card_table
+            .rule_cards(player)
+            .is_ok_and(|owned| owned.contains(&CardId::HedgeKeeper))
+        {
+            let declined: Vec<_> = choices
+                .iter()
+                .filter(|choice| matches!(choice.plan, FarmPlan::Fence { .. }))
+                .map(|choice| {
+                    let mut choice = choice.clone();
+                    choice.decline_hedge_keeper = true;
+                    choice
+                })
+                .collect();
+            choices.extend(declined);
+        }
+        let choices = self.with_wood_substitution_choices(player, farm, grant, choices);
+        self.with_construction_payment_choices(
+            player,
+            farm,
+            self.with_wood_carver_choices(player, choices),
+            grant,
+        )
+    }
+    fn with_wood_substitution_choices(
+        &self,
+        player: usize,
+        farm: &Farm,
+        grant: Option<&cards::GrantedAction>,
+        choices: Vec<FarmChoice>,
+    ) -> Vec<FarmChoice> {
+        let owned = self
+            .state
+            .card_table
+            .rule_cards(player)
+            .expect("valid player")
+            .into_iter()
+            .collect::<Vec<_>>();
+        choices
+            .into_iter()
+            .flat_map(|choice| {
+                let base = match &choice.plan {
+                    FarmPlan::Build { stables, .. } if !stables.is_empty() => {
+                        if let Some(cost) = grant.and_then(cards::GrantedAction::fixed_cost) {
+                            cost.clone()
+                        } else {
+                            goods(&[(Good::Wood, self.stable_wood_cost(player, stables.len()))])
+                        }
+                    }
+                    FarmPlan::Fence { .. } => self
+                        .fence_payment(
+                            player,
+                            farm,
+                            &choice.plan,
+                            grant,
+                            self.farm_work_turn(),
+                            choice.decline_hedge_keeper,
+                        )
+                        .map(|payment| payment.0.cost)
+                        .unwrap_or_default(),
+                    _ => return vec![choice],
+                };
+                cards::wood_replacement_choices(&base, &owned)
+                    .into_iter()
+                    .map(|(wood_substitution, _)| {
+                        let mut next = choice.clone();
+                        next.wood_substitution = wood_substitution;
+                        next
+                    })
+                    .collect()
+            })
+            .collect()
+    }
+    fn with_wood_carver_choices(
+        &self,
+        player: usize,
+        mut choices: Vec<FarmChoice>,
+    ) -> Vec<FarmChoice> {
+        if self.wood_carver_available(player).is_some() {
+            let extra: Vec<_> = choices
+                .iter()
+                .flat_map(|choice| {
+                    let scopes = match &choice.plan {
+                        FarmPlan::Build { rooms, stables } => {
+                            let mut scopes = Vec::new();
+                            if self.state.players[player].farm.material()
+                                == crate::farm::HouseMaterial::Wood
+                            {
+                                scopes.extend(
+                                    rooms
+                                        .iter()
+                                        .map(|&cell| wood_carver::FarmDiscount::Room { cell }),
+                                );
+                            }
+                            if !stables.is_empty() {
+                                scopes.push(wood_carver::FarmDiscount::Stables {});
+                            }
+                            scopes
+                        }
+                        FarmPlan::Fence { .. } => vec![wood_carver::FarmDiscount::Fences {}],
+                        _ => vec![],
+                    };
+                    scopes
+                        .into_iter()
+                        .map(|scope| {
+                            let mut discounted = choice.clone();
+                            discounted.wood_carver = Some(scope);
+                            discounted
+                        })
+                        .collect::<Vec<_>>()
+                })
+                .collect();
+            choices.extend(extra);
+        }
+        choices
+    }
+    fn build_choices(&self, player: usize, stock: &Inventory) -> Vec<FarmChoice> {
+        let farm = &self.state.players[player].farm;
+        let owned: Vec<_> = self
+            .state
+            .card_table
+            .rule_cards(player)
+            .expect("valid player")
+            .iter()
+            .copied()
+            .collect();
+        let choices =
+            cards::room_cost_choices(farm.material(), &owned).expect("owned cards are supported");
+        let costs: Vec<_> = choices
+            .iter()
+            .map(|&choice| {
+                self.room_build_cost(player, farm, choice, None)
+                    .expect("valid base choice")
+            })
+            .collect();
+        let stable_wood_costs = std::array::from_fn(|count| self.stable_wood_cost(player, count));
+        let stable_choices = (0usize..=4)
+            .map(|count| {
+                cards::wood_replacement_choices(
+                    &goods(&[(Good::Wood, stable_wood_costs[count])]),
+                    &owned,
+                )
+            })
+            .collect::<Vec<_>>();
+        let stable_costs = stable_choices
+            .iter()
+            .map(|choices| choices.iter().map(|(_, cost)| cost.clone()).collect())
+            .collect::<Vec<Vec<_>>>();
+        let room_reed = choices
+            .iter()
+            .map(|choice| choice.stored_reed())
+            .collect::<Vec<_>>();
+        let stored_reed = self.pelt_roof_reed(player).map_or(0, |(_, amount)| amount);
+        let choices = farm
+            .legal_build_plans(
+                stock,
+                &costs,
+                &stable_costs,
+                crate::farm::BuildPlanOptions {
+                    wood_carver: self.wood_carver_available(player).is_some(),
+                    stable_stone_payment: self.construction_payment_source(player).is_some(),
+                    stable_wood_costs: Some(&stable_wood_costs),
+                    maximum_rooms: farm.empty_cells().len(),
+                    compact_designer: owned.contains(&CardId::AlternativeDesigner),
+                    stored_reed: Some(crate::farm::StoredReedBudget {
+                        room_amounts: &room_reed,
+                        available: stored_reed,
+                    }),
+                },
+            )
+            .into_iter()
+            .map(|(plan, indices, stable_choice, wood_carver)| {
+                let count = match &plan {
+                    FarmPlan::Build { stables, .. } => stables.len(),
+                    _ => unreachable!(),
+                };
+                FarmChoice {
+                    construction_payment: None,
+                    renovation_cost: None,
+                    wood_substitution: stable_choices[count][stable_choice].0,
+                    wood_carver,
+                    decline_hedge_keeper: false,
+                    plan,
+                    room_costs: indices.into_iter().map(|index| choices[index]).collect(),
+                }
+            })
+            .collect();
+        self.with_construction_payment_choices(player, farm, choices, None)
+    }
+    pub(crate) fn farm_payment_domain(&self, viewer: usize) -> Option<FarmPaymentDomain> {
+        let pending = self.state.pending.as_ref().filter(|pending| {
+            pending.player == viewer
+                && pending.stage == Stage::ActionChoice
+                && self.state.lifecycle.is_empty()
+        })?;
+        let accepts_construction = pending.granted_action.as_ref().map_or_else(
+            || {
+                matches!(
+                    pending.space.as_str(),
+                    "build_rooms_or_stables"
+                        | "p5_build_room_or_traveling_players"
+                        | "fences"
+                        | "renovate_then_fences"
+                        | "renovate_then_improvement"
+                )
+            },
+            |action| {
+                matches!(
+                    action.base_action(),
+                    cards::GrantedAction::CopyExtension { .. }
+                        | cards::GrantedAction::CopyRenovation { .. }
+                        | cards::GrantedAction::BuildStable { .. }
+                        | cards::GrantedAction::BuildRoom { .. }
+                        | cards::GrantedAction::BuildRoomAtOrdinaryCost { .. }
+                        | cards::GrantedAction::BuildRoomAfterRenovation { .. }
+                        | cards::GrantedAction::RenovateAtOrdinaryCost { .. }
+                        | cards::GrantedAction::RenovateAtFixedCost { .. }
+                        | cards::GrantedAction::Fence
+                        | cards::GrantedAction::FenceAfterAction
+                        | cards::GrantedAction::FenceDelivery { .. }
+                        | cards::GrantedAction::FenceNewStable { .. }
+                        | cards::GrantedAction::FenceSingleSpace
+                        | cards::GrantedAction::SplitPastures { .. }
+                )
+            },
+        );
+        let progress_allows_construction = [
+            FarmPlan::Build {
+                rooms: vec![],
+                stables: vec![],
+            },
+            FarmPlan::Fence { edges: vec![] },
+            FarmPlan::Renovate {
+                route: crate::farm::RenovationRoute::NextMaterial,
+            },
+        ]
+        .iter()
+        .any(|plan| pending.progress.allows_farm(plan));
+        if !accepts_construction || !progress_allows_construction {
+            return None;
+        }
+        let farm = &self.state.players[viewer].farm;
+        let owned: Vec<_> = self
+            .state
+            .card_table
+            .rule_cards(viewer)
+            .ok()?
+            .into_iter()
+            .collect();
+        if !owned.contains(&CardId::AlternativeDesigner) {
+            return None;
+        }
+        let room_cost_choices =
+            self.room_choices_for_grant(viewer, farm, pending.granted_action.as_ref());
+        let wood_substitutions =
+            cards::wood_replacement_choices(&goods(&[(Good::Wood, 15)]), &owned)
+                .into_iter()
+                .map(|(choice, _)| choice)
+                .collect();
+        Some(FarmPaymentDomain {
+            truncated: true,
+            room_cost_choices,
+            wood_substitutions,
+            inventory: self.state.players[viewer].inventory.clone(),
+        })
+    }
+    fn compact_payment_candidates(
+        &self,
+        player: usize,
+        farm: &Farm,
+        stock: &Inventory,
+        grant: Option<&cards::GrantedAction>,
+    ) -> bool {
+        let Ok(owned) = self.state.card_table.rule_cards(player) else {
+            return false;
+        };
+        if !owned.contains(&CardId::AlternativeDesigner) {
+            return false;
+        }
+        let owned: Vec<_> = owned.into_iter().collect();
+        let costs = self
+            .room_choices_for_grant(player, farm, grant)
+            .into_iter()
+            .filter_map(|choice| self.room_build_cost(player, farm, choice, grant).ok())
+            .collect::<Vec<_>>();
+        let (stable_costs, maximum_rooms) = match grant.map(cards::GrantedAction::base_action) {
+            Some(cards::GrantedAction::CopyExtension { maximum_rooms, .. }) => {
+                (vec![vec![Inventory::new()]], *maximum_rooms as usize)
+            }
+            _ => (
+                (0..=4)
+                    .map(|count| {
+                        cards::wood_replacement_choices(
+                            &goods(&[(Good::Wood, self.stable_wood_cost(player, count))]),
+                            &owned,
+                        )
+                        .into_iter()
+                        .map(|(_, cost)| cost)
+                        .collect()
+                    })
+                    .collect(),
+                farm.empty_cells().len(),
+            ),
+        };
+        Farm::payment_enumeration_may_be_large(stock, &costs, &stable_costs, maximum_rooms)
+    }
+
+    pub(crate) fn farm_work_turn(&self) -> Option<u64> {
+        self.state
+            .pending
+            .as_ref()
+            .map(|pending| pending.work_turn_event_id)
+    }
+
+    fn fence_bonus(
+        &self,
+        player: usize,
+        turn: Option<u64>,
+        independent: bool,
+    ) -> Option<(CardId, u32)> {
+        self.state
+            .card_table
+            .rule_cards(player)
+            .ok()?
+            .iter()
+            .find_map(|&id| {
+                let source = self.state.card_table.rule_source(player, id)?;
+                if !independent && self.source_used_in_turn(source.use_key(), turn) {
+                    return None;
+                }
+                cards::card(id)
+                    .ok()?
+                    .modifiers
+                    .iter()
+                    .find_map(|modifier| match modifier {
+                        cards::Modifier::FreeAdditionalFences { amount } => Some((id, *amount)),
+                        _ => None,
+                    })
+            })
+    }
+
+    /// The reservation itself owns held pieces; no parallel stock ledger.
+    pub(crate) fn available_fence_pieces(
+        &self,
+        player: usize,
+        grant: Option<&cards::GrantedAction>,
+    ) -> u32 {
+        let delivery = grant.is_some_and(|action| {
+            matches!(
+                action.base_action(),
+                cards::GrantedAction::FenceDelivery { .. }
+            )
+        });
+        let held: u32 = self
+            .state
+            .card_table
+            .reservations()
+            .filter(|reservation| {
+                reservation.owner == player
+                    && reservation.status == crate::card_table::ReservationStatus::Pending
+            })
+            .filter(|reservation| !(delivery && reservation.round == self.state.round))
+            .filter_map(|reservation| match &reservation.resolution {
+                cards::ReservationResolution::GrantAction { action } => {
+                    match action.base_action() {
+                        cards::GrantedAction::FenceDelivery { maximum } => Some(*maximum),
+                        _ => None,
+                    }
+                }
+                _ => None,
+            })
+            .sum();
+        15_u32
+            .saturating_sub(self.state.players[player].farm.used_fence_pieces() as u32)
+            .saturating_sub(held)
+            .saturating_sub(u32::from(
+                self.state.card_table.fence_marker(player).is_some(),
+            ))
+    }
+
+    pub(crate) fn fence_piece_budget(
+        &self,
+        player: usize,
+        stock: &Inventory,
+        grant: Option<&cards::GrantedAction>,
+        turn: Option<u64>,
+    ) -> u32 {
+        let bonus = self
+            .fence_bonus(
+                player,
+                turn,
+                grant.is_some_and(|action| {
+                    matches!(action.base_action(), cards::GrantedAction::FenceAfterAction)
+                }),
+            )
+            .map_or(0, |(_, amount)| amount);
+        let delivery = grant.and_then(|action| match action.base_action() {
+            cards::GrantedAction::FenceDelivery { maximum }
+            | cards::GrantedAction::SplitPastures {
+                maximum_fences: maximum,
+            } => Some(*maximum),
+            _ => None,
+        });
+        let mini = grant.is_some_and(|action| {
+            matches!(
+                action.base_action(),
+                cards::GrantedAction::FenceSingleSpace
+                    | cards::GrantedAction::FenceNewStable { .. }
+            )
+        });
+        let designer = self
+            .state
+            .card_table
+            .rule_source(player, CardId::AlternativeDesigner)
+            .is_some();
+        let wood = stock
+            .get(&Good::Wood)
+            .copied()
+            .unwrap_or(0)
+            .saturating_add(if designer {
+                stock.get(&Good::Clay).copied().unwrap_or(0)
+            } else {
+                0
+            })
+            .saturating_add(if self.construction_payment_source(player).is_some() {
+                stock
+                    .get(&Good::Stone)
+                    .copied()
+                    .unwrap_or(0)
+                    .saturating_mul(2)
+            } else if designer {
+                stock.get(&Good::Stone).copied().unwrap_or(0)
+            } else {
+                0
+            });
+        let sawhorse = self
+            .state
+            .card_table
+            .rule_cards(player)
+            .is_ok_and(|cards| cards.contains(&CardId::Sawhorse));
+        let existing = self.state.players[player].farm.fences().len() as u32;
+        (0..=self.available_fence_pieces(player, grant))
+            .rev()
+            .find(|&new| {
+                let base = delivery.unwrap_or(if mini { 4 } else { 0 }).min(new);
+                let payment = cards::fence_payment(new, base, bonus, sawhorse.then_some(existing));
+                let cost = payment.cost.get(&Good::Wood).copied().unwrap_or(0);
+                if mini || delivery.is_some() {
+                    cost == 0
+                } else {
+                    cost.saturating_sub(u32::from(self.wood_carver_available(player).is_some()))
+                        <= wood
+                }
+            })
+            .unwrap_or(0)
+    }
+
+    fn paddocks_interior_edges(farm: &Farm, edges: &[crate::farm::EdgeId]) -> bool {
+        farm.pastures().iter().any(|pasture| {
+            edges.iter().all(|edge| {
+                let cells = edge.cells();
+                !farm.fences().contains(edge)
+                    && cells.len() == 2
+                    && cells.iter().all(|cell| pasture.cells.contains(cell))
+            })
+        })
+    }
+
+    fn paddocks_split_candidates(farm: &Farm, maximum: u32) -> Vec<FarmPlan> {
+        fn collect(
+            farm: &Farm,
+            edges: &[crate::farm::EdgeId],
+            maximum: usize,
+            start: usize,
+            selected: &mut Vec<crate::farm::EdgeId>,
+            plans: &mut Vec<FarmPlan>,
+        ) {
+            if !selected.is_empty() {
+                let plan = FarmPlan::Fence {
+                    edges: selected.clone(),
+                };
+                if farm.plan(plan.clone()).is_ok() {
+                    plans.push(plan);
+                }
+            }
+            if selected.len() == maximum {
+                return;
+            }
+            for index in start..edges.len() {
+                selected.push(edges[index]);
+                collect(farm, edges, maximum, index + 1, selected, plans);
+                selected.pop();
+            }
+        }
+
+        let mut plans = Vec::new();
+        for pasture in farm.pastures() {
+            let edges: Vec<_> = pasture
+                .cells
+                .iter()
+                .flat_map(|cell| cell.edges())
+                .filter(|edge| {
+                    let cells = edge.cells();
+                    !farm.fences().contains(edge)
+                        && cells.len() == 2
+                        && cells.iter().all(|cell| pasture.cells.contains(cell))
+                })
+                .collect::<std::collections::BTreeSet<_>>()
+                .into_iter()
+                .collect();
+            collect(
+                farm,
+                &edges,
+                maximum as usize,
+                0,
+                &mut Vec::new(),
+                &mut plans,
+            );
+        }
+        plans
+    }
+
+    /// Select a newly enclosed single cell from the immutable final geometry.
+    /// Shared existing perimeter pieces need no new piece and no free allowance.
+    fn free_single_pasture_base(
+        farm: &Farm,
+        plan: &FarmPlan,
+        eligible: Option<&[crate::farm::CellId]>,
+    ) -> Option<u32> {
+        let FarmPlan::Fence { edges } = plan else {
+            return None;
+        };
+        let (after, _) = farm.plan(plan.clone()).ok()?;
+        after
+            .pastures()
+            .into_iter()
+            .filter(|pasture| pasture.cells.len() == 1)
+            .filter_map(|pasture| {
+                let cell = *pasture.cells.iter().next()?;
+                if eligible
+                    .is_some_and(|cells| !cells.contains(&cell) || !farm.stables().contains(&cell))
+                {
+                    return None;
+                }
+                (!farm.pastures().iter().any(|old| old.cells.contains(&cell))).then(|| {
+                    cell.edges()
+                        .into_iter()
+                        .filter(|edge| edges.contains(edge))
+                        .count() as u32
+                })
+            })
+            .max()
+            .filter(|&count| count > 0)
+    }
+
+    fn sawhorse_unused_activation(&self, player: usize) -> Option<u64> {
+        self.state
+            .card_table
+            .rule_cards(player)
+            .ok()?
+            .contains(&CardId::Sawhorse)
+            .then(|| self.state.card_table.activation(CardId::Sawhorse))
+            .flatten()
+            .map(|activation| activation.event_id)
+            .filter(|&activation| {
+                self.source_uses(AbilityUseKey::Physical {
+                    activation_event_id: activation,
+                }) == 0
+            })
+    }
+
+    fn fence_payment(
+        &self,
+        player: usize,
+        farm: &Farm,
+        plan: &FarmPlan,
+        grant: Option<&cards::GrantedAction>,
+        turn: Option<u64>,
+        decline_hedge_keeper: bool,
+    ) -> Result<(cards::FencePayment, Option<CardId>), RuleError> {
+        let FarmPlan::Fence { edges } = plan else {
+            unreachable!("fence payment is only for fences")
+        };
+        if edges.len() as u32 > self.available_fence_pieces(player, grant) {
+            return Err(RuleError::InvalidFarmPlan(
+                "reserved fence pieces are unavailable".into(),
+            ));
+        }
+        let delivery = grant.and_then(|action| match action.base_action() {
+            cards::GrantedAction::FenceDelivery { maximum }
+            | cards::GrantedAction::SplitPastures {
+                maximum_fences: maximum,
+            } => Some(*maximum),
+            _ => None,
+        });
+        let mini = grant.is_some_and(|action| {
+            matches!(
+                action.base_action(),
+                cards::GrantedAction::FenceSingleSpace
+                    | cards::GrantedAction::FenceNewStable { .. }
+            )
+        });
+        if matches!(
+            grant.map(cards::GrantedAction::base_action),
+            Some(cards::GrantedAction::SplitPastures { .. })
+        ) && !Self::paddocks_interior_edges(farm, edges)
+        {
+            return Err(RuleError::InvalidFarmPlan(
+                "Paddocks fences must divide existing pasture cells".into(),
+            ));
+        }
+        let free_base = if let Some(maximum) = delivery {
+            maximum.min(edges.len() as u32)
+        } else if mini {
+            let eligible = grant.and_then(|action| match action.base_action() {
+                cards::GrantedAction::FenceNewStable { eligible_cells } => {
+                    Some(eligible_cells.as_slice())
+                }
+                _ => None,
+            });
+            Self::free_single_pasture_base(farm, plan, eligible).ok_or_else(|| {
+                RuleError::InvalidFarmPlan(
+                    "free pasture requires a newly enclosed eligible single space".into(),
+                )
+            })?
+        } else {
+            0
+        };
+        let sawhorse_existing = self
+            .state
+            .card_table
+            .active_owned(player)
+            .is_ok_and(|cards| cards.contains(&CardId::Sawhorse))
+            .then_some(farm.fences().len() as u32);
+        let bonus = if decline_hedge_keeper {
+            None
+        } else {
+            self.fence_bonus(
+                player,
+                turn,
+                grant.is_some_and(|action| {
+                    matches!(action.base_action(), cards::GrantedAction::FenceAfterAction)
+                }),
+            )
+        };
+        let payment = cards::fence_payment(
+            edges.len() as u32,
+            free_base,
+            bonus.map_or(0, |(_, amount)| amount),
+            sawhorse_existing,
+        );
+        if (mini || delivery.is_some()) && !payment.cost.is_empty() {
+            return Err(RuleError::InvalidFarmPlan(
+                "free fence opportunity permits only its free allowance and free additional fences"
+                    .into(),
+            ));
+        }
+        let source = (payment.free_additional_used > 0).then(|| bonus.expect("positive bonus").0);
+        Ok((payment, source))
+    }
+
+    pub(crate) fn quote_farm_cost(
+        &self,
+        player: usize,
+        farm: &Farm,
+        plan: &FarmPlan,
+        room_costs: &[cards::RoomCostChoice],
+        renovation_cost: Option<cards::HouseCostPlan>,
+        context: FarmCostContext<'_>,
+    ) -> Result<Inventory, RuleError> {
+        let FarmCostContext {
+            grant,
+            work_turn,
+            decline_hedge_keeper,
+            wood_substitution,
+        } = context;
+        if decline_hedge_keeper
+            && (!matches!(plan, FarmPlan::Fence { .. })
+                || !self
+                    .state
+                    .card_table
+                    .rule_cards(player)
+                    .is_ok_and(|owned| owned.contains(&CardId::HedgeKeeper)))
+        {
+            return Err(RuleError::InvalidDecision(
+                "Hedge Keeper can only be declined for its owner's fence construction".into(),
+            ));
+        }
+        if wood_substitution.is_some()
+            && !(matches!(plan, FarmPlan::Fence { .. })
+                || matches!(plan, FarmPlan::Build { stables, .. } if !stables.is_empty()))
+        {
+            return Err(RuleError::InvalidDecision(
+                "Wood replacement requires a paid stable or fence build".into(),
+            ));
+        }
+        let owned = self
+            .state
+            .card_table
+            .rule_cards(player)
+            .map_err(|error| RuleError::InvalidDecision(error.to_string()))?
+            .into_iter()
+            .collect::<Vec<_>>();
+        if renovation_cost.is_some() && !matches!(plan, FarmPlan::Renovate { .. }) {
+            return Err(RuleError::InvalidDecision(
+                "Reed substitution is only a renovation choice".into(),
+            ));
+        }
+        self.validate_renovation_permission(player, plan)?;
+        let (after, base, _) = self.plan_farm_with_crops(player, farm, plan, grant)?;
+        let room_count = match plan {
+            FarmPlan::Build { rooms, .. } => rooms.len(),
+            _ => 0,
+        };
+        if room_costs.len() != room_count {
+            return Err(RuleError::InvalidDecision(
+                "select one base cost per room".into(),
+            ));
+        }
+        if let Some(cost) = grant.and_then(cards::GrantedAction::fixed_cost) {
+            if matches!(plan,FarmPlan::Build{stables,..} if !stables.is_empty())
+                && self.sawhorse_unused_activation(player).is_some()
+            {
+                return cards::quote_wood_replacement(Inventory::new(), wood_substitution, &owned)
+                    .map_err(|error| RuleError::InvalidDecision(error.to_string()));
+            }
+            let mut cost = cost.clone();
+            if let FarmPlan::Build { stables, .. } = plan
+                && let Some(discount) = self.gimlet_stable_discount(player, stables.len(), grant)
+                && let Some(wood) = cost.get_mut(&Good::Wood)
+            {
+                *wood = wood.saturating_sub(discount.wood);
+                cost.retain(|_, amount| *amount > 0);
+            }
+            return cards::quote_wood_replacement(cost, wood_substitution, &owned)
+                .map_err(|error| RuleError::InvalidDecision(error.to_string()));
+        }
+        match plan {
+            FarmPlan::Build { stables, .. } => {
+                let mut cost = Inventory::new();
+                for &choice in room_costs {
+                    add_goods(
+                        &mut cost,
+                        &self.room_build_cost(player, farm, choice, grant)?,
+                    );
+                }
+                let stable_cost = cards::quote_wood_replacement(
+                    goods(&[(Good::Wood, self.stable_wood_cost(player, stables.len()))]),
+                    wood_substitution,
+                    &owned,
+                )
+                .map_err(|error| RuleError::InvalidDecision(error.to_string()))?;
+                add_goods(&mut cost, &stable_cost);
+                cost.retain(|_, amount| *amount > 0);
+                Ok(cost)
+            }
+            FarmPlan::Renovate { .. } => {
+                let owned: Vec<_> = self
+                    .state
+                    .card_table
+                    .rule_cards(player)
+                    .map_err(|error| RuleError::InvalidDecision(error.to_string()))?
+                    .iter()
+                    .copied()
+                    .collect();
+                let mut ordinary = renovation_cost;
+                let discount = ordinary
+                    .as_mut()
+                    .and_then(|plan| plan.construction_discount.take());
+                if discount.is_some() {
+                    ordinary = ordinary.filter(|plan| !plan.is_ordinary());
+                }
+                let cost = cards::quote_renovation_cost(base, after.material(), ordinary, &owned)
+                    .map_err(|error| RuleError::InvalidDecision(error.to_string()))?;
+                self.construction_discount_cost(
+                    player,
+                    cost,
+                    discount,
+                    matches!(
+                        grant.map(cards::GrantedAction::base_action),
+                        Some(cards::GrantedAction::CopyRenovation { .. })
+                    ),
+                )
+            }
+            FarmPlan::Fence { .. } => cards::quote_wood_replacement(
+                self.fence_payment(player, farm, plan, grant, work_turn, decline_hedge_keeper)?
+                    .0
+                    .cost,
+                wood_substitution,
+                &owned,
+            )
+            .map_err(|error| RuleError::InvalidDecision(error.to_string())),
+            _ => Ok(base),
+        }
+    }
+
+    pub(crate) fn validate_five_year_plan_grant(&self, pending: &Pending) -> Result<(), RuleError> {
+        if !matches!(
+            pending
+                .granted_action
+                .as_ref()
+                .map(cards::GrantedAction::base_action),
+            Some(cards::GrantedAction::SowFiveYearPlan)
+        ) {
+            return Ok(());
+        }
+        let PendingCompletion::TimingEffect { frame_id, key } = pending.completion else {
+            return Err(RuleError::InvalidDecision(
+                "Five Year Plan requires its original card-play source".into(),
+            ));
+        };
+        if !self.five_year_plan_grant_source_valid(pending.player, frame_id, key) {
+            return Err(RuleError::InvalidDecision(
+                "Five Year Plan lost its claim or active source".into(),
+            ));
+        }
+        Ok(())
+    }
+
+    fn borrowed_farm_modifier_source(
+        &self,
+        player: usize,
+        farm: &Farm,
+        plan: &FarmPlan,
+        room_costs: &[cards::RoomCostChoice],
+        renovation_cost: Option<cards::HouseCostPlan>,
+        context: FarmCostContext<'_>,
+    ) -> Option<crate::occupation_sources::BorrowedRuleSource> {
+        let source = self.state.card_table.occupation_lease()?.source;
+        if source.jack.owner != player
+            || !self
+                .state
+                .card_table
+                .rule_source_live(crate::occupation_sources::RuleSource::Borrowed { source })
+        {
+            return None;
+        }
+        let owned: Vec<_> = self
+            .state
+            .card_table
+            .rule_cards(player)
+            .ok()?
+            .into_iter()
+            .collect();
+        let without: Vec<_> = owned
+            .iter()
+            .copied()
+            .filter(|card| *card != source.copied.card)
+            .collect();
+        if matches!(
+            plan,
+            FarmPlan::Renovate {
+                route: crate::farm::RenovationRoute::DirectToStone
+            }
+        ) && !cards::permits_direct_stone_renovation(&without)
+        {
+            return Some(source);
+        }
+        if source.copied.card == CardId::AlternativeDesigner && context.wood_substitution.is_some()
+        {
+            return Some(source);
+        }
+        if context
+            .grant
+            .and_then(cards::GrantedAction::fixed_cost)
+            .is_some()
+        {
+            return None;
+        }
+        let contributes = match plan {
+            FarmPlan::Build { .. } => room_costs.iter().any(|&choice| {
+                let quote = |owned: &[CardId]| {
+                    if let Some(cards::GrantedAction::BuildRoomAfterRenovation { from, to }) =
+                        context.grant.map(cards::GrantedAction::base_action)
+                    {
+                        cards::weekend_room_base(*from, *to)
+                            .and_then(|base| {
+                                cards::quote_room_cost_with_base(*to, base, choice, owned)
+                            })
+                            .ok()
+                    } else {
+                        cards::quote_room_cost(farm.material(), choice, owned).ok()
+                    }
+                };
+                quote(&owned) != quote(&without)
+            }),
+            FarmPlan::Renovate { .. } => {
+                let (after, base) = farm.plan(plan.clone()).ok()?;
+                cards::quote_renovation_cost(
+                    base.clone(),
+                    after.material(),
+                    renovation_cost,
+                    &owned,
+                )
+                .ok()
+                    != cards::quote_renovation_cost(
+                        base,
+                        after.material(),
+                        renovation_cost,
+                        &without,
+                    )
+                    .ok()
+            }
+            FarmPlan::Fence { .. } => self
+                .fence_payment(
+                    player,
+                    farm,
+                    plan,
+                    context.grant,
+                    context.work_turn,
+                    context.decline_hedge_keeper,
+                )
+                .ok()
+                .is_some_and(|(_, card)| card == Some(source.copied.card)),
+            _ => false,
+        };
+        contributes.then_some(source)
+    }
+
+    fn validate_borrowed_farm_modifier(
+        &self,
+        pending: &Pending,
+        fact: &FarmFact,
+    ) -> Result<(), RuleError> {
+        let current = self.borrowed_farm_modifier_source(
+            pending.player,
+            &self.state.players[pending.player].farm,
+            &fact.plan,
+            &fact.room_costs,
+            fact.renovation_cost,
+            FarmCostContext {
+                grant: pending.granted_action.as_ref(),
+                work_turn: Some(pending.work_turn_event_id),
+                decline_hedge_keeper: fact.decline_hedge_keeper,
+                wood_substitution: fact.wood_substitution,
+            },
+        );
+        if fact.borrowed_modifier_source != current
+            || fact.borrowed_modifier_source.is_some_and(|source| {
+                !self
+                    .state
+                    .card_table
+                    .rule_source_live(crate::occupation_sources::RuleSource::Borrowed { source })
+            })
+        {
+            return Err(RuleError::InvalidDecision(
+                "borrowed farm modifier source changed".into(),
+            ));
+        }
+        Ok(())
+    }
+
+    fn validate_bound_farm_grant(
+        &self,
+        pending: &Pending,
+        plan: &FarmPlan,
+    ) -> Result<(), RuleError> {
+        if matches!(
+            pending.granted_action.as_ref(),
+            Some(
+                cards::GrantedAction::PlowThenSowGrain
+                    | cards::GrantedAction::SowGrainInNewField { .. }
+            )
+        ) {
+            if !self.immediate_plow_sow_source_live(pending)
+                || !self.granted_farm_plan_matches(
+                    pending.player,
+                    pending.granted_action.as_ref().expect("checked grant"),
+                    plan,
+                )
+            {
+                return Err(RuleError::InvalidFarmPlan(
+                    "plow/sow continuation lost its actual field or live source".into(),
+                ));
+            }
+            return Ok(());
+        }
+        if matches!(
+            pending
+                .granted_action
+                .as_ref()
+                .map(cards::GrantedAction::base_action),
+            Some(cards::GrantedAction::RenovateAtFixedCost { .. })
+        ) {
+            if !self.immediate_renovation_source_live(pending) {
+                return Err(RuleError::InvalidDecision(
+                    "immediate renovation lost its active card body".into(),
+                ));
+            }
+            if !self.granted_farm_plan_matches(
+                pending.player,
+                pending.granted_action.as_ref().expect("checked grant"),
+                plan,
+            ) {
+                return Err(RuleError::InvalidFarmPlan(
+                    "plan no longer matches its granted renovation".into(),
+                ));
+            }
+            return Ok(());
+        }
+        if pending.granted_action.is_some()
+            && let PendingCompletion::TimingEffect { frame_id, key } = pending.completion
+            && !self.granted_timing_source_owned(pending.player, frame_id, key)
+        {
+            return Err(RuleError::InvalidDecision(
+                "granted farm action lost its live source".into(),
+            ));
+        }
+        if let Some(cards::GrantedAction::FenceNewStable { eligible_cells }) = pending
+            .granted_action
+            .as_ref()
+            .map(cards::GrantedAction::base_action)
+        {
+            let PendingCompletion::TimingEffect { frame_id, key } = pending.completion else {
+                return Err(RuleError::InvalidDecision(
+                    "Fence Overseer requires its active construction source".into(),
+                ));
+            };
+            if !self.granted_farm_plan_matches(
+                pending.player,
+                pending.granted_action.as_ref().expect("checked grant"),
+                plan,
+            ) || !self.fence_overseer_grant_source_valid(
+                pending.player,
+                frame_id,
+                key,
+                eligible_cells,
+            ) {
+                return Err(RuleError::InvalidDecision(
+                    "Fence Overseer lost its original stable construction".into(),
+                ));
+            }
+            return Ok(());
+        }
+        if !matches!(
+            pending
+                .granted_action
+                .as_ref()
+                .map(cards::GrantedAction::base_action),
+            Some(
+                cards::GrantedAction::RenovateAtOrdinaryCost { .. }
+                    | cards::GrantedAction::CopyExtension { .. }
+                    | cards::GrantedAction::CopyRenovation { .. }
+                    | cards::GrantedAction::SowReducedGrain
+                    | cards::GrantedAction::BuildRoomAfterRenovation { .. }
+            )
+        ) {
+            return Ok(());
+        }
+        if !self.granted_farm_plan_matches(
+            pending.player,
+            pending.granted_action.as_ref().expect("checked grant"),
+            plan,
+        ) {
+            return Err(RuleError::InvalidFarmPlan(
+                "plan no longer matches its granted action".into(),
+            ));
+        }
+        let PendingCompletion::TimingEffect { frame_id, key } = pending.completion else {
+            return Err(RuleError::InvalidDecision(
+                "granted action requires an active timing source".into(),
+            ));
+        };
+        let source_valid = match pending
+            .granted_action
+            .as_ref()
+            .expect("checked grant")
+            .base_action()
+        {
+            cards::GrantedAction::BuildRoomAfterRenovation { from, to } => {
+                self.weekend_worker_grant_source_valid(pending.player, frame_id, key, *from, *to)
+            }
+            _ => self.granted_timing_source_owned(pending.player, frame_id, key),
+        };
+        if !source_valid {
+            return Err(RuleError::InvalidDecision(
+                "granted action lost its active source".into(),
+            ));
+        }
+        Ok(())
+    }
+
+    fn immediate_plow_sow_source_live(&self, pending: &Pending) -> bool {
+        if !matches!(
+            pending.completion,
+            PendingCompletion::ImmediateCardEffect { .. }
+        ) {
+            return false;
+        }
+        let Some((card, activation)) = pending
+            .suspended_pending
+            .as_ref()
+            .and_then(|parent| Some((parent.card_play.as_ref()?.card(), parent.card_event_id?)))
+        else {
+            return false;
+        };
+        let live = self
+            .state
+            .card_table
+            .physical_rule_source(pending.player, card)
+            .is_some_and(|source| source.activation_event_id == activation)
+            && cards::on_play(card, self.state.round).is_ok_and(|effects| {
+                effects.iter().any(|effect| {
+                    matches!(
+                        effect,
+                        cards::Effect::ImmediateAction {
+                            action: cards::GrantedAction::PlowThenSowGrain,
+                            ..
+                        }
+                    )
+                })
+            });
+        live && match pending.granted_action.as_ref() {
+            Some(cards::GrantedAction::PlowThenSowGrain) => true,
+            Some(cards::GrantedAction::SowGrainInNewField { cell }) => self.state.trace.iter().any(|event|
+                event.actor == pending.player && event.stage == Stage::FarmBody
+                && event.operation.as_ref().is_some_and(|operation| operation.target == "field-plow"
+                    && operation.parent_event_id == Some(pending.action_event_id))
+                && event.farm.as_ref().is_some_and(|fact| fact.result.is_some()
+                    && matches!(&fact.plan, FarmPlan::Plow { cells, .. } if cells.as_slice() == [*cell]))),
+            _ => false,
+        }
+    }
+    fn immediate_renovation_source_live(&self, pending: &Pending) -> bool {
+        if !matches!(
+            pending.completion,
+            PendingCompletion::ImmediateCardEffect { .. }
+        ) {
+            return false;
+        }
+        let Some((card, activation)) = pending
+            .suspended_pending
+            .as_ref()
+            .and_then(|parent| Some((parent.card_play.as_ref()?.card(), parent.card_event_id?)))
+        else {
+            return false;
+        };
+        self.state
+            .card_table
+            .physical_rule_source(pending.player, card)
+            .is_some_and(|source| source.activation_event_id == activation)
+            && cards::on_play_with_facts(
+                card,
+                self.state.round,
+                cards::OnPlayFacts {
+                    farm: self.card_farm_facts(pending.player),
+                    active_ploughs: 0,
+                    timing: cards::CardPlayTiming::Ordinary,
+                },
+            )
+            .is_ok_and(|effects| {
+                effects.iter().any(|effect| {
+                    matches!(effect, cards::Effect::ImmediateAction { action, .. }
+                    if Some(action) == pending.granted_action.as_ref())
+                })
+            })
+    }
+
+    fn validate_renovation_permission(
+        &self,
+        player: usize,
+        plan: &FarmPlan,
+    ) -> Result<(), RuleError> {
+        if matches!(
+            plan,
+            FarmPlan::Renovate {
+                route: crate::farm::RenovationRoute::DirectToStone
+            }
+        ) {
+            let owned: Vec<_> = self
+                .state
+                .card_table
+                .rule_cards(player)
+                .map_err(|error| RuleError::InvalidDecision(error.to_string()))?
+                .iter()
+                .copied()
+                .collect();
+            if !cards::permits_direct_stone_renovation(&owned) {
+                return Err(RuleError::InvalidFarmPlan(
+                    "direct stone renovation requires Conservator".into(),
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    pub(crate) fn simple_farm_plans(&self, player: usize) -> Vec<FarmPlan> {
+        let actor = &self.state.players[player];
+        let mut plans = actor.farm.legal_single_plans();
+        if actor.farm.material() == crate::farm::HouseMaterial::Wood
+            && self.state.card_table.rule_cards(player).is_ok_and(|owned| {
+                cards::permits_direct_stone_renovation(&owned.iter().copied().collect::<Vec<_>>())
+            })
+        {
+            plans.push(FarmPlan::Renovate {
+                route: crate::farm::RenovationRoute::DirectToStone,
+            });
+        }
+        plans
+    }
+
+    pub(crate) fn farm_choices(&self, player: usize, space: &str) -> Vec<FarmChoice> {
+        if let Some(pending) = self.state.pending.as_ref().filter(|pending| {
+            pending.player == player
+                && pending.space == space
+                && matches!(
+                    pending
+                        .granted_action
+                        .as_ref()
+                        .map(cards::GrantedAction::base_action),
+                    Some(cards::GrantedAction::RenovateAtFixedCost { .. })
+                )
+        }) && !self.immediate_renovation_source_live(pending)
+        {
+            return vec![];
+        }
+        if let Some(pending) = self
+            .state
+            .pending
+            .as_ref()
+            .filter(|pending| pending.player == player && pending.space == space)
+            && matches!(
+                pending.granted_action.as_ref(),
+                Some(
+                    cards::GrantedAction::PlowThenSowGrain
+                        | cards::GrantedAction::SowGrainInNewField { .. }
+                )
+            )
+            && !self.immediate_plow_sow_source_live(pending)
+        {
+            return vec![];
+        }
+        let actor = &self.state.players[player];
+        let mut plans = self.simple_farm_plans(player);
+        plans.extend(self.upgraded_plow_plans(player, space));
+        if space == "build_rooms_or_stables" {
+            plans.retain(|plan| !matches!(plan, FarmPlan::Build { .. }));
+        }
+        if matches!(space, "sow_and_bake" | "plow_and_sow") {
+            plans.extend(self.legal_sow_plans(player, &actor.inventory, None));
+        }
+        if matches!(space, "fences" | "renovate_then_fences") {
+            plans.extend(actor.farm.legal_fence_plans(self.fence_piece_budget(
+                player,
+                &actor.inventory,
+                None,
+                self.farm_work_turn(),
+            )));
+        }
+        if let Some(action) = self
+            .state
+            .pending
+            .as_ref()
+            .filter(|pending| pending.player == player && pending.space == space)
+            .and_then(|pending| pending.granted_action.as_ref())
+        {
+            match action.base_action() {
+                cards::GrantedAction::Plow { .. }
+                | cards::GrantedAction::PlowThenSowGrain
+                | cards::GrantedAction::SowGrainInNewField { .. } => {
+                    plans =
+                        self.granted_farm_candidates_for_stock(player, action, &actor.inventory);
+                }
+                cards::GrantedAction::CopyExtension { .. } => {
+                    plans.retain(|plan| !matches!(plan, FarmPlan::Build { .. }));
+                }
+                cards::GrantedAction::Sow { .. }
+                | cards::GrantedAction::SowReducedGrain
+                | cards::GrantedAction::SowFiveYearPlan => {
+                    plans.extend(self.granted_farm_candidates_for_stock(
+                        player,
+                        action,
+                        &actor.inventory,
+                    ));
+                }
+                cards::GrantedAction::SplitPastures { .. } => {
+                    plans =
+                        self.granted_farm_candidates_for_stock(player, action, &actor.inventory);
+                }
+                cards::GrantedAction::Fence
+                | cards::GrantedAction::FenceAfterAction
+                | cards::GrantedAction::FenceDelivery { .. }
+                | cards::GrantedAction::FenceSingleSpace
+                | cards::GrantedAction::FenceNewStable { .. } => {
+                    plans.extend(actor.farm.legal_fence_plans(self.fence_piece_budget(
+                        player,
+                        &actor.inventory,
+                        Some(action),
+                        self.farm_work_turn(),
+                    )));
+                }
+                _ => {}
+            }
+        }
+        let granted = self
+            .state
+            .pending
+            .as_ref()
+            .filter(|pending| pending.player == player && pending.space == space)
+            .and_then(|pending| pending.granted_action.as_ref());
+        let mut choices: Vec<_> = plans
+            .into_iter()
+            .flat_map(|plan| self.farm_cost_choices(player, &actor.farm, plan, granted))
+            .collect();
+        if space == "build_rooms_or_stables"
+            && !granted.is_some_and(|action| {
+                matches!(
+                    action.base_action(),
+                    cards::GrantedAction::CopyExtension { .. }
+                )
+            })
+        {
+            choices.extend(self.build_choices(player, &actor.inventory));
+        }
+        if let Some(action) = granted
+            && matches!(
+                action.base_action(),
+                cards::GrantedAction::CopyExtension { .. }
+            )
+        {
+            choices.extend(self.copy_extension_farm_choices_for_stock(
+                player,
+                action,
+                &actor.inventory,
+            ));
+        }
+        let choices: Vec<_> = choices
+            .into_iter()
+            .filter(|choice| {
+                let plan = &choice.plan;
+                granted.map_or_else(
+                    || Self::farm_plan_matches(space, plan),
+                    |action| self.granted_farm_plan_matches(player, action, plan),
+                ) && self
+                    .state
+                    .pending
+                    .as_ref()
+                    .filter(|pending| pending.player == player && pending.space == space)
+                    .is_none_or(|pending| self.validate_bound_farm_grant(pending, plan).is_ok())
+            })
+            .filter(|choice| {
+                let plan = &choice.plan;
+                self.state
+                    .pending
+                    .as_ref()
+                    .filter(|p| p.player == player && p.space == space)
+                    .map_or_else(
+                        || ActionProgress::initial(space).allows_farm(plan),
+                        |p| p.progress.allows_farm(plan),
+                    )
+            })
+            .filter(|choice| {
+                let cost = self
+                    .quote_farm_payment(
+                        player,
+                        &actor.farm,
+                        &choice.plan,
+                        &choice.room_costs,
+                        choice.renovation_cost,
+                        FarmCostContext {
+                            decline_hedge_keeper: choice.decline_hedge_keeper,
+                            wood_substitution: choice.wood_substitution,
+                            grant: granted,
+                            work_turn: self.farm_work_turn(),
+                        },
+                        choice.wood_carver,
+                        choice.construction_payment,
+                    )
+                    .and_then(|cost| {
+                        self.personal_farm_payment(
+                            player,
+                            &choice.room_costs,
+                            choice.renovation_cost,
+                            cost,
+                        )
+                    })
+                    .ok();
+                cost.is_some_and(|cost| affordable(&actor.inventory, &cost))
+            })
+            .collect();
+        if self
+            .state
+            .card_table
+            .rule_source(player, CardId::AlternativeDesigner)
+            .is_none()
+        {
+            return choices;
+        }
+        let limit =
+            if self.compact_payment_candidates(player, &actor.farm, &actor.inventory, granted) {
+                4
+            } else {
+                64
+            };
+        let mut build_counts = std::collections::BTreeMap::new();
+        let mut fence_counts = std::collections::BTreeMap::new();
+        choices
+            .into_iter()
+            .filter(|choice| {
+                let count = match &choice.plan {
+                    FarmPlan::Build { rooms, stables } => build_counts
+                        .entry((rooms.clone(), stables.clone()))
+                        .or_insert(0usize),
+                    FarmPlan::Fence { edges } => {
+                        fence_counts.entry(edges.clone()).or_insert(0usize)
+                    }
+                    _ => return true,
+                };
+                *count += 1;
+                *count <= limit
+            })
+            .collect()
+    }
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn choose_farm(
+        &mut self,
+        player: usize,
+        plan: FarmPlan,
+        room_costs: Vec<cards::RoomCostChoice>,
+        renovation_cost: Option<cards::HouseCostPlan>,
+        wood_substitution: Option<cards::WoodReplacement>,
+        wood_carver: Option<wood_carver::FarmDiscount>,
+        decline_hedge_keeper: bool,
+        construction_payment: Option<ConstructionPayment>,
+    ) -> Result<(), RuleError> {
+        check_player(player)?;
+        let mut pending = self
+            .state
+            .pending
+            .take()
+            .ok_or(RuleError::NoResolutionPending)?;
+        if pending.player != player {
+            return Err(RuleError::WrongPlayer {
+                expected: pending.player,
+                actual: player,
+            });
+        }
+        if pending.stage != Stage::ActionChoice {
+            return Err(RuleError::DecisionRequired);
+        }
+        if !self.state.lifecycle.is_empty() {
+            return Err(RuleError::ResolutionPending);
+        }
+        if !pending.progress.allows_farm(&plan) {
+            return Err(RuleError::InvalidDecision(
+                "farm branch is unavailable or already completed".into(),
+            ));
+        }
+        let plan_matches = pending.granted_action.as_ref().map_or_else(
+            || Self::farm_plan_matches(&pending.space, &plan),
+            |action| self.granted_farm_plan_matches(player, action, &plan),
+        );
+        if !plan_matches {
+            return Err(RuleError::InvalidFarmPlan(
+                "plan does not match the selected action space".into(),
+            ));
+        }
+        self.validate_five_year_plan_grant(&pending)?;
+        self.validate_bound_farm_grant(&pending, &plan)?;
+        let plow_source = self.validate_plow_source(
+            player,
+            &pending.space,
+            pending.granted_action.is_some(),
+            &plan,
+        )?;
+        let expected = match &plan {
+            FarmPlan::Build { rooms, .. } => rooms.len(),
+            _ => 0,
+        };
+        if room_costs.len() != expected {
+            return Err(RuleError::InvalidDecision(
+                "select one base cost per room".into(),
+            ));
+        }
+        if pending
+            .granted_action
+            .as_ref()
+            .and_then(cards::GrantedAction::fixed_cost)
+            .is_some()
+            && room_costs
+                .iter()
+                .any(|choice| *choice != cards::RoomCostChoice::Ordinary)
+        {
+            return Err(RuleError::InvalidDecision(
+                "explicit farm cost cannot select a room base card".into(),
+            ));
+        }
+        if renovation_cost.is_some()
+            && (!matches!(plan, FarmPlan::Renovate { .. })
+                || pending
+                    .granted_action
+                    .as_ref()
+                    .and_then(cards::GrantedAction::fixed_cost)
+                    .is_some())
+        {
+            return Err(RuleError::InvalidDecision(
+                "Reed substitution requires a paid renovation".into(),
+            ));
+        }
+        let wood_carver_activation = if let Some(discount) = wood_carver {
+            if !discount.matches(&plan, self.state.players[player].farm.material()) {
+                return Err(RuleError::InvalidDecision(
+                    "invalid Wood Carver scope".into(),
+                ));
+            }
+            Some(self.wood_carver_available(player).ok_or_else(|| {
+                RuleError::InvalidDecision("Wood Carver is unavailable this round".into())
+            })?)
+        } else {
+            None
+        };
+        if construction_payment.is_some() {
+            self.quote_farm_payment(
+                player,
+                &self.state.players[player].farm,
+                &plan,
+                &room_costs,
+                renovation_cost,
+                FarmCostContext {
+                    grant: pending.granted_action.as_ref(),
+                    work_turn: Some(pending.work_turn_event_id),
+                    decline_hedge_keeper,
+                    wood_substitution,
+                },
+                wood_carver,
+                construction_payment,
+            )?;
+        }
+        if pelt_roof::stored_reed_amount(&room_costs, renovation_cost)? > 0 {
+            let full_cost = self.quote_farm_payment(
+                player,
+                &self.state.players[player].farm,
+                &plan,
+                &room_costs,
+                renovation_cost,
+                FarmCostContext {
+                    decline_hedge_keeper,
+                    wood_substitution,
+                    grant: pending.granted_action.as_ref(),
+                    work_turn: Some(pending.work_turn_event_id),
+                },
+                wood_carver,
+                construction_payment,
+            )?;
+            self.stored_reed_payment(player, &room_costs, renovation_cost, &full_cost)?;
+        }
+        let mut farm = self.state.players[player].farm.clone();
+        let mut stock = self.state.players[player].inventory.clone();
+        let mut steps = Vec::new();
+        let granted_action = pending.granted_action.clone();
+        let mut add_operation = |game: &mut Game,
+                                 plan: FarmPlan,
+                                 room_costs: Vec<cards::RoomCostChoice>,
+                                 renovation_cost: Option<cards::HouseCostPlan>,
+                                 target: &str,
+                                 parent: u64|
+         -> Result<(), RuleError> {
+            let (next, _, _) =
+                game.plan_farm_with_crops(player, &farm, &plan, granted_action.as_ref())?;
+            let child_substitution = wood_substitution.filter(|_| {
+                matches!(&plan, FarmPlan::Fence { .. })
+                    || matches!(&plan, FarmPlan::Build { stables, .. } if !stables.is_empty())
+            });
+            let child_discount =
+                wood_carver.filter(|discount| discount.matches(&plan, farm.material()));
+            let child_payment =
+                construction_payment.filter(|_| construction_payments::supports(&plan));
+            let cost = game.quote_farm_payment(
+                player,
+                &farm,
+                &plan,
+                &room_costs,
+                renovation_cost,
+                FarmCostContext {
+                    decline_hedge_keeper,
+                    wood_substitution: child_substitution,
+                    grant: granted_action.as_ref(),
+                    work_turn: Some(pending.work_turn_event_id),
+                },
+                child_discount,
+                child_payment,
+            )?;
+            let stored_reed =
+                game.stored_reed_payment(player, &room_costs, renovation_cost, &cost)?;
+            pay_inventory(
+                &mut stock,
+                &pelt_roof::personal_cost(cost.clone(), stored_reed)?,
+            )?;
+            let operation = OperationRef {
+                event_id: game.allocate_id()?,
+                parent_event_id: Some(parent),
+                target: target.into(),
+            };
+            let payment = if cost.is_empty()
+                || matches!(
+                    plan,
+                    FarmPlan::Sow { .. }
+                        | FarmPlan::SowWithSmallholder { .. }
+                        | FarmPlan::SowWithScarecrow { .. }
+                ) {
+                None
+            } else {
+                Some(OperationRef {
+                    event_id: game.allocate_id()?,
+                    parent_event_id: Some(operation.event_id),
+                    target: "goods-pay".into(),
+                })
+            };
+            steps.push(FarmStep::Operation {
+                operation,
+                payment,
+                fact: FarmFact {
+                    borrowed_modifier_source: game.borrowed_farm_modifier_source(
+                        player,
+                        &farm,
+                        &plan,
+                        &room_costs,
+                        renovation_cost,
+                        FarmCostContext {
+                            grant: granted_action.as_ref(),
+                            work_turn: Some(pending.work_turn_event_id),
+                            decline_hedge_keeper,
+                            wood_substitution: child_substitution,
+                        },
+                    ),
+                    stored_reed,
+                    construction_payment: child_payment,
+                    sow_sources: game.sow_sources(player, &plan),
+                    plow_source,
+                    plan,
+                    room_costs,
+                    renovation_cost,
+                    wood_substitution: child_substitution,
+                    wood_carver: child_discount,
+                    decline_hedge_keeper,
+                    wood_carver_activation: child_discount.and(wood_carver_activation),
+                    stable_discount: None,
+                    cost,
+                    result: None,
+                },
+            });
+            farm = next;
+            Ok(())
+        };
+        match plan {
+            FarmPlan::Build { rooms, stables } => {
+                if rooms.is_empty() && stables.is_empty() {
+                    return Err(RuleError::InvalidFarmPlan("select a room or stable".into()));
+                }
+                // A declared room order is an execution order: each room must
+                // connect when built and pays only its own ordinary cost.
+                let extension = if rooms.is_empty() {
+                    None
+                } else {
+                    Some(OperationRef {
+                        event_id: self.allocate_id()?,
+                        parent_event_id: Some(pending.action_event_id),
+                        target: "house-extend".into(),
+                    })
+                };
+                for (cell, choice) in rooms.iter().copied().zip(room_costs) {
+                    add_operation(
+                        self,
+                        FarmPlan::Build {
+                            rooms: vec![cell],
+                            stables: vec![],
+                        },
+                        vec![choice],
+                        None,
+                        "room-build",
+                        extension.as_ref().expect("rooms have extension").event_id,
+                    )?;
+                }
+                // End closure's borrow before inserting parent boundaries.
+                if !stables.is_empty() {
+                    add_operation(
+                        self,
+                        FarmPlan::Build {
+                            rooms: vec![],
+                            stables,
+                        },
+                        vec![],
+                        None,
+                        "stable-build",
+                        pending.action_event_id,
+                    )?;
+                }
+                if let Some(extension) = extension {
+                    let room_end = steps.iter().take_while(|step| matches!(step, FarmStep::Operation { operation, .. } if operation.target == "room-build")).count();
+                    steps.insert(
+                        room_end,
+                        FarmStep::Boundary {
+                            operation: extension.clone(),
+                            boundary: Boundary::After,
+                            fact: None,
+                            before: Some(Box::new(self.state.players[pending.player].farm.clone())),
+                        },
+                    );
+                    steps.insert(
+                        0,
+                        FarmStep::Boundary {
+                            operation: extension,
+                            boundary: Boundary::Before,
+                            fact: None,
+                            before: None,
+                        },
+                    );
+                }
+            }
+            other => {
+                let target = match &other {
+                    FarmPlan::Plow { .. } => "field-plow",
+                    FarmPlan::Sow { .. }
+                    | FarmPlan::SowWithSmallholder { .. }
+                    | FarmPlan::SowWithScarecrow { .. } => "crop-sow",
+                    FarmPlan::Renovate { .. } => "house-renovate",
+                    FarmPlan::Fence { .. } => "fence-build",
+                    FarmPlan::Build { .. } => unreachable!(),
+                };
+                add_operation(
+                    self,
+                    other,
+                    vec![],
+                    renovation_cost,
+                    target,
+                    pending.action_event_id,
+                )?;
+            }
+        }
+        pending.farm_steps = steps;
+        pending.farm_step_index = 0;
+        pending.stage = pending.next_farm_stage();
+        self.state.pending = Some(pending);
+        Ok(())
+    }
+    pub(crate) fn advance_farm(&mut self, pending: &mut Pending) -> Result<Stage, RuleError> {
+        let step = pending.farm_steps[pending.farm_step_index].clone();
+        match pending.stage {
+            Stage::FarmBoundary | Stage::FarmAfter => {
+                if pending.stage == Stage::FarmAfter
+                    && matches!(
+                        pending.granted_action,
+                        Some(cards::GrantedAction::PlowThenSowGrain)
+                    )
+                    && let FarmStep::Operation { fact, .. } = &step
+                    && fact.result.is_some()
+                    && let FarmPlan::Plow { cells, .. } = &fact.plan
+                    && cells.len() == 1
+                {
+                    pending.granted_action =
+                        Some(cards::GrantedAction::SowGrainInNewField { cell: cells[0] });
+                    return Ok(Stage::ActionChoice);
+                }
+                pending.farm_step_index += 1;
+                Ok(pending.next_farm_stage())
+            }
+            Stage::FarmBefore => match step {
+                FarmStep::Operation {
+                    payment: Some(_), ..
+                } => Ok(Stage::PaymentBefore),
+                _ => Ok(Stage::FarmBody),
+            },
+            Stage::PaymentBefore => Ok(Stage::PaymentBody),
+            Stage::PaymentBody => {
+                if let FarmStep::Operation { fact, .. } = step {
+                    self.validate_bound_farm_grant(pending, &fact.plan)?;
+                    self.validate_borrowed_farm_modifier(pending, &fact)?;
+                    if fact.wood_carver.is_some() != fact.wood_carver_activation.is_some() {
+                        return Err(RuleError::InvalidDecision(
+                            "Wood Carver farm selection lost its source".into(),
+                        ));
+                    }
+                    self.validate_selected_wood_carver(
+                        pending.player,
+                        fact.wood_carver_activation,
+                    )?;
+                    let cost = self.quote_farm_payment(
+                        pending.player,
+                        &self.state.players[pending.player].farm,
+                        &fact.plan,
+                        &fact.room_costs,
+                        fact.renovation_cost,
+                        FarmCostContext {
+                            decline_hedge_keeper: fact.decline_hedge_keeper,
+                            wood_substitution: fact.wood_substitution,
+                            grant: pending.granted_action.as_ref(),
+                            work_turn: Some(pending.work_turn_event_id),
+                        },
+                        fact.wood_carver,
+                        fact.construction_payment,
+                    )?;
+                    let stored_reed = self.stored_reed_payment(
+                        pending.player,
+                        &fact.room_costs,
+                        fact.renovation_cost,
+                        &cost,
+                    )?;
+                    if stored_reed != fact.stored_reed {
+                        return Err(RuleError::InvalidDecision(
+                            "stored Reed payment source changed".into(),
+                        ));
+                    }
+                    let personal = pelt_roof::personal_cost(cost.clone(), stored_reed)?;
+                    pay_inventory(&mut self.state.players[pending.player].inventory, &personal)?;
+                    if let Some(payment) = stored_reed {
+                        self.pay_stored_reed(pending.player, payment)?;
+                    }
+                    if let FarmStep::Operation { fact, .. } =
+                        &mut pending.farm_steps[pending.farm_step_index]
+                    {
+                        fact.cost = cost;
+                    }
+                }
+                Ok(Stage::PaymentAfter)
+            }
+            Stage::PaymentAfter => Ok(Stage::FarmBody),
+            Stage::FarmBody => {
+                if let FarmStep::Operation {
+                    fact, operation, ..
+                } = step
+                {
+                    self.validate_stored_reed_source(pending.player, fact.stored_reed)?;
+                    self.validate_construction_payment(pending.player, fact.construction_payment)?;
+                    self.validate_bound_farm_grant(pending, &fact.plan)?;
+                    self.validate_borrowed_farm_modifier(pending, &fact)?;
+                    if fact.wood_carver.is_some() != fact.wood_carver_activation.is_some() {
+                        return Err(RuleError::InvalidDecision(
+                            "Wood Carver farm selection lost its source".into(),
+                        ));
+                    }
+                    self.validate_selected_wood_carver(
+                        pending.player,
+                        fact.wood_carver_activation,
+                    )?;
+                    if matches!(
+                        &fact.plan,
+                        FarmPlan::Build { .. } | FarmPlan::Renovate { .. } | FarmPlan::Fence { .. }
+                    ) {
+                        let current_cost = self.quote_farm_payment(
+                            pending.player,
+                            &self.state.players[pending.player].farm,
+                            &fact.plan,
+                            &fact.room_costs,
+                            fact.renovation_cost,
+                            FarmCostContext {
+                                decline_hedge_keeper: fact.decline_hedge_keeper,
+                                wood_substitution: fact.wood_substitution,
+                                grant: pending.granted_action.as_ref(),
+                                work_turn: Some(pending.work_turn_event_id),
+                            },
+                            fact.wood_carver,
+                            fact.construction_payment,
+                        )?;
+                        if current_cost != fact.cost {
+                            return Err(RuleError::InvalidFarmPlan(
+                                "selected construction cost changed after payment".into(),
+                            ));
+                        }
+                    }
+                    if fact.sow_sources != self.sow_sources(pending.player, &fact.plan) {
+                        return Err(RuleError::InvalidFarmPlan(
+                            "stale card cultivation activation".into(),
+                        ));
+                    }
+                    self.validate_renovation_permission(pending.player, &fact.plan)?;
+                    let current_plow = self.validate_plow_source(
+                        pending.player,
+                        &pending.space,
+                        pending.granted_action.is_some(),
+                        &fact.plan,
+                    )?;
+                    if current_plow != fact.plow_source {
+                        return Err(RuleError::InvalidFarmPlan("stale plough activation".into()));
+                    }
+                    // Seed placement is part of crop-sow, not a payment.
+                    if matches!(
+                        &fact.plan,
+                        FarmPlan::Sow { .. }
+                            | FarmPlan::SowWithSmallholder { .. }
+                            | FarmPlan::SowWithScarecrow { .. }
+                    ) {
+                        pay_inventory(
+                            &mut self.state.players[pending.player].inventory,
+                            &fact.cost,
+                        )?;
+                    }
+                    pending.progress.complete_farm(&fact.plan);
+                    // These are normal action-space subactions only. Granted
+                    // farm actions use `farm_grant`, so they never satisfy a
+                    // work-phase action-space condition.
+                    if pending.space == "build_rooms_or_stables"
+                        && matches!(&fact.plan, FarmPlan::Build { stables, .. } if !stables.is_empty())
+                    {
+                        pending.action_use.complete(ActionBranch::BuildStable);
+                    }
+                    if matches!(pending.space.as_str(), "fences" | "renovate_then_fences")
+                        && matches!(&fact.plan, FarmPlan::Fence { .. })
+                    {
+                        pending.action_use.complete(ActionBranch::BuildFences);
+                    }
+                    let before = self.state.players[pending.player].farm.clone();
+                    let is_fence = matches!(&fact.plan, FarmPlan::Fence { .. });
+                    let completes_five_player_room = pending.space
+                        == "p5_build_room_or_traveling_players"
+                        && matches!(&fact.plan, FarmPlan::Build { rooms, .. } if !rooms.is_empty());
+                    let (after, _, sow) = self.plan_farm_crop_body(
+                        pending.player,
+                        &before,
+                        &fact.plan,
+                        pending.granted_action.as_ref(),
+                    )?;
+                    if let Some(source) = fact.plow_source {
+                        self.commit_plow_use(source)?;
+                    }
+                    let sow = sow.map(|outcome| {
+                        self.state.players[pending.player].card_crops = outcome.card_crops;
+                        Box::new(outcome.result)
+                    });
+                    self.queue_winter_room_discard(
+                        pending.player,
+                        operation.event_id,
+                        pending.action_cause(),
+                    )?;
+                    let pasture_change = is_fence.then(|| before.pasture_change(&after));
+                    if is_fence {
+                        let (_, source) = self.fence_payment(
+                            pending.player,
+                            &before,
+                            &fact.plan,
+                            pending.granted_action.as_ref(),
+                            Some(pending.work_turn_event_id),
+                            fact.decline_hedge_keeper,
+                        )?;
+                        if let Some(source) = source {
+                            let qualified = self
+                                .state
+                                .card_table
+                                .rule_source(pending.player, source)
+                                .ok_or_else(|| {
+                                    RuleError::InvalidDecision(
+                                        "fence discount source changed".into(),
+                                    )
+                                })?;
+                            self.record_source_use(
+                                qualified.use_key(),
+                                Some(pending.work_turn_event_id),
+                            )?;
+                        }
+                    }
+                    let stable_discount = match &fact.plan {
+                        FarmPlan::Build { stables, .. } => self.gimlet_stable_discount(
+                            pending.player,
+                            stables.len(),
+                            pending.granted_action.as_ref(),
+                        ),
+                        _ => None,
+                    };
+                    if let FarmStep::Operation { fact, .. } =
+                        &mut pending.farm_steps[pending.farm_step_index]
+                    {
+                        fact.stable_discount = stable_discount;
+                    }
+                    if after.stables().len() > before.stables().len()
+                        && let Some(activation) = self.sawhorse_unused_activation(pending.player)
+                    {
+                        self.record_source_use(
+                            AbilityUseKey::Physical {
+                                activation_event_id: activation,
+                            },
+                            Some(pending.work_turn_event_id),
+                        )?;
+                    }
+                    if let Some(activation) = fact.wood_carver_activation {
+                        self.record_source_use(
+                            activation.use_key(),
+                            Some(pending.work_turn_event_id),
+                        )?;
+                    }
+                    self.state.players[pending.player].farm = after.clone();
+                    if let FarmStep::Operation { fact, .. } =
+                        &mut pending.farm_steps[pending.farm_step_index]
+                    {
+                        fact.result = Some(Box::new(FarmResult {
+                            before,
+                            after,
+                            pasture_change,
+                            sow,
+                        }));
+                    }
+                    if completes_five_player_room {
+                        pending.action_use.complete(ActionBranch::BuildRoom);
+                    }
+                }
+                Ok(Stage::FarmAfter)
+            }
+            _ => Err(RuleError::DecisionRequired),
+        }
+    }
+}
+
+pub(crate) fn affordable(stock: &Inventory, cost: &Inventory) -> bool {
+    cost.iter()
+        .all(|(good, amount)| stock.get(good).copied().unwrap_or(0) >= *amount)
+}
+pub(crate) fn pay_inventory(stock: &mut Inventory, cost: &Inventory) -> Result<(), RuleError> {
+    if !affordable(stock, cost) {
+        return Err(RuleError::InsufficientGoods);
+    }
+    for (good, amount) in cost {
+        if *amount == 0 {
+            continue;
+        }
+        let remaining = stock[good] - amount;
+        if remaining == 0 {
+            stock.remove(good);
+        } else {
+            stock.insert(*good, remaining);
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::card_table::CardTable;
+    use crate::cards::CardKind;
+    use crate::farm::{CellId, Crop, HouseMaterial, Planting};
+
+    fn fixture(space: &str, stock: Inventory) -> Game {
+        let mut game = (0..100)
+            .map(|seed| Game::new(seed, 0).unwrap())
+            .find(|game| game.state.spaces.iter().any(|s| s.id == space))
+            .unwrap();
+        // An operation-level fixture models resources earned in earlier rounds.
+        // Full-game serialization tests use only normal command-driven setup.
+        game.state.players[0].inventory = stock;
+        game
+    }
+    fn start(game: &mut Game, space: &str) {
+        if game.scheduled_space_round(space).is_some() {
+            crate::schedule_round_space_for_test(game, space);
+        }
+        game.apply(
+            "place",
+            Command::Place {
+                player: 0,
+                worker: 0,
+                space: space.into(),
+            },
+        )
+        .unwrap();
+        for step in 0..4 {
+            game.apply(&format!("before-{step}"), Command::Advance)
+                .unwrap();
+        }
+        assert_eq!(
+            game.state.pending.as_ref().unwrap().stage,
+            Stage::ActionChoice
+        );
+    }
+    fn finish(game: &mut Game) -> Vec<TraceEntry> {
+        let mut events = vec![];
+        for step in 0..80 {
+            if game.state.pending.is_none() {
+                return events;
+            }
+            events.extend(
+                game.apply(
+                    &format!("finish-{step}"),
+                    if game
+                        .legal_actions()
+                        .contains(&Command::FinishAction { player: 0 })
+                    {
+                        Command::FinishAction { player: 0 }
+                    } else {
+                        Command::Advance
+                    },
+                )
+                .unwrap()
+                .events,
+            );
+        }
+        panic!("farm resolution did not terminate")
+    }
+    fn activate(game: &mut Game, card: CardId) {
+        let prepared = game
+            .state
+            .card_table
+            .prepare_play(
+                0,
+                card,
+                &game.state.players[0].inventory,
+                CostChoice::Resources,
+                (cards::metadata(card).kind == CardKind::Occupation).then_some(0),
+                game.state.round,
+            )
+            .unwrap();
+        let instance = game.allocate_id().unwrap();
+        game.state
+            .card_table
+            .commit_play(prepared, instance)
+            .unwrap();
+    }
+    fn cost_reduction_fixture(stock: Inventory, cards: &[CardId]) -> Game {
+        let mut game = fixture("build_rooms_or_stables", stock);
+        game.state.card_table = CardTable::new(std::array::from_fn(|player| {
+            if player == 0 { cards.to_vec() } else { vec![] }
+        }))
+        .unwrap();
+        for &card in cards {
+            activate(&mut game, card);
+        }
+        game
+    }
+
+    fn clay_roof_substitution(amount: u32) -> cards::HouseCostPlan {
+        cards::HouseCostPlan {
+            construction_discount: None,
+            designer: None,
+            reed: cards::ReedCostPlan::Roofs {
+                clay: amount,
+                wood: 0,
+            },
+            frame: None,
+        }
+    }
+
+    #[test]
+    fn mixed_house_paid_price_must_still_match_at_room_and_renovation_body() {
+        for modified in [true, false] {
+            for renovation in [false, true] {
+                let stock = goods(&[(Good::Wood, 20), (Good::Clay, 20), (Good::Reed, 20)]);
+                let mut game = cost_reduction_fixture(
+                    stock.clone(),
+                    &[CardId::FrameBuilder, CardId::Bricklayer],
+                );
+                let plan = if renovation {
+                    game.state
+                        .spaces
+                        .push(round_space("renovate_then_improvement"));
+                    FarmPlan::Renovate {
+                        route: crate::farm::RenovationRoute::NextMaterial,
+                    }
+                } else {
+                    game.state.players[0].farm = game.state.players[0]
+                        .farm
+                        .clone()
+                        .plan(FarmPlan::Renovate {
+                            route: crate::farm::RenovationRoute::NextMaterial,
+                        })
+                        .unwrap()
+                        .0;
+                    FarmPlan::Build {
+                        rooms: vec![CellId::try_from(2).unwrap()],
+                        stables: vec![],
+                    }
+                };
+                start(
+                    &mut game,
+                    if renovation {
+                        "renovate_then_improvement"
+                    } else {
+                        "build_rooms_or_stables"
+                    },
+                );
+                let substitutions = cards::HouseCostPlan {
+                    designer: None,
+                    construction_discount: None,
+                    reed: cards::ReedCostPlan::Ordinary,
+                    frame: Some(cards::FrameMaterial::Clay),
+                };
+                let room_costs = if renovation {
+                    vec![]
+                } else {
+                    vec![if modified {
+                        cards::RoomCostChoice::Modified {
+                            base_card: None,
+                            substitutions,
+                        }
+                    } else {
+                        cards::RoomCostChoice::Ordinary
+                    }]
+                };
+                game.apply(
+                    "select-house-price",
+                    Command::ChooseFarm {
+                        wood_substitution: None,
+                        decline_hedge_keeper: false,
+                        construction_payment: None,
+                        wood_carver: None,
+                        player: 0,
+                        plan,
+                        room_costs,
+                        renovation_cost: (renovation && modified).then_some(substitutions),
+                    },
+                )
+                .unwrap();
+                for advance in 0..40 {
+                    if game.state.pending.as_ref().unwrap().stage == Stage::FarmBody {
+                        break;
+                    }
+                    game.apply(&format!("pay-house-price-{advance}"), Command::Advance)
+                        .unwrap();
+                }
+                let pending = game.state.pending.as_ref().unwrap();
+                assert_eq!(pending.stage, Stage::FarmBody);
+                let FarmStep::Operation { fact, .. } =
+                    pending.farm_steps[pending.farm_step_index].clone()
+                else {
+                    unreachable!()
+                };
+                let without_discount = cost_reduction_fixture(stock, &[CardId::FrameBuilder]);
+                game.state.card_table = without_discount.state.card_table;
+                let live_price = game
+                    .quote_farm_cost(
+                        0,
+                        &game.state.players[0].farm,
+                        &fact.plan,
+                        &fact.room_costs,
+                        fact.renovation_cost,
+                        FarmCostContext {
+                            wood_substitution: None,
+                            decline_hedge_keeper: false,
+                            grant: None,
+                            work_turn: None,
+                        },
+                    )
+                    .unwrap();
+                assert!(
+                    live_price.get(&Good::Clay).copied().unwrap_or(0)
+                        > fact.cost.get(&Good::Clay).copied().unwrap_or(0)
+                );
+                let before = game.clone();
+                assert!(
+                    game.apply("stale-paid-house-price", Command::Advance)
+                        .is_err(),
+                    "modified={modified}, renovation={renovation}"
+                );
+                assert_eq!(game, before);
+            }
+        }
+    }
+
+    #[test]
+    fn clay_roof_renovation_candidates_and_saved_actual_payment_use_clay() {
+        for (route, owned, stock, expected) in [
+            (
+                crate::farm::RenovationRoute::NextMaterial,
+                vec![CardId::Renovator, CardId::ClayRoof],
+                goods(&[(Good::Clay, 1)]),
+                goods(&[(Good::Clay, 1)]),
+            ),
+            (
+                crate::farm::RenovationRoute::DirectToStone,
+                vec![CardId::Conservator, CardId::ClayRoof, CardId::Thatcher],
+                goods(&[(Good::Stone, 2), (Good::Clay, 1)]),
+                goods(&[(Good::Stone, 2), (Good::Clay, 1)]),
+            ),
+        ] {
+            let mut game = cost_reduction_fixture(stock.clone(), &owned);
+            game.state.round = game
+                .scheduled_space_round("renovate_then_improvement")
+                .unwrap();
+            game.state
+                .spaces
+                .push(round_space("renovate_then_improvement"));
+            let plan = FarmPlan::Renovate { route };
+            let selected = Command::ChooseFarm {
+                decline_hedge_keeper: false,
+                construction_payment: None,
+                wood_substitution: None,
+                wood_carver: None,
+                player: 0,
+                plan: plan.clone(),
+                room_costs: vec![],
+                renovation_cost: Some(clay_roof_substitution(1)),
+            };
+            assert!(
+                game.has_farm_action(0, "renovate_then_improvement"),
+                "substitution makes the placement affordable"
+            );
+            start(&mut game, "renovate_then_improvement");
+            assert!(game.legal_actions().contains(&selected));
+            let receipt = game.apply("clay-roof-renovate", selected.clone()).unwrap();
+            assert_eq!(game.apply("clay-roof-renovate", selected).unwrap(), receipt);
+            let mut restored: Game =
+                serde_json::from_value(serde_json::to_value(&game).unwrap()).unwrap();
+            fn finish_renovation(game: &mut Game) -> Vec<TraceEntry> {
+                let mut events = Vec::new();
+                for i in 0..100 {
+                    if game.state.pending.is_none() {
+                        return events;
+                    }
+                    let command = if game
+                        .state
+                        .pending
+                        .as_ref()
+                        .is_some_and(|p| p.stage == Stage::ActionChoice)
+                    {
+                        Command::FinishAction { player: 0 }
+                    } else {
+                        Command::Advance
+                    };
+                    let mut restored: Game =
+                        serde_json::from_value(serde_json::to_value(&game).unwrap()).unwrap();
+                    let id = format!("roof-reno-finish-{i}");
+                    let result = game.apply(&id, command.clone()).unwrap();
+                    assert_eq!(restored.apply(&id, command.clone()).unwrap(), result);
+                    assert_eq!(&restored, game);
+                    let completed = restored.clone();
+                    assert_eq!(restored.apply(&id, command).unwrap(), result);
+                    assert_eq!(restored, completed);
+                    events.extend(result.events);
+                }
+                panic!("renovation continuation");
+            }
+            let events = finish_renovation(&mut game);
+            assert_eq!(events, finish_renovation(&mut restored));
+            assert_eq!(game, restored);
+            let fact = events
+                .iter()
+                .find(|e| e.stage == Stage::PaymentBody)
+                .unwrap()
+                .farm
+                .as_ref()
+                .unwrap();
+            assert_eq!(fact.renovation_cost, Some(clay_roof_substitution(1)));
+            assert_eq!(fact.cost, expected);
+            assert!(game.state.players[0].inventory.is_empty());
+            game.apply("clay-roof-reno-undo", Command::Undo { player: 0 })
+                .unwrap();
+            assert_eq!(game.state.players[0].farm.material(), HouseMaterial::Wood);
+            assert_eq!(game.state.players[0].inventory, stock);
+        }
+    }
+
+    #[test]
+    fn clay_roof_room_choices_preserve_mixed_bases_and_payment_facts() {
+        let stock = goods(&[
+            (Good::Wood, 6),
+            (Good::Stone, 1),
+            (Good::Clay, 3),
+            (Good::Reed, 1),
+        ]);
+        let mut game = cost_reduction_fixture(
+            stock.clone(),
+            &[CardId::Carpenter, CardId::Axe, CardId::ClayRoof],
+        );
+        let plan = FarmPlan::Build {
+            rooms: vec![CellId::try_from(2).unwrap(), CellId::try_from(3).unwrap()],
+            stables: vec![],
+        };
+        let choices = vec![
+            cards::RoomCostChoice::Modified {
+                base_card: Some(CardId::Carpenter),
+                substitutions: clay_roof_substitution(1),
+            },
+            cards::RoomCostChoice::Modified {
+                base_card: Some(CardId::Axe),
+                substitutions: clay_roof_substitution(2),
+            },
+        ];
+        // Axe itself costs Wood1+Stone1 at activation; the fixture models only earned operation stock.
+        game.state.players[0].inventory =
+            goods(&[(Good::Wood, 5), (Good::Clay, 3), (Good::Reed, 1)]);
+        let before = game.state.players[0].inventory.clone();
+        start(&mut game, "build_rooms_or_stables");
+        let command = Command::ChooseFarm {
+            decline_hedge_keeper: false,
+            construction_payment: None,
+            wood_substitution: None,
+            wood_carver: None,
+            player: 0,
+            plan: plan.clone(),
+            room_costs: choices.clone(),
+            renovation_cost: None,
+        };
+        assert!(
+            game.farm_cost_choices(0, &game.state.players[0].farm, plan, None)
+                .iter()
+                .any(|candidate| candidate.room_costs == choices)
+        );
+        game.apply("mixed-clay-roof", command).unwrap();
+        let events = finish(&mut game);
+        assert_eq!(game.state.players[0].farm.room_count(), 4);
+        assert!(game.state.players[0].inventory.is_empty());
+        let facts: Vec<_> = events
+            .iter()
+            .filter(|e| e.stage == Stage::PaymentBody)
+            .map(|e| e.farm.as_ref().unwrap())
+            .collect();
+        assert_eq!(facts.len(), 2);
+        assert_eq!(
+            facts[0].cost,
+            goods(&[(Good::Wood, 3), (Good::Clay, 1), (Good::Reed, 1)])
+        );
+        assert_eq!(facts[1].cost, goods(&[(Good::Wood, 2), (Good::Clay, 2)]));
+        assert_eq!(facts[0].room_costs, choices[..1]);
+        assert_eq!(facts[1].room_costs, choices[1..]);
+        let aggregate = events
+            .iter()
+            .find(|e| {
+                e.boundary == Some(Boundary::After)
+                    && e.operation
+                        .as_ref()
+                        .is_some_and(|o| o.target == "house-extend")
+            })
+            .unwrap()
+            .farm
+            .as_ref()
+            .unwrap();
+        assert_eq!(aggregate.room_costs, choices);
+        assert_eq!(aggregate.renovation_cost, None);
+        game.apply("mixed-clay-roof-undo", Command::Undo { player: 0 })
+            .unwrap();
+        assert_eq!(game.state.players[0].inventory, before);
+    }
+
+    #[test]
+    fn clay_roof_invalid_source_scope_and_lost_payment_ownership_are_atomic() {
+        let mut game = cost_reduction_fixture(
+            goods(&[(Good::Wood, 5), (Good::Clay, 2)]),
+            &[CardId::Carpenter, CardId::ClayRoof],
+        );
+        start(&mut game, "build_rooms_or_stables");
+        let plan = FarmPlan::Build {
+            rooms: vec![CellId::try_from(2).unwrap()],
+            stables: vec![],
+        };
+        let valid = cards::RoomCostChoice::Modified {
+            base_card: None,
+            substitutions: clay_roof_substitution(2),
+        };
+        for (choice, renovation_cost) in [
+            (valid, Some(clay_roof_substitution(1))),
+            (
+                cards::RoomCostChoice::Modified {
+                    base_card: None,
+                    substitutions: clay_roof_substitution(0),
+                },
+                None,
+            ),
+        ] {
+            let before = game.clone();
+            assert!(
+                game.apply(
+                    "bad-roof-choice",
+                    Command::ChooseFarm {
+                        decline_hedge_keeper: false,
+                        construction_payment: None,
+                        wood_substitution: None,
+                        wood_carver: None,
+                        player: 0,
+                        plan: plan.clone(),
+                        room_costs: vec![choice],
+                        renovation_cost
+                    }
+                )
+                .is_err()
+            );
+            assert_eq!(game, before);
+        }
+        game.state.pending.as_mut().unwrap().granted_action =
+            Some(cards::GrantedAction::BuildRoom {
+                cost: Inventory::new(),
+                forbidden_material: None,
+            });
+        let before = game.clone();
+        assert!(
+            game.apply(
+                "free-roof-choice",
+                Command::ChooseFarm {
+                    decline_hedge_keeper: false,
+                    construction_payment: None,
+                    wood_substitution: None,
+                    wood_carver: None,
+                    player: 0,
+                    plan: plan.clone(),
+                    room_costs: vec![valid],
+                    renovation_cost: None
+                }
+            )
+            .is_err()
+        );
+        assert_eq!(game, before);
+        assert!(
+            game.granted_farm_choices(
+                0,
+                &cards::GrantedAction::BuildRoom {
+                    cost: Inventory::new(),
+                    forbidden_material: None
+                }
+            )
+            .iter()
+            .all(
+                |choice| choice.room_costs == [cards::RoomCostChoice::Ordinary]
+                    && choice.renovation_cost.is_none()
+            )
+        );
+        game.state.pending.as_mut().unwrap().granted_action = None;
+        game.apply(
+            "valid-roof-choice",
+            Command::ChooseFarm {
+                decline_hedge_keeper: false,
+                construction_payment: None,
+                wood_substitution: None,
+                wood_carver: None,
+                player: 0,
+                plan,
+                room_costs: vec![valid],
+                renovation_cost: None,
+            },
+        )
+        .unwrap();
+        for i in 0..20 {
+            if game.state.pending.as_ref().unwrap().stage == Stage::PaymentBody {
+                break;
+            }
+            game.apply(&format!("roof-before-{i}"), Command::Advance)
+                .unwrap();
+        }
+        let mut lost_at_payment = game.clone();
+        lost_at_payment.state.card_table = CardTable::new(std::array::from_fn(|_| vec![])).unwrap();
+        let before = lost_at_payment.clone();
+        assert!(
+            lost_at_payment
+                .apply("lost-roof-source", Command::Advance)
+                .is_err()
+        );
+        assert_eq!(lost_at_payment, before);
+        for i in 0..20 {
+            if game.state.pending.as_ref().unwrap().stage == Stage::FarmBody {
+                break;
+            }
+            game.apply(&format!("roof-paid-{i}"), Command::Advance)
+                .unwrap();
+        }
+        game.state.card_table = CardTable::new(std::array::from_fn(|_| vec![])).unwrap();
+        let before = game.clone();
+        assert!(
+            game.apply("lost-roof-at-farm-body", Command::Advance)
+                .is_err()
+        );
+        assert_eq!(game, before);
+    }
+
+    #[test]
+    fn conservator_choices_require_permission_and_quote_destination_reductions() {
+        let next = FarmPlan::Renovate {
+            route: crate::farm::RenovationRoute::NextMaterial,
+        };
+        let direct = FarmPlan::Renovate {
+            route: crate::farm::RenovationRoute::DirectToStone,
+        };
+        let stock = goods(&[(Good::Clay, 2), (Good::Stone, 2), (Good::Reed, 1)]);
+        let mut without = cost_reduction_fixture(stock.clone(), &[]);
+        without
+            .state
+            .spaces
+            .push(round_space("renovate_then_improvement"));
+        assert!(
+            without
+                .farm_choices(0, "renovate_then_improvement")
+                .iter()
+                .any(|c| c.plan == next)
+        );
+        assert!(
+            !without
+                .farm_choices(0, "renovate_then_improvement")
+                .iter()
+                .any(|c| c.plan == direct)
+        );
+        assert!(
+            without
+                .quote_farm_cost(
+                    0,
+                    &without.state.players[0].farm,
+                    &direct,
+                    &[],
+                    None,
+                    FarmCostContext::default()
+                )
+                .is_err()
+        );
+        let with = cost_reduction_fixture(stock, &[CardId::Conservator]);
+        let choices = with.farm_choices(0, "renovate_then_improvement");
+        assert!(choices.iter().any(|c| c.plan == next));
+        assert!(choices.iter().any(|c| c.plan == direct));
+        assert!(
+            !with
+                .farm_choices(0, "build_rooms_or_stables")
+                .iter()
+                .any(|c| c.plan == direct)
+        );
+        assert_eq!(
+            with.quote_farm_cost(
+                0,
+                &with.state.players[0].farm,
+                &direct,
+                &[],
+                None,
+                FarmCostContext::default()
+            )
+            .unwrap(),
+            goods(&[(Good::Stone, 2), (Good::Reed, 1)])
+        );
+        for (owned, expected) in [
+            (
+                vec![CardId::Conservator, CardId::Stonecutter],
+                goods(&[(Good::Stone, 1), (Good::Reed, 1)]),
+            ),
+            (
+                vec![CardId::Conservator, CardId::Renovator, CardId::Thatcher],
+                Inventory::new(),
+            ),
+        ] {
+            let game = cost_reduction_fixture(Inventory::new(), &owned);
+            assert_eq!(
+                game.quote_farm_cost(
+                    0,
+                    &game.state.players[0].farm,
+                    &direct,
+                    &[],
+                    None,
+                    FarmCostContext::default()
+                )
+                .unwrap(),
+                expected
+            );
+        }
+        let no_stone = cost_reduction_fixture(
+            goods(&[(Good::Clay, 2), (Good::Reed, 1)]),
+            &[CardId::Conservator],
+        );
+        assert!(
+            !no_stone
+                .farm_choices(0, "renovate_then_improvement")
+                .iter()
+                .any(|c| c.plan == direct)
+        );
+    }
+
+    #[test]
+    fn conservator_normal_action_is_one_paid_wood_to_stone_operation() {
+        let mut game = cost_reduction_fixture(
+            goods(&[(Good::Clay, 2), (Good::Stone, 2), (Good::Reed, 1)]),
+            &[
+                CardId::Conservator,
+                CardId::ClayHutBuilder,
+                CardId::Manservant,
+            ],
+        );
+        game.state
+            .spaces
+            .push(round_space("renovate_then_improvement"));
+        start(&mut game, "renovate_then_improvement");
+        let plan = FarmPlan::Renovate {
+            route: crate::farm::RenovationRoute::DirectToStone,
+        };
+        let selected = Command::ChooseFarm {
+            decline_hedge_keeper: false,
+            construction_payment: None,
+            wood_substitution: None,
+            wood_carver: None,
+            renovation_cost: None,
+            player: 0,
+            plan: plan.clone(),
+            room_costs: vec![],
+        };
+        assert!(game.legal_actions().contains(&selected));
+        let transition = game.apply("direct-renovate", selected).unwrap();
+        let mut events = transition.events;
+        for i in 0..100 {
+            if game
+                .legal_actions()
+                .contains(&Command::FinishAction { player: 0 })
+            {
+                break;
+            }
+            let command = game.recommend().expect("direct renovation continuation");
+            events.extend(
+                game.apply(&format!("direct-after-{i}"), command)
+                    .unwrap()
+                    .events,
+            );
+        }
+        assert_eq!(game.state.players[0].farm.material(), HouseMaterial::Stone);
+        assert_eq!(game.state.players[0].inventory, goods(&[(Good::Clay, 2)]));
+        assert!(
+            game.state
+                .card_table
+                .reservations()
+                .any(|r| r.source == CardId::ClayHutBuilder)
+        );
+        assert!(
+            game.state
+                .card_table
+                .reservations()
+                .any(|r| r.source == CardId::Manservant)
+        );
+        let afters: Vec<_> = events
+            .iter()
+            .filter(|e| {
+                e.operation
+                    .as_ref()
+                    .is_some_and(|op| op.target == "house-renovate")
+                    && e.boundary == Some(Boundary::After)
+            })
+            .collect();
+        assert_eq!(afters.len(), 1);
+        let result = afters[0].farm.as_ref().unwrap().result.as_ref().unwrap();
+        assert_eq!(result.before.material(), HouseMaterial::Wood);
+        assert_eq!(result.after.material(), HouseMaterial::Stone);
+        assert_eq!(afters[0].farm.as_ref().unwrap().plan, plan);
+        assert_eq!(
+            afters[0].farm.as_ref().unwrap().cost,
+            goods(&[(Good::Stone, 2), (Good::Reed, 1)])
+        );
+    }
+
+    #[test]
+    fn conservator_permission_is_checked_again_at_actual_payment() {
+        let mut game = cost_reduction_fixture(
+            goods(&[(Good::Stone, 2), (Good::Reed, 1)]),
+            &[CardId::Conservator],
+        );
+        game.state
+            .spaces
+            .push(round_space("renovate_then_improvement"));
+        start(&mut game, "renovate_then_improvement");
+        game.apply(
+            "direct-plan",
+            Command::ChooseFarm {
+                decline_hedge_keeper: false,
+                construction_payment: None,
+                wood_substitution: None,
+                wood_carver: None,
+                renovation_cost: None,
+                player: 0,
+                plan: FarmPlan::Renovate {
+                    route: crate::farm::RenovationRoute::DirectToStone,
+                },
+                room_costs: vec![],
+            },
+        )
+        .unwrap();
+        for i in 0..20 {
+            if game.state.pending.as_ref().unwrap().stage == Stage::PaymentBody {
+                break;
+            }
+            game.apply(&format!("payment-before-{i}"), Command::Advance)
+                .unwrap();
+        }
+        game.state.card_table = CardTable::new(std::array::from_fn(|_| vec![])).unwrap();
+        let unchanged = game.clone();
+        assert!(game.apply("lost-conservator", Command::Advance).is_err());
+        assert_eq!(game, unchanged);
+    }
+
+    #[test]
+    fn conservator_permission_is_checked_again_at_farm_body() {
+        for free in [false, true] {
+            let owned = if free {
+                vec![CardId::Conservator, CardId::Renovator, CardId::Thatcher]
+            } else {
+                vec![CardId::Conservator]
+            };
+            let mut game =
+                cost_reduction_fixture(goods(&[(Good::Stone, 2), (Good::Reed, 1)]), &owned);
+            game.state
+                .spaces
+                .push(round_space("renovate_then_improvement"));
+            start(&mut game, "renovate_then_improvement");
+            game.apply(
+                "body-plan",
+                Command::ChooseFarm {
+                    decline_hedge_keeper: false,
+                    construction_payment: None,
+                    wood_substitution: None,
+                    wood_carver: None,
+                    renovation_cost: None,
+                    player: 0,
+                    plan: FarmPlan::Renovate {
+                        route: crate::farm::RenovationRoute::DirectToStone,
+                    },
+                    room_costs: vec![],
+                },
+            )
+            .unwrap();
+            assert_eq!(
+                game.state
+                    .pending
+                    .as_ref()
+                    .unwrap()
+                    .farm_steps
+                    .iter()
+                    .any(|step| {
+                        matches!(
+                            step,
+                            FarmStep::Operation {
+                                payment: Some(_),
+                                ..
+                            }
+                        )
+                    }),
+                !free
+            );
+            for i in 0..20 {
+                if game.state.pending.as_ref().unwrap().stage == Stage::FarmBody {
+                    break;
+                }
+                game.apply(&format!("farm-before-{i}"), Command::Advance)
+                    .unwrap();
+            }
+            assert_eq!(game.state.pending.as_ref().unwrap().stage, Stage::FarmBody);
+            assert_eq!(game.state.players[0].farm.material(), HouseMaterial::Wood);
+            game.state.card_table = CardTable::new(std::array::from_fn(|_| vec![])).unwrap();
+            let unchanged = game.clone();
+            assert!(
+                game.apply("lost-permission-at-body", Command::Advance)
+                    .is_err()
+            );
+            assert_eq!(game, unchanged);
+        }
+    }
+
+    #[test]
+    fn fence_contracts_hedge_keeper_four_fences_cost_one_and_requires_a_first_piece() {
+        let hedge = CardId::try_from(101175).unwrap();
+        let mut game = cost_reduction_fixture(goods(&[(Good::Wood, 1)]), &[hedge]);
+        let plan = FarmPlan::Fence {
+            edges: CellId::new(4, 2)
+                .unwrap()
+                .edges()
+                .into_iter()
+                .collect::<BTreeSet<_>>()
+                .into_iter()
+                .collect(),
+        };
+        assert!(game.has_farm_action(0, "fences"));
+        assert!(
+            game.farm_choices(0, "fences")
+                .iter()
+                .any(|choice| choice.plan == plan)
+        );
+        assert_eq!(
+            game.quote_farm_cost(
+                0,
+                &game.state.players[0].farm,
+                &plan,
+                &[],
+                None,
+                FarmCostContext {
+                    decline_hedge_keeper: false,
+                    wood_substitution: None,
+                    grant: None,
+                    work_turn: None
+                }
+            )
+            .unwrap(),
+            goods(&[(Good::Wood, 1)])
+        );
+        game.state.players[0].inventory.clear();
+        assert!(!game.has_farm_action(0, "fences"));
+        assert!(game.farm_choices(0, "fences").is_empty());
+    }
+
+    fn mini_pasture_grant() -> cards::GrantedAction {
+        serde_json::from_value(serde_json::json!({"kind":"fence_single_space"})).unwrap()
+    }
+
+    #[test]
+    fn fence_contracts_mini_pasture_is_free_and_combines_bonus_in_one_plan() {
+        let action = mini_pasture_grant();
+        let single = FarmPlan::Fence {
+            edges: CellId::new(4, 2)
+                .unwrap()
+                .edges()
+                .into_iter()
+                .collect::<BTreeSet<_>>()
+                .into_iter()
+                .collect(),
+        };
+        let game = fixture("fences", Inventory::new());
+        assert!(
+            game.granted_farm_choices(0, &action)
+                .iter()
+                .any(|choice| choice.plan == single)
+        );
+        let edges: BTreeSet<_> = [CellId::new(4, 2).unwrap(), CellId::new(3, 2).unwrap()]
+            .into_iter()
+            .flat_map(|cell| cell.edges())
+            .collect();
+        assert_eq!(edges.len(), 7);
+        let combined = FarmPlan::Fence {
+            edges: edges.into_iter().collect(),
+        };
+        assert!(
+            !game
+                .granted_farm_choices(0, &action)
+                .iter()
+                .any(|choice| choice.plan == combined)
+        );
+        let game = cost_reduction_fixture(Inventory::new(), &[CardId::try_from(101175).unwrap()]);
+        assert!(
+            game.granted_farm_choices(0, &action)
+                .iter()
+                .any(|choice| choice.plan == combined)
+        );
+    }
+
+    #[test]
+    fn fence_contracts_mini_requires_unfenced_single_space_but_allows_stable() {
+        let action = mini_pasture_grant();
+        let cell = CellId::new(4, 2).unwrap();
+        let mut game = fixture("fences", Inventory::new());
+        game.state.players[0].farm = game.state.players[0]
+            .farm
+            .plan(FarmPlan::Build {
+                rooms: vec![],
+                stables: vec![cell],
+            })
+            .unwrap()
+            .0;
+        let plan = FarmPlan::Fence {
+            edges: cell
+                .edges()
+                .into_iter()
+                .collect::<BTreeSet<_>>()
+                .into_iter()
+                .collect(),
+        };
+        assert!(
+            game.granted_farm_choices(0, &action)
+                .iter()
+                .any(|choice| choice.plan == plan)
+        );
+        game.state.players[0].farm = game.state.players[0].farm.plan(plan.clone()).unwrap().0;
+        assert!(!game.granted_farm_plan_matches(0, &action, &plan));
+        let distant = FarmPlan::Fence {
+            edges: CellId::new(2, 0).unwrap().edges().to_vec(),
+        };
+        assert!(
+            !game
+                .granted_farm_choices(0, &action)
+                .iter()
+                .any(|choice| choice.plan == distant)
+        );
+    }
+
+    #[test]
+    fn fence_contracts_actual_payment_fact_and_bonus_usage_share_the_work_turn() {
+        let mut game = fixture("fences", goods(&[(Good::Wood, 1)]));
+        game.state.card_table =
+            CardTable::new([vec![CardId::HedgeKeeper], vec![], vec![], vec![], vec![]]).unwrap();
+        activate(&mut game, CardId::HedgeKeeper);
+        let plan = FarmPlan::Fence {
+            edges: CellId::new(4, 2)
+                .unwrap()
+                .edges()
+                .into_iter()
+                .collect::<BTreeSet<_>>()
+                .into_iter()
+                .collect(),
+        };
+        start(&mut game, "fences");
+        let turn = game.farm_work_turn().unwrap();
+        let activation = game
+            .state
+            .card_table
+            .activation(CardId::HedgeKeeper)
+            .unwrap()
+            .event_id;
+        let command = Command::ChooseFarm {
+            decline_hedge_keeper: false,
+            construction_payment: None,
+            wood_substitution: None,
+            wood_carver: None,
+            renovation_cost: None,
+            player: 0,
+            plan,
+            room_costs: vec![],
+        };
+        game.apply("hedge-selected-plan", command.clone()).unwrap();
+        let selected = game.clone();
+        game.apply("hedge-selected-plan", command).unwrap();
+        assert_eq!(game, selected);
+        assert!(
+            !game.source_used_in_turn(
+                AbilityUseKey::Physical {
+                    activation_event_id: activation
+                },
+                Some(turn)
+            ),
+            "quoting does not consume allowance"
+        );
+        let events = finish(&mut game);
+        assert!(game.state.players[0].inventory.is_empty());
+        let fact = events
+            .iter()
+            .find(|event| event.stage == Stage::FarmAfter)
+            .unwrap()
+            .farm
+            .as_ref()
+            .unwrap();
+        assert_eq!(fact.cost, goods(&[(Good::Wood, 1)]));
+        assert_eq!(
+            fact.result.as_ref().unwrap().after.fences().len()
+                - fact.result.as_ref().unwrap().before.fences().len(),
+            4
+        );
+        assert!(game.source_used_in_turn(
+            AbilityUseKey::Physical {
+                activation_event_id: activation
+            },
+            Some(turn)
+        ));
+        assert_eq!(
+            game.fence_piece_budget(0, &goods(&[(Good::Wood, 1)]), None, Some(turn)),
+            1
+        );
+        assert_eq!(
+            game.fence_piece_budget(0, &goods(&[(Good::Wood, 1)]), None, Some(turn + 1)),
+            4
+        );
+    }
+
+    #[test]
+    fn fence_contracts_ordinary_fence_grant_gets_discount_and_foreign_owner_does_not() {
+        let game = cost_reduction_fixture(goods(&[(Good::Wood, 1)]), &[CardId::HedgeKeeper]);
+        assert!(
+            game.granted_farm_choices(0, &cards::GrantedAction::Fence)
+                .iter()
+                .any(
+                    |choice| matches!(&choice.plan, FarmPlan::Fence { edges } if edges.len() == 4)
+                )
+        );
+        let plan = FarmPlan::Fence {
+            edges: CellId::new(4, 2).unwrap().edges().to_vec(),
+        };
+        assert_eq!(
+            game.quote_farm_cost(
+                1,
+                &game.state.players[1].farm,
+                &plan,
+                &[],
+                None,
+                FarmCostContext {
+                    decline_hedge_keeper: false,
+                    wood_substitution: None,
+                    grant: None,
+                    work_turn: None
+                }
+            )
+            .unwrap(),
+            goods(&[(Good::Wood, 4)])
+        );
+        let room = FarmPlan::Build {
+            rooms: vec![],
+            stables: vec![CellId::new(4, 2).unwrap()],
+        };
+        assert_eq!(
+            game.quote_farm_cost(
+                0,
+                &game.state.players[0].farm,
+                &room,
+                &[],
+                None,
+                FarmCostContext {
+                    decline_hedge_keeper: false,
+                    wood_substitution: None,
+                    grant: None,
+                    work_turn: None
+                }
+            )
+            .unwrap(),
+            goods(&[(Good::Wood, 2)])
+        );
+    }
+
+    #[test]
+    fn fence_contracts_mini_excludes_paid_extras_and_retains_piece_limit() {
+        let game = cost_reduction_fixture(goods(&[(Good::Wood, 50)]), &[CardId::HedgeKeeper]);
+        let action = mini_pasture_grant();
+        let edges: BTreeSet<_> = [
+            CellId::new(2, 2).unwrap(),
+            CellId::new(3, 2).unwrap(),
+            CellId::new(4, 2).unwrap(),
+        ]
+        .into_iter()
+        .flat_map(|cell| cell.edges())
+        .collect();
+        assert_eq!(edges.len(), 10);
+        let plan = FarmPlan::Fence {
+            edges: edges.into_iter().collect(),
+        };
+        assert!(
+            game.quote_farm_cost(
+                0,
+                &game.state.players[0].farm,
+                &plan,
+                &[],
+                None,
+                FarmCostContext {
+                    decline_hedge_keeper: false,
+                    wood_substitution: None,
+                    grant: Some(&action),
+                    work_turn: None
+                }
+            )
+            .is_err()
+        );
+        let plans = game.granted_farm_choices(0, &action);
+        assert!(!plans.iter().any(|choice| choice.plan == plan));
+        assert!(
+            plans.iter().all(
+                |choice| matches!(&choice.plan, FarmPlan::Fence { edges } if edges.len() <= 7)
+            )
+        );
+        assert_eq!(
+            game.fence_piece_budget(0, &goods(&[(Good::Wood, 50)]), None, None),
+            15
+        );
+    }
+
+    #[test]
+    fn room_bases_legacy_command_keeps_ordinary_price_with_owned_cheaper_base() {
+        let mut game = cost_reduction_fixture(
+            goods(&[(Good::Wood, 5), (Good::Reed, 2)]),
+            &[CardId::Carpenter],
+        );
+        let plan = FarmPlan::Build {
+            rooms: vec![CellId::try_from(2).unwrap()],
+            stables: vec![],
+        };
+        start(&mut game, "build_rooms_or_stables");
+        let legacy = serde_json::json!({"type":"choose_farm", "player":0, "plan":plan});
+        let command: Command = serde_json::from_value(legacy.clone()).unwrap();
+        assert!(game.legal_actions().contains(&command));
+        let mut invalid = legacy;
+        invalid["room_costs"] = serde_json::json!([]);
+        let before = game.clone();
+        assert!(
+            game.apply("explicit-empty", serde_json::from_value(invalid).unwrap())
+                .is_err()
+        );
+        assert_eq!(game, before);
+        game.apply("legacy-ordinary", command).unwrap();
+        let facts = finish(&mut game);
+        assert!(game.state.players[0].inventory.is_empty());
+        let paid = facts
+            .iter()
+            .find(|event| event.stage == Stage::PaymentBody)
+            .unwrap()
+            .farm
+            .as_ref()
+            .unwrap();
+        assert_eq!(paid.cost, goods(&[(Good::Wood, 5), (Good::Reed, 2)]));
+        assert_eq!(paid.room_costs, vec![cards::RoomCostChoice::Ordinary]);
+    }
+
+    #[test]
+    fn room_bases_mixed_two_rooms_use_real_remaining_stock() {
+        let mut game = cost_reduction_fixture(
+            goods(&[(Good::Wood, 2)]),
+            &[CardId::Carpenter, CardId::ClaySupports],
+        );
+        game.state.players[0].inventory =
+            goods(&[(Good::Clay, 5), (Good::Wood, 1), (Good::Reed, 3)]);
+        game.state.players[0].farm = game.state.players[0]
+            .farm
+            .plan(FarmPlan::Renovate {
+                route: crate::farm::RenovationRoute::NextMaterial,
+            })
+            .unwrap()
+            .0;
+        let plan = FarmPlan::Build {
+            rooms: vec![CellId::try_from(2).unwrap(), CellId::try_from(3).unwrap()],
+            stables: vec![],
+        };
+        let selected = vec![
+            cards::RoomCostChoice::Card {
+                card: CardId::Carpenter,
+            },
+            cards::RoomCostChoice::Card {
+                card: CardId::ClaySupports,
+            },
+        ];
+        let choices = game.farm_choices(0, "build_rooms_or_stables");
+        assert!(
+            choices
+                .iter()
+                .any(|choice| choice.plan == plan && choice.room_costs == selected)
+        );
+        for repeated in [CardId::Carpenter, CardId::ClaySupports] {
+            assert!(!choices.iter().any(|choice| choice.plan == plan
+                && choice.room_costs == vec![cards::RoomCostChoice::Card { card: repeated }; 2]));
+        }
+        start(&mut game, "build_rooms_or_stables");
+        let before_choice = game.clone();
+        for invalid in [
+            vec![],
+            vec![cards::RoomCostChoice::Card { card: CardId::Axe }; 2],
+            vec![
+                cards::RoomCostChoice::Card {
+                    card: CardId::Carpenter
+                };
+                2
+            ],
+        ] {
+            assert!(
+                game.apply(
+                    "invalid-room-base",
+                    Command::ChooseFarm {
+                        decline_hedge_keeper: false,
+                        construction_payment: None,
+                        wood_substitution: None,
+                        wood_carver: None,
+                        renovation_cost: None,
+                        player: 0,
+                        plan: plan.clone(),
+                        room_costs: invalid
+                    }
+                )
+                .is_err()
+            );
+            assert_eq!(game, before_choice);
+        }
+        game.apply(
+            "mixed-rooms",
+            Command::ChooseFarm {
+                decline_hedge_keeper: false,
+                construction_payment: None,
+                wood_substitution: None,
+                wood_carver: None,
+                renovation_cost: None,
+                player: 0,
+                plan: plan.clone(),
+                room_costs: selected.clone(),
+            },
+        )
+        .unwrap();
+        let mut restored: Game =
+            serde_json::from_value(serde_json::to_value(&game).unwrap()).unwrap();
+        assert_eq!(
+            restored.state.pending.as_ref().unwrap().farm_steps,
+            game.state.pending.as_ref().unwrap().farm_steps
+        );
+        let events = finish(&mut game);
+        assert_eq!(events, finish(&mut restored));
+        assert_eq!(game, restored);
+        assert!(game.state.players[0].inventory.is_empty());
+        let facts: Vec<_> = events
+            .iter()
+            .filter(|event| event.stage == Stage::PaymentBody)
+            .map(|event| event.farm.as_ref().unwrap())
+            .collect();
+        assert_eq!(facts.len(), 2);
+        assert_eq!(facts[0].room_costs, selected[..1]);
+        assert_eq!(facts[1].room_costs, selected[1..]);
+        assert_eq!(facts[0].cost, goods(&[(Good::Clay, 3), (Good::Reed, 2)]));
+        assert_eq!(
+            facts[1].cost,
+            goods(&[(Good::Clay, 2), (Good::Wood, 1), (Good::Reed, 1)])
+        );
+        let aggregate = events
+            .iter()
+            .find(|event| {
+                event.boundary == Some(Boundary::After)
+                    && event
+                        .operation
+                        .as_ref()
+                        .is_some_and(|op| op.target == "house-extend")
+            })
+            .unwrap()
+            .farm
+            .as_ref()
+            .unwrap();
+        assert_eq!(aggregate.plan, plan);
+        assert_eq!(aggregate.room_costs, selected);
+        game.apply("undo-mixed-rooms", Command::Undo { player: 0 })
+            .unwrap();
+        assert_eq!(game.state.players[0].farm.room_count(), 2);
+        assert_eq!(
+            game.state.players[0].inventory,
+            goods(&[(Good::Clay, 5), (Good::Wood, 1), (Good::Reed, 3)])
+        );
+    }
+
+    #[test]
+    fn room_bases_payment_rejects_lost_ownership_and_grants_keep_their_cost_scope() {
+        let mut game = cost_reduction_fixture(
+            goods(&[(Good::Wood, 3), (Good::Reed, 2)]),
+            &[CardId::Carpenter],
+        );
+        let plan = FarmPlan::Build {
+            rooms: vec![CellId::try_from(2).unwrap()],
+            stables: vec![],
+        };
+        let selected = vec![cards::RoomCostChoice::Card {
+            card: CardId::Carpenter,
+        }];
+        start(&mut game, "build_rooms_or_stables");
+        game.state.pending.as_mut().unwrap().granted_action =
+            Some(cards::GrantedAction::BuildRoomAtOrdinaryCost {
+                forbidden_material: None,
+            });
+        assert!(game.legal_actions().contains(&Command::ChooseFarm {
+            decline_hedge_keeper: false,
+            construction_payment: None,
+            wood_substitution: None,
+            wood_carver: None,
+            renovation_cost: None,
+            player: 0,
+            plan: plan.clone(),
+            room_costs: selected.clone()
+        }));
+        game.apply(
+            "granted-room-base",
+            Command::ChooseFarm {
+                decline_hedge_keeper: false,
+                construction_payment: None,
+                wood_substitution: None,
+                wood_carver: None,
+                renovation_cost: None,
+                player: 0,
+                plan: plan.clone(),
+                room_costs: selected,
+            },
+        )
+        .unwrap();
+        for step in 0..20 {
+            if game.state.pending.as_ref().unwrap().stage == Stage::PaymentBody {
+                break;
+            }
+            game.apply(&format!("to-base-payment-{step}"), Command::Advance)
+                .unwrap();
+        }
+        assert_eq!(
+            game.state.pending.as_ref().unwrap().stage,
+            Stage::PaymentBody
+        );
+        let valid = game.state.card_table.clone();
+        game.state.card_table = CardTable::new(std::array::from_fn(|_| vec![])).unwrap();
+        let before = game.clone();
+        assert!(game.apply("lost-room-base", Command::Advance).is_err());
+        assert_eq!(game, before);
+        game.state.card_table = valid;
+        let facts = finish(&mut game);
+        assert!(game.state.players[0].inventory.is_empty());
+        assert!(facts.iter().any(|event| event.stage == Stage::PaymentBody
+            && event.farm.as_ref().unwrap().cost == goods(&[(Good::Wood, 3), (Good::Reed, 2)])));
+
+        let mut free = cost_reduction_fixture(
+            goods(&[(Good::Wood, 3), (Good::Reed, 2)]),
+            &[CardId::Carpenter],
+        );
+        start(&mut free, "build_rooms_or_stables");
+        free.state.players[0].inventory.clear();
+        free.state.pending.as_mut().unwrap().granted_action =
+            Some(cards::GrantedAction::BuildRoom {
+                cost: Inventory::new(),
+                forbidden_material: None,
+            });
+        let before = free.clone();
+        assert!(
+            free.apply(
+                "free-cannot-use-base",
+                Command::ChooseFarm {
+                    decline_hedge_keeper: false,
+                    construction_payment: None,
+                    wood_substitution: None,
+                    wood_carver: None,
+                    renovation_cost: None,
+                    player: 0,
+                    plan: plan.clone(),
+                    room_costs: vec![cards::RoomCostChoice::Card {
+                        card: CardId::Carpenter
+                    }]
+                }
+            )
+            .is_err()
+        );
+        assert_eq!(free, before);
+        free.apply(
+            "free-room",
+            Command::ChooseFarm {
+                decline_hedge_keeper: false,
+                construction_payment: None,
+                wood_substitution: None,
+                wood_carver: None,
+                renovation_cost: None,
+                player: 0,
+                plan,
+                room_costs: vec![cards::RoomCostChoice::Ordinary],
+            },
+        )
+        .unwrap();
+        let events = finish(&mut free);
+        assert!(!events.iter().any(|event| event.stage == Stage::PaymentBody));
+        assert_eq!(free.state.players[0].farm.room_count(), 3);
+        assert!(free.state.players[0].inventory.is_empty());
+    }
+
+    #[test]
+    fn cost_reductions_payment_requotes_current_owned_cards_from_unreduced_cost() {
+        let mut game = cost_reduction_fixture(
+            goods(&[(Good::Wood, 5), (Good::Reed, 2)]),
+            &[CardId::Thatcher],
+        );
+        // Keep Thatcher in hand until after this operation's ordinary-cost choice.
+        let table = CardTable::new(std::array::from_fn(|player| {
+            if player == 0 {
+                vec![CardId::Thatcher]
+            } else {
+                vec![]
+            }
+        }))
+        .unwrap();
+        game.state.card_table = table;
+        start(&mut game, "build_rooms_or_stables");
+        game.apply(
+            "ordinary-room-choice",
+            Command::ChooseFarm {
+                decline_hedge_keeper: false,
+                construction_payment: None,
+                wood_substitution: None,
+                wood_carver: None,
+                renovation_cost: None,
+                room_costs: vec![crate::cards::RoomCostChoice::Ordinary; 1],
+                player: 0,
+                plan: FarmPlan::Build {
+                    rooms: vec![CellId::try_from(2).unwrap()],
+                    stables: vec![],
+                },
+            },
+        )
+        .unwrap();
+        for step in 0..20 {
+            if game.state.pending.as_ref().unwrap().stage == Stage::PaymentBody {
+                break;
+            }
+            game.apply(&format!("to-discount-pay-{step}"), Command::Advance)
+                .unwrap();
+        }
+        assert_eq!(
+            game.state.pending.as_ref().unwrap().stage,
+            Stage::PaymentBody
+        );
+        activate(&mut game, CardId::Thatcher);
+        let events = finish(&mut game);
+        assert_eq!(game.state.players[0].inventory, goods(&[(Good::Reed, 1)]));
+        for event in events.iter().filter(|event| {
+            matches!(
+                event.stage,
+                Stage::PaymentBody | Stage::PaymentAfter | Stage::FarmBody | Stage::FarmAfter
+            )
+        }) {
+            assert_eq!(
+                event.farm.as_ref().unwrap().cost,
+                goods(&[(Good::Wood, 5), (Good::Reed, 1)])
+            );
+        }
+    }
+
+    #[test]
+    fn cost_reductions_renovation_free_at_choice_and_free_at_payment_complete() {
+        for initially_owned in [false, true] {
+            let reducers = [CardId::Renovator, CardId::Thatcher];
+            let mut game = fixture(
+                "build_rooms_or_stables",
+                if initially_owned {
+                    Inventory::new()
+                } else {
+                    goods(&[(Good::Clay, 2), (Good::Reed, 1)])
+                },
+            );
+            game.state.card_table = CardTable::new(std::array::from_fn(|player| {
+                if player == 0 {
+                    reducers.to_vec()
+                } else {
+                    vec![]
+                }
+            }))
+            .unwrap();
+            if initially_owned {
+                for card in reducers {
+                    activate(&mut game, card);
+                }
+            }
+            game.state
+                .spaces
+                .push(round_space("renovate_then_improvement"));
+            start(&mut game, "renovate_then_improvement");
+            game.apply(
+                "renovate",
+                Command::ChooseFarm {
+                    decline_hedge_keeper: false,
+                    construction_payment: None,
+                    wood_substitution: None,
+                    wood_carver: None,
+                    renovation_cost: None,
+                    player: 0,
+                    plan: FarmPlan::Renovate {
+                        route: crate::farm::RenovationRoute::NextMaterial,
+                    },
+                    room_costs: vec![],
+                },
+            )
+            .unwrap();
+            for step in 0..20 {
+                let stage = game.state.pending.as_ref().unwrap().stage;
+                if stage == Stage::ActionChoice {
+                    break;
+                }
+                if stage == Stage::PaymentBody && !initially_owned {
+                    for card in reducers {
+                        activate(&mut game, card);
+                    }
+                }
+                game.apply(&format!("free-renovation-{step}"), Command::Advance)
+                    .unwrap();
+            }
+            assert_eq!(
+                game.state.pending.as_ref().unwrap().stage,
+                Stage::ActionChoice
+            );
+            assert_eq!(game.state.players[0].farm.material(), HouseMaterial::Clay);
+            let expected = if initially_owned {
+                Inventory::new()
+            } else {
+                goods(&[(Good::Clay, 2), (Good::Reed, 1)])
+            };
+            assert_eq!(game.state.players[0].inventory, expected);
+            let body = game
+                .state
+                .trace
+                .iter()
+                .find(|event| event.stage == Stage::FarmBody)
+                .unwrap();
+            assert!(body.farm.as_ref().unwrap().cost.is_empty());
+            // Existing convention: no payment child for a quote already free
+            // at selection. This asserts trace behavior, not future pay reactions.
+            if initially_owned {
+                assert!(game.state.trace.iter().all(|event| !matches!(
+                    event.stage,
+                    Stage::PaymentBefore | Stage::PaymentBody | Stage::PaymentAfter
+                )));
+            }
+            for card in reducers {
+                let instance = game.state.card_table.activation(card).unwrap().event_id;
+                assert!(game.state.card_table.pass_left(0, card, instance).is_err());
+                assert!(game.state.card_table.owned(0).unwrap().contains(&card));
+            }
+        }
+    }
+
+    #[test]
+    fn cost_reductions_preserve_explicit_room_grant_prices() {
+        for cost in [
+            Inventory::new(),
+            goods(&[(Good::Stone, 1), (Good::Reed, 1)]),
+        ] {
+            let mut game = cost_reduction_fixture(
+                goods(&[(Good::Stone, 4), (Good::Reed, 1)]),
+                &[CardId::Stonecutter, CardId::Thatcher],
+            );
+            game.state.players[0].farm = game.state.players[0]
+                .farm
+                .plan(FarmPlan::Renovate {
+                    route: crate::farm::RenovationRoute::NextMaterial,
+                })
+                .unwrap()
+                .0
+                .plan(FarmPlan::Renovate {
+                    route: crate::farm::RenovationRoute::NextMaterial,
+                })
+                .unwrap()
+                .0;
+            start(&mut game, "build_rooms_or_stables");
+            game.state.players[0].inventory = cost.clone();
+            // Operation fixture supplies the granted action that a card's
+            // continuation normally installs. Its cost is a final override.
+            let pending = game.state.pending.as_mut().unwrap();
+            pending.space = "farm_grant".into();
+            pending.progress = ActionProgress::Single;
+            pending.granted_action = Some(cards::GrantedAction::BuildRoom {
+                cost: cost.clone(),
+                forbidden_material: None,
+            });
+            let plan = FarmPlan::Build {
+                rooms: vec![CellId::try_from(2).unwrap()],
+                stables: vec![],
+            };
+            assert!(game.legal_actions().contains(&Command::ChooseFarm {
+                decline_hedge_keeper: false,
+                construction_payment: None,
+                wood_substitution: None,
+                wood_carver: None,
+                renovation_cost: None,
+                player: 0,
+                plan: plan.clone(),
+                room_costs: vec![cards::RoomCostChoice::Ordinary],
+            }));
+            game.apply(
+                "fixed-grant",
+                Command::ChooseFarm {
+                    decline_hedge_keeper: false,
+                    construction_payment: None,
+                    wood_substitution: None,
+                    wood_carver: None,
+                    renovation_cost: None,
+                    player: 0,
+                    plan,
+                    room_costs: vec![cards::RoomCostChoice::Ordinary],
+                },
+            )
+            .unwrap();
+            let events = finish(&mut game);
+            assert!(game.state.players[0].inventory.is_empty());
+            let body = events
+                .iter()
+                .find(|event| event.stage == Stage::FarmBody)
+                .unwrap();
+            assert_eq!(body.farm.as_ref().unwrap().cost, cost);
+            assert_eq!(game.state.players[0].farm.room_count(), 3);
+        }
+    }
+
+    #[test]
+    fn i_cost_two_rooms_quote_and_pay_per_room_with_selected_base() {
+        let owned = [CardId::Ladder, CardId::Bricklayer, CardId::Carpenter];
+        let mut game = cost_reduction_fixture(
+            goods(&[(Good::Wood, 2), (Good::Clay, 2), (Good::Reed, 2)]),
+            &owned,
+        );
+        game.state.players[0].farm = game.state.players[0]
+            .farm
+            .plan(FarmPlan::Renovate {
+                route: crate::farm::RenovationRoute::NextMaterial,
+            })
+            .unwrap()
+            .0;
+        let plan = FarmPlan::Build {
+            rooms: vec![CellId::try_from(2).unwrap(), CellId::try_from(3).unwrap()],
+            stables: vec![],
+        };
+        let choice = cards::RoomCostChoice::Card {
+            card: CardId::Carpenter,
+        };
+        assert!(
+            game.farm_choices(0, "build_rooms_or_stables")
+                .iter()
+                .any(|c| c.plan == plan && c.room_costs == vec![choice; 2])
+        );
+        start(&mut game, "build_rooms_or_stables");
+        game.apply(
+            "i-two-rooms",
+            Command::ChooseFarm {
+                decline_hedge_keeper: false,
+                construction_payment: None,
+                wood_substitution: None,
+                wood_carver: None,
+                player: 0,
+                plan,
+                room_costs: vec![choice; 2],
+                renovation_cost: None,
+            },
+        )
+        .unwrap();
+        let facts = finish(&mut game);
+        assert_eq!(game.state.players[0].farm.room_count(), 4);
+        assert_eq!(game.state.players[0].inventory, goods(&[(Good::Wood, 2)]));
+        let payments: Vec<_> = facts
+            .iter()
+            .filter(|e| e.stage == Stage::PaymentBody)
+            .collect();
+        assert_eq!(payments.len(), 2);
+        assert!(
+            payments.iter().all(
+                |e| e.farm.as_ref().unwrap().cost == goods(&[(Good::Clay, 1), (Good::Reed, 1)])
+            )
+        );
+    }
+
+    fn i_cost_straw_fixture(stock: Inventory, extra: &[CardId]) -> Game {
+        let mut game = fixture("build_rooms_or_stables", stock);
+        let cells: Vec<_> = (7..=9).map(|n| CellId::try_from(n).unwrap()).collect();
+        let farm = game.state.players[0]
+            .farm
+            .plan(FarmPlan::Plow {
+                source: PlowSource::Ordinary,
+                cells: cells.clone(),
+            })
+            .unwrap()
+            .0;
+        game.state.players[0].farm = farm
+            .plan(FarmPlan::Sow {
+                plantings: cells
+                    .into_iter()
+                    .map(|cell| crate::farm::Planting {
+                        site: crate::SowSite::FarmCell { cell },
+                        crop: crate::farm::Crop::Grain,
+                    })
+                    .collect(),
+            })
+            .unwrap()
+            .0;
+        let cards: Vec<_> = [
+            CardId::ClayRoof,
+            CardId::Bricklayer,
+            CardId::StrawThatchedRoof,
+        ]
+        .into_iter()
+        .chain(extra.iter().copied())
+        .collect();
+        game.state.card_table = CardTable::new(std::array::from_fn(|p| {
+            if p == 0 { cards.to_vec() } else { vec![] }
+        }))
+        .unwrap();
+        for card in [CardId::Bricklayer, CardId::ClayRoof]
+            .into_iter()
+            .chain(extra.iter().copied())
+        {
+            activate(&mut game, card);
+        }
+        let prepared = game
+            .state
+            .card_table
+            .prepare_play_with_conditions(
+                0,
+                CardId::StrawThatchedRoof,
+                &game.state.players[0].inventory,
+                CostChoice::Resources,
+                game.card_play_conditions(0, None),
+                game.state.round,
+            )
+            .unwrap();
+        let event = game.allocate_id().unwrap();
+        let farm_facts = game.card_farm_facts(0);
+        game.state
+            .card_table
+            .commit_play_with_farm(
+                prepared,
+                event,
+                farm_facts,
+                crate::cards::CardPlayTiming::Ordinary,
+            )
+            .unwrap();
+        game
+    }
+
+    #[test]
+    fn i_cost_straw_renovation_candidates_payment_and_lost_exemption() {
+        let mut game = i_cost_straw_fixture(goods(&[(Good::Clay, 1)]), &[]);
+        let plan = FarmPlan::Renovate {
+            route: crate::farm::RenovationRoute::NextMaterial,
+        };
+        let choices = game.farm_choices(0, "renovate_then_improvement");
+        assert!(choices.iter().any(|c| c.plan == plan));
+        assert!(choices.iter().all(|c| c.renovation_cost.is_none()));
+        game.state
+            .spaces
+            .push(round_space("renovate_then_improvement"));
+        start(&mut game, "renovate_then_improvement");
+        game.apply(
+            "i-straw-renovate",
+            Command::ChooseFarm {
+                decline_hedge_keeper: false,
+                construction_payment: None,
+                wood_substitution: None,
+                wood_carver: None,
+                player: 0,
+                plan,
+                room_costs: vec![],
+                renovation_cost: None,
+            },
+        )
+        .unwrap();
+        for i in 0..20 {
+            if game.state.pending.as_ref().unwrap().stage == Stage::PaymentBody {
+                break;
+            }
+            game.apply(&format!("i-straw-before-{i}"), Command::Advance)
+                .unwrap();
+        }
+        let mut lost = game.clone();
+        lost.state.card_table = CardTable::new(std::array::from_fn(|_| vec![])).unwrap();
+        let before = lost.clone();
+        assert!(lost.apply("lost-i-straw", Command::Advance).is_err());
+        assert_eq!(lost, before);
+        let mut events = vec![];
+        for i in 0..40 {
+            let Some(pending) = &game.state.pending else {
+                break;
+            };
+            let command = if pending.stage == Stage::ActionChoice {
+                Command::FinishAction { player: 0 }
+            } else {
+                Command::Advance
+            };
+            events.extend(
+                game.apply(&format!("i-straw-finish-{i}"), command)
+                    .unwrap()
+                    .events,
+            );
+        }
+        assert!(game.state.pending.is_none());
+        assert_eq!(game.state.players[0].farm.material(), HouseMaterial::Clay);
+        assert!(game.state.players[0].inventory.is_empty());
+        assert!(events.iter().any(|e| e.stage == Stage::PaymentBody
+            && e.farm.as_ref().unwrap().cost == goods(&[(Good::Clay, 1)])));
+    }
+
+    #[test]
+    fn i_wave_clay_plasterer_straw_bricklayer_roof_candidates_and_payment() {
+        let mut renovation =
+            i_cost_straw_fixture(goods(&[(Good::Clay, 1)]), &[CardId::ClayPlasterer]);
+        let plan = FarmPlan::Renovate {
+            route: crate::farm::RenovationRoute::NextMaterial,
+        };
+        let choices = renovation.farm_choices(0, "renovate_then_improvement");
+        assert!(choices.iter().any(|c| c.plan == plan));
+        assert!(choices.iter().all(|c| c.renovation_cost.is_none()));
+        renovation
+            .state
+            .spaces
+            .push(round_space("renovate_then_improvement"));
+        start(&mut renovation, "renovate_then_improvement");
+        let before = renovation.clone();
+        assert!(
+            renovation
+                .apply(
+                    "wave-invalid-reed",
+                    Command::ChooseFarm {
+                        decline_hedge_keeper: false,
+                        construction_payment: None,
+                        wood_substitution: None,
+                        wood_carver: None,
+                        player: 0,
+                        plan: plan.clone(),
+                        room_costs: vec![],
+                        renovation_cost: Some(cards::HouseCostPlan {
+                            construction_discount: None,
+                            designer: None,
+                            reed: cards::ReedCostPlan::Roofs { clay: 1, wood: 0 },
+                            frame: None
+                        })
+                    }
+                )
+                .is_err()
+        );
+        assert_eq!(renovation, before);
+        renovation
+            .apply(
+                "wave-free-renovation",
+                Command::ChooseFarm {
+                    decline_hedge_keeper: false,
+                    construction_payment: None,
+                    wood_substitution: None,
+                    wood_carver: None,
+                    player: 0,
+                    plan,
+                    room_costs: vec![],
+                    renovation_cost: None,
+                },
+            )
+            .unwrap();
+        for i in 0..40 {
+            let Some(pending) = &renovation.state.pending else {
+                break;
+            };
+            let command = if pending.stage == Stage::ActionChoice {
+                Command::FinishAction { player: 0 }
+            } else {
+                Command::Advance
+            };
+            renovation
+                .apply(&format!("wave-renovation-{i}"), command)
+                .unwrap();
+        }
+        assert!(renovation.state.pending.is_none());
+        assert_eq!(
+            renovation.state.players[0].farm.material(),
+            HouseMaterial::Clay
+        );
+        assert_eq!(
+            renovation.state.players[0].inventory,
+            goods(&[(Good::Clay, 1)])
+        );
+        assert!(
+            renovation
+                .state
+                .trace
+                .iter()
+                .any(|e| e.stage == Stage::FarmBody
+                    && e.farm.as_ref().is_some_and(|f| f.cost.is_empty()))
+        );
+        let mut room = i_cost_straw_fixture(goods(&[(Good::Clay, 1)]), &[CardId::ClayPlasterer]);
+        room.state.players[0].farm = room.state.players[0]
+            .farm
+            .plan(FarmPlan::Renovate {
+                route: crate::farm::RenovationRoute::NextMaterial,
+            })
+            .unwrap()
+            .0;
+        let plan = FarmPlan::Build {
+            rooms: vec![CellId::try_from(2).unwrap()],
+            stables: vec![],
+        };
+        let selected = cards::RoomCostChoice::Card {
+            card: CardId::ClayPlasterer,
+        };
+        assert!(
+            room.farm_choices(0, "build_rooms_or_stables")
+                .iter()
+                .any(|c| c.plan == plan && c.room_costs == vec![selected])
+        );
+        start(&mut room, "build_rooms_or_stables");
+        room.apply(
+            "wave-room",
+            Command::ChooseFarm {
+                decline_hedge_keeper: false,
+                construction_payment: None,
+                wood_substitution: None,
+                wood_carver: None,
+                player: 0,
+                plan,
+                room_costs: vec![selected],
+                renovation_cost: None,
+            },
+        )
+        .unwrap();
+        let events = finish(&mut room);
+        assert_eq!(room.state.players[0].farm.room_count(), 3);
+        assert!(room.state.players[0].inventory.is_empty());
+        assert!(events.iter().any(|e| e.stage == Stage::PaymentBody
+            && e.farm.as_ref().unwrap().cost == goods(&[(Good::Clay, 1)])));
+    }
+
+    #[test]
+    fn cost_reductions_allow_two_stone_rooms_at_discounted_unit_prices() {
+        let stonecutter = CardId::try_from(101211).unwrap();
+        let thatcher = CardId::try_from(101157).unwrap();
+        let mut game = cost_reduction_fixture(
+            goods(&[(Good::Stone, 8), (Good::Reed, 2)]),
+            &[stonecutter, thatcher],
+        );
+        game.state.players[0].farm = game.state.players[0]
+            .farm
+            .plan(FarmPlan::Renovate {
+                route: crate::farm::RenovationRoute::NextMaterial,
+            })
+            .unwrap()
+            .0
+            .plan(FarmPlan::Renovate {
+                route: crate::farm::RenovationRoute::NextMaterial,
+            })
+            .unwrap()
+            .0;
+        let plan = FarmPlan::Build {
+            rooms: vec![CellId::try_from(2).unwrap(), CellId::try_from(3).unwrap()],
+            stables: vec![],
+        };
+        assert!(
+            game.farm_choices(0, "build_rooms_or_stables")
+                .iter()
+                .any(|choice| choice.plan == plan)
+        );
+        assert!(game.has_farm_action(0, "build_rooms_or_stables"));
+        start(&mut game, "build_rooms_or_stables");
+        game.apply(
+            "discount-rooms",
+            Command::ChooseFarm {
+                decline_hedge_keeper: false,
+                construction_payment: None,
+                wood_substitution: None,
+                wood_carver: None,
+                renovation_cost: None,
+                room_costs: match &plan {
+                    crate::farm::FarmPlan::Build { rooms, .. } => {
+                        vec![crate::cards::RoomCostChoice::Ordinary; rooms.len()]
+                    }
+                    _ => vec![],
+                },
+                player: 0,
+                plan,
+            },
+        )
+        .unwrap();
+        let events = finish(&mut game);
+        assert!(game.state.players[0].inventory.is_empty());
+        let rooms: Vec<_> = events
+            .iter()
+            .filter(|event| {
+                event.boundary == Some(Boundary::After)
+                    && event
+                        .operation
+                        .as_ref()
+                        .is_some_and(|op| op.target == "room-build")
+            })
+            .collect();
+        assert_eq!(rooms.len(), 2);
+        for event in rooms {
+            assert_eq!(
+                event.farm.as_ref().unwrap().cost,
+                goods(&[(Good::Stone, 4), (Good::Reed, 1)])
+            );
+        }
+    }
+
+    #[test]
+    fn cost_reductions_allow_free_renovation_and_ordinary_cost_room_grants() {
+        let renovator = CardId::try_from(101199).unwrap();
+        let thatcher = CardId::try_from(101157).unwrap();
+        let mut game = cost_reduction_fixture(Inventory::new(), &[renovator, thatcher]);
+        assert!(
+            game.farm_choices(0, "renovate_then_improvement")
+                .iter()
+                .any(|choice| choice.plan
+                    == FarmPlan::Renovate {
+                        route: crate::farm::RenovationRoute::NextMaterial
+                    })
+        );
+        assert!(game.has_farm_action(0, "renovate_then_improvement"));
+        game.state.players[0].inventory = goods(&[(Good::Wood, 5), (Good::Reed, 1)]);
+        let action = cards::GrantedAction::BuildRoomAtOrdinaryCost {
+            forbidden_material: None,
+        };
+        assert!(!game.granted_farm_choices(0, &action).is_empty());
+        let free = cards::GrantedAction::BuildRoom {
+            cost: Inventory::new(),
+            forbidden_material: None,
+        };
+        game.state.players[0].inventory = Inventory::new();
+        assert!(!game.granted_farm_choices(0, &free).is_empty());
+    }
+
+    #[test]
+    fn rooms_pay_and_complete_individually_inside_one_extension() {
+        let mut game = fixture(
+            "build_rooms_or_stables",
+            [(Good::Wood, 12), (Good::Reed, 4)].into(),
+        );
+        start(&mut game, "build_rooms_or_stables");
+        game.apply(
+            "plan",
+            Command::ChooseFarm {
+                decline_hedge_keeper: false,
+                construction_payment: None,
+                wood_substitution: None,
+                wood_carver: None,
+                renovation_cost: None,
+                room_costs: vec![crate::cards::RoomCostChoice::Ordinary; 2],
+                player: 0,
+                plan: FarmPlan::Build {
+                    rooms: vec![CellId::try_from(2).unwrap(), CellId::try_from(3).unwrap()],
+                    stables: vec![CellId::try_from(4).unwrap()],
+                },
+            },
+        )
+        .unwrap();
+        let events = finish(&mut game);
+        let after: Vec<_> = events
+            .iter()
+            .filter(|e| e.boundary == Some(Boundary::After))
+            .map(|e| e.operation.as_ref().unwrap().target.as_str())
+            .collect();
+        assert_eq!(
+            after,
+            [
+                "goods-pay",
+                "room-build",
+                "goods-pay",
+                "room-build",
+                "house-extend",
+                "goods-pay",
+                "stable-build",
+                "action-use"
+            ]
+        );
+        let room_ops: Vec<_> = events
+            .iter()
+            .filter(|e| {
+                e.operation
+                    .as_ref()
+                    .is_some_and(|op| op.target == "room-build")
+                    && e.boundary == Some(Boundary::After)
+            })
+            .collect();
+        assert_eq!(
+            room_ops[0].operation.as_ref().unwrap().parent_event_id,
+            room_ops[1].operation.as_ref().unwrap().parent_event_id
+        );
+        let extension = events
+            .iter()
+            .find(|event| {
+                event.boundary == Some(Boundary::After)
+                    && event
+                        .operation
+                        .as_ref()
+                        .is_some_and(|operation| operation.target == "house-extend")
+            })
+            .expect("the completed extension is traced once");
+        let result = extension
+            .farm
+            .as_ref()
+            .and_then(|fact| fact.result.as_ref())
+            .expect("the extension carries its immutable aggregate result");
+        assert_eq!(
+            extension.farm.as_ref().unwrap().plan,
+            FarmPlan::Build {
+                rooms: vec![CellId::try_from(2).unwrap(), CellId::try_from(3).unwrap()],
+                stables: vec![],
+            }
+        );
+        assert_eq!(
+            extension.farm.as_ref().unwrap().cost,
+            goods(&[(Good::Wood, 10), (Good::Reed, 4)])
+        );
+        assert_eq!(result.before.room_count(), 2);
+        assert_eq!(result.after.room_count(), 4);
+        assert_eq!(game.state.players[0].farm.room_count(), 4);
+        assert_eq!(game.state.players[0].farm.stables().len(), 1);
+        assert!(game.state.players[0].inventory.is_empty());
+    }
+    #[test]
+    fn extension_and_stable_timing_use_their_completed_operation_bundles() {
+        let mut game = fixture(
+            "build_rooms_or_stables",
+            [(Good::Wood, 20), (Good::Reed, 6), (Good::Clay, 2)].into(),
+        );
+        let mut hands = std::array::from_fn(|_| vec![]);
+        hands[0] = vec![CardId::Architect, CardId::UnusualArchitecture];
+        game.state.card_table = CardTable::new(hands).unwrap();
+        activate(&mut game, CardId::Architect);
+        activate(&mut game, CardId::UnusualArchitecture);
+        start(&mut game, "build_rooms_or_stables");
+        game.apply(
+            "plan",
+            Command::ChooseFarm {
+                decline_hedge_keeper: false,
+                construction_payment: None,
+                wood_substitution: None,
+                wood_carver: None,
+                renovation_cost: None,
+                room_costs: vec![crate::cards::RoomCostChoice::Ordinary; 2],
+                player: 0,
+                plan: FarmPlan::Build {
+                    rooms: vec![CellId::try_from(2).unwrap(), CellId::try_from(3).unwrap()],
+                    stables: vec![CellId::try_from(4).unwrap()],
+                },
+            },
+        )
+        .unwrap();
+        let saved = serde_json::to_string(&game).unwrap();
+        let mut game = serde_json::from_str::<Game>(&saved).unwrap();
+        for step in 0..40 {
+            if game.timing_observation().is_some() {
+                break;
+            }
+            game.apply(&format!("extension-{step}"), Command::Advance)
+                .unwrap();
+        }
+        let extension = game.timing_observation().expect("extension timing");
+        assert_eq!(extension.operation.target, "house-extend");
+        assert_eq!(extension.choices.len(), 2);
+        let saved = serde_json::to_string(&game).unwrap();
+        let restored = serde_json::from_str::<Game>(&saved).unwrap();
+        assert_eq!(restored.timing_observation(), Some(extension.clone()));
+        game = restored;
+        for card in [CardId::Architect, CardId::UnusualArchitecture] {
+            assert!(extension.choices.iter().any(|choice| {
+                choice.source_card == card
+                    && choice.effect
+                        == crate::TimingEffect::Receive {
+                            goods: goods(&[(Good::Food, 4)]),
+                        }
+            }));
+            for step in 0..10 {
+                if game.timing_observation().is_some() {
+                    break;
+                }
+                game.apply(&format!("resume-extension-{step}"), Command::Advance)
+                    .unwrap();
+            }
+            let key = game
+                .timing_observation()
+                .expect("remaining extension choice")
+                .choices
+                .iter()
+                .find(|choice| choice.source_card == card)
+                .unwrap()
+                .key;
+            game.apply(
+                &format!("choose-{card:?}"),
+                Command::ChooseEffect { player: 0, key },
+            )
+            .unwrap();
+        }
+        for step in 0..40 {
+            if game.timing_observation().is_some() {
+                break;
+            }
+            game.apply(&format!("stable-{step}"), Command::Advance)
+                .unwrap();
+        }
+        let stable = game.timing_observation().expect("stable timing");
+        assert_eq!(stable.operation.target, "stable-build");
+        assert_eq!(stable.choices.len(), 1);
+        assert_eq!(stable.choices[0].source_card, CardId::Architect);
+        assert_eq!(
+            stable.choices[0].effect,
+            crate::TimingEffect::Receive {
+                goods: goods(&[(Good::Food, 1)]),
+            }
+        );
+    }
+    #[test]
+    fn declared_room_order_must_be_legal_at_each_room_before_any_payment() {
+        let mut game = fixture(
+            "build_rooms_or_stables",
+            [(Good::Wood, 10), (Good::Reed, 4)].into(),
+        );
+        start(&mut game, "build_rooms_or_stables");
+        let before = game.clone();
+        let plan = FarmPlan::Build {
+            rooms: vec![CellId::try_from(3).unwrap(), CellId::try_from(2).unwrap()],
+            stables: vec![],
+        };
+        assert!(
+            game.apply(
+                "bad-order",
+                Command::ChooseFarm {
+                    decline_hedge_keeper: false,
+                    construction_payment: None,
+                    wood_substitution: None,
+                    wood_carver: None,
+                    renovation_cost: None,
+                    room_costs: match &plan {
+                        crate::farm::FarmPlan::Build { rooms, .. } =>
+                            vec![crate::cards::RoomCostChoice::Ordinary; rooms.len()],
+                        _ => vec![],
+                    },
+                    player: 0,
+                    plan
+                }
+            )
+            .is_err()
+        );
+        assert_eq!(game, before);
+    }
+    #[test]
+    fn legal_actions_include_complete_farm_plans_and_accept_them() {
+        let mut build = fixture(
+            "build_rooms_or_stables",
+            [(Good::Wood, 12), (Good::Reed, 4)].into(),
+        );
+        start(&mut build, "build_rooms_or_stables");
+        let build_plan = FarmPlan::Build {
+            rooms: vec![CellId::try_from(2).unwrap(), CellId::try_from(3).unwrap()],
+            stables: vec![CellId::try_from(4).unwrap()],
+        };
+        let build_command = Command::ChooseFarm {
+            decline_hedge_keeper: false,
+            construction_payment: None,
+            wood_substitution: None,
+            wood_carver: None,
+            renovation_cost: None,
+            room_costs: match &build_plan {
+                crate::farm::FarmPlan::Build { rooms, .. } => {
+                    vec![crate::cards::RoomCostChoice::Ordinary; rooms.len()]
+                }
+                _ => vec![],
+            },
+            player: 0,
+            plan: build_plan,
+        };
+        assert!(build.legal_actions().contains(&build_command));
+        build.apply("complete-build", build_command).unwrap();
+
+        let mut sow = fixture(
+            "sow_and_bake",
+            [(Good::Grain, 1), (Good::Vegetable, 1)].into(),
+        );
+        let fields = vec![CellId::try_from(2).unwrap(), CellId::try_from(3).unwrap()];
+        sow.state.players[0].farm = sow.state.players[0]
+            .farm
+            .plan(FarmPlan::Plow {
+                source: crate::PlowSource::Ordinary,
+                cells: fields.clone(),
+            })
+            .unwrap()
+            .0;
+        start(&mut sow, "sow_and_bake");
+        let sow_command = Command::ChooseFarm {
+            decline_hedge_keeper: false,
+            construction_payment: None,
+            wood_substitution: None,
+            wood_carver: None,
+            renovation_cost: None,
+            room_costs: vec![],
+            player: 0,
+            plan: FarmPlan::Sow {
+                plantings: vec![
+                    Planting {
+                        site: (fields[0]).into(),
+                        crop: Crop::Grain,
+                    },
+                    Planting {
+                        site: (fields[1]).into(),
+                        crop: Crop::Vegetable,
+                    },
+                ],
+            },
+        };
+        assert!(sow.legal_actions().contains(&sow_command));
+        sow.apply("complete-sow", sow_command).unwrap();
+
+        let fence_cells = [CellId::try_from(13).unwrap(), CellId::try_from(14).unwrap()];
+        let mut edges = std::collections::BTreeSet::new();
+        for cell in fence_cells {
+            for edge in cell.edges() {
+                if !edges.insert(edge) {
+                    edges.remove(&edge);
+                }
+            }
+        }
+        let mut fences = fixture("fences", [(Good::Wood, edges.len() as u32)].into());
+        start(&mut fences, "fences");
+        let fence_command = Command::ChooseFarm {
+            decline_hedge_keeper: false,
+            construction_payment: None,
+            wood_substitution: None,
+            wood_carver: None,
+            renovation_cost: None,
+            room_costs: vec![],
+            player: 0,
+            plan: FarmPlan::Fence {
+                edges: edges.into_iter().collect(),
+            },
+        };
+        assert!(fences.legal_actions().contains(&fence_command));
+        fences.apply("complete-fence", fence_command).unwrap();
+    }
+    #[test]
+    fn seed_consumption_belongs_to_sowing_and_does_not_generate_payment() {
+        let mut game = fixture("sow_and_bake", [(Good::Grain, 2)].into());
+        let cells = vec![CellId::try_from(2).unwrap(), CellId::try_from(3).unwrap()];
+        game.state.players[0].farm = game.state.players[0]
+            .farm
+            .plan(FarmPlan::Plow {
+                source: crate::PlowSource::Ordinary,
+                cells: cells.clone(),
+            })
+            .unwrap()
+            .0;
+        start(&mut game, "sow_and_bake");
+        game.apply(
+            "sow",
+            Command::ChooseFarm {
+                decline_hedge_keeper: false,
+                construction_payment: None,
+                wood_substitution: None,
+                wood_carver: None,
+                renovation_cost: None,
+                room_costs: vec![],
+                player: 0,
+                plan: FarmPlan::Sow {
+                    plantings: cells
+                        .into_iter()
+                        .map(|cell| Planting {
+                            site: (cell).into(),
+                            crop: Crop::Grain,
+                        })
+                        .collect(),
+                },
+            },
+        )
+        .unwrap();
+        let events = finish(&mut game);
+        assert!(!events.iter().any(|e| {
+            e.operation
+                .as_ref()
+                .is_some_and(|op| op.target == "goods-pay")
+        }));
+        assert_eq!(
+            events
+                .iter()
+                .filter(|e| e.boundary == Some(Boundary::After)
+                    && e.operation
+                        .as_ref()
+                        .is_some_and(|op| op.target == "crop-sow"))
+                .count(),
+            1
+        );
+        assert_eq!(game.state.players[0].farm.crops()[&Good::Grain], 6);
+        assert!(game.state.players[0].inventory.is_empty());
+    }
+    #[test]
+    fn i_corn_storehouse_candidates_ignore_vegetable_stock_before_enumeration() {
+        let mut game = fixture("sow_and_bake", goods(&[(Good::Grain, 1)]));
+        let cells = (2..8)
+            .map(|cell| CellId::try_from(cell).unwrap())
+            .collect::<Vec<_>>();
+        game.state.players[0].farm = game.state.players[0]
+            .farm
+            .plan(FarmPlan::Plow {
+                source: crate::PlowSource::Ordinary,
+                cells,
+            })
+            .unwrap()
+            .0;
+        let action = cards::GrantedAction::SowReducedGrain;
+        let grain_only =
+            game.granted_farm_candidates_for_stock(0, &action, &goods(&[(Good::Grain, 1)]));
+        assert_eq!(grain_only.len(), 6);
+        let mixed = game.granted_farm_candidates_for_stock(
+            0,
+            &action,
+            &goods(&[(Good::Grain, 1), (Good::Vegetable, 6)]),
+        );
+        assert_eq!(mixed.len(), grain_only.len());
+        assert_eq!(
+            mixed, grain_only,
+            "irrelevant vegetables must not generate candidates for a grain-only grant"
+        );
+        assert!(
+            game.granted_farm_candidates_for_stock(0, &action, &goods(&[(Good::Vegetable, 6)]))
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn ordinary_sow_candidates_preserve_mixed_crop_assignments() {
+        let mut game = fixture(
+            "sow_and_bake",
+            goods(&[(Good::Grain, 1), (Good::Vegetable, 1)]),
+        );
+        let cells = vec![CellId::try_from(2).unwrap(), CellId::try_from(3).unwrap()];
+        game.state.players[0].farm = game.state.players[0]
+            .farm
+            .plan(FarmPlan::Plow {
+                source: crate::PlowSource::Ordinary,
+                cells: cells.clone(),
+            })
+            .unwrap()
+            .0;
+        let candidates = game.granted_farm_candidates_for_stock(
+            0,
+            &cards::GrantedAction::Sow {
+                maximum_plantings: None,
+                crop: None,
+            },
+            &game.state.players[0].inventory,
+        );
+        for order in [cells.clone(), cells.into_iter().rev().collect()] {
+            let mut plantings = vec![
+                Planting {
+                    site: order[0].into(),
+                    crop: Crop::Grain,
+                },
+                Planting {
+                    site: order[1].into(),
+                    crop: Crop::Vegetable,
+                },
+            ];
+            plantings.sort_by_key(|planting| planting.site);
+            assert!(candidates.contains(&FarmPlan::Sow { plantings }));
+        }
+    }
+
+    #[test]
+    fn granted_sow_lists_full_or_single_planting_plans() {
+        let mut game = fixture(
+            "sow_and_bake",
+            goods(&[(Good::Grain, 2), (Good::Vegetable, 1)]),
+        );
+        let cells = vec![CellId::try_from(2).unwrap(), CellId::try_from(3).unwrap()];
+        game.state.players[0].farm = game.state.players[0]
+            .farm
+            .plan(FarmPlan::Plow {
+                source: crate::PlowSource::Ordinary,
+                cells: cells.clone(),
+            })
+            .unwrap()
+            .0;
+
+        let full = game.granted_farm_choices(
+            0,
+            &cards::GrantedAction::Sow {
+                maximum_plantings: None,
+                crop: None,
+            },
+        );
+        assert!(full.iter().any(|plan| {
+            matches!(&plan.plan, FarmPlan::Sow { plantings } if plantings.len() == 2)
+        }));
+
+        let single = game.granted_farm_choices(
+            0,
+            &cards::GrantedAction::Sow {
+                maximum_plantings: Some(1),
+                crop: None,
+            },
+        );
+        assert!(!single.is_empty());
+        assert!(single.iter().all(|plan| {
+            matches!(&plan.plan, FarmPlan::Sow { plantings } if plantings.len() == 1)
+        }));
+    }
+
+    #[test]
+    fn granted_fence_reuses_ordinary_legal_fence_plans() {
+        let game = fixture("fences", goods(&[(Good::Wood, 6), (Good::Food, 1)]));
+        let action = cards::GrantedAction::AfterPayingTriggerActor {
+            payment: goods(&[(Good::Food, 1)]),
+            action: Box::new(cards::GrantedAction::Fence),
+        };
+        let plans = game.granted_farm_choices(0, &action);
+        assert!(!plans.is_empty());
+        assert!(
+            plans
+                .iter()
+                .all(|plan| matches!(&plan.plan, FarmPlan::Fence { edges } if !edges.is_empty()))
+        );
+    }
+
+    #[test]
+    fn fence_result_preserves_new_land_and_survives_later_farm_changes() {
+        let mut game = fixture("fences", [(Good::Wood, 4)].into());
+        let cell = CellId::try_from(2).unwrap();
+        start(&mut game, "fences");
+        game.apply(
+            "plan",
+            Command::ChooseFarm {
+                decline_hedge_keeper: false,
+                construction_payment: None,
+                wood_substitution: None,
+                wood_carver: None,
+                renovation_cost: None,
+                room_costs: vec![],
+                player: 0,
+                plan: FarmPlan::Fence {
+                    edges: cell.edges().to_vec(),
+                },
+            },
+        )
+        .unwrap();
+        let events = finish(&mut game);
+        let before = events
+            .iter()
+            .find(|e| e.stage == Stage::FarmBefore)
+            .unwrap();
+        assert!(before.farm.as_ref().unwrap().result.is_none());
+        let body = events.iter().find(|e| e.stage == Stage::FarmBody).unwrap();
+        let after = events.iter().find(|e| e.stage == Stage::FarmAfter).unwrap();
+        assert_eq!(body.farm, after.farm);
+        let result = after.farm.as_ref().unwrap().result.as_ref().unwrap();
+        let change = result.pasture_change.as_ref().unwrap();
+        assert_eq!(change.newly_enclosed.len(), 1);
+        assert!(change.newly_enclosed[0].cells.contains(&cell));
+        assert!(change.previously_unused_cells.contains(&cell));
+        assert!(result.before.fences().is_empty());
+        assert_eq!(result.after.fences().len(), 4);
+        game.state.players[0].farm = Farm::new();
+        assert_eq!(result.after.fences().len(), 4);
+    }
+    #[test]
+    fn stableman_mandatorily_builds_an_independent_free_stable_after_fences() {
+        let mut game = fixture("fences", [(Good::Wood, 4)].into());
+        let mut hands = std::array::from_fn(|_| vec![]);
+        hands[0] = vec![CardId::Stableman, CardId::Architect];
+        game.state.card_table = CardTable::new(hands).unwrap();
+        activate(&mut game, CardId::Stableman);
+        activate(&mut game, CardId::Architect);
+
+        let fenced_cell = CellId::try_from(2).unwrap();
+        start(&mut game, "fences");
+        game.apply(
+            "fence-plan",
+            Command::ChooseFarm {
+                decline_hedge_keeper: false,
+                construction_payment: None,
+                wood_substitution: None,
+                wood_carver: None,
+                renovation_cost: None,
+                room_costs: vec![],
+                player: 0,
+                plan: FarmPlan::Fence {
+                    edges: fenced_cell.edges().to_vec(),
+                },
+            },
+        )
+        .unwrap();
+        for step in 0..20 {
+            if game.timing_observation().is_some() {
+                break;
+            }
+            game.apply(&format!("fence-{step}"), Command::Advance)
+                .unwrap();
+        }
+        let fence_timing = game.timing_observation().expect("Stableman timing");
+        assert_eq!(fence_timing.operation.target, "fence-build");
+        assert!(
+            !game
+                .legal_actions()
+                .contains(&Command::FinishTiming { player: 0 })
+        );
+        assert!(
+            game.apply("reject-finish-timing", Command::FinishTiming { player: 0 })
+                .is_err()
+        );
+        let fence_event_id = fence_timing.operation.event_id;
+        let stableman = fence_timing
+            .choices
+            .iter()
+            .find(|choice| choice.source_card == CardId::Stableman)
+            .expect("mandatory Stableman choice")
+            .clone();
+        assert_eq!(stableman.execution, crate::abilities::Execution::Mandatory);
+        assert_eq!(
+            stableman.effect,
+            crate::TimingEffect::GrantAction {
+                action: cards::GrantedAction::BuildStable {
+                    cost: Inventory::new(),
+                },
+            }
+        );
+
+        game.apply(
+            "choose-stableman",
+            Command::ChooseEffect {
+                player: 0,
+                key: stableman.key,
+            },
+        )
+        .unwrap();
+        let granted_action = game.state.pending.as_ref().unwrap().action_operation();
+        assert_eq!(granted_action.parent_event_id, Some(fence_event_id));
+        assert_ne!(granted_action.event_id, fence_event_id);
+        let stable_plan = game
+            .legal_actions()
+            .into_iter()
+            .find_map(|command| match command {
+                Command::ChooseFarm { plan, .. }
+                    if matches!(&plan, FarmPlan::Build { rooms, stables } if rooms.is_empty() && stables.len() == 1) =>
+                {
+                    Some(plan)
+                }
+                _ => None,
+            })
+            .expect("free stable has a normal farm choice");
+        game.apply(
+            "free-stable-plan",
+            Command::ChooseFarm {
+                decline_hedge_keeper: false,
+                construction_payment: None,
+                wood_substitution: None,
+                wood_carver: None,
+                renovation_cost: None,
+                room_costs: match &stable_plan {
+                    crate::farm::FarmPlan::Build { rooms, .. } => {
+                        vec![crate::cards::RoomCostChoice::Ordinary; rooms.len()]
+                    }
+                    _ => vec![],
+                },
+                player: 0,
+                plan: stable_plan,
+            },
+        )
+        .unwrap();
+        for step in 0..20 {
+            if game.timing_observation().is_some() {
+                break;
+            }
+            game.apply(&format!("stable-{step}"), Command::Advance)
+                .unwrap();
+        }
+        let stable_timing = game.timing_observation().expect("Architect stable timing");
+        assert_eq!(stable_timing.operation.target, "stable-build");
+        assert_ne!(stable_timing.operation.event_id, fence_event_id);
+        assert_eq!(
+            stable_timing.operation.parent_event_id,
+            Some(granted_action.event_id)
+        );
+        let architect = stable_timing
+            .choices
+            .iter()
+            .find(|choice| choice.source_card == CardId::Architect)
+            .expect("Architect receives food for the independent stable");
+        assert_eq!(
+            architect.effect,
+            crate::TimingEffect::Receive {
+                goods: goods(&[(Good::Food, 1)]),
+            }
+        );
+        game.apply(
+            "choose-architect",
+            Command::ChooseEffect {
+                player: 0,
+                key: architect.key,
+            },
+        )
+        .unwrap();
+
+        for step in 0..40 {
+            if game.state.pending.is_none() {
+                break;
+            }
+            if let Some(timing) = game.timing_observation() {
+                assert_eq!(timing.operation.event_id, fence_event_id);
+                assert!(
+                    !timing
+                        .choices
+                        .iter()
+                        .any(|choice| choice.source_card == CardId::Stableman)
+                );
+            }
+            game.apply(&format!("resume-fence-{step}"), Command::Advance)
+                .unwrap();
+        }
+        assert_eq!(game.state.players[0].farm.stables().len(), 1);
+        assert_eq!(game.state.players[0].inventory[&Good::Food], 1);
+        let completed_stables: Vec<_> = game
+            .state
+            .trace
+            .iter()
+            .filter(|event| {
+                event.boundary == Some(Boundary::After)
+                    && event
+                        .operation
+                        .as_ref()
+                        .is_some_and(|operation| operation.target == "stable-build")
+            })
+            .collect();
+        assert_eq!(completed_stables.len(), 1);
+        assert_ne!(
+            completed_stables[0].operation.as_ref().unwrap().event_id,
+            fence_event_id
+        );
+    }
+    #[test]
+    fn stable_batch_result_keeps_completed_cells_and_threshold_counts() {
+        let mut game = fixture("build_rooms_or_stables", [(Good::Wood, 4)].into());
+        start(&mut game, "build_rooms_or_stables");
+        let cells = vec![CellId::try_from(2).unwrap(), CellId::try_from(3).unwrap()];
+        game.apply(
+            "plan",
+            Command::ChooseFarm {
+                decline_hedge_keeper: false,
+                construction_payment: None,
+                wood_substitution: None,
+                wood_carver: None,
+                renovation_cost: None,
+                room_costs: vec![],
+                player: 0,
+                plan: FarmPlan::Build {
+                    rooms: vec![],
+                    stables: cells.clone(),
+                },
+            },
+        )
+        .unwrap();
+        let events = finish(&mut game);
+        let results: Vec<_> = events
+            .iter()
+            .filter(|e| e.stage == Stage::FarmAfter)
+            .collect();
+        assert_eq!(results.len(), 1);
+        let fact = results[0].farm.as_ref().unwrap();
+        assert_eq!(
+            fact.plan,
+            FarmPlan::Build {
+                rooms: vec![],
+                stables: cells
+            }
+        );
+        let result = fact.result.as_ref().unwrap();
+        assert_eq!(result.before.stables().len(), 0);
+        assert_eq!(result.after.stables().len(), 2);
+    }
+
+    #[test]
+    fn i_building_clay_plasterer_real_renovation_payment_save_retry_and_undo() {
+        let plasterer = CardId::try_from(101241).unwrap();
+        let mut game =
+            cost_reduction_fixture(goods(&[(Good::Clay, 1), (Good::Reed, 1)]), &[plasterer]);
+        game.state
+            .spaces
+            .push(round_space("renovate_then_improvement"));
+        assert!(game.has_farm_action(0, "renovate_then_improvement"));
+        let before = game.state.players[0].clone();
+        start(&mut game, "renovate_then_improvement");
+        let selected = Command::ChooseFarm {
+            decline_hedge_keeper: false,
+            construction_payment: None,
+            wood_substitution: None,
+            wood_carver: None,
+            player: 0,
+            plan: FarmPlan::Renovate {
+                route: crate::farm::RenovationRoute::NextMaterial,
+            },
+            room_costs: vec![],
+            renovation_cost: None,
+        };
+        assert!(game.legal_actions().contains(&selected));
+        let transition = game.apply("i-plasterer-choose", selected.clone()).unwrap();
+        assert_eq!(
+            game.apply("i-plasterer-choose", selected).unwrap(),
+            transition
+        );
+        let mut restored: Game =
+            serde_json::from_value(serde_json::to_value(&game).unwrap()).unwrap();
+        let left = finish(&mut game);
+        let right = finish(&mut restored);
+        assert_eq!(left, right);
+        assert_eq!(game, restored);
+        assert_eq!(game.state.players[0].farm.material(), HouseMaterial::Clay);
+        assert_eq!(game.state.players[0].inventory, Inventory::new());
+        game.apply("i-plasterer-undo", Command::Undo { player: 0 })
+            .unwrap();
+        assert_eq!(game.state.players[0], before);
+        assert!(game.state.card_table.owned(0).unwrap().contains(&plasterer));
+    }
+
+    #[test]
+    fn i_building_clay_plasterer_substitution_candidates_use_new_base() {
+        let plasterer = CardId::try_from(101241).unwrap();
+        let game =
+            cost_reduction_fixture(goods(&[(Good::Clay, 2)]), &[plasterer, CardId::ClayRoof]);
+        let plan = FarmPlan::Renovate {
+            route: crate::farm::RenovationRoute::NextMaterial,
+        };
+        let choices = game.farm_cost_choices(0, &game.state.players[0].farm, plan, None);
+        assert!(
+            choices
+                .iter()
+                .any(|choice| choice.renovation_cost == Some(clay_roof_substitution(1)))
+        );
+    }
+}

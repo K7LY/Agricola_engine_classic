@@ -1,0 +1,683 @@
+//! Activation-bound returned loans and consumed animal markers.
+use super::*;
+use crate::occupation_sources::RuleSource;
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum CardAnimalHolding {
+    DistinctMarkers {
+        goods: BTreeSet<Good>,
+    },
+    DrawBag {
+        bag: crate::veterinarian::VeterinarianBag,
+    },
+    LoanReturned {
+        animals: Inventory,
+    },
+    StoredConverted {
+        animals: Inventory,
+    },
+    StoredGoods {
+        goods: Inventory,
+    },
+}
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CardAnimalState {
+    pub source: RuleSource,
+    pub holding: CardAnimalHolding,
+}
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum CardAnimalMovement {
+    StoreDistinctMarker { good: Good },
+    ReturnLoan { animals: Inventory },
+    StoreConverted { animal: Good, amount: u32 },
+    StoreGoods { good: Good, amount: u32 },
+}
+/// Canonical half-open ordinal ranges in one actual conversion's animal credit.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ConvertedAnimalClaim {
+    pub source: CardId,
+    pub animal: Good,
+    pub ranges: Vec<(u32, u32)>,
+}
+fn incompatible(a: CardId, b: CardId) -> bool {
+    a == b
+        || !matches!(
+            (a, b),
+            (CardId::BrushMaker, CardId::BasinMaker) | (CardId::BasinMaker, CardId::BrushMaker)
+        )
+}
+/// No per-animal allocation or iteration: inventory can contain u32 quantities.
+pub(crate) fn free_converted_ranges(
+    claims: &[ConvertedAnimalClaim],
+    source: CardId,
+    animal: Good,
+    total: u32,
+) -> Vec<(u32, u32)> {
+    let mut occupied: Vec<_> = claims
+        .iter()
+        .filter(|c| c.animal == animal && incompatible(source, c.source))
+        .flat_map(|c| c.ranges.iter().copied())
+        .collect();
+    occupied.sort_unstable();
+    let mut cursor = 0;
+    let mut free = Vec::new();
+    for (start, end) in occupied {
+        let start = start.min(total);
+        let end = end.min(total);
+        if cursor < start {
+            free.push((cursor, start));
+        }
+        cursor = cursor.max(end);
+    }
+    if cursor < total {
+        free.push((cursor, total));
+    }
+    free
+}
+impl Game {
+    pub(crate) fn clear_expired_borrowed_goods(&mut self) {
+        let table = &self.state.card_table;
+        self.state.card_animal_states.retain(|state| {
+            matches!(state.source, RuleSource::Physical { .. })
+                || table.rule_source_live(state.source)
+        });
+        for player in &mut self.state.players {
+            player.card_crops.clear_expired_borrowed(table);
+        }
+    }
+    /// Dead markers affect the printed counting rules, never live housing or breeding.
+    pub(crate) fn inventory_with_taxidermist(&self, player: usize) -> Inventory {
+        let mut inventory = self.state.players[player].inventory.clone();
+        let source = CardId::Taxidermist;
+        if self
+            .state
+            .card_table
+            .rule_cards(player)
+            .is_ok_and(|owned| owned.contains(&source))
+        {
+            let activation = self.state.card_table.rule_source(player, source);
+            if let Some(CardAnimalState {
+                holding: CardAnimalHolding::StoredConverted { animals },
+                ..
+            }) = self
+                .state
+                .card_animal_states
+                .iter()
+                .find(|s| Some(s.source) == activation)
+            {
+                for (&good, &amount) in animals {
+                    let current = inventory.get(&good).copied().unwrap_or(0);
+                    inventory.insert(good, current.saturating_add(amount));
+                }
+            }
+        }
+        inventory
+    }
+    pub(crate) fn move_card_animals(
+        &mut self,
+        player: usize,
+        source: &AbilityReceiptSource,
+        movement: &CardAnimalMovement,
+    ) -> Result<(), RuleError> {
+        let invalid =
+            || RuleError::InvalidDecision("card animal movement is no longer valid".into());
+        if !self.ability_payment_active(player, source)
+            || source.source.user() != player
+            || !self.state.card_table.rule_source_live(source.source)
+        {
+            return Err(invalid());
+        }
+        let ability_index = match source.key {
+            BoundaryKey::Ability { ability_index, .. }
+            | BoundaryKey::BorrowedAbility { ability_index, .. } => ability_index,
+            _ => return Err(invalid()),
+        };
+        let definition = cards::card(source.card()).map_err(|_| invalid())?;
+        let ability = definition
+            .abilities
+            .get(usize::from(ability_index))
+            .ok_or_else(invalid)?;
+        let holding = match (movement, &ability.effect) {
+            (
+                CardAnimalMovement::StoreDistinctMarker { good },
+                cards::AbilityEffect::StoreDistinctMarker { good: allowed },
+            ) if good == allowed => {
+                let frame = self.state.timing_frames.last().ok_or_else(invalid)?;
+                if !matches!(self.timing_effect(frame, source.key)?, Some(cards::Effect::StoreDistinctMarker { good: candidate, .. }) if candidate == *good)
+                {
+                    return Err(invalid());
+                }
+                let mut goods = self
+                    .state
+                    .card_animal_states
+                    .iter()
+                    .find(|state| state.source == source.source)
+                    .map(|state| match &state.holding {
+                        CardAnimalHolding::DistinctMarkers { goods } => Ok(goods.clone()),
+                        _ => Err(invalid()),
+                    })
+                    .transpose()?
+                    .unwrap_or_default();
+                if !goods.insert(*good) {
+                    return Err(invalid());
+                }
+                if matches!(good, Good::Sheep | Good::Boar | Good::Cattle) {
+                    self.allocate_converted_animals(source, *good, 1)?;
+                }
+                CardAnimalHolding::DistinctMarkers { goods }
+            }
+            (
+                CardAnimalMovement::ReturnLoan { animals },
+                cards::AbilityEffect::ReturnAnimals { animals: allowed },
+            ) => {
+                if self.animal_feed_due(player)
+                    || animals.is_empty()
+                    || animals
+                        .iter()
+                        .any(|(&good, &amount)| amount != 1 || !allowed.contains(&good))
+                    || self
+                        .state
+                        .card_animal_states
+                        .iter()
+                        .any(|s| s.source == source.source)
+                {
+                    return Err(invalid());
+                }
+                for (&good, &amount) in animals {
+                    let held = self.state.players[player]
+                        .inventory
+                        .get(&good)
+                        .copied()
+                        .unwrap_or(0);
+                    if held < amount {
+                        return Err(invalid());
+                    }
+                }
+                for (&good, &amount) in animals {
+                    let inventory = &mut self.state.players[player].inventory;
+                    let remaining = inventory[&good] - amount;
+                    if remaining == 0 {
+                        inventory.remove(&good);
+                    } else {
+                        inventory.insert(good, remaining);
+                    }
+                    // Remove the returned physical animal from its former housing.
+                    if let Some(index) = self.state.players[player]
+                        .housing
+                        .iter()
+                        .position(|p| p.animal.good() == good)
+                    {
+                        let placement = &mut self.state.players[player].housing[index];
+                        placement.count -= 1;
+                        if placement.count == 0 {
+                            self.state.players[player].housing.remove(index);
+                        }
+                    }
+                }
+                self.consume_terminal_animals(player, animals);
+                CardAnimalHolding::LoanReturned {
+                    animals: animals.clone(),
+                }
+            }
+            (
+                CardAnimalMovement::StoreConverted { animal, amount },
+                cards::AbilityEffect::StoreConvertedAnimals { animal: allowed },
+            ) if animal == allowed && *amount > 0 => {
+                let old = self
+                    .state
+                    .card_animal_states
+                    .iter()
+                    .find(|s| s.source == source.source);
+                let mut animals = match old.map(|s| &s.holding) {
+                    Some(CardAnimalHolding::StoredConverted { animals }) => animals.clone(),
+                    None => Inventory::new(),
+                    _ => return Err(invalid()),
+                };
+                let total = animals
+                    .get(animal)
+                    .copied()
+                    .unwrap_or(0)
+                    .checked_add(*amount)
+                    .ok_or_else(invalid)?;
+                if source.card() == CardId::Taxidermist && total > 1 {
+                    return Err(invalid());
+                }
+                self.allocate_converted_animals(source, *animal, *amount)?;
+                animals.insert(*animal, total);
+                CardAnimalHolding::StoredConverted { animals }
+            }
+            (
+                CardAnimalMovement::StoreGoods { good, amount },
+                cards::AbilityEffect::StoreSupplyGood { .. }
+                | cards::AbilityEffect::StoreReedForAnimalFood,
+            ) => {
+                let frame = self.state.timing_frames.last().ok_or_else(invalid)?;
+                if !matches!(self.timing_effect(frame, source.key)?, Some(cards::Effect::StoreSupplyGood { good: candidate, amount: expected, .. }) if candidate == *good && *amount > 0 && *amount <= expected.get())
+                {
+                    return Err(invalid());
+                }
+                let mut goods = self
+                    .state
+                    .card_animal_states
+                    .iter()
+                    .find(|state| state.source == source.source)
+                    .map(|state| match &state.holding {
+                        CardAnimalHolding::StoredGoods { goods } => Ok(goods.clone()),
+                        _ => Err(invalid()),
+                    })
+                    .transpose()?
+                    .unwrap_or_default();
+                let total = goods
+                    .get(good)
+                    .copied()
+                    .unwrap_or(0)
+                    .checked_add(*amount)
+                    .ok_or_else(invalid)?;
+                goods.insert(*good, total);
+                CardAnimalHolding::StoredGoods { goods }
+            }
+            (
+                CardAnimalMovement::StoreGoods {
+                    good: Good::Food,
+                    amount,
+                },
+                cards::AbilityEffect::StoreSheepConversionFood,
+            ) => {
+                if *amount == 0 || *amount != self.converted_animal_input(source, Good::Sheep)? {
+                    return Err(invalid());
+                }
+                let mut goods = self
+                    .state
+                    .card_animal_states
+                    .iter()
+                    .find(|s| s.source == source.source)
+                    .map(|s| match &s.holding {
+                        CardAnimalHolding::StoredGoods { goods } => Ok(goods.clone()),
+                        _ => Err(invalid()),
+                    })
+                    .transpose()?
+                    .unwrap_or_default();
+                let total = goods
+                    .get(&Good::Food)
+                    .copied()
+                    .unwrap_or(0)
+                    .checked_add(*amount)
+                    .ok_or_else(invalid)?;
+                goods.insert(Good::Food, total);
+                CardAnimalHolding::StoredGoods { goods }
+            }
+            (
+                CardAnimalMovement::StoreGoods { good, amount },
+                cards::AbilityEffect::StoreConversionGoods { rule },
+            ) if *amount > 0 && *good == rule.good() => {
+                let paid = self.state.lifecycle_trace.iter().rev().find_map(|event| {
+                    if event.boundary.is_some() || event.actor != Some(player) {
+                        return None;
+                    }
+                    match (&event.subject, &event.result) {
+                        (
+                            Some(LifecycleSubject::AbilityPayment {
+                                source: paid_source,
+                                ..
+                            }),
+                            Some(LifecycleResult::Payment { goods }),
+                        ) if paid_source == source && event.operation.target == "goods-pay" => {
+                            Some(goods.len() == 1 && goods.get(good) == Some(amount))
+                        }
+                        (_, Some(LifecycleResult::CardAnimals { source: stored, .. }))
+                            if stored == source =>
+                        {
+                            Some(false)
+                        }
+                        _ => None,
+                    }
+                });
+                if paid != Some(true) {
+                    return Err(invalid());
+                }
+                let old = self
+                    .state
+                    .card_animal_states
+                    .iter()
+                    .find(|s| s.source == source.source);
+                let mut goods = match old.map(|s| &s.holding) {
+                    Some(CardAnimalHolding::StoredGoods { goods }) => goods.clone(),
+                    None => Inventory::new(),
+                    _ => return Err(invalid()),
+                };
+                let total = goods
+                    .get(good)
+                    .copied()
+                    .unwrap_or(0)
+                    .checked_add(*amount)
+                    .ok_or_else(invalid)?;
+                if *rule == cards::ConversionStoreRule::PeltFood
+                    && total > self.state.players[player].farm.room_count() as u32
+                {
+                    return Err(invalid());
+                }
+                if *rule == cards::ConversionStoreRule::BasinWood {
+                    self.allocate_converted_animals(source, Good::Boar, amount.div_ceil(2))?;
+                }
+                goods.insert(*good, total);
+                CardAnimalHolding::StoredGoods { goods }
+            }
+            _ => return Err(invalid()),
+        };
+        if let Some(old) = self
+            .state
+            .card_animal_states
+            .iter_mut()
+            .find(|s| s.source == source.source)
+        {
+            old.holding = holding;
+        } else {
+            self.state.card_animal_states.push(CardAnimalState {
+                source: source.source,
+                holding,
+            });
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod k_consumption_claim_tests {
+    use super::*;
+    use crate::rounds::LifecycleEffect;
+
+    fn advance(game: &mut Game) {
+        game.apply(&format!("storage-{}", game.ledger.len()), Command::Advance)
+            .unwrap();
+    }
+
+    fn paid_storage(card: CardId) -> (Game, AbilityReceiptSource, CardAnimalMovement) {
+        let mut game = Game::new(9137, 0).unwrap();
+        let occupations = [CardId::Woodcutter, CardId::ClayMixer, CardId::Fisherman];
+        game.state.card_table = CardTable::new([
+            occupations.into_iter().chain([card]).collect(),
+            vec![],
+            vec![],
+            vec![],
+            vec![],
+        ])
+        .unwrap();
+        for owned in occupations.into_iter().chain([card, CardId::Fireplace2]) {
+            let prepared = game
+                .state
+                .card_table
+                .prepare_play(
+                    0,
+                    owned,
+                    &goods(&[(Good::Wood, 20), (Good::Clay, 20), (Good::Food, 20)]),
+                    CostChoice::Resources,
+                    (cards::metadata(owned).kind == cards::CardKind::Occupation).then_some(0),
+                    game.state.round,
+                )
+                .unwrap();
+            let activation = game.allocate_id().unwrap();
+            game.state
+                .card_table
+                .commit_play(prepared, activation)
+                .unwrap();
+        }
+        game.state.players[0].inventory = goods(&[(Good::Boar, 2), (Good::Wood, 2)]);
+        let recipe_index = cards::card(CardId::Fireplace2)
+            .unwrap()
+            .conversions
+            .iter()
+            .position(|recipe| recipe.input_per_unit.contains_key(&Good::Boar))
+            .unwrap();
+        game.apply(
+            "storage-cook",
+            Command::ConvertCard {
+                player: 0,
+                card: CardId::Fireplace2,
+                recipe_index,
+                units: 2,
+            },
+        )
+        .unwrap();
+        for _ in 0..100 {
+            if let Some(timing) = game.timing_observation() {
+                let choice = timing
+                    .choices
+                    .into_iter()
+                    .find(|choice| choice.source_card == card)
+                    .unwrap();
+                game.apply(
+                    "storage-choose",
+                    Command::ChooseEffectOption {
+                        player: 0,
+                        key: choice.key,
+                        option: EffectOption::StoreConversionGoods { amount: 1 },
+                    },
+                )
+                .unwrap();
+                break;
+            }
+            advance(&mut game);
+        }
+        for _ in 0..100 {
+            if let Some(LifecycleEffect::CardAnimals {
+                source, movement, ..
+            }) = game.state.lifecycle.front().map(|step| &step.effect)
+            {
+                let source = source.clone();
+                let movement = movement.clone();
+                return (game, source, movement);
+            }
+            advance(&mut game);
+        }
+        panic!("storage did not reach its paid body");
+    }
+
+    #[test]
+    fn k_consumption_stored_goods_require_exact_completed_payment() {
+        for card in [CardId::BasinMaker, CardId::Pelts] {
+            let (mut game, source, movement) = paid_storage(card);
+            let payment = game
+                .state
+                .lifecycle_trace
+                .iter()
+                .rposition(|event| {
+                    event.boundary.is_none()
+                        && matches!(&event.subject,
+                            Some(LifecycleSubject::AbilityPayment { source: paid, .. })
+                                if paid == &source)
+                        && matches!(event.result, Some(LifecycleResult::Payment { .. }))
+                })
+                .unwrap();
+            for fault in 0..4 {
+                let mut stale = game.clone();
+                let mut changed = movement.clone();
+                match fault {
+                    0 => {
+                        stale.state.lifecycle_trace.remove(payment);
+                    }
+                    1 => stale.state.lifecycle_trace[payment].actor = Some(1),
+                    2 => {
+                        let Some(LifecycleSubject::AbilityPayment { source: paid, .. }) =
+                            &mut stale.state.lifecycle_trace[payment].subject
+                        else {
+                            unreachable!()
+                        };
+                        paid.trigger_event_id += 1;
+                    }
+                    _ => {
+                        let CardAnimalMovement::StoreGoods { amount, .. } = &mut changed else {
+                            unreachable!()
+                        };
+                        *amount = 2;
+                    }
+                }
+                let before = stale.state.clone();
+                assert!(stale.move_card_animals(0, &source, &changed).is_err());
+                assert_eq!(stale.state, before, "{card:?}: fault {fault}");
+            }
+            let inventory = game.state.players[0].inventory.clone();
+            assert!(!inventory.contains_key(&Good::Boar));
+            advance(&mut game);
+            assert_eq!(game.state.players[0].inventory, inventory);
+            let CardAnimalMovement::StoreGoods { good, amount } = movement else {
+                unreachable!()
+            };
+            assert_eq!(
+                game.state.card_animal_states[0].holding,
+                CardAnimalHolding::StoredGoods {
+                    goods: goods(&[(good, amount)])
+                }
+            );
+            let before = game.state.clone();
+            assert!(
+                game.move_card_animals(
+                    0,
+                    &source,
+                    &CardAnimalMovement::StoreGoods { good, amount }
+                )
+                .is_err()
+            );
+            assert_eq!(game.state, before);
+        }
+    }
+
+    #[test]
+    fn k_consumption_stored_goods_recheck_room_and_storage_headroom_before_claiming() {
+        for card in [CardId::BasinMaker, CardId::Pelts] {
+            let (mut game, source, movement) = paid_storage(card);
+            let (good, amount) = if card == CardId::Pelts {
+                (Good::Food, game.state.players[0].farm.room_count() as u32)
+            } else {
+                (Good::Wood, u32::MAX)
+            };
+            game.state.card_animal_states.push(CardAnimalState {
+                source: source.source,
+                holding: CardAnimalHolding::StoredGoods {
+                    goods: goods(&[(good, amount)]),
+                },
+            });
+            let before = game.state.clone();
+            assert!(game.move_card_animals(0, &source, &movement).is_err());
+            assert_eq!(game.state, before);
+        }
+    }
+
+    #[test]
+    fn k_consumption_claims_use_actual_union_and_preserve_compatible_overlap() {
+        let claims = [
+            ConvertedAnimalClaim {
+                source: CardId::BrushMaker,
+                animal: Good::Boar,
+                ranges: vec![(0, 1)],
+            },
+            ConvertedAnimalClaim {
+                source: CardId::BasinMaker,
+                animal: Good::Boar,
+                ranges: vec![(1, 2)],
+            },
+        ];
+        assert_eq!(
+            free_converted_ranges(&claims, CardId::Tanner, Good::Boar, 3),
+            vec![(2, 3)]
+        );
+        assert_eq!(
+            free_converted_ranges(&claims, CardId::BrushMaker, Good::Boar, 3),
+            vec![(1, 3)]
+        );
+        assert_eq!(
+            free_converted_ranges(&claims, CardId::BasinMaker, Good::Boar, 3),
+            vec![(0, 1), (2, 3)]
+        );
+        assert_eq!(
+            free_converted_ranges(&claims, CardId::Tanner, Good::Cattle, u32::MAX),
+            vec![(0, u32::MAX)]
+        );
+        let overlap = [
+            ConvertedAnimalClaim {
+                source: CardId::BrushMaker,
+                animal: Good::Boar,
+                ranges: vec![(0, 2)],
+            },
+            ConvertedAnimalClaim {
+                source: CardId::BasinMaker,
+                animal: Good::Boar,
+                ranges: vec![(0, 1)],
+            },
+        ];
+        assert_eq!(
+            free_converted_ranges(&overlap, CardId::Tanner, Good::Boar, 3),
+            vec![(2, 3)]
+        );
+    }
+
+    #[test]
+    fn k_consumption_claims_match_exhaustive_small_individual_oracle() {
+        let sources = [CardId::BrushMaker, CardId::BasinMaker, CardId::Tanner];
+        for total in 0..=4 {
+            let masks = 1u32 << total;
+            for brush in 0..masks {
+                for basin in 0..masks {
+                    for tanner in 0..masks {
+                        let occupied = [brush, basin, tanner];
+                        let claims: Vec<_> = sources
+                            .iter()
+                            .zip(occupied)
+                            .map(|(&source, mask)| ConvertedAnimalClaim {
+                                source,
+                                animal: Good::Boar,
+                                ranges: (0..total)
+                                    .rev()
+                                    .filter(|ordinal| mask & (1 << ordinal) != 0)
+                                    .map(|ordinal| (ordinal, ordinal + 1))
+                                    .collect(),
+                            })
+                            .collect();
+                        for (source_index, &source) in sources.iter().enumerate() {
+                            let blocked = match source_index {
+                                0 => brush | tanner,
+                                1 => basin | tanner,
+                                _ => brush | basin | tanner,
+                            };
+                            let expected: Vec<_> = (0..total)
+                                .filter(|ordinal| blocked & (1 << ordinal) == 0)
+                                .collect();
+                            let free = free_converted_ranges(&claims, source, Good::Boar, total);
+                            assert!(free.iter().all(|&(start, end)| start < end && end <= total));
+                            assert!(free.windows(2).all(|pair| pair[0].1 < pair[1].0));
+                            let actual: Vec<_> = free
+                                .into_iter()
+                                .flat_map(|(start, end)| start..end)
+                                .collect();
+                            assert_eq!(actual, expected, "{source:?}: {occupied:?}");
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn k_consumption_claims_cover_u32_max_without_individual_allocation() {
+        let claims = [
+            ConvertedAnimalClaim {
+                source: CardId::BrushMaker,
+                animal: Good::Boar,
+                ranges: vec![(u32::MAX - 2, u32::MAX), (0, 1)],
+            },
+            ConvertedAnimalClaim {
+                source: CardId::BasinMaker,
+                animal: Good::Boar,
+                ranges: vec![(1, u32::MAX - 1)],
+            },
+        ];
+        assert_eq!(
+            free_converted_ranges(&claims, CardId::BrushMaker, Good::Boar, u32::MAX),
+            vec![(1, u32::MAX - 2)]
+        );
+        assert!(free_converted_ranges(&claims, CardId::Tanner, Good::Boar, u32::MAX).is_empty());
+    }
+}

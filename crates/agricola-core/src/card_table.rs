@@ -1,0 +1,3943 @@
+//! Ownership, shared major supply, and durable scheduled receipts for the
+//! supported physical-card catalog. No hand is implicitly dealt by this module.
+//!
+//! Game adapters prepare the payment, debit it at pay.body, and commit card
+//! activation at card-play.body. Effect execution and event dispatch stay outside.
+use crate::cards::{
+    self, CardError, CardId, CardKind, CardPlayTiming, CostChoice, Effect, FarmFacts, PlayContext,
+    PlayDisposition, PlayPlanContext, PlayQuote, ReservationResolution, ScheduleRepeat,
+    ScheduledReceipt,
+};
+use crate::{Inventory, PLAYER_COUNT};
+use serde::{Deserialize, Serialize};
+use std::collections::{BTreeMap, BTreeSet};
+use std::fmt;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ReservationStatus {
+    Pending,
+    Completed,
+    Declined,
+    Cancelled,
+}
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Reservation {
+    pub id: u64,
+    pub source: CardId,
+    /// One-based occurrence among successful schedule-producing plays of this
+    /// physical card. Unlike runtime IDs, Undo restores this semantic ordinal.
+    pub source_schedule_ordinal: u32,
+    /// Card instance that generated this schedule. It may no longer be owned.
+    pub source_activation_event_id: u64,
+    /// Actual event that caused generation (card play, renovation, or Well build).
+    pub cause_event_id: u64,
+    /// Original card-play round; this provenance is independent of later ownership.
+    pub source_played_round: u8,
+    /// Exact round.start that admitted an immediate Scholar scheduling card.
+    pub current_round_start_event_id: Option<u64>,
+    pub owner: usize,
+    pub round: u8,
+    pub goods: Inventory,
+    pub resolution: ReservationResolution,
+    pub status: ReservationStatus,
+}
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
+pub enum OccupationEffectStatus {
+    Active,
+    FaceDown { cause_event_id: u64 },
+}
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CardActivation {
+    pub status: OccupationEffectStatus,
+    pub event_id: u64,
+    pub round: u8,
+}
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CardPlayHistory {
+    pub card: CardId,
+    pub owner: usize,
+    pub event_id: u64,
+    pub round: u8,
+}
+pub(crate) struct ReservationBatch {
+    pub owner: usize,
+    pub source: CardId,
+    pub source_activation_event_id: u64,
+    pub cause_event_id: u64,
+    pub created_round: u8,
+    pub receipts: Vec<ScheduledReceipt>,
+    pub repeat: ScheduleRepeat,
+}
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct CardPlayConditions {
+    pub occupation_food_cost: Option<u32>,
+    pub farm: FarmFacts,
+    pub owner_on_fishing: bool,
+}
+/// A card-cost plan, retained across pay.before/body/after until activation.
+/// plan_play does not check stock; prepare_play checks final affordability.
+/// External saved games must validate their command history before execution;
+/// commit_play independently checks this quote against current card rules/state.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PreparedPlay {
+    player: usize,
+    card: CardId,
+    round: u8,
+    cost_choice: CostChoice,
+    occupation_food_cost: Option<u32>,
+    #[serde(default)]
+    contextual_play_cost: Inventory,
+    quote: PlayQuote,
+    resource_reduction_sources: Vec<crate::occupation_sources::RuleSource>,
+}
+impl PreparedPlay {
+    pub fn player(&self) -> usize {
+        self.player
+    }
+    pub fn card(&self) -> CardId {
+        self.card
+    }
+    pub fn round(&self) -> u8 {
+        self.round
+    }
+    pub fn cost_choice(&self) -> &CostChoice {
+        &self.cost_choice
+    }
+    pub fn occupation_food_cost(&self) -> Option<u32> {
+        self.occupation_food_cost
+    }
+    pub fn contextual_play_cost(&self) -> &Inventory {
+        &self.contextual_play_cost
+    }
+    pub fn quote(&self) -> &PlayQuote {
+        &self.quote
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct PlayOutcome {
+    pub quote: PlayQuote,
+    pub play_disposition: PlayDisposition,
+    /// ScheduleReceive effects are already stored in the table; these are only
+    /// the remaining immediate effects (such as an oven's baking opportunity).
+    pub immediate_effects: Vec<Effect>,
+    pub reservation_ids: Vec<u64>,
+}
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TableError {
+    InvalidPlayer(usize),
+    InvalidRound(u8),
+    InvalidState(&'static str),
+    MajorUnavailable(CardId),
+    MissingFromHand(CardId),
+    Card(CardError),
+    UnknownReservation(u64),
+    WrongReservationRound { expected: u8, actual: u8 },
+    IdExhausted,
+    PreparedQuoteChanged,
+}
+impl fmt::Display for TableError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{self:?}")
+    }
+}
+impl std::error::Error for TableError {}
+impl From<CardError> for TableError {
+    fn from(error: CardError) -> Self {
+        Self::Card(error)
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(try_from = "TableWire", into = "TableWire")]
+pub struct CardTable {
+    occupation_pile: Vec<CardId>,
+    occupation_draw: Option<crate::governor::OccupationDraw>,
+    occupation_lease: Option<crate::occupation_sources::OccupationLease>,
+    major_supply: BTreeSet<CardId>,
+    hands: [BTreeSet<CardId>; PLAYER_COUNT],
+    owned: [BTreeSet<CardId>; PLAYER_COUNT],
+    /// All physical minor/occupation cards dealt at setup or by a card effect.
+    dealt: BTreeSet<CardId>,
+    /// Dealt improvements discarded or returned as a prerequisite leave circulation.
+    discarded: BTreeSet<CardId>,
+    /// Retained only for currently owned cards; validates reservation origins.
+    activations: BTreeMap<CardId, CardActivation>,
+    play_history: Vec<CardPlayHistory>,
+    fence_markers: BTreeMap<CardId, String>,
+    baking_marker: Option<crate::marked_baking::BakingActionMarker>,
+    reservations: BTreeMap<u64, Reservation>,
+    next_reservation_id: u64,
+}
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PlayedActivation {
+    card: CardId,
+    activation: CardActivation,
+}
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct FenceActionMarker {
+    source: CardId,
+    space: String,
+}
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct TableWire {
+    occupation_pile: Vec<CardId>,
+    occupation_draw: Option<crate::governor::OccupationDraw>,
+    occupation_lease: Option<crate::occupation_sources::OccupationLease>,
+    major_supply: Vec<CardId>,
+    hands: [Vec<CardId>; PLAYER_COUNT],
+    owned: [Vec<CardId>; PLAYER_COUNT],
+    dealt: Vec<CardId>,
+    discarded: Vec<CardId>,
+    activations: Vec<PlayedActivation>,
+    play_history: Vec<CardPlayHistory>,
+    fence_markers: Vec<FenceActionMarker>,
+    baking_marker: Option<crate::marked_baking::BakingActionMarker>,
+    reservations: Vec<Reservation>,
+    next_reservation_id: u64,
+}
+fn unique_cards(cards: Vec<CardId>) -> Result<BTreeSet<CardId>, TableError> {
+    let length = cards.len();
+    let set: BTreeSet<_> = cards.into_iter().collect();
+    if set.len() != length {
+        Err(TableError::InvalidState("duplicate physical card"))
+    } else {
+        Ok(set)
+    }
+}
+fn card_sets(
+    lists: [Vec<CardId>; PLAYER_COUNT],
+) -> Result<[BTreeSet<CardId>; PLAYER_COUNT], TableError> {
+    let sets: Vec<_> = lists
+        .into_iter()
+        .map(unique_cards)
+        .collect::<Result<_, _>>()?;
+    Ok(sets.try_into().expect("five player lists"))
+}
+impl TryFrom<TableWire> for CardTable {
+    type Error = TableError;
+    fn try_from(wire: TableWire) -> Result<Self, Self::Error> {
+        let mut reservations = BTreeMap::new();
+        for reservation in wire.reservations {
+            if reservations.insert(reservation.id, reservation).is_some() {
+                return Err(TableError::InvalidState("duplicate reservation ID"));
+            }
+        }
+        let mut activations = BTreeMap::new();
+        for played in wire.activations {
+            if activations.insert(played.card, played.activation).is_some() {
+                return Err(TableError::InvalidState("duplicate played card"));
+            }
+        }
+        let mut fence_markers = BTreeMap::new();
+        for marker in wire.fence_markers {
+            if fence_markers.insert(marker.source, marker.space).is_some() {
+                return Err(TableError::InvalidState("duplicate fence marker"));
+            }
+        }
+        let table = Self {
+            occupation_pile: wire.occupation_pile,
+            occupation_draw: wire.occupation_draw,
+            occupation_lease: wire.occupation_lease,
+            fence_markers,
+            baking_marker: wire.baking_marker,
+            major_supply: unique_cards(wire.major_supply)?,
+            hands: card_sets(wire.hands)?,
+            owned: card_sets(wire.owned)?,
+            dealt: unique_cards(wire.dealt)?,
+            discarded: unique_cards(wire.discarded)?,
+            activations,
+            play_history: wire.play_history,
+            reservations,
+            next_reservation_id: wire.next_reservation_id,
+        };
+        table.validate()?;
+        Ok(table)
+    }
+}
+impl From<CardTable> for TableWire {
+    fn from(table: CardTable) -> Self {
+        Self {
+            occupation_pile: table.occupation_pile,
+            occupation_draw: table.occupation_draw,
+            occupation_lease: table.occupation_lease,
+            major_supply: table.major_supply.into_iter().collect(),
+            hands: table.hands.map(|set| set.into_iter().collect()),
+            owned: table.owned.map(|set| set.into_iter().collect()),
+            dealt: table.dealt.into_iter().collect(),
+            discarded: table.discarded.into_iter().collect(),
+            activations: table
+                .activations
+                .into_iter()
+                .map(|(card, activation)| PlayedActivation { card, activation })
+                .collect(),
+            play_history: table.play_history,
+            baking_marker: table.baking_marker,
+            fence_markers: table
+                .fence_markers
+                .into_iter()
+                .map(|(source, space)| FenceActionMarker { source, space })
+                .collect(),
+            reservations: table.reservations.into_values().collect(),
+            next_reservation_id: table.next_reservation_id,
+        }
+    }
+}
+fn majors() -> BTreeSet<CardId> {
+    CardId::MAJORS.into_iter().collect()
+}
+fn check_player(player: usize) -> Result<(), TableError> {
+    if player < PLAYER_COUNT {
+        Ok(())
+    } else {
+        Err(TableError::InvalidPlayer(player))
+    }
+}
+fn check_round(round: u8) -> Result<(), TableError> {
+    if (1..=14).contains(&round) {
+        Ok(())
+    } else {
+        Err(TableError::InvalidRound(round))
+    }
+}
+impl Default for CardTable {
+    fn default() -> Self {
+        Self::empty_default()
+    }
+}
+impl CardTable {
+    pub fn empty_default() -> Self {
+        Self::new(std::array::from_fn(|_| vec![])).expect("empty hands and ten majors are valid")
+    }
+    pub fn new(hands: [Vec<CardId>; PLAYER_COUNT]) -> Result<Self, TableError> {
+        let hands = card_sets(hands)?;
+        let dealt = hands.iter().flatten().copied().collect();
+        let table = Self {
+            occupation_pile: vec![],
+            occupation_draw: None,
+            occupation_lease: None,
+            major_supply: majors(),
+            hands,
+            owned: std::array::from_fn(|_| BTreeSet::new()),
+            dealt,
+            discarded: BTreeSet::new(),
+            activations: BTreeMap::new(),
+            play_history: Vec::new(),
+            fence_markers: BTreeMap::new(),
+            baking_marker: None,
+            reservations: BTreeMap::new(),
+            next_reservation_id: 1,
+        };
+        table.validate()?;
+        Ok(table)
+    }
+    pub(crate) fn from_deal(dealt: crate::setup::DealtCards) -> Result<Self, TableError> {
+        let mut table = Self::new(dealt.hands)?;
+        table.occupation_pile = dealt.remaining_occupations;
+        table.validate()?;
+        Ok(table)
+    }
+    pub(crate) fn occupation_pile(&self) -> &[CardId] {
+        &self.occupation_pile
+    }
+    pub(crate) fn occupation_draw(&self) -> Option<&crate::governor::OccupationDraw> {
+        self.occupation_draw.as_ref()
+    }
+    pub(crate) fn draw_occupations(
+        &mut self,
+        draw: crate::governor::OccupationDraw,
+    ) -> Result<(), TableError> {
+        if self.occupation_draw.is_some()
+            || draw.cards
+                != self
+                    .occupation_pile
+                    .iter()
+                    .take(4)
+                    .copied()
+                    .collect::<Vec<_>>()
+            || !draw.valid()
+        {
+            return Err(TableError::InvalidState("occupation draw changed"));
+        }
+        self.occupation_pile.drain(..draw.cards.len());
+        self.dealt.extend(draw.cards.iter().copied());
+        self.occupation_draw = Some(draw);
+        Ok(())
+    }
+    pub(crate) fn keep_drawn_occupations(
+        &mut self,
+        owner: usize,
+        positions: &[u8],
+    ) -> Result<Vec<CardId>, TableError> {
+        let draw = self
+            .occupation_draw
+            .as_ref()
+            .ok_or(TableError::InvalidState("no occupation draw"))?;
+        let expected = draw.cards.len().min(2);
+        if owner != draw.owner
+            || positions.len() != expected
+            || positions.windows(2).any(|p| p[0] >= p[1])
+            || positions
+                .iter()
+                .any(|&p| usize::from(p) >= draw.cards.len())
+        {
+            return Err(TableError::InvalidState("invalid occupation positions"));
+        }
+        let draw = self.occupation_draw.take().expect("validated draw");
+        let mut kept = Vec::new();
+        for (index, card) in draw.cards.into_iter().enumerate() {
+            if positions.contains(&(index as u8)) {
+                self.hands[owner].insert(card);
+                kept.push(card);
+            } else {
+                self.discarded.insert(card);
+            }
+        }
+        Ok(kept)
+    }
+    pub fn baking_marker(&self) -> Option<&crate::marked_baking::BakingActionMarker> {
+        self.baking_marker.as_ref().filter(|marker| {
+            self.rule_source_live(crate::occupation_sources::RuleSource::Physical {
+                source: marker.source,
+            })
+        })
+    }
+    pub(crate) fn place_baking_marker(
+        &mut self,
+        marker: crate::marked_baking::BakingActionMarker,
+    ) -> Result<(), TableError> {
+        if marker.source.card != CardId::MasterBakersApprentice
+            || marker.space.trim().is_empty()
+            || !self.rule_source_live(crate::occupation_sources::RuleSource::Physical {
+                source: marker.source,
+            })
+        {
+            return Err(TableError::InvalidState("invalid baking marker source"));
+        }
+        if self
+            .baking_marker
+            .as_ref()
+            .is_some_and(|existing| existing != &marker)
+        {
+            return Err(TableError::InvalidState("baking marker is already placed"));
+        }
+        self.baking_marker = Some(marker);
+        Ok(())
+    }
+    pub fn fence_marker(&self, player: usize) -> Option<&str> {
+        self.owned
+            .get(player)?
+            .iter()
+            .find_map(|card| self.fence_markers.get(card).map(String::as_str))
+    }
+    pub(crate) fn place_fence_marker(
+        &mut self,
+        player: usize,
+        source: CardId,
+        space: String,
+    ) -> Result<(), TableError> {
+        if source != CardId::FencePlacer
+            || !self.active_owned(player)?.contains(&source)
+            || space.trim().is_empty()
+        {
+            return Err(TableError::InvalidState(
+                "invalid fence marker source or space",
+            ));
+        }
+        if let Some(existing) = self.fence_markers.get(&source) {
+            return if *existing == space {
+                Ok(())
+            } else {
+                Err(TableError::InvalidState("fence marker is already placed"))
+            };
+        }
+        self.fence_markers.insert(source, space);
+        Ok(())
+    }
+    /// Currently owned physical plough cards; usage counters do not remove cards.
+    pub(crate) fn active_plough_count(&self) -> u32 {
+        self.owned
+            .iter()
+            .flatten()
+            .filter(|&&card| {
+                self.effect_is_active(card)
+                    && cards::card(card).is_ok_and(|definition| {
+                        definition
+                            .modifiers
+                            .iter()
+                            .any(|m| matches!(m, cards::Modifier::PlowUpgrade { .. }))
+                    })
+            })
+            .count() as u32
+    }
+    pub fn activation(&self, card: CardId) -> Option<CardActivation> {
+        self.activations.get(&card).copied()
+    }
+    pub fn major_supply(&self) -> &BTreeSet<CardId> {
+        &self.major_supply
+    }
+    pub fn effect_is_active(&self, card: CardId) -> bool {
+        self.activations
+            .get(&card)
+            .is_some_and(|a| a.status == OccupationEffectStatus::Active)
+    }
+    pub(crate) fn activation_is_face_down(&self, card: CardId, event_id: u64) -> bool {
+        self.activations.get(&card).is_some_and(|activation| {
+            activation.event_id == event_id
+                && matches!(activation.status, OccupationEffectStatus::FaceDown { .. })
+        })
+    }
+    pub fn active_owned(&self, player: usize) -> Result<BTreeSet<CardId>, TableError> {
+        Ok(self
+            .owned(player)?
+            .iter()
+            .copied()
+            .filter(|&card| self.effect_is_active(card))
+            .collect())
+    }
+    pub(crate) fn physical_rule_source(
+        &self,
+        owner: usize,
+        card: CardId,
+    ) -> Option<crate::occupation_sources::PhysicalRuleSource> {
+        if !self.active_owned(owner).ok()?.contains(&card) {
+            return None;
+        }
+        Some(crate::occupation_sources::PhysicalRuleSource {
+            card,
+            owner,
+            activation_event_id: self.activation(card)?.event_id,
+        })
+    }
+    pub(crate) fn rule_source(
+        &self,
+        owner: usize,
+        card: CardId,
+    ) -> Option<crate::occupation_sources::RuleSource> {
+        self.physical_rule_source(owner, card)
+            .map(|source| crate::occupation_sources::RuleSource::Physical { source })
+            .or_else(|| {
+                self.occupation_lease
+                    .filter(|lease| {
+                        lease.source.jack.owner == owner && lease.source.copied.card == card
+                    })
+                    .map(|lease| lease.rule_source())
+                    .filter(|&source| self.rule_source_live(source))
+            })
+    }
+    pub(crate) fn rule_cards(&self, owner: usize) -> Result<BTreeSet<CardId>, TableError> {
+        let mut cards = self.active_owned(owner)?;
+        if let Some(lease) = self
+            .occupation_lease
+            .filter(|lease| lease.source.jack.owner == owner)
+            && self.rule_source_live(lease.rule_source())
+        {
+            cards.insert(lease.source.copied.card);
+        }
+        Ok(cards)
+    }
+    pub(crate) fn rule_source_live(&self, source: crate::occupation_sources::RuleSource) -> bool {
+        if source.physical().validate().is_err()
+            || self.physical_rule_source(source.physical().owner, source.card())
+                != Some(source.physical())
+        {
+            return false;
+        }
+        match source {
+            crate::occupation_sources::RuleSource::Physical { .. } => true,
+            crate::occupation_sources::RuleSource::Borrowed { source } => {
+                self.occupation_lease
+                    .is_some_and(|lease| lease.source == source)
+                    && self.physical_rule_source(source.jack.owner, source.jack.card)
+                        == Some(source.jack)
+            }
+        }
+    }
+    pub(crate) fn occupation_lease(&self) -> Option<crate::occupation_sources::OccupationLease> {
+        self.occupation_lease
+    }
+    pub(crate) fn install_occupation_lease(
+        &mut self,
+        lease: crate::occupation_sources::OccupationLease,
+    ) -> Result<(), TableError> {
+        lease.validate().map_err(TableError::InvalidState)?;
+        if self.physical_rule_source(lease.source.jack.owner, lease.source.jack.card)
+            != Some(lease.source.jack)
+            || self.physical_rule_source(lease.source.copied.owner, lease.source.copied.card)
+                != Some(lease.source.copied)
+        {
+            return Err(TableError::InvalidState("occupation lease source changed"));
+        }
+        self.occupation_lease = Some(lease);
+        Ok(())
+    }
+    fn clear_invalid_occupation_lease(&mut self) {
+        if self.occupation_lease.is_some_and(|lease| {
+            self.physical_rule_source(lease.source.jack.owner, lease.source.jack.card)
+                != Some(lease.source.jack)
+                || self.physical_rule_source(lease.source.copied.owner, lease.source.copied.card)
+                    != Some(lease.source.copied)
+        }) {
+            self.occupation_lease = None;
+        }
+    }
+    pub(crate) fn expire_occupation_lease(
+        &mut self,
+        expiry: crate::occupation_sources::LeaseExpiry,
+    ) -> Option<crate::occupation_sources::OccupationLease> {
+        if self
+            .occupation_lease
+            .is_some_and(|lease| lease.expiry == expiry)
+        {
+            self.occupation_lease.take()
+        } else {
+            None
+        }
+    }
+    pub(crate) fn bind_occupation_lease_turn(
+        &mut self,
+        work_phase_event_id: u64,
+        actor: usize,
+        turn_event_id: u64,
+    ) {
+        if let Some(lease) = self.occupation_lease.as_mut()
+            && lease.expiry
+                == (crate::occupation_sources::LeaseExpiry::NextWorkTurn {
+                    work_phase_event_id,
+                    actor,
+                })
+        {
+            lease.expiry = crate::occupation_sources::LeaseExpiry::WorkTurnEnd {
+                event_id: turn_event_id,
+            };
+        }
+    }
+    fn discard_occupation(&mut self, owner: usize, card: CardId) {
+        self.owned[owner].remove(&card);
+        let activation = self
+            .activations
+            .remove(&card)
+            .expect("owned occupation activation");
+        self.discarded.insert(card);
+        self.fence_markers.remove(&card);
+        if self
+            .baking_marker
+            .as_ref()
+            .is_some_and(|marker| marker.source.card == card)
+        {
+            self.baking_marker = None;
+        }
+        for r in self.reservations.values_mut().filter(|r| {
+            r.source == card
+                && r.source_activation_event_id == activation.event_id
+                && r.status == ReservationStatus::Pending
+        }) {
+            r.status = ReservationStatus::Cancelled;
+        }
+        self.clear_invalid_occupation_lease();
+    }
+    pub(crate) fn deactivate_occupation(
+        &mut self,
+        player: usize,
+        card: CardId,
+        activation: u64,
+        cause_event_id: u64,
+    ) -> Result<(), TableError> {
+        check_player(player)?;
+        if cause_event_id == 0
+            || !cards::counts_as_occupation(card)
+            || !self.owned[player].contains(&card)
+            || !self.activations.get(&card).is_some_and(|a| {
+                a.event_id == activation && a.status == OccupationEffectStatus::Active
+            })
+        {
+            return Err(TableError::InvalidState(
+                "occupation deactivation source changed",
+            ));
+        }
+        self.activations
+            .get_mut(&card)
+            .expect("validated activation")
+            .status = OccupationEffectStatus::FaceDown { cause_event_id };
+        self.clear_invalid_occupation_lease();
+        self.fence_markers.remove(&card);
+        if self
+            .baking_marker
+            .as_ref()
+            .is_some_and(|marker| marker.source.card == card)
+        {
+            self.baking_marker = None;
+        }
+        for r in self.reservations.values_mut().filter(|r| {
+            r.source == card
+                && r.source_activation_event_id == activation
+                && r.status == ReservationStatus::Pending
+        }) {
+            r.status = ReservationStatus::Cancelled;
+        }
+        Ok(())
+    }
+    pub fn owned(&self, player: usize) -> Result<&BTreeSet<CardId>, TableError> {
+        check_player(player)?;
+        Ok(&self.owned[player])
+    }
+    /// Hands are private information. A public observation must expose this only
+    /// to its owner; serializing CardTable is a trusted save, not an observation.
+    pub fn hand(&self, player: usize) -> Result<&BTreeSet<CardId>, TableError> {
+        check_player(player)?;
+        Ok(&self.hands[player])
+    }
+    pub(crate) fn undealt_minors(&self, decks: &[cards::Deck]) -> Vec<CardId> {
+        cards::all_metadata()
+            .iter()
+            .filter(|metadata| {
+                metadata.kind == CardKind::MinorImprovement
+                    && metadata.deck.is_some_and(|deck| decks.contains(&deck))
+                    && !self.dealt.contains(&metadata.id)
+            })
+            .map(|metadata| metadata.id)
+            .collect()
+    }
+
+    pub(crate) fn replace_minor_hand(
+        &mut self,
+        player: usize,
+        drawn: &[CardId],
+    ) -> Result<Vec<CardId>, TableError> {
+        check_player(player)?;
+        let unique: BTreeSet<_> = drawn.iter().copied().collect();
+        if drawn.len() != 7
+            || unique.len() != drawn.len()
+            || drawn.iter().any(|id| {
+                cards::metadata(*id).kind != CardKind::MinorImprovement || self.dealt.contains(id)
+            })
+        {
+            return Err(TableError::InvalidState(
+                "replacement hand must contain seven undealt minor improvements",
+            ));
+        }
+        let discarded: Vec<_> = self.hands[player]
+            .iter()
+            .filter(|&&id| cards::metadata(id).kind == CardKind::MinorImprovement)
+            .copied()
+            .collect();
+        let mut next = self.clone();
+        for id in &discarded {
+            next.hands[player].remove(id);
+        }
+        next.discarded.extend(discarded.iter().copied());
+        next.hands[player].extend(drawn.iter().copied());
+        next.dealt.extend(drawn.iter().copied());
+        next.validate()?;
+        *self = next;
+        Ok(discarded)
+    }
+
+    pub fn occupation_count(&self, player: usize) -> Result<u32, TableError> {
+        Ok(self
+            .owned(player)?
+            .iter()
+            .filter(|&&id| cards::counts_as_occupation(id))
+            .count() as u32)
+    }
+    fn other_player_minor_occupation_counts(&self, player: usize) -> [u32; PLAYER_COUNT - 1] {
+        std::array::from_fn(|offset| {
+            let other = (player + offset + 1) % PLAYER_COUNT;
+            self.occupation_count(other).expect("known player")
+                + u32::from(
+                    self.owned[other].contains(&CardId::Academic)
+                        && self.effect_is_active(CardId::Academic),
+                )
+        })
+    }
+    pub fn reservations(&self) -> impl Iterator<Item = &Reservation> {
+        self.reservations.values()
+    }
+    pub fn has_been_played(&self, card: CardId) -> bool {
+        self.play_history.iter().any(|played| played.card == card)
+    }
+    pub(crate) fn has_played_occupation(&self, owner: usize, card: CardId) -> bool {
+        self.owned
+            .get(owner)
+            .is_some_and(|owned| owned.contains(&card))
+            || self.discarded.contains(&card)
+                && self
+                    .play_history
+                    .iter()
+                    .any(|play| play.owner == owner && play.card == card)
+    }
+    pub(crate) fn successful_plays(&self) -> impl Iterator<Item = CardPlayHistory> + '_ {
+        self.play_history.iter().copied()
+    }
+    pub fn played_cards(&self) -> impl Iterator<Item = CardId> + '_ {
+        self.play_history.iter().map(|played| played.card)
+    }
+    fn validate_play_source(&self, player: usize, id: CardId) -> Result<(), TableError> {
+        check_player(player)?;
+        if cards::metadata(id).kind == CardKind::MajorImprovement {
+            if !self.major_supply.contains(&id) {
+                return Err(TableError::MajorUnavailable(id));
+            }
+        } else if !self.hands[player].contains(&id) {
+            return Err(TableError::MissingFromHand(id));
+        }
+        Ok(())
+    }
+    pub(crate) fn validate_occupation_fee_discount(
+        &self,
+        choice: &CostChoice,
+    ) -> Result<(), TableError> {
+        if let CostChoice::OccupationCardFood { budget, base } = choice {
+            if budget.source.card() != CardId::Headmaster || !self.rule_source_live(budget.source) {
+                return Err(TableError::InvalidState(
+                    "occupation card Food source is no longer active",
+                ));
+            }
+            return self.validate_occupation_fee_discount(base);
+        }
+        if let CostChoice::OccupationFeeDiscount { source } = choice
+            && (source.card() != CardId::TeacherOfNations || !self.rule_source_live(*source))
+        {
+            return Err(TableError::InvalidState(
+                "occupation fee source is no longer owned",
+            ));
+        }
+        Ok(())
+    }
+    /// Validate the source, non-stock prerequisites, and cost shape without
+    /// requiring stock. `prepare_play` checks affordability and stock-possession
+    /// prerequisites after before-effects, immediately before payment.
+    fn with_contextual_play_cost(
+        mut quote: PlayQuote,
+        contextual_play_cost: &Inventory,
+    ) -> Result<PlayQuote, TableError> {
+        for (&good, &amount) in contextual_play_cost {
+            let current = quote.pay.get(&good).copied().unwrap_or(0);
+            quote.pay.insert(
+                good,
+                current
+                    .checked_add(amount)
+                    .ok_or(TableError::Card(CardError::QuantityOverflow))?,
+            );
+        }
+        Ok(quote)
+    }
+
+    fn quote_with_context(
+        id: CardId,
+        ctx: &PlayPlanContext<'_>,
+        choice: CostChoice,
+        contextual_cost: &Inventory,
+    ) -> Result<PlayQuote, TableError> {
+        let (base, payment) = match choice {
+            CostChoice::OccupationCardFood { budget, base } => (*base, Some(budget)),
+            choice => (choice, None),
+        };
+        let quote =
+            Self::with_contextual_play_cost(cards::plan_play(id, ctx, base)?, contextual_cost)?;
+        match payment {
+            Some(payment) if ctx.owned_cards.contains(&CardId::Headmaster) => {
+                cards::split_card_food_budget(quote, payment).map_err(TableError::Card)
+            }
+            Some(_) => Err(TableError::Card(CardError::InvalidCostChoice)),
+            None => Ok(quote),
+        }
+    }
+    #[cfg(test)]
+    pub fn plan_play(
+        &self,
+        player: usize,
+        id: CardId,
+        choice: CostChoice,
+        occupation_food_cost: Option<u32>,
+        round: u8,
+    ) -> Result<PreparedPlay, TableError> {
+        self.plan_play_with_conditions(
+            player,
+            id,
+            choice,
+            CardPlayConditions {
+                occupation_food_cost,
+                farm: FarmFacts::default(),
+                owner_on_fishing: false,
+            },
+            round,
+        )
+    }
+    pub fn plan_play_with_conditions(
+        &self,
+        player: usize,
+        id: CardId,
+        choice: CostChoice,
+        conditions: CardPlayConditions,
+        round: u8,
+    ) -> Result<PreparedPlay, TableError> {
+        self.plan_play_with_conditions_and_cost(
+            player,
+            id,
+            choice,
+            conditions,
+            Inventory::new(),
+            round,
+        )
+    }
+    pub(crate) fn plan_play_with_conditions_and_cost(
+        &self,
+        player: usize,
+        id: CardId,
+        choice: CostChoice,
+        conditions: CardPlayConditions,
+        contextual_play_cost: Inventory,
+        round: u8,
+    ) -> Result<PreparedPlay, TableError> {
+        let CardPlayConditions {
+            occupation_food_cost,
+            farm,
+            owner_on_fishing,
+        } = conditions;
+        self.validate_play_source(player, id)?;
+        self.validate_occupation_fee_discount(&choice)?;
+        check_round(round)?;
+        if matches!(
+            cards::card(id)?.prerequisite,
+            cards::Prerequisite::OwnerFamilyOnFishing
+        ) && !owner_on_fishing
+        {
+            return Err(CardError::PrerequisiteNotMet.into());
+        }
+        let owned_cards: Vec<_> = self.rule_cards(player)?.into_iter().collect();
+        let other_player_occupations = self.other_player_minor_occupation_counts(player);
+        let quote = Self::quote_with_context(
+            id,
+            &PlayPlanContext {
+                owned_cards: &owned_cards,
+                occupations: self.occupation_count(player)?,
+                other_player_occupations: &other_player_occupations,
+                farm,
+                occupation_food_cost,
+                round,
+            },
+            choice.clone(),
+            &contextual_play_cost,
+        )?;
+        let resource_reduction_sources =
+            self.chosen_resource_reduction_sources(player, id, &choice, farm)?;
+        Ok(PreparedPlay {
+            resource_reduction_sources,
+            player,
+            card: id,
+            round,
+            cost_choice: choice,
+            occupation_food_cost,
+            contextual_play_cost,
+            quote,
+        })
+    }
+    /// Prepare against final stock after before-effects. This method leaves the
+    /// supply, ownership and reservations unchanged, including on success.
+    #[cfg(test)]
+    pub fn prepare_play(
+        &self,
+        player: usize,
+        id: CardId,
+        inventory: &Inventory,
+        choice: CostChoice,
+        occupation_food_cost: Option<u32>,
+        round: u8,
+    ) -> Result<PreparedPlay, TableError> {
+        self.prepare_play_with_conditions(
+            player,
+            id,
+            inventory,
+            choice,
+            CardPlayConditions {
+                occupation_food_cost,
+                farm: FarmFacts::default(),
+                owner_on_fishing: false,
+            },
+            round,
+        )
+    }
+    pub fn prepare_play_with_conditions(
+        &self,
+        player: usize,
+        id: CardId,
+        inventory: &Inventory,
+        choice: CostChoice,
+        conditions: CardPlayConditions,
+        round: u8,
+    ) -> Result<PreparedPlay, TableError> {
+        self.prepare_play_with_conditions_and_cost(
+            player,
+            id,
+            inventory,
+            choice,
+            conditions,
+            Inventory::new(),
+            round,
+        )
+    }
+    // Keep contextual grant fees distinct from printed card/action costs.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn prepare_play_with_conditions_and_cost(
+        &self,
+        player: usize,
+        id: CardId,
+        inventory: &Inventory,
+        choice: CostChoice,
+        conditions: CardPlayConditions,
+        contextual_play_cost: Inventory,
+        round: u8,
+    ) -> Result<PreparedPlay, TableError> {
+        let CardPlayConditions {
+            occupation_food_cost,
+            farm,
+            owner_on_fishing,
+        } = conditions;
+        self.validate_play_source(player, id)?;
+        self.validate_occupation_fee_discount(&choice)?;
+        check_round(round)?;
+        if matches!(
+            cards::card(id)?.prerequisite,
+            cards::Prerequisite::OwnerFamilyOnFishing
+        ) && !owner_on_fishing
+        {
+            return Err(CardError::PrerequisiteNotMet.into());
+        }
+        let owned_cards: Vec<_> = self.rule_cards(player)?.into_iter().collect();
+        let other_player_occupations = self.other_player_minor_occupation_counts(player);
+        let context = PlayContext {
+            inventory,
+            owned_cards: &owned_cards,
+            occupations: self.occupation_count(player)?,
+            other_player_occupations: &other_player_occupations,
+            farm,
+            occupation_food_cost,
+            round,
+        };
+        let quote = Self::quote_with_context(
+            id,
+            &PlayPlanContext {
+                owned_cards: context.owned_cards,
+                occupations: context.occupations,
+                other_player_occupations: context.other_player_occupations,
+                farm: context.farm,
+                occupation_food_cost: context.occupation_food_cost,
+                round: context.round,
+            },
+            choice.clone(),
+            &contextual_play_cost,
+        )?;
+        cards::validate_play_stock(id, &context, &quote)?;
+        let resource_reduction_sources =
+            self.chosen_resource_reduction_sources(player, id, &choice, farm)?;
+        Ok(PreparedPlay {
+            resource_reduction_sources,
+            player,
+            card: id,
+            round,
+            cost_choice: choice,
+            occupation_food_cost,
+            contextual_play_cost,
+            quote,
+        })
+    }
+    fn chosen_resource_reduction_sources(
+        &self,
+        player: usize,
+        id: CardId,
+        choice: &CostChoice,
+        farm: FarmFacts,
+    ) -> Result<Vec<crate::occupation_sources::RuleSource>, TableError> {
+        let cards: Vec<_> = self.rule_cards(player)?.into_iter().collect();
+        cards::resource_reduction_sources(id, &cards, farm, choice)?
+            .into_iter()
+            .map(|card| {
+                self.rule_source(player, card)
+                    .ok_or(TableError::PreparedQuoteChanged)
+            })
+            .collect()
+    }
+    pub(crate) fn validate_resource_reduction_sources(
+        &self,
+        prepared: &PreparedPlay,
+        farm: FarmFacts,
+    ) -> Result<(), TableError> {
+        let expected = self.chosen_resource_reduction_sources(
+            prepared.player,
+            prepared.card,
+            &prepared.cost_choice,
+            farm,
+        )?;
+        if expected != prepared.resource_reduction_sources
+            || expected
+                .iter()
+                .any(|&source| !self.rule_source_live(source))
+        {
+            return Err(TableError::PreparedQuoteChanged);
+        }
+        Ok(())
+    }
+    /// Activate only at card-play.body, after the caller has paid. Recheck the
+    /// current source, ownership, non-stock prerequisites, and cost shape. Stock
+    /// possession prerequisites were fixed by `prepare_play` before payment and
+    /// are not rechecked against the spent stock. The latest table is updated, so
+    /// intervening independent card changes stay.
+    #[cfg(test)]
+    pub fn commit_play(
+        &mut self,
+        prepared: PreparedPlay,
+        activation_event_id: u64,
+    ) -> Result<PlayOutcome, TableError> {
+        self.commit_play_with_farm(
+            prepared,
+            activation_event_id,
+            FarmFacts::default(),
+            CardPlayTiming::Ordinary,
+        )
+    }
+    pub fn commit_play_with_farm(
+        &mut self,
+        prepared: PreparedPlay,
+        activation_event_id: u64,
+        farm: FarmFacts,
+        timing: CardPlayTiming,
+    ) -> Result<PlayOutcome, TableError> {
+        self.validate_resource_reduction_sources(&prepared, farm)?;
+        let PreparedPlay {
+            resource_reduction_sources: _,
+            player,
+            card: id,
+            round,
+            cost_choice,
+            occupation_food_cost,
+            contextual_play_cost,
+            quote,
+        } = prepared;
+        self.validate_play_source(player, id)?;
+        self.validate_occupation_fee_discount(&cost_choice)?;
+        check_round(round)?;
+        if matches!(
+            timing,
+            CardPlayTiming::ScholarRoundStart { round_event_id: 0 }
+        ) {
+            return Err(TableError::InvalidState(
+                "round.start play requires its operation",
+            ));
+        }
+        if activation_event_id == 0
+            || self
+                .play_history
+                .iter()
+                .any(|played| played.event_id == activation_event_id)
+        {
+            return Err(TableError::InvalidState(
+                "activation ID must be nonzero and unused",
+            ));
+        }
+        let owned_cards: Vec<_> = self.rule_cards(player)?.into_iter().collect();
+        let other_player_occupations = self.other_player_minor_occupation_counts(player);
+        let current = Self::quote_with_context(
+            id,
+            &PlayPlanContext {
+                owned_cards: &owned_cards,
+                occupations: self.occupation_count(player)?,
+                other_player_occupations: &other_player_occupations,
+                farm,
+                occupation_food_cost,
+                round,
+            },
+            cost_choice,
+            &contextual_play_cost,
+        )?;
+        if current != quote {
+            return Err(TableError::PreparedQuoteChanged);
+        }
+        let definition = cards::card(id)?;
+        let effects = cards::on_play_with_facts(
+            id,
+            round,
+            cards::OnPlayFacts {
+                farm,
+                active_ploughs: self.active_plough_count(),
+                timing,
+            },
+        )?;
+        let mut next = self.clone();
+        if definition.kind == CardKind::MajorImprovement {
+            next.major_supply.remove(&id);
+        } else {
+            next.hands[player].remove(&id);
+        }
+        for &returned in &quote.return_cards {
+            next.owned[player].remove(&returned);
+            let activation = next
+                .activations
+                .remove(&returned)
+                .expect("owned returned card has an activation");
+            if definition.returned_reservations
+                == cards::ReturnedReservationPolicy::CancelCurrentActivation
+            {
+                for reservation in next.reservations.values_mut() {
+                    if reservation.owner == player
+                        && reservation.source == returned
+                        && reservation.source_activation_event_id == activation.event_id
+                        && reservation.status == ReservationStatus::Pending
+                    {
+                        reservation.status = ReservationStatus::Cancelled;
+                    }
+                }
+            }
+            if cards::metadata(returned).kind == CardKind::MajorImprovement {
+                next.major_supply.insert(returned);
+            } else {
+                next.discarded.insert(returned);
+            }
+        }
+        if definition.kind == CardKind::Occupation {
+            let discarded: Vec<_> = next.owned[player]
+                .iter()
+                .copied()
+                .filter(|&card| {
+                    cards::counts_as_occupation(card)
+                        && (id == CardId::JackOfAllTrades || card == CardId::JackOfAllTrades)
+                })
+                .collect();
+            for card in discarded {
+                next.discard_occupation(player, card);
+            }
+        }
+        next.owned[player].insert(id);
+        next.activations.insert(
+            id,
+            CardActivation {
+                status: OccupationEffectStatus::Active,
+                event_id: activation_event_id,
+                round,
+            },
+        );
+        next.play_history.push(CardPlayHistory {
+            card: id,
+            owner: player,
+            event_id: activation_event_id,
+            round,
+        });
+        let mut immediate_effects = vec![];
+        let mut reservation_ids = vec![];
+        let mut scheduled = vec![];
+        for effect in effects {
+            match effect {
+                Effect::ScheduleReceive {
+                    round: due_round,
+                    goods,
+                    resolution,
+                    ..
+                } => scheduled.push(ScheduledReceipt {
+                    round: due_round,
+                    goods,
+                    resolution,
+                }),
+                other => immediate_effects.push(other),
+            }
+        }
+        reservation_ids.extend(next.create_reservations_inner(
+            ReservationBatch {
+                owner: player,
+                source: id,
+                source_activation_event_id: activation_event_id,
+                cause_event_id: activation_event_id,
+                created_round: round,
+                receipts: scheduled,
+                repeat: ScheduleRepeat::PerTrigger,
+            },
+            timing,
+        )?);
+        next.validate()?;
+        *self = next;
+        Ok(PlayOutcome {
+            quote,
+            play_disposition: definition.play_disposition,
+            immediate_effects,
+            reservation_ids,
+        })
+    }
+    /// Complete a pass-left card's printed disposition after its immediate
+    /// effects. The activation ID ties the handoff to the concrete play being
+    /// resolved, so a resumed or repeated step cannot move a different card.
+    pub fn pass_left(
+        &mut self,
+        player: usize,
+        id: CardId,
+        activation_event_id: u64,
+    ) -> Result<usize, TableError> {
+        self.return_active_to_hand(player, id, activation_event_id, PlayDisposition::PassLeft)
+    }
+    pub fn return_own_hand(
+        &mut self,
+        player: usize,
+        id: CardId,
+        activation_event_id: u64,
+    ) -> Result<(), TableError> {
+        self.return_active_to_hand(
+            player,
+            id,
+            activation_event_id,
+            PlayDisposition::ReturnOwnHand,
+        )
+        .map(|_| ())
+    }
+    fn return_active_to_hand(
+        &mut self,
+        player: usize,
+        id: CardId,
+        activation_event_id: u64,
+        disposition: PlayDisposition,
+    ) -> Result<usize, TableError> {
+        check_player(player)?;
+        let recipient = match disposition {
+            PlayDisposition::PassLeft => (player + 1) % PLAYER_COUNT,
+            PlayDisposition::ReturnOwnHand => player,
+            PlayDisposition::Keep => {
+                return Err(TableError::InvalidState("card does not return to a hand"));
+            }
+        };
+        if cards::card(id)?.play_disposition != disposition
+            || !self.owned[player].contains(&id)
+            || self
+                .activations
+                .get(&id)
+                .map(|activation| activation.event_id)
+                != Some(activation_event_id)
+        {
+            return Err(TableError::InvalidState(
+                "card disposition is not the active play",
+            ));
+        }
+        let mut next = self.clone();
+        next.owned[player].remove(&id);
+        next.activations.remove(&id);
+        next.hands[recipient].insert(id);
+        next.validate()?;
+        *self = next;
+        Ok(recipient)
+    }
+    pub(crate) fn create_reservations(
+        &mut self,
+        batch: ReservationBatch,
+    ) -> Result<Vec<u64>, TableError> {
+        let mut next = self.clone();
+        let ids = next.create_reservations_inner(batch, CardPlayTiming::Ordinary)?;
+        next.validate()?;
+        *self = next;
+        Ok(ids)
+    }
+    fn current_round_receipt_matches(
+        source: CardId,
+        round: u8,
+        receipt: &ScheduledReceipt,
+        round_event_id: u64,
+    ) -> bool {
+        if receipt.round != round {
+            return false;
+        }
+        cards::on_play_with_facts(source, round, cards::OnPlayFacts {
+            timing: CardPlayTiming::ScholarRoundStart { round_event_id },
+            ..cards::OnPlayFacts::default()
+        }).is_ok_and(|effects| effects.into_iter().any(|effect| matches!(
+                effect,
+                Effect::ScheduleReceive { round: due, goods, resolution, .. }
+                    if due == receipt.round && goods == receipt.goods && resolution == receipt.resolution
+            )))
+    }
+
+    fn create_reservations_inner(
+        &mut self,
+        batch: ReservationBatch,
+        timing: CardPlayTiming,
+    ) -> Result<Vec<u64>, TableError> {
+        let ReservationBatch {
+            owner,
+            source,
+            source_activation_event_id,
+            cause_event_id,
+            created_round,
+            receipts,
+            repeat,
+        } = batch;
+        check_player(owner)?;
+        check_round(created_round)?;
+        if receipts.is_empty() {
+            return Ok(vec![]);
+        }
+        if self
+            .activations
+            .get(&source)
+            .is_none_or(|activation| activation.event_id != source_activation_event_id)
+            || !self.owned[owner].contains(&source)
+            || !self.effect_is_active(source)
+        {
+            return Err(TableError::InvalidState(
+                "scheduling source activation does not match its owner",
+            ));
+        }
+        if cause_event_id == 0 {
+            return Err(TableError::InvalidState(
+                "reservation cause must be nonzero",
+            ));
+        }
+        if repeat == ScheduleRepeat::OncePerSource
+            && self
+                .reservations
+                .values()
+                .any(|reservation| reservation.source == source)
+        {
+            return Ok(vec![]);
+        }
+        if self.reservations.values().any(|reservation| {
+            reservation.source == source && reservation.cause_event_id == cause_event_id
+        }) {
+            return Ok(vec![]);
+        }
+        let mut due_rounds = BTreeSet::new();
+        for receipt in &receipts {
+            check_round(receipt.round)?;
+            let valid_payload = match &receipt.resolution {
+                ReservationResolution::Receive | ReservationResolution::Auction => {
+                    !receipt.goods.is_empty()
+                }
+                ReservationResolution::PayThenReceive { cost } => {
+                    !receipt.goods.is_empty() && !cost.is_empty()
+                }
+                ReservationResolution::GrantAction { .. } => receipt.goods.is_empty(),
+            };
+            let current_round = match timing {
+                CardPlayTiming::ScholarRoundStart { round_event_id } => {
+                    round_event_id != 0
+                        && cause_event_id == source_activation_event_id
+                        && self.activations[&source].round == created_round
+                        && Self::current_round_receipt_matches(
+                            source,
+                            created_round,
+                            receipt,
+                            round_event_id,
+                        )
+                }
+                CardPlayTiming::Ordinary => false,
+            };
+            if receipt.round < created_round
+                || receipt.round == created_round && !current_round
+                || !valid_payload
+                || !due_rounds.insert(receipt.round)
+            {
+                return Err(TableError::InvalidState("invalid scheduled receipt"));
+            }
+        }
+        let ordinal = self
+            .reservations
+            .values()
+            .filter(|reservation| reservation.source == source)
+            .map(|reservation| reservation.source_schedule_ordinal)
+            .max()
+            .unwrap_or(0)
+            .checked_add(1)
+            .ok_or(TableError::IdExhausted)?;
+        let source_played_round = self
+            .play_history
+            .iter()
+            .find(|played| played.event_id == source_activation_event_id)
+            .filter(|played| played.card == source && played.owner == owner)
+            .map(|played| played.round)
+            .ok_or(TableError::InvalidState("missing scheduling source play"))?;
+        let mut ids = Vec::with_capacity(receipts.len());
+        for receipt in receipts {
+            let id = self.next_reservation_id;
+            self.next_reservation_id = id.checked_add(1).ok_or(TableError::IdExhausted)?;
+            self.reservations.insert(
+                id,
+                Reservation {
+                    id,
+                    source,
+                    source_schedule_ordinal: ordinal,
+                    source_activation_event_id,
+                    cause_event_id,
+                    source_played_round,
+                    current_round_start_event_id: match timing {
+                        CardPlayTiming::ScholarRoundStart { round_event_id }
+                            if receipt.round == created_round =>
+                        {
+                            Some(round_event_id)
+                        }
+                        _ => None,
+                    },
+                    owner,
+                    round: receipt.round,
+                    goods: receipt.goods,
+                    resolution: receipt.resolution,
+                    status: ReservationStatus::Pending,
+                },
+            );
+            ids.push(id);
+        }
+        Ok(ids)
+    }
+    pub(crate) fn source_has_schedule(&self, source: CardId) -> bool {
+        self.reservations
+            .values()
+            .any(|reservation| reservation.source == source)
+    }
+    /// Pending receipts for this concrete round.start. The caller orders their
+    /// owners and dispatches ordinary goods-receive operations; this is no clock.
+    pub fn due(&self, round: u8) -> Result<Vec<Reservation>, TableError> {
+        check_round(round)?;
+        Ok(self
+            .reservations
+            .values()
+            .filter(|reservation| {
+                reservation.round == round && reservation.status == ReservationStatus::Pending
+            })
+            .cloned()
+            .collect())
+    }
+    /// Mark a receipt and return its effect once. The Game adapter must commit
+    /// this status and the resulting operation in one transaction. An identical
+    /// round retry returns None; a wrong round is rejected even after completion.
+    pub fn complete_reservation(
+        &mut self,
+        id: u64,
+        round: u8,
+    ) -> Result<Option<Effect>, TableError> {
+        check_round(round)?;
+        let reservation = self
+            .reservations
+            .get_mut(&id)
+            .ok_or(TableError::UnknownReservation(id))?;
+        if reservation.round != round {
+            return Err(TableError::WrongReservationRound {
+                expected: reservation.round,
+                actual: round,
+            });
+        }
+        if reservation.status != ReservationStatus::Pending {
+            return Ok(None);
+        }
+        reservation.status = ReservationStatus::Completed;
+        Ok(Some(Effect::Receive {
+            source: reservation.source,
+            goods: reservation.goods.clone(),
+        }))
+    }
+    pub(crate) fn decline_reservation(&mut self, id: u64, round: u8) -> Result<(), TableError> {
+        check_round(round)?;
+        let reservation = self
+            .reservations
+            .get_mut(&id)
+            .ok_or(TableError::UnknownReservation(id))?;
+        if reservation.round != round {
+            return Err(TableError::WrongReservationRound {
+                expected: reservation.round,
+                actual: round,
+            });
+        }
+        if reservation.status == ReservationStatus::Pending {
+            reservation.status = ReservationStatus::Declined;
+        }
+        Ok(())
+    }
+    pub fn validate(&self) -> Result<(), TableError> {
+        if let Some(lease) = self.occupation_lease {
+            lease.validate().map_err(TableError::InvalidState)?;
+            if !self.rule_source_live(lease.rule_source()) {
+                return Err(TableError::InvalidState("invalid occupation lease source"));
+            }
+        }
+
+        if let Some(marker) = &self.baking_marker
+            && (marker.source.card != CardId::MasterBakersApprentice
+                || marker.space.trim().is_empty()
+                || !self.rule_source_live(crate::occupation_sources::RuleSource::Physical {
+                    source: marker.source,
+                }))
+        {
+            return Err(TableError::InvalidState("invalid baking marker"));
+        }
+        for (&source, space) in &self.fence_markers {
+            if source != CardId::FencePlacer
+                || !self.owned.iter().any(|owned| owned.contains(&source))
+                || !self.effect_is_active(source)
+                || space.trim().is_empty()
+            {
+                return Err(TableError::InvalidState(
+                    "invalid action-space fence marker",
+                ));
+            }
+        }
+        let major_cards = majors();
+        if !self.major_supply.is_subset(&major_cards)
+            || self.dealt.iter().any(|card| major_cards.contains(card))
+            || self.discarded.iter().any(|card| major_cards.contains(card))
+            || !self.discarded.is_subset(&self.dealt)
+        {
+            return Err(TableError::InvalidState(
+                "wrong card kind in supply or dealt set",
+            ));
+        }
+        let mut located = self.major_supply.clone();
+        located.extend(self.discarded.iter().copied());
+        let mut owned_all = BTreeSet::new();
+        let mut nonmajor_all = self.discarded.clone();
+        for &card in &self.occupation_pile {
+            if cards::metadata(card).kind != CardKind::Occupation
+                || self.dealt.contains(&card)
+                || !located.insert(card)
+            {
+                return Err(TableError::InvalidState("invalid undealt occupation pile"));
+            }
+        }
+        if let Some(draw) = &self.occupation_draw {
+            if !draw.valid() {
+                return Err(TableError::InvalidState("invalid occupation draw"));
+            }
+            for &card in &draw.cards {
+                if !located.insert(card) {
+                    return Err(TableError::InvalidState("drawn occupation occurs twice"));
+                }
+                nonmajor_all.insert(card);
+            }
+        }
+        for player in 0..PLAYER_COUNT {
+            for &id in &self.hands[player] {
+                if major_cards.contains(&id) {
+                    return Err(TableError::InvalidState(
+                        "major improvement cannot be in a hand",
+                    ));
+                }
+                if !located.insert(id) {
+                    return Err(TableError::InvalidState(
+                        "physical card appears in multiple locations",
+                    ));
+                }
+                nonmajor_all.insert(id);
+            }
+            for &id in &self.owned[player] {
+                if !located.insert(id) {
+                    return Err(TableError::InvalidState(
+                        "physical card appears in multiple locations",
+                    ));
+                }
+                owned_all.insert(id);
+                if !major_cards.contains(&id) {
+                    nonmajor_all.insert(id);
+                }
+            }
+        }
+        if !major_cards.is_subset(&located) {
+            return Err(TableError::InvalidState("major improvement is missing"));
+        }
+        if nonmajor_all != self.dealt {
+            return Err(TableError::InvalidState(
+                "dealt cards must remain in a hand, owned, or discarded",
+            ));
+        }
+        if owned_all != self.activations.keys().copied().collect() {
+            return Err(TableError::InvalidState(
+                "played round metadata must match ownership",
+            ));
+        }
+        let mut activation_ids = BTreeSet::new();
+        for activation in self.activations.values() {
+            check_round(activation.round)?;
+            if activation.event_id == 0 || !activation_ids.insert(activation.event_id) {
+                return Err(TableError::InvalidState(
+                    "invalid or duplicate live activation ID",
+                ));
+            }
+        }
+        let mut played_event_ids = BTreeSet::new();
+        for played in &self.play_history {
+            check_player(played.owner)?;
+            check_round(played.round)?;
+            cards::card(played.card)?;
+            if played.event_id == 0 || !played_event_ids.insert(played.event_id) {
+                return Err(TableError::InvalidState(
+                    "invalid or duplicate card-play history event",
+                ));
+            }
+        }
+        for player in 0..PLAYER_COUNT {
+            for (&card, activation) in &self.activations {
+                if matches!(activation.status, OccupationEffectStatus::FaceDown { cause_event_id } if cause_event_id == 0 || !cards::counts_as_occupation(card))
+                {
+                    return Err(TableError::InvalidState(
+                        "face-down activation must be an occupation with a cause",
+                    ));
+                }
+                if self.owned[player].contains(&card)
+                    && !self.play_history.iter().any(|played| {
+                        played.card == card
+                            && played.owner == player
+                            && played.event_id == activation.event_id
+                            && played.round == activation.round
+                    })
+                {
+                    return Err(TableError::InvalidState(
+                        "live activation is missing from card-play history",
+                    ));
+                }
+            }
+        }
+        if self.next_reservation_id == 0
+            || self.next_reservation_id != self.reservations.len() as u64 + 1
+        {
+            return Err(TableError::InvalidState("invalid next reservation ID"));
+        }
+        type Origin = (CardId, usize, u32, u64, u64, u8);
+        let mut groups: BTreeMap<Origin, BTreeMap<u8, Inventory>> = BTreeMap::new();
+        for (index, (&id, reservation)) in self.reservations.iter().enumerate() {
+            if id != index as u64 + 1 || reservation.id != id {
+                return Err(TableError::InvalidState("invalid reservation ID"));
+            }
+            if reservation.status == ReservationStatus::Pending
+                && self.activation_is_face_down(
+                    reservation.source,
+                    reservation.source_activation_event_id,
+                )
+            {
+                return Err(TableError::InvalidState(
+                    "face-down occupation retains a pending reservation",
+                ));
+            }
+            if reservation.cause_event_id == 0
+                || reservation.source_activation_event_id == 0
+                || reservation.source_schedule_ordinal == 0
+                || match &reservation.resolution {
+                    ReservationResolution::Receive | ReservationResolution::Auction => {
+                        reservation.goods.is_empty()
+                    }
+                    ReservationResolution::PayThenReceive { cost } => {
+                        reservation.goods.is_empty() || cost.is_empty()
+                    }
+                    ReservationResolution::GrantAction { .. } => !reservation.goods.is_empty(),
+                }
+            {
+                return Err(TableError::InvalidState(
+                    "reservation origin must be nonzero",
+                ));
+            }
+            check_player(reservation.owner)?;
+            check_round(reservation.source_played_round)?;
+            check_round(reservation.round)?;
+            let current_round =
+                reservation
+                    .current_round_start_event_id
+                    .is_some_and(|round_event_id| {
+                        round_event_id != 0
+                            && reservation.cause_event_id == reservation.source_activation_event_id
+                            && Self::current_round_receipt_matches(
+                                reservation.source,
+                                reservation.source_played_round,
+                                &ScheduledReceipt {
+                                    round: reservation.round,
+                                    goods: reservation.goods.clone(),
+                                    resolution: reservation.resolution.clone(),
+                                },
+                                round_event_id,
+                            )
+                    });
+            if reservation.round < reservation.source_played_round
+                || reservation.round == reservation.source_played_round && !current_round
+                || reservation.round > reservation.source_played_round
+                    && reservation.current_round_start_event_id.is_some()
+            {
+                return Err(TableError::InvalidState(
+                    "reservation must follow its source play",
+                ));
+            }
+            let origin = (
+                reservation.source,
+                reservation.owner,
+                reservation.source_schedule_ordinal,
+                reservation.source_activation_event_id,
+                reservation.cause_event_id,
+                reservation.source_played_round,
+            );
+            if groups
+                .entry(origin)
+                .or_default()
+                .insert(reservation.round, reservation.goods.clone())
+                .is_some()
+            {
+                return Err(TableError::InvalidState(
+                    "duplicate reservation round for one source play",
+                ));
+            }
+        }
+
+        let mut ordinal_origins = BTreeMap::new();
+        let mut cause_ordinals = BTreeMap::new();
+        let mut ordinals: BTreeMap<CardId, BTreeSet<u32>> = BTreeMap::new();
+        for (origin, actual) in &groups {
+            let source = origin.0;
+            let owner = origin.1;
+            let ordinal = origin.2;
+            let source_activation = origin.3;
+            let cause = origin.4;
+            let played_round = origin.5;
+            if let Some(existing) = ordinal_origins.insert((source, ordinal), *origin)
+                && existing != *origin
+            {
+                return Err(TableError::InvalidState(
+                    "schedule ordinal identifies multiple source plays",
+                ));
+            }
+            if let Some(existing) =
+                cause_ordinals.insert((source, source_activation, cause), ordinal)
+                && existing != ordinal
+            {
+                return Err(TableError::InvalidState(
+                    "one schedule cause must have one ordinal",
+                ));
+            }
+            ordinals.entry(source).or_default().insert(ordinal);
+            if actual.is_empty()
+                || !self.play_history.iter().any(|played| {
+                    played.card == source
+                        && played.owner == owner
+                        && played.event_id == source_activation
+                        && played.round == played_round
+                })
+            {
+                return Err(TableError::InvalidState(
+                    "reservation source does not match card-play history",
+                ));
+            }
+        }
+        for source_ordinals in ordinals.values() {
+            if source_ordinals
+                .iter()
+                .copied()
+                .ne(1..=source_ordinals.len() as u32)
+            {
+                return Err(TableError::InvalidState(
+                    "schedule ordinals must be contiguous",
+                ));
+            }
+        }
+
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::Good;
+    use serde_json::json;
+
+    #[test]
+    fn scholar_current_round_reservation_requires_its_exact_on_play_receipt() {
+        let mut table =
+            CardTable::new([vec![CardId::AnimalHandler], vec![], vec![], vec![], vec![]]).unwrap();
+        let prepared = table
+            .prepare_play(
+                0,
+                CardId::AnimalHandler,
+                &Inventory::new(),
+                CostChoice::Resources,
+                Some(0),
+                7,
+            )
+            .unwrap();
+        table
+            .commit_play_with_farm(
+                prepared,
+                100,
+                FarmFacts::default(),
+                CardPlayTiming::ScholarRoundStart { round_event_id: 99 },
+            )
+            .unwrap();
+        let current = table.due(7).unwrap();
+        assert_eq!(current.len(), 1);
+        assert_eq!(current[0].current_round_start_event_id, Some(99));
+        assert_eq!(current[0].goods, crate::goods(&[(Good::Sheep, 1)]));
+        assert!(
+            table
+                .reservations()
+                .filter(|receipt| receipt.round > 7)
+                .all(|receipt| receipt.current_round_start_event_id.is_none())
+        );
+        let saved: CardTable =
+            serde_json::from_value(serde_json::to_value(&table).unwrap()).unwrap();
+        assert_eq!(saved, table);
+        for fault in 0..5 {
+            let mut changed = table.clone();
+            let reservation = changed.reservations.get_mut(&current[0].id).unwrap();
+            match fault {
+                0 => reservation.current_round_start_event_id = None,
+                1 => reservation.current_round_start_event_id = Some(0),
+                2 => reservation.goods = crate::goods(&[(Good::Sheep, 2)]),
+                3 => reservation.resolution = ReservationResolution::Receive,
+                4 => reservation.cause_event_id += 1,
+                _ => unreachable!(),
+            }
+            assert!(changed.validate().is_err(), "fault={fault}");
+        }
+        let before = table.clone();
+        assert!(
+            table
+                .create_reservations(ReservationBatch {
+                    owner: 0,
+                    source: CardId::AnimalHandler,
+                    source_activation_event_id: 100,
+                    cause_event_id: 101,
+                    created_round: 7,
+                    receipts: vec![ScheduledReceipt {
+                        round: 7,
+                        goods: crate::goods(&[(Good::Sheep, 1)]),
+                        resolution: ReservationResolution::PayThenReceive {
+                            cost: crate::goods(&[(Good::Food, 1)])
+                        },
+                    }],
+                    repeat: ScheduleRepeat::PerTrigger,
+                })
+                .is_err()
+        );
+        assert_eq!(table, before);
+    }
+
+    #[test]
+    fn k_yoke_ox_current_shared_plough_count_excludes_returned_cards() {
+        let mut table = CardTable::new(std::array::from_fn(|player| match player {
+            0 => vec![
+                CardId::Harrow,
+                CardId::Punner,
+                CardId::MadonnaStatue,
+                CardId::Yoke,
+            ],
+            1 => vec![CardId::OrganicFarmer, CardId::CrookedPlough],
+            _ => vec![],
+        }))
+        .unwrap();
+        let stock = BTreeMap::from([
+            (crate::Good::Food, 100),
+            (crate::Good::Wood, 100),
+            (crate::Good::Cattle, 1),
+        ]);
+        for (player, card, event) in [
+            (0, CardId::Harrow, 1),
+            (0, CardId::Punner, 2),
+            (1, CardId::OrganicFarmer, 3),
+            (1, CardId::CrookedPlough, 4),
+        ] {
+            let prepared = table
+                .prepare_play(player, card, &stock, CostChoice::Resources, Some(0), 1)
+                .unwrap();
+            table.commit_play(prepared, event).unwrap();
+        }
+        assert_eq!(table.active_plough_count(), 2);
+        let prepared = table
+            .prepare_play(0, CardId::Yoke, &stock, CostChoice::Resources, None, 1)
+            .unwrap();
+        let outcome = table.commit_play(prepared, 5).unwrap();
+        assert!(matches!(
+            &outcome.immediate_effects[..],
+            [Effect::ImmediateAction {
+                action: cards::GrantedAction::Plow {
+                    maximum_fields: 2,
+                    ..
+                },
+                ..
+            }]
+        ));
+        let prepared = table
+            .prepare_play(
+                0,
+                CardId::MadonnaStatue,
+                &stock,
+                CostChoice::ReturnImprovements {
+                    cards: vec![CardId::Harrow, CardId::Punner],
+                },
+                None,
+                1,
+            )
+            .unwrap();
+        table.commit_play(prepared, 6).unwrap();
+        assert_eq!(table.active_plough_count(), 1);
+        assert!(table.has_been_played(CardId::Harrow));
+    }
+
+    #[test]
+    fn madonna_statue_returns_two_majors_or_two_minors_in_canonical_order() {
+        for returned in [
+            [CardId::Fireplace2, CardId::Pottery],
+            [CardId::FishingRod, CardId::Spices],
+        ] {
+            let minors = returned
+                .iter()
+                .copied()
+                .filter(|&id| cards::metadata(id).kind == CardKind::MinorImprovement);
+            let mut hand = vec![CardId::MadonnaStatue];
+            hand.extend(minors);
+            let mut table = table_with(0, hand);
+            let inventory = stock(&[(Good::Clay, 10), (Good::Stone, 10), (Good::Wood, 10)]);
+            for id in returned {
+                activate(
+                    &mut table,
+                    0,
+                    id,
+                    &inventory,
+                    CostChoice::Resources,
+                    None,
+                    1,
+                )
+                .unwrap();
+            }
+            let outcome = activate(
+                &mut table,
+                0,
+                CardId::MadonnaStatue,
+                &Inventory::new(),
+                CostChoice::ReturnImprovements {
+                    cards: returned.into_iter().rev().collect(),
+                },
+                None,
+                2,
+            )
+            .unwrap();
+            assert_eq!(outcome.quote.return_cards, returned);
+            assert_eq!(
+                table.owned(0).unwrap(),
+                &BTreeSet::from([CardId::MadonnaStatue])
+            );
+            for id in returned {
+                assert!(table.activation(id).is_none());
+                assert_eq!(
+                    table.major_supply().contains(&id),
+                    cards::metadata(id).kind == CardKind::MajorImprovement
+                );
+                assert_eq!(
+                    table.discarded.contains(&id),
+                    cards::metadata(id).kind == CardKind::MinorImprovement
+                );
+            }
+            table.validate().unwrap();
+            assert_eq!(
+                serde_json::from_value::<CardTable>(serde_json::to_value(&table).unwrap()).unwrap(),
+                table
+            );
+        }
+    }
+
+    #[test]
+    fn madonna_statue_cancels_all_trigger_generations_from_the_returned_activation() {
+        let mut table = table_with(
+            0,
+            vec![
+                CardId::MadonnaStatue,
+                CardId::HerringPot,
+                CardId::FishingRod,
+            ],
+        );
+        let inventory = stock(&[(Good::Clay, 10), (Good::Wood, 10)]);
+        for id in [CardId::HerringPot, CardId::FishingRod] {
+            activate(
+                &mut table,
+                0,
+                id,
+                &inventory,
+                CostChoice::Resources,
+                None,
+                1,
+            )
+            .unwrap();
+        }
+        let activation = table.activation(CardId::HerringPot).unwrap().event_id;
+        for cause in [30, 40] {
+            table
+                .create_reservations(ReservationBatch {
+                    owner: 0,
+                    source: CardId::HerringPot,
+                    source_activation_event_id: activation,
+                    cause_event_id: cause,
+                    created_round: 2,
+                    receipts: (3..=5)
+                        .map(|round| ScheduledReceipt {
+                            round,
+                            goods: stock(&[(Good::Food, 1)]),
+                            resolution: ReservationResolution::Receive,
+                        })
+                        .collect(),
+                    repeat: ScheduleRepeat::PerTrigger,
+                })
+                .unwrap();
+        }
+        let before = table.reservations().cloned().collect::<Vec<_>>();
+        assert_eq!(before.len(), 6);
+        assert_eq!(before[0].source_schedule_ordinal, 1);
+        assert_eq!(before[3].source_schedule_ordinal, 2);
+        activate(
+            &mut table,
+            0,
+            CardId::MadonnaStatue,
+            &Inventory::new(),
+            CostChoice::ReturnImprovements {
+                cards: vec![CardId::HerringPot, CardId::FishingRod],
+            },
+            None,
+            2,
+        )
+        .unwrap();
+        let expected = before
+            .into_iter()
+            .map(|mut receipt| {
+                receipt.status = ReservationStatus::Cancelled;
+                receipt
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(table.reservations().cloned().collect::<Vec<_>>(), expected);
+        assert!(table.due(3).unwrap().is_empty());
+        table.validate().unwrap();
+    }
+
+    #[test]
+    fn madonna_statue_returns_two_cards_and_cancels_only_current_activation_receipts() {
+        for original_owner in [0, 1] {
+            let mut hands = std::array::from_fn(|_| vec![]);
+            hands[0] = vec![CardId::MadonnaStatue, CardId::FishingRod];
+            hands[original_owner].push(CardId::VillageWell);
+            let mut table = CardTable::new(hands).unwrap();
+            let well_cost = stock(&[(Good::Stone, 3), (Good::Wood, 1)]);
+            activate(
+                &mut table,
+                original_owner,
+                CardId::Well,
+                &well_cost,
+                CostChoice::Resources,
+                None,
+                1,
+            )
+            .unwrap();
+            let original_activation = table.activation(CardId::Well).unwrap().event_id;
+            activate(
+                &mut table,
+                original_owner,
+                CardId::VillageWell,
+                &Inventory::new(),
+                CostChoice::ReturnImprovement { card: CardId::Well },
+                None,
+                2,
+            )
+            .unwrap();
+            activate(
+                &mut table,
+                0,
+                CardId::Well,
+                &well_cost,
+                CostChoice::Resources,
+                None,
+                2,
+            )
+            .unwrap();
+            let current_activation = table.activation(CardId::Well).unwrap().event_id;
+            activate(
+                &mut table,
+                0,
+                CardId::FishingRod,
+                &stock(&[(Good::Wood, 1)]),
+                CostChoice::Resources,
+                None,
+                2,
+            )
+            .unwrap();
+            let current_receipts = table
+                .reservations()
+                .filter(|r| r.source_activation_event_id == current_activation)
+                .cloned()
+                .collect::<Vec<_>>();
+            let completed_id = current_receipts[0].id;
+            assert!(
+                table
+                    .complete_reservation(completed_id, 3)
+                    .unwrap()
+                    .is_some()
+            );
+            let outcome = activate(
+                &mut table,
+                0,
+                CardId::MadonnaStatue,
+                &Inventory::new(),
+                CostChoice::ReturnImprovements {
+                    cards: vec![CardId::FishingRod, CardId::Well],
+                },
+                None,
+                3,
+            )
+            .unwrap();
+            assert_eq!(
+                outcome.quote.return_cards,
+                vec![CardId::Well, CardId::FishingRod]
+            );
+            assert!(outcome.quote.pay.is_empty());
+            assert!(table.major_supply().contains(&CardId::Well));
+            assert!(table.discarded.contains(&CardId::FishingRod));
+            assert!(!table.owned(0).unwrap().contains(&CardId::Well));
+            assert!(!table.owned(0).unwrap().contains(&CardId::FishingRod));
+            assert!(table.activation(CardId::Well).is_none());
+            assert!(table.activation(CardId::FishingRod).is_none());
+            let current = table
+                .reservations()
+                .filter(|r| r.source_activation_event_id == current_activation)
+                .collect::<Vec<_>>();
+            assert_eq!(current.len(), 5);
+            for (actual, original) in current.iter().zip(&current_receipts) {
+                let mut expected = original.clone();
+                expected.status = if expected.id == completed_id {
+                    ReservationStatus::Completed
+                } else {
+                    ReservationStatus::Cancelled
+                };
+                assert_eq!(**actual, expected);
+            }
+            assert!(
+                table
+                    .reservations()
+                    .filter(|r| r.source_activation_event_id == original_activation)
+                    .all(|r| r.status == ReservationStatus::Pending)
+            );
+            assert!(
+                table
+                    .reservations()
+                    .filter(|r| r.source == CardId::VillageWell)
+                    .all(|r| r.status == ReservationStatus::Pending)
+            );
+            assert_eq!(table.due(4).unwrap().len(), 2);
+            let cancelled_id = current[1].id;
+            let cancelled_round = current[1].round;
+            assert_eq!(
+                table
+                    .complete_reservation(cancelled_id, cancelled_round)
+                    .unwrap(),
+                None
+            );
+            table.validate().unwrap();
+            let saved = serde_json::to_string(&table).unwrap();
+            assert_eq!(serde_json::from_str::<CardTable>(&saved).unwrap(), table);
+            activate(
+                &mut table,
+                2,
+                CardId::Well,
+                &well_cost,
+                CostChoice::Resources,
+                None,
+                3,
+            )
+            .unwrap();
+            assert_eq!(table.due(4).unwrap().len(), 3);
+        }
+    }
+
+    #[test]
+    fn madonna_statue_rejects_invalid_and_stale_returns_without_mutation() {
+        let mut table = table_with(
+            0,
+            vec![
+                CardId::MadonnaStatue,
+                CardId::FishingRod,
+                CardId::Spices,
+                CardId::Cook,
+            ],
+        );
+        activate(
+            &mut table,
+            0,
+            CardId::Fireplace2,
+            &stock(&[(Good::Clay, 2)]),
+            CostChoice::Resources,
+            None,
+            1,
+        )
+        .unwrap();
+        activate(
+            &mut table,
+            0,
+            CardId::FishingRod,
+            &stock(&[(Good::Wood, 1)]),
+            CostChoice::Resources,
+            None,
+            1,
+        )
+        .unwrap();
+        activate(
+            &mut table,
+            0,
+            CardId::Cook,
+            &Inventory::new(),
+            CostChoice::Resources,
+            Some(0),
+            1,
+        )
+        .unwrap();
+        activate(
+            &mut table,
+            1,
+            CardId::Pottery,
+            &stock(&[(Good::Clay, 2), (Good::Stone, 2)]),
+            CostChoice::Resources,
+            None,
+            1,
+        )
+        .unwrap();
+        for returned in [
+            vec![],
+            vec![CardId::Fireplace2],
+            vec![CardId::Fireplace2, CardId::FishingRod, CardId::Cook],
+            vec![CardId::Fireplace2, CardId::Fireplace2],
+            vec![CardId::Cook, CardId::FishingRod],
+            vec![CardId::Fireplace2, CardId::Spices],
+            vec![CardId::Fireplace2, CardId::Pottery],
+        ] {
+            let before = table.clone();
+            let choice = CostChoice::ReturnImprovements { cards: returned };
+            assert!(
+                table
+                    .plan_play(0, CardId::MadonnaStatue, choice.clone(), None, 2)
+                    .is_err()
+            );
+            assert!(
+                table
+                    .prepare_play(0, CardId::MadonnaStatue, &Inventory::new(), choice, None, 2)
+                    .is_err()
+            );
+            assert_eq!(table, before);
+        }
+        assert!(
+            table
+                .plan_play(0, CardId::MadonnaStatue, CostChoice::Resources, None, 2)
+                .is_err()
+        );
+        let prepared = table
+            .prepare_play(
+                0,
+                CardId::MadonnaStatue,
+                &Inventory::new(),
+                CostChoice::ReturnImprovements {
+                    cards: vec![CardId::Fireplace2, CardId::FishingRod],
+                },
+                None,
+                2,
+            )
+            .unwrap();
+        let mut forged = prepared.clone();
+        forged.quote.return_cards = vec![CardId::Pottery, CardId::FishingRod];
+        let before = table.clone();
+        assert_eq!(
+            table.commit_play(forged, 100),
+            Err(TableError::PreparedQuoteChanged)
+        );
+        assert_eq!(table, before);
+        activate(
+            &mut table,
+            0,
+            CardId::CookingHearth4,
+            &Inventory::new(),
+            CostChoice::ReturnImprovement {
+                card: CardId::Fireplace2,
+            },
+            None,
+            2,
+        )
+        .unwrap();
+        let before = table.clone();
+        assert_eq!(
+            table.commit_play(prepared, 101),
+            Err(TableError::Card(CardError::ReturnImprovementNotOwned))
+        );
+        assert_eq!(table, before);
+    }
+
+    #[test]
+    fn contextual_granted_cost_is_preserved_and_checked() {
+        let table = CardTable::default();
+        let conditions = CardPlayConditions::default();
+        let extra: Inventory = [(Good::Food, 1)].into_iter().collect();
+        let base = table
+            .plan_play_with_conditions(0, CardId::Fireplace2, CostChoice::Resources, conditions, 1)
+            .unwrap();
+        let granted = table
+            .plan_play_with_conditions_and_cost(
+                0,
+                CardId::Fireplace2,
+                CostChoice::Resources,
+                conditions,
+                extra.clone(),
+                1,
+            )
+            .unwrap();
+        let mut expected = base.quote().pay.clone();
+        *expected.entry(Good::Food).or_insert(0) += 1;
+        assert_eq!(granted.quote().pay, expected);
+        assert_eq!(granted.contextual_play_cost(), &extra);
+
+        let mut legacy_wire = serde_json::to_value(&base).unwrap();
+        legacy_wire
+            .as_object_mut()
+            .unwrap()
+            .remove("contextual_play_cost");
+        let legacy: PreparedPlay = serde_json::from_value(legacy_wire).unwrap();
+        assert!(legacy.contextual_play_cost().is_empty());
+
+        assert!(matches!(
+            table.prepare_play_with_conditions_and_cost(
+                0,
+                CardId::Fireplace2,
+                &base.quote().pay,
+                CostChoice::Resources,
+                conditions,
+                extra.clone(),
+                1,
+            ),
+            Err(TableError::Card(CardError::InsufficientGoods(Good::Food)))
+        ));
+        assert!(
+            table
+                .prepare_play_with_conditions_and_cost(
+                    0,
+                    CardId::Fireplace2,
+                    &expected,
+                    CostChoice::Resources,
+                    conditions,
+                    extra,
+                    1,
+                )
+                .is_ok()
+        );
+    }
+
+    #[test]
+    fn stock_free_plans_activate_atomically_with_durable_source_identity() {
+        let mut table = CardTable::default();
+        let before = table.clone();
+        let plan = table
+            .plan_play(0, CardId::Well, CostChoice::Resources, None, 4)
+            .unwrap();
+        assert_eq!(table, before);
+        assert!(
+            table
+                .prepare_play(
+                    0,
+                    CardId::Well,
+                    &Inventory::new(),
+                    CostChoice::Resources,
+                    None,
+                    4
+                )
+                .is_err()
+        );
+        assert!(table.commit_play(plan.clone(), 0).is_err());
+        assert_eq!(table, before);
+        table.commit_play(plan, 71).unwrap();
+        assert_eq!(
+            table.activation(CardId::Well),
+            Some(CardActivation {
+                status: OccupationEffectStatus::Active,
+                event_id: 71,
+                round: 4
+            })
+        );
+        for r in table.reservations() {
+            assert_eq!(r.cause_event_id, 71);
+            assert_eq!(r.source_played_round, 4);
+            assert_eq!(r.owner, 0);
+        }
+        let duplicate_id = table
+            .plan_play(1, CardId::Fireplace2, CostChoice::Resources, None, 4)
+            .unwrap();
+        let before = table.clone();
+        assert!(table.commit_play(duplicate_id, 71).is_err());
+        assert_eq!(table, before);
+        let saved = serde_json::to_value(&table).unwrap();
+        assert_eq!(
+            serde_json::from_value::<CardTable>(saved.clone()).unwrap(),
+            table
+        );
+        for (field, value) in [
+            ("source_activation_event_id", json!(72)),
+            ("source_played_round", json!(3)),
+        ] {
+            let mut corrupt = saved.clone();
+            corrupt["reservations"][0][field] = value;
+            assert!(serde_json::from_value::<CardTable>(corrupt).is_err());
+        }
+    }
+
+    #[test]
+    fn unsupported_hand_cards_survive_save_but_cannot_be_activated() {
+        let unsupported_card = cards::all_metadata()
+            .iter()
+            .map(|metadata| metadata.id)
+            .find(|card| !CardId::IMPLEMENTED.contains(card))
+            .expect("metadata contains unsupported cards");
+        let mut hands = std::array::from_fn(|_| vec![]);
+        hands[0].push(unsupported_card);
+        let table = CardTable::new(hands).unwrap();
+        let restored: CardTable =
+            serde_json::from_str(&serde_json::to_string(&table).unwrap()).unwrap();
+        assert_eq!(restored, table);
+        let before = table.clone();
+        assert_eq!(
+            table.prepare_play(
+                0,
+                unsupported_card,
+                &Inventory::new(),
+                CostChoice::Resources,
+                None,
+                1
+            ),
+            Err(TableError::Card(CardError::UnsupportedCard(
+                unsupported_card
+            )))
+        );
+        assert_eq!(table, before);
+        assert!(table.hand(0).unwrap().contains(&unsupported_card));
+        assert!(table.owned(0).unwrap().is_empty());
+        let mut forged = serde_json::to_value(&table).unwrap();
+        forged["hands"][0] = serde_json::json!([]);
+        forged["owned"][0] = serde_json::json!([unsupported_card]);
+        forged["activations"] = serde_json::json!([{ "card": unsupported_card, "activation": { "event_id": 99, "round": 1 } }]);
+        assert!(serde_json::from_value::<CardTable>(forged).is_err());
+    }
+    fn activate(
+        table: &mut CardTable,
+        player: usize,
+        card: CardId,
+        inventory: &Inventory,
+        choice: CostChoice,
+        occupation_food_cost: Option<u32>,
+        round: u8,
+    ) -> Result<PlayOutcome, TableError> {
+        let prepared =
+            table.prepare_play(player, card, inventory, choice, occupation_food_cost, round)?;
+        let event_id = table
+            .activations
+            .values()
+            .map(|a| a.event_id)
+            .chain(table.reservations.values().map(|r| r.cause_event_id))
+            .max()
+            .unwrap_or(0)
+            + 1;
+        table.commit_play(prepared, event_id)
+    }
+    fn stock(entries: &[(Good, u32)]) -> Inventory {
+        entries.iter().copied().collect()
+    }
+    fn table_with(player: usize, cards: Vec<CardId>) -> CardTable {
+        let mut hands = std::array::from_fn(|_| vec![]);
+        hands[player] = cards;
+        CardTable::new(hands).unwrap()
+    }
+    #[test]
+    fn oven_minor_permissions_end_when_madonna_statue_returns_their_cards() {
+        let mut table = table_with(
+            0,
+            vec![CardId::BakingTray, CardId::Ceramics, CardId::MadonnaStatue],
+        );
+        let inventory = stock(&[(Good::Wood, 1), (Good::Clay, 3), (Good::Stone, 3)]);
+        for (id, choice) in [
+            (CardId::BakingTray, CostChoice::Resources),
+            (
+                CardId::ClayOven,
+                CostChoice::ResourceReduction {
+                    base: Box::new(CostChoice::Resources),
+                    goods: crate::goods(&[(Good::Clay, 1)]),
+                },
+            ),
+            (CardId::Ceramics, CostChoice::Resources),
+        ] {
+            activate(&mut table, 0, id, &inventory, choice, None, 1).unwrap();
+        }
+        let stone = table
+            .prepare_play(
+                0,
+                CardId::StoneOven,
+                &inventory,
+                CostChoice::ResourceReduction {
+                    base: Box::new(CostChoice::Resources),
+                    goods: crate::goods(&[(Good::Clay, 1)]),
+                },
+                None,
+                1,
+            )
+            .unwrap();
+        let pottery = table
+            .prepare_play(
+                0,
+                CardId::Pottery,
+                &Inventory::new(),
+                CostChoice::Resources,
+                None,
+                1,
+            )
+            .unwrap();
+        let returned = vec![CardId::BakingTray, CardId::Ceramics];
+        let choice = CostChoice::ReturnImprovements {
+            cards: returned.clone(),
+        };
+        let owned: Vec<_> = table.owned(0).unwrap().iter().copied().collect();
+        assert!(
+            cards::play_cost_choices(CardId::MadonnaStatue, &owned, FarmFacts::default())
+                .unwrap()
+                .contains(&choice)
+        );
+        let outcome = activate(
+            &mut table,
+            0,
+            CardId::MadonnaStatue,
+            &Inventory::new(),
+            choice,
+            None,
+            2,
+        )
+        .unwrap();
+        assert_eq!(outcome.quote.return_cards, returned);
+        assert!(outcome.quote.pay.is_empty());
+        let owned: Vec<_> = table.owned(0).unwrap().iter().copied().collect();
+        assert!(!cards::is_minor_improvement_for(
+            CardId::StoneOven,
+            &owned,
+            FarmFacts::default()
+        ));
+        assert!(!cards::is_minor_improvement_for(
+            CardId::Pottery,
+            &owned,
+            FarmFacts::default()
+        ));
+        assert_eq!(
+            cards::play_cost_choices(CardId::StoneOven, &owned, FarmFacts::default()).unwrap(),
+            vec![CostChoice::Resources]
+        );
+        let unchanged = table.clone();
+        assert!(table.commit_play(stone, 100).is_err());
+        assert_eq!(table, unchanged);
+        assert!(table.commit_play(pottery, 101).is_err());
+        assert_eq!(table, unchanged);
+        assert_eq!(
+            table
+                .plan_play(0, CardId::Pottery, CostChoice::Resources, None, 2)
+                .unwrap()
+                .quote()
+                .pay,
+            stock(&[(Good::Clay, 2), (Good::Stone, 2)])
+        );
+        assert!(table.major_supply().contains(&CardId::Pottery));
+        assert!(table.major_supply().contains(&CardId::StoneOven));
+        table.validate().unwrap();
+    }
+
+    #[test]
+    fn oven_minor_prepared_choices_supply_and_ownership_are_revalidated() {
+        let mut table = table_with(
+            0,
+            vec![CardId::BakingTray, CardId::Ceramics, CardId::Stonecutter],
+        );
+        activate(
+            &mut table,
+            0,
+            CardId::BakingTray,
+            &stock(&[(Good::Wood, 1)]),
+            CostChoice::Resources,
+            None,
+            1,
+        )
+        .unwrap();
+        activate(
+            &mut table,
+            0,
+            CardId::Stonecutter,
+            &Inventory::new(),
+            CostChoice::Resources,
+            Some(0),
+            1,
+        )
+        .unwrap();
+        let choice = CostChoice::ResourceReduction {
+            base: Box::new(CostChoice::Resources),
+            goods: crate::goods(&[(Good::Clay, 1)]),
+        };
+        let plan = table
+            .plan_play(0, CardId::ClayOven, choice.clone(), None, 1)
+            .unwrap();
+        let prepared = table
+            .prepare_play(
+                0,
+                CardId::ClayOven,
+                &stock(&[(Good::Clay, 2)]),
+                choice.clone(),
+                None,
+                1,
+            )
+            .unwrap();
+        assert_eq!(prepared.quote(), plan.quote());
+        assert_eq!(prepared.cost_choice(), &choice);
+        let restored: PreparedPlay =
+            serde_json::from_value(serde_json::to_value(&prepared).unwrap()).unwrap();
+        assert_eq!(prepared, restored);
+        let oven = table.commit_play(restored, 100).unwrap();
+        assert_eq!(oven.quote.pay, stock(&[(Good::Clay, 2)]));
+        assert_eq!(
+            oven.immediate_effects,
+            vec![Effect::BakeOpportunity {
+                source: CardId::ClayOven
+            }]
+        );
+        assert!(!table.major_supply().contains(&CardId::ClayOven));
+        assert!(table.owned(0).unwrap().contains(&CardId::ClayOven));
+        let ceramic = table
+            .prepare_play(
+                0,
+                CardId::Ceramics,
+                &stock(&[(Good::Clay, 1)]),
+                CostChoice::Resources,
+                None,
+                1,
+            )
+            .unwrap();
+        table.owned[0].remove(&CardId::ClayOven);
+        let before = table.clone();
+        assert_eq!(
+            table.commit_play(ceramic.clone(), 101),
+            Err(TableError::Card(CardError::PrerequisiteNotMet))
+        );
+        assert_eq!(table, before);
+        table.owned[0].insert(CardId::ClayOven);
+        let ceramic = table.commit_play(ceramic, 101).unwrap();
+        assert_eq!(
+            ceramic.immediate_effects,
+            vec![Effect::Receive {
+                source: CardId::Ceramics,
+                goods: stock(&[(Good::Food, 2)])
+            }]
+        );
+        let free = table
+            .prepare_play(
+                0,
+                CardId::Pottery,
+                &Inventory::new(),
+                CostChoice::Resources,
+                None,
+                1,
+            )
+            .unwrap();
+        assert!(free.quote().pay.is_empty());
+        assert!(table.commit_play(free, 102).unwrap().quote.pay.is_empty());
+        assert!(table.owned(0).unwrap().contains(&CardId::Pottery));
+        assert_eq!(
+            cards::metadata(CardId::Pottery).kind,
+            cards::CardKind::MajorImprovement
+        );
+        let before = table.clone();
+        assert!(
+            table
+                .plan_play(1, CardId::Pottery, CostChoice::Resources, None, 1)
+                .is_err()
+        );
+        assert_eq!(table, before);
+        let stone = table
+            .prepare_play(
+                0,
+                CardId::StoneOven,
+                &stock(&[(Good::Stone, 2)]),
+                CostChoice::ResourceReduction {
+                    base: Box::new(CostChoice::Resources),
+                    goods: crate::goods(&[(Good::Clay, 1)]),
+                },
+                None,
+                1,
+            )
+            .unwrap();
+        table.owned[0].remove(&CardId::BakingTray);
+        let before = table.clone();
+        assert_eq!(
+            table.commit_play(stone, 103),
+            Err(TableError::PreparedQuoteChanged)
+        );
+        assert_eq!(table, before);
+    }
+
+    #[test]
+    fn cost_reductions_prepare_and_commit_preserve_printed_choices_and_final_pay() {
+        let mut table = table_with(
+            0,
+            vec![
+                CardId::Thatcher,
+                CardId::Stonecutter,
+                CardId::ChickenCoop,
+                CardId::Lumber,
+            ],
+        );
+        for card in [CardId::Thatcher, CardId::Stonecutter] {
+            activate(
+                &mut table,
+                0,
+                card,
+                &Inventory::new(),
+                CostChoice::Resources,
+                Some(0),
+                1,
+            )
+            .unwrap();
+        }
+        let printed = CostChoice::ResourceAlternative {
+            goods: stock(&[(Good::Wood, 2), (Good::Reed, 1)]),
+        };
+        let inventory = stock(&[(Good::Wood, 2)]);
+        let planned = table
+            .plan_play(0, CardId::ChickenCoop, printed.clone(), None, 1)
+            .unwrap();
+        let prepared = table
+            .prepare_play(0, CardId::ChickenCoop, &inventory, printed.clone(), None, 1)
+            .unwrap();
+        assert_eq!(prepared.cost_choice(), &printed);
+        assert_eq!(prepared.quote(), planned.quote());
+        assert_eq!(prepared.quote().pay, inventory);
+        assert_eq!(
+            table.prepare_play(
+                0,
+                CardId::ChickenCoop,
+                &inventory,
+                CostChoice::ResourceAlternative {
+                    goods: inventory.clone()
+                },
+                None,
+                1
+            ),
+            Err(TableError::Card(CardError::InvalidCostChoice))
+        );
+        let played = table.commit_play(prepared, 100).unwrap();
+        assert_eq!(played.quote.pay, inventory);
+        let free = table
+            .prepare_play(
+                0,
+                CardId::Lumber,
+                &Inventory::new(),
+                CostChoice::Resources,
+                None,
+                1,
+            )
+            .unwrap();
+        assert!(free.quote().pay.is_empty());
+        assert!(table.commit_play(free, 101).unwrap().quote.pay.is_empty());
+        let oven = table
+            .prepare_play(
+                0,
+                CardId::StoneOven,
+                &stock(&[(Good::Stone, 2), (Good::Clay, 1)]),
+                CostChoice::Resources,
+                None,
+                1,
+            )
+            .unwrap();
+        assert_eq!(
+            table.commit_play(oven, 102).unwrap().quote.pay,
+            stock(&[(Good::Stone, 2), (Good::Clay, 1)])
+        );
+    }
+
+    #[test]
+    fn cost_reductions_reject_a_prepared_quote_after_new_discount_ownership() {
+        let mut table = table_with(0, vec![CardId::Stonecutter]);
+        let original = table
+            .prepare_play(
+                0,
+                CardId::StoneOven,
+                &stock(&[(Good::Stone, 3), (Good::Clay, 1)]),
+                CostChoice::Resources,
+                None,
+                1,
+            )
+            .unwrap();
+        activate(
+            &mut table,
+            0,
+            CardId::Stonecutter,
+            &Inventory::new(),
+            CostChoice::Resources,
+            Some(0),
+            1,
+        )
+        .unwrap();
+        let before = table.clone();
+        assert_eq!(
+            table.commit_play(original, 100),
+            Err(TableError::PreparedQuoteChanged)
+        );
+        assert_eq!(table, before);
+        let current = table
+            .prepare_play(
+                0,
+                CardId::StoneOven,
+                &stock(&[(Good::Stone, 2), (Good::Clay, 1)]),
+                CostChoice::Resources,
+                None,
+                1,
+            )
+            .unwrap();
+        assert_eq!(
+            table.commit_play(current, 100).unwrap().quote.pay,
+            stock(&[(Good::Stone, 2), (Good::Clay, 1)])
+        );
+    }
+
+    fn other_occupation_improvement_table(
+        improvement: CardId,
+        other_occupations: [u32; 4],
+        owner_occupations: u32,
+    ) -> CardTable {
+        let occupations = [
+            CardId::Woodcutter,
+            CardId::BerryPicker,
+            CardId::Fisherman,
+            CardId::ClayMixer,
+            CardId::SeasonalWorker,
+            CardId::PigCatcher,
+            CardId::Stockman,
+            CardId::Potter,
+            CardId::Weaver,
+            CardId::NetFisherman,
+            CardId::Tanner,
+            CardId::Swineherd,
+        ];
+        let mut hands = std::array::from_fn(|_| vec![]);
+        hands[0].push(improvement);
+        let mut available = occupations.into_iter();
+        for (player, count) in std::iter::once(owner_occupations)
+            .chain(other_occupations)
+            .enumerate()
+        {
+            hands[player].extend(available.by_ref().take(count as usize));
+        }
+        let mut table = CardTable::new(hands).unwrap();
+        for player in 0..PLAYER_COUNT {
+            let cards: Vec<_> = table
+                .hand(player)
+                .unwrap()
+                .iter()
+                .copied()
+                .filter(|&id| id != improvement)
+                .collect();
+            for card in cards {
+                activate(
+                    &mut table,
+                    player,
+                    card,
+                    &stock(&[(Good::Food, 100)]),
+                    CostChoice::Resources,
+                    Some(0),
+                    1,
+                )
+                .unwrap();
+            }
+        }
+        table
+    }
+
+    #[test]
+    fn other_occupation_improvements_require_any_other_player_below_two_occupations() {
+        for id in [CardId::Outhouse, CardId::Bust] {
+            let inventory = if id == CardId::Bust {
+                stock(&[(Good::Stone, 1)])
+            } else {
+                stock(&[(Good::Wood, 1), (Good::Clay, 1)])
+            };
+            for (other, owner, allowed) in [
+                ([0, 2, 2, 2], 0, true),
+                ([1, 2, 2, 2], 3, true),
+                ([2, 2, 2, 1], 3, true),
+                ([2, 2, 2, 2], 0, false),
+                ([2, 2, 2, 2], 3, false),
+            ] {
+                let table = other_occupation_improvement_table(id, other, owner);
+                let before = table.clone();
+                let planned = table.plan_play(0, id, CostChoice::Resources, None, 1);
+                let prepared =
+                    table.prepare_play(0, id, &inventory, CostChoice::Resources, None, 1);
+                if allowed {
+                    assert_eq!(planned.unwrap().quote.pay, inventory);
+                    assert_eq!(prepared.unwrap().quote.pay, inventory);
+                } else {
+                    assert_eq!(
+                        planned,
+                        Err(TableError::Card(CardError::PrerequisiteNotMet))
+                    );
+                    assert_eq!(
+                        prepared,
+                        Err(TableError::Card(CardError::PrerequisiteNotMet))
+                    );
+                }
+                assert_eq!(table, before);
+            }
+        }
+    }
+
+    #[test]
+    fn other_occupation_improvements_commit_rechecks_other_occupations_and_academic_counts_as_two()
+    {
+        for id in [CardId::Outhouse, CardId::Bust] {
+            let inventory = if id == CardId::Bust {
+                stock(&[(Good::Stone, 1)])
+            } else {
+                stock(&[(Good::Wood, 1), (Good::Clay, 1)])
+            };
+            let mut table = other_occupation_improvement_table(id, [1, 2, 2, 2], 0);
+            // Add an unplayed occupation before preparing; its later play changes the condition.
+            table.hands[1].insert(CardId::Cook);
+            table.dealt.insert(CardId::Cook);
+            let prepared = table
+                .prepare_play(0, id, &inventory, CostChoice::Resources, None, 1)
+                .unwrap();
+            activate(
+                &mut table,
+                1,
+                CardId::Cook,
+                &Inventory::new(),
+                CostChoice::Resources,
+                Some(0),
+                1,
+            )
+            .unwrap();
+            let before = table.clone();
+            assert_eq!(table.occupation_count(1).unwrap(), 2);
+            assert_eq!(
+                table.commit_play(prepared, 100),
+                Err(TableError::Card(CardError::PrerequisiteNotMet))
+            );
+            assert_eq!(table, before);
+            assert!(table.hand(0).unwrap().contains(&id));
+
+            let mut academic_only = other_occupation_improvement_table(id, [0, 2, 2, 2], 0);
+            academic_only.hands[1].insert(CardId::Academic);
+            academic_only.dealt.insert(CardId::Academic);
+            activate(
+                &mut academic_only,
+                1,
+                CardId::Academic,
+                &Inventory::new(),
+                CostChoice::Resources,
+                Some(0),
+                1,
+            )
+            .unwrap();
+            assert_eq!(academic_only.occupation_count(1).unwrap(), 1);
+            assert_eq!(
+                academic_only.prepare_play(0, id, &inventory, CostChoice::Resources, None, 1),
+                Err(TableError::Card(CardError::PrerequisiteNotMet))
+            );
+        }
+    }
+
+    #[test]
+    fn other_occupation_improvements_normal_play_keeps_card_and_two_printed_points() {
+        for id in [CardId::Outhouse, CardId::Bust] {
+            let inventory = if id == CardId::Bust {
+                stock(&[(Good::Stone, 1)])
+            } else {
+                stock(&[(Good::Wood, 1), (Good::Clay, 1)])
+            };
+            let mut table = other_occupation_improvement_table(id, [1, 2, 2, 2], 3);
+            let outcome = activate(
+                &mut table,
+                0,
+                id,
+                &inventory,
+                CostChoice::Resources,
+                None,
+                1,
+            )
+            .unwrap();
+            assert_eq!(outcome.quote.pay, inventory);
+            assert!(outcome.immediate_effects.is_empty());
+            assert!(table.owned(0).unwrap().contains(&id));
+            assert!(!table.hand(0).unwrap().contains(&id));
+            assert_eq!(cards::score(id, &Inventory::new()).unwrap(), 2);
+        }
+    }
+
+    #[test]
+    fn other_occupation_improvements_rechecks_academic_at_each_boundary_and_ignores_past_ownership()
+    {
+        for id in [CardId::Outhouse, CardId::Bust] {
+            let inventory = if id == CardId::Bust {
+                stock(&[(Good::Stone, 1)])
+            } else {
+                stock(&[(Good::Wood, 1), (Good::Clay, 1)])
+            };
+            let mut table = other_occupation_improvement_table(id, [0, 2, 2, 2], 0);
+            table.hands[1].insert(CardId::Academic);
+            table.dealt.insert(CardId::Academic);
+            let planned = table
+                .plan_play(0, id, CostChoice::Resources, None, 1)
+                .unwrap();
+            let prepared = table
+                .prepare_play(0, id, &inventory, CostChoice::Resources, None, 1)
+                .unwrap();
+            activate(
+                &mut table,
+                1,
+                CardId::Academic,
+                &Inventory::new(),
+                CostChoice::Resources,
+                Some(0),
+                1,
+            )
+            .unwrap();
+            let before = table.clone();
+            assert_eq!(table.occupation_count(1).unwrap(), 1);
+            let rejected = Err(TableError::Card(CardError::PrerequisiteNotMet));
+            assert_eq!(
+                table.plan_play(0, id, CostChoice::Resources, None, 1),
+                rejected
+            );
+            assert_eq!(
+                table.prepare_play(0, id, &inventory, CostChoice::Resources, None, 1),
+                rejected
+            );
+            assert_eq!(
+                table.commit_play(prepared, 100),
+                Err(TableError::Card(CardError::PrerequisiteNotMet))
+            );
+            assert_eq!(table, before);
+
+            // A valid table with past play history but no current Academic owner.
+            // The runtime has no occupation-discard action; this is a state fixture.
+            table.owned[1].remove(&CardId::Academic);
+            table.activations.remove(&CardId::Academic);
+            table.discarded.insert(CardId::Academic);
+            table.validate().unwrap();
+            let wire = serde_json::to_string(&table).unwrap();
+            let mut table: CardTable = serde_json::from_str(&wire).unwrap();
+            assert_eq!(table.occupation_count(1).unwrap(), 0);
+            assert!(
+                table
+                    .plan_play(0, id, CostChoice::Resources, None, 1)
+                    .is_ok()
+            );
+            assert!(
+                table
+                    .prepare_play(0, id, &inventory, CostChoice::Resources, None, 1)
+                    .is_ok()
+            );
+            table.commit_play(planned, 100).unwrap();
+            assert!(table.owned(0).unwrap().contains(&id));
+        }
+    }
+
+    #[test]
+    fn other_occupation_improvements_excludes_the_actor_at_every_seat_even_with_academic() {
+        for id in [CardId::Outhouse, CardId::Bust] {
+            for actor in 0..PLAYER_COUNT {
+                let mut table = other_occupation_improvement_table(id, [2, 2, 2, 2], 0);
+                table.hands[0].insert(CardId::Academic);
+                table.dealt.insert(CardId::Academic);
+                activate(
+                    &mut table,
+                    0,
+                    CardId::Academic,
+                    &Inventory::new(),
+                    CostChoice::Resources,
+                    Some(0),
+                    1,
+                )
+                .unwrap();
+                table.hands.rotate_right(actor);
+                table.owned.rotate_right(actor);
+                for played in &mut table.play_history {
+                    played.owner = (played.owner + actor) % PLAYER_COUNT;
+                }
+                table.validate().unwrap();
+                assert_eq!(
+                    table.plan_play(actor, id, CostChoice::Resources, None, 1),
+                    Err(TableError::Card(CardError::PrerequisiteNotMet))
+                );
+
+                // The owner's Academic cannot block a qualifying opponent.
+                let other = (actor + 1) % PLAYER_COUNT;
+                let occupation = *table.owned[other].iter().next().unwrap();
+                table.owned[other].remove(&occupation);
+                table.activations.remove(&occupation);
+                table.discarded.insert(occupation);
+                table.validate().unwrap();
+                assert_eq!(table.occupation_count(actor).unwrap(), 1);
+                assert_eq!(table.occupation_count(other).unwrap(), 1);
+                assert!(
+                    table
+                        .plan_play(actor, id, CostChoice::Resources, None, 1)
+                        .is_ok()
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn initial_table_has_ten_majors_and_no_invented_hands() {
+        let table = CardTable::default();
+        assert_eq!(table.major_supply().len(), 10);
+        for player in 0..5 {
+            assert!(table.hand(player).unwrap().is_empty());
+            assert!(table.owned(player).unwrap().is_empty());
+        }
+        assert_eq!(table.hand(5), Err(TableError::InvalidPlayer(5)));
+    }
+    #[test]
+    fn owned_fireplace_returns_to_shared_supply_and_can_be_bought_again() {
+        let mut table = CardTable::default();
+        let inventory = stock(&[(Good::Clay, 2)]);
+        let bought = activate(
+            &mut table,
+            0,
+            CardId::Fireplace2,
+            &inventory,
+            CostChoice::Resources,
+            None,
+            1,
+        )
+        .unwrap();
+        assert_eq!(bought.quote.pay, inventory);
+        assert!(!table.major_supply().contains(&CardId::Fireplace2));
+        let before = table.clone();
+        assert_eq!(
+            activate(
+                &mut table,
+                1,
+                CardId::Fireplace2,
+                &inventory,
+                CostChoice::Resources,
+                None,
+                1
+            ),
+            Err(TableError::MajorUnavailable(CardId::Fireplace2))
+        );
+        assert_eq!(table, before);
+        let upgraded = activate(
+            &mut table,
+            0,
+            CardId::CookingHearth5,
+            &Inventory::new(),
+            CostChoice::ReturnImprovement {
+                card: CardId::Fireplace2,
+            },
+            None,
+            2,
+        )
+        .unwrap();
+        assert!(upgraded.quote.pay.is_empty());
+        assert!(table.major_supply().contains(&CardId::Fireplace2));
+        assert!(!table.owned(0).unwrap().contains(&CardId::Fireplace2));
+        assert!(table.owned(0).unwrap().contains(&CardId::CookingHearth5));
+        activate(
+            &mut table,
+            1,
+            CardId::Fireplace2,
+            &inventory,
+            CostChoice::Resources,
+            None,
+            3,
+        )
+        .unwrap();
+        assert!(table.owned(1).unwrap().contains(&CardId::Fireplace2));
+        table.validate().unwrap();
+        assert_eq!(inventory[&Good::Clay], 2, "payment is caller-owned");
+    }
+    #[test]
+    fn baking_upgrade_returns_an_owned_major_oven_and_keeps_its_resource_cost() {
+        let mut table = table_with(0, vec![CardId::BakersKitchen]);
+        activate(
+            &mut table,
+            0,
+            CardId::ClayOven,
+            &stock(&[(Good::Clay, 3), (Good::Stone, 1)]),
+            CostChoice::Resources,
+            None,
+            1,
+        )
+        .unwrap();
+        assert!(!table.major_supply().contains(&CardId::ClayOven));
+
+        let outcome = activate(
+            &mut table,
+            0,
+            CardId::BakersKitchen,
+            &stock(&[(Good::Stone, 2)]),
+            CostChoice::ReturnImprovement {
+                card: CardId::ClayOven,
+            },
+            None,
+            2,
+        )
+        .unwrap();
+        assert_eq!(outcome.quote.pay, stock(&[(Good::Stone, 2)]));
+        assert_eq!(outcome.quote.return_cards, vec![CardId::ClayOven]);
+        assert!(table.major_supply().contains(&CardId::ClayOven));
+        assert!(!table.owned(0).unwrap().contains(&CardId::ClayOven));
+        assert!(table.owned(0).unwrap().contains(&CardId::BakersKitchen));
+        assert_eq!(
+            outcome.immediate_effects,
+            vec![Effect::BakeOpportunity {
+                source: CardId::BakersKitchen
+            }]
+        );
+        table.validate().unwrap();
+    }
+    #[test]
+    fn returned_minor_oven_is_discarded_and_survives_save_roundtrip() {
+        let mut table = table_with(0, vec![CardId::WoodFiredOven, CardId::BakersKitchen]);
+        activate(
+            &mut table,
+            0,
+            CardId::WoodFiredOven,
+            &stock(&[(Good::Wood, 3), (Good::Stone, 1)]),
+            CostChoice::Resources,
+            None,
+            1,
+        )
+        .unwrap();
+        let outcome = activate(
+            &mut table,
+            0,
+            CardId::BakersKitchen,
+            &stock(&[(Good::Stone, 2)]),
+            CostChoice::ReturnImprovement {
+                card: CardId::WoodFiredOven,
+            },
+            None,
+            2,
+        )
+        .unwrap();
+        assert_eq!(outcome.quote.return_cards, vec![CardId::WoodFiredOven]);
+        assert!(!table.owned(0).unwrap().contains(&CardId::WoodFiredOven));
+        assert!(!table.major_supply().contains(&CardId::WoodFiredOven));
+        assert!(table.discarded.contains(&CardId::WoodFiredOven));
+        table.validate().unwrap();
+        let saved = serde_json::to_string(&table).unwrap();
+        assert_eq!(serde_json::from_str::<CardTable>(&saved).unwrap(), table);
+    }
+    #[test]
+    fn village_well_returns_the_major_well_and_keeps_its_reservations() {
+        let mut table = table_with(0, vec![CardId::VillageWell]);
+        activate(
+            &mut table,
+            0,
+            CardId::Well,
+            &stock(&[(Good::Stone, 3), (Good::Wood, 1)]),
+            CostChoice::Resources,
+            None,
+            4,
+        )
+        .unwrap();
+        let outcome = activate(
+            &mut table,
+            0,
+            CardId::VillageWell,
+            &Inventory::new(),
+            CostChoice::ReturnImprovement { card: CardId::Well },
+            None,
+            5,
+        )
+        .unwrap();
+        assert_eq!(outcome.quote.pay, Inventory::new());
+        assert_eq!(outcome.quote.return_cards, vec![CardId::Well]);
+        assert!(table.major_supply().contains(&CardId::Well));
+        assert!(!table.owned(0).unwrap().contains(&CardId::Well));
+        assert!(table.owned(0).unwrap().contains(&CardId::VillageWell));
+        let reservations = table
+            .reservations()
+            .filter(|reservation| reservation.source == CardId::VillageWell)
+            .collect::<Vec<_>>();
+        assert_eq!(reservations.len(), 3);
+        assert_eq!(
+            reservations
+                .iter()
+                .map(|reservation| reservation.round)
+                .collect::<Vec<_>>(),
+            vec![6, 7, 8]
+        );
+        assert!(reservations.iter().all(|reservation| {
+            reservation.source == CardId::VillageWell
+                && reservation.source_schedule_ordinal == 1
+                && reservation.goods == stock(&[(Good::Food, 1)])
+        }));
+
+        activate(
+            &mut table,
+            0,
+            CardId::Well,
+            &stock(&[(Good::Stone, 3), (Good::Wood, 1)]),
+            CostChoice::Resources,
+            None,
+            5,
+        )
+        .unwrap();
+        let overlapping_well_receipts = table
+            .reservations()
+            .filter(|reservation| reservation.source == CardId::Well && reservation.round == 6)
+            .collect::<Vec<_>>();
+        assert_eq!(overlapping_well_receipts.len(), 2);
+        assert_eq!(
+            overlapping_well_receipts
+                .iter()
+                .map(|reservation| reservation.source_schedule_ordinal)
+                .collect::<Vec<_>>(),
+            vec![1, 2]
+        );
+        table.validate().unwrap();
+    }
+    #[test]
+    fn dynamic_schedule_ordinals_are_stable_per_successful_trigger() {
+        let mut table = table_with(0, vec![CardId::WaterCarrier]);
+        activate(
+            &mut table,
+            0,
+            CardId::WaterCarrier,
+            &Inventory::new(),
+            CostChoice::Resources,
+            Some(0),
+            3,
+        )
+        .unwrap();
+        let activation = table.activation(CardId::WaterCarrier).unwrap();
+        let receipt = |round| {
+            vec![ScheduledReceipt {
+                round,
+                goods: stock(&[(Good::Food, 1)]),
+                resolution: ReservationResolution::Receive,
+            }]
+        };
+        assert_eq!(
+            table
+                .create_reservations(ReservationBatch {
+                    owner: 0,
+                    source: CardId::WaterCarrier,
+                    source_activation_event_id: activation.event_id,
+                    cause_event_id: 800,
+                    created_round: 3,
+                    receipts: receipt(4),
+                    repeat: ScheduleRepeat::PerTrigger,
+                })
+                .unwrap(),
+            vec![1]
+        );
+        assert!(
+            table
+                .create_reservations(ReservationBatch {
+                    owner: 0,
+                    source: CardId::WaterCarrier,
+                    source_activation_event_id: activation.event_id,
+                    cause_event_id: 800,
+                    created_round: 3,
+                    receipts: receipt(4),
+                    repeat: ScheduleRepeat::PerTrigger,
+                })
+                .unwrap()
+                .is_empty(),
+            "retrying one trigger must be idempotent"
+        );
+        assert_eq!(
+            table
+                .create_reservations(ReservationBatch {
+                    owner: 0,
+                    source: CardId::WaterCarrier,
+                    source_activation_event_id: activation.event_id,
+                    cause_event_id: 801,
+                    created_round: 4,
+                    receipts: receipt(5),
+                    repeat: ScheduleRepeat::PerTrigger,
+                })
+                .unwrap(),
+            vec![2]
+        );
+        assert_eq!(
+            table
+                .reservations()
+                .map(|reservation| (
+                    reservation.source_schedule_ordinal,
+                    reservation.cause_event_id,
+                    reservation.round,
+                ))
+                .collect::<Vec<_>>(),
+            vec![(1, 800, 4), (2, 801, 5)]
+        );
+        let restored: CardTable =
+            serde_json::from_str(&serde_json::to_string(&table).unwrap()).unwrap();
+        assert_eq!(restored, table);
+    }
+    #[test]
+    fn hand_ownership_prerequisites_and_fees_are_checked_before_any_commit() {
+        let mut table = table_with(
+            0,
+            vec![CardId::Canoe, CardId::WoodCollector, CardId::ReedCollector],
+        );
+        let inventory = stock(&[(Good::Wood, 2), (Good::Food, 2)]);
+        let before = table.clone();
+        assert_eq!(
+            activate(
+                &mut table,
+                1,
+                CardId::WoodCollector,
+                &inventory,
+                CostChoice::Resources,
+                Some(0),
+                1
+            ),
+            Err(TableError::MissingFromHand(CardId::WoodCollector))
+        );
+        assert_eq!(
+            activate(
+                &mut table,
+                0,
+                CardId::Canoe,
+                &inventory,
+                CostChoice::Resources,
+                None,
+                1
+            ),
+            Err(TableError::Card(CardError::PrerequisiteNotMet))
+        );
+        assert_eq!(
+            activate(
+                &mut table,
+                0,
+                CardId::WoodCollector,
+                &inventory,
+                CostChoice::Resources,
+                None,
+                1
+            ),
+            Err(TableError::Card(CardError::OccupationFeeRequired))
+        );
+        assert_eq!(table, before);
+        activate(
+            &mut table,
+            0,
+            CardId::WoodCollector,
+            &inventory,
+            CostChoice::Resources,
+            Some(0),
+            1,
+        )
+        .unwrap();
+        activate(
+            &mut table,
+            0,
+            CardId::ReedCollector,
+            &inventory,
+            CostChoice::Resources,
+            Some(1),
+            1,
+        )
+        .unwrap();
+        assert_eq!(table.occupation_count(0).unwrap(), 2);
+        let canoe = activate(
+            &mut table,
+            0,
+            CardId::Canoe,
+            &inventory,
+            CostChoice::Resources,
+            None,
+            1,
+        )
+        .unwrap();
+        assert_eq!(canoe.quote.pay, stock(&[(Good::Wood, 2)]));
+        assert!(table.hand(0).unwrap().is_empty());
+        let before = table.clone();
+        assert!(
+            activate(
+                &mut table,
+                0,
+                CardId::Canoe,
+                &inventory,
+                CostChoice::Resources,
+                None,
+                2
+            )
+            .is_err()
+        );
+        assert_eq!(table, before);
+    }
+    #[test]
+    fn wrong_fireplace_or_unaffordable_major_leaves_everything_unchanged() {
+        let mut table = CardTable::default();
+        let before = table.clone();
+        assert_eq!(
+            activate(
+                &mut table,
+                0,
+                CardId::CookingHearth4,
+                &Inventory::new(),
+                CostChoice::ReturnImprovement {
+                    card: CardId::Fireplace2
+                },
+                None,
+                1
+            ),
+            Err(TableError::Card(CardError::ReturnImprovementNotOwned))
+        );
+        assert!(matches!(
+            activate(
+                &mut table,
+                0,
+                CardId::Well,
+                &stock(&[(Good::Stone, 3)]),
+                CostChoice::Resources,
+                None,
+                1
+            ),
+            Err(TableError::Card(CardError::InsufficientGoods(Good::Wood)))
+        ));
+        assert_eq!(
+            activate(
+                &mut table,
+                0,
+                CardId::Well,
+                &stock(&[(Good::Stone, 3), (Good::Wood, 1)]),
+                CostChoice::Resources,
+                None,
+                15
+            ),
+            Err(TableError::InvalidRound(15))
+        );
+        assert_eq!(table, before);
+    }
+    #[test]
+    fn reservations_are_round_start_receipts_with_exactly_once_completion() {
+        let mut table = CardTable::default();
+        let outcome = activate(
+            &mut table,
+            2,
+            CardId::Well,
+            &stock(&[(Good::Stone, 3), (Good::Wood, 1)]),
+            CostChoice::Resources,
+            None,
+            12,
+        )
+        .unwrap();
+        assert!(outcome.immediate_effects.is_empty());
+        assert_eq!(outcome.reservation_ids, vec![1, 2]);
+        assert!(table.due(12).unwrap().is_empty());
+        let due = table.due(13).unwrap();
+        assert_eq!(due.len(), 1);
+        assert_eq!(due[0].owner, 2);
+        assert_eq!(due[0].goods, stock(&[(Good::Food, 1)]));
+        let before = table.clone();
+        assert_eq!(
+            table.complete_reservation(1, 12),
+            Err(TableError::WrongReservationRound {
+                expected: 13,
+                actual: 12
+            })
+        );
+        assert_eq!(table, before);
+        let receipt = table.complete_reservation(1, 13).unwrap();
+        assert_eq!(
+            receipt,
+            Some(Effect::Receive {
+                source: CardId::Well,
+                goods: stock(&[(Good::Food, 1)])
+            })
+        );
+        assert!(table.due(13).unwrap().is_empty());
+        assert_eq!(table.complete_reservation(1, 13).unwrap(), None);
+        assert_eq!(
+            table.complete_reservation(1, 14),
+            Err(TableError::WrongReservationRound {
+                expected: 13,
+                actual: 14
+            })
+        );
+        let mut restored: CardTable =
+            serde_json::from_str(&serde_json::to_string(&table).unwrap()).unwrap();
+        assert_eq!(restored, table);
+        assert_eq!(restored.complete_reservation(1, 13).unwrap(), None);
+        assert_eq!(restored.due(14).unwrap().len(), 1);
+        assert_eq!(
+            cards::reservation_trigger().boundary,
+            crate::Boundary::Start
+        );
+    }
+    #[test]
+    fn late_scheduling_and_oven_immediate_effects_are_not_duplicate_reservations() {
+        let mut table = table_with(0, vec![CardId::ClayDeliveryman, CardId::ReedCollector]);
+        let clay = activate(
+            &mut table,
+            0,
+            CardId::ClayDeliveryman,
+            &Inventory::new(),
+            CostChoice::Resources,
+            Some(0),
+            13,
+        )
+        .unwrap();
+        assert_eq!(clay.reservation_ids, vec![1]);
+        let reeds = activate(
+            &mut table,
+            0,
+            CardId::ReedCollector,
+            &Inventory::new(),
+            CostChoice::Resources,
+            Some(0),
+            14,
+        )
+        .unwrap();
+        assert!(reeds.reservation_ids.is_empty());
+        let oven = activate(
+            &mut table,
+            1,
+            CardId::ClayOven,
+            &stock(&[(Good::Clay, 3), (Good::Stone, 1)]),
+            CostChoice::Resources,
+            None,
+            14,
+        )
+        .unwrap();
+        assert!(oven.reservation_ids.is_empty());
+        assert_eq!(
+            oven.immediate_effects,
+            vec![Effect::BakeOpportunity {
+                source: CardId::ClayOven
+            }]
+        );
+        assert_eq!(table.reservations().count(), 1);
+        assert_eq!(table.due(14).unwrap()[0].goods, stock(&[(Good::Clay, 1)]));
+    }
+    #[test]
+    fn setup_rejects_major_hands_and_duplicate_physical_cards() {
+        let mut hands = std::array::from_fn(|_| vec![]);
+        hands[0] = vec![CardId::Fireplace2];
+        assert!(CardTable::new(hands).is_err());
+        let mut hands = std::array::from_fn(|_| vec![]);
+        hands[0] = vec![CardId::Woodcutter, CardId::Woodcutter];
+        assert!(CardTable::new(hands).is_err());
+        let mut hands = std::array::from_fn(|_| vec![]);
+        hands[0] = vec![CardId::Woodcutter];
+        hands[4] = vec![CardId::Woodcutter];
+        assert!(CardTable::new(hands).is_err());
+    }
+    #[test]
+    fn deserialization_validates_supply_ownership_and_reservation_provenance() {
+        let mut table = CardTable::default();
+        activate(
+            &mut table,
+            0,
+            CardId::Well,
+            &stock(&[(Good::Wood, 1), (Good::Stone, 3)]),
+            CostChoice::Resources,
+            None,
+            12,
+        )
+        .unwrap();
+        let valid = serde_json::to_value(&table).unwrap();
+        let mut bad = valid.clone();
+        bad["major_supply"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!(CardId::Well));
+        assert!(serde_json::from_value::<CardTable>(bad).is_err());
+        let mut bad = valid.clone();
+        bad["owned"][1] = json!([CardId::Well]);
+        assert!(serde_json::from_value::<CardTable>(bad).is_err());
+        let mut bad = valid.clone();
+        bad["major_supply"].as_array_mut().unwrap().pop();
+        assert!(serde_json::from_value::<CardTable>(bad).is_err());
+        for (field, value) in [
+            ("id", json!(0)),
+            ("owner", json!(1)),
+            ("source", json!(CardId::Fireplace2)),
+            ("source_schedule_ordinal", json!(2)),
+            ("round", json!(12)),
+            ("goods", json!({})),
+        ] {
+            let mut bad = valid.clone();
+            bad["reservations"][0][field] = value;
+            assert!(
+                serde_json::from_value::<CardTable>(bad).is_err(),
+                "accepted corrupt reservation {field}"
+            );
+        }
+        let mut bad = valid;
+        bad["next_reservation_id"] = json!(0);
+        assert!(serde_json::from_value::<CardTable>(bad).is_err());
+    }
+    #[test]
+    fn preparation_leaves_card_in_supply_until_activation_after_payment() {
+        let mut table = CardTable::default();
+        let mut inventory = stock(&[(Good::Stone, 3), (Good::Wood, 1)]);
+        let before = table.clone();
+        let prepared = table
+            .prepare_play(0, CardId::Well, &inventory, CostChoice::Resources, None, 4)
+            .unwrap();
+        assert_eq!(table, before);
+        assert!(table.owned(0).unwrap().is_empty());
+        assert!(table.major_supply().contains(&CardId::Well));
+        assert_eq!(table.reservations().count(), 0);
+        assert_eq!(prepared.quote().pay, inventory);
+        // The Game adapter's pay.body debits stock before card-play.body.
+        inventory.clear();
+        assert!(inventory.is_empty());
+        // An independent before/after effect's table change must survive the
+        // original activation: commit does not restore its preparation snapshot.
+        activate(
+            &mut table,
+            1,
+            CardId::Fireplace2,
+            &stock(&[(Good::Clay, 2)]),
+            CostChoice::Resources,
+            None,
+            4,
+        )
+        .unwrap();
+        let prepared: PreparedPlay =
+            serde_json::from_str(&serde_json::to_string(&prepared).unwrap()).unwrap();
+        let duplicate = prepared.clone();
+        let outcome = table.commit_play(prepared, 100).unwrap();
+        assert_eq!(outcome.reservation_ids.len(), 5);
+        assert!(table.owned(0).unwrap().contains(&CardId::Well));
+        assert!(table.owned(1).unwrap().contains(&CardId::Fireplace2));
+        assert!(!table.major_supply().contains(&CardId::Fireplace2));
+        let after = table.clone();
+        assert_eq!(
+            table.commit_play(duplicate, 100),
+            Err(TableError::MajorUnavailable(CardId::Well))
+        );
+        assert_eq!(table, after);
+    }
+    #[test]
+    fn pass_left_removes_activation_and_wraps_into_the_next_hand() {
+        let mut table = table_with(4, vec![CardId::CornSheaf]);
+        let outcome = activate(
+            &mut table,
+            4,
+            CardId::CornSheaf,
+            &Inventory::new(),
+            CostChoice::Resources,
+            None,
+            3,
+        )
+        .unwrap();
+        assert_eq!(outcome.play_disposition, PlayDisposition::PassLeft);
+        assert!(table.owned(4).unwrap().contains(&CardId::CornSheaf));
+        assert_eq!(table.activation(CardId::CornSheaf).unwrap().event_id, 1);
+
+        assert_eq!(table.pass_left(4, CardId::CornSheaf, 1).unwrap(), 0);
+        assert!(table.owned(4).unwrap().is_empty());
+        assert!(table.hand(0).unwrap().contains(&CardId::CornSheaf));
+        assert_eq!(table.activation(CardId::CornSheaf), None);
+        assert!(table.pass_left(4, CardId::CornSheaf, 1).is_err());
+        table.validate().unwrap();
+    }
+    #[test]
+    fn commit_rechecks_current_supply_returned_ownership_and_prepared_cost() {
+        let mut table = CardTable::default();
+        let clay = stock(&[(Good::Clay, 5)]);
+        let stale = table
+            .prepare_play(0, CardId::Fireplace2, &clay, CostChoice::Resources, None, 1)
+            .unwrap();
+        activate(
+            &mut table,
+            1,
+            CardId::Fireplace2,
+            &clay,
+            CostChoice::Resources,
+            None,
+            1,
+        )
+        .unwrap();
+        let before = table.clone();
+        assert_eq!(
+            table.commit_play(stale, 100),
+            Err(TableError::MajorUnavailable(CardId::Fireplace2))
+        );
+        assert_eq!(table, before);
+        let upgrade = table
+            .prepare_play(
+                1,
+                CardId::CookingHearth5,
+                &Inventory::new(),
+                CostChoice::ReturnImprovement {
+                    card: CardId::Fireplace2,
+                },
+                None,
+                1,
+            )
+            .unwrap();
+        activate(
+            &mut table,
+            1,
+            CardId::CookingHearth4,
+            &Inventory::new(),
+            CostChoice::ReturnImprovement {
+                card: CardId::Fireplace2,
+            },
+            None,
+            1,
+        )
+        .unwrap();
+        let before = table.clone();
+        assert_eq!(
+            table.commit_play(upgrade, 100),
+            Err(TableError::Card(CardError::ReturnImprovementNotOwned))
+        );
+        assert_eq!(table, before);
+        let valid = table
+            .prepare_play(2, CardId::Fireplace3, &clay, CostChoice::Resources, None, 1)
+            .unwrap();
+        let mut forged = serde_json::to_value(valid).unwrap();
+        forged["quote"]["pay"] = json!({"clay": 1});
+        let forged: PreparedPlay = serde_json::from_value(forged).unwrap();
+        let before = table.clone();
+        assert_eq!(
+            table.commit_play(forged, 100),
+            Err(TableError::PreparedQuoteChanged)
+        );
+        assert_eq!(table, before);
+    }
+    #[test]
+    fn fence_deliveryman_partial_reservation_shares_one_schedule_origin() {
+        let mut table = table_with(0, vec![CardId::FenceDeliveryman]);
+        let prepared = table
+            .prepare_play(
+                0,
+                CardId::FenceDeliveryman,
+                &Inventory::new(),
+                CostChoice::Resources,
+                Some(0),
+                1,
+            )
+            .unwrap();
+        let outcome = table
+            .commit_play_with_farm(
+                prepared,
+                1,
+                FarmFacts {
+                    unbuilt_fences: 6,
+                    ..FarmFacts::default()
+                },
+                CardPlayTiming::Ordinary,
+            )
+            .unwrap();
+        assert_eq!(outcome.reservation_ids, vec![1, 2]);
+        table.validate().unwrap();
+        let restored: CardTable =
+            serde_json::from_value(serde_json::to_value(&table).unwrap()).unwrap();
+        assert_eq!(restored, table);
+        assert!(
+            table
+                .reservations()
+                .all(|reservation| reservation.source_schedule_ordinal == 1)
+        );
+    }
+}

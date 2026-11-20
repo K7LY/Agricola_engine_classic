@@ -1,0 +1,289 @@
+//! Printed board geometry and the actual placement of player-count action cards.
+use crate::card_table::CardPlayHistory;
+use crate::cards::PersonPlacementDestination;
+use crate::rounds::LifecycleEffect;
+use crate::*;
+
+pub const GREEN_ACTIONS: [&str; 6] = [
+    "p5_reed_stone_wood",
+    "p5_take_animals",
+    "p5_build_room_or_traveling_players",
+    "p5_occupation_or_family_growth",
+    "p5_wood_4",
+    "p5_clay_3",
+];
+pub(crate) const FIXED_LEFT: [&str; 6] = [
+    "build_rooms_or_stables",
+    "starting_player",
+    "grain_seeds",
+    "plow_field",
+    "occupation",
+    "day_laborer",
+];
+
+pub fn adjacent_on_same_board(
+    first: &str,
+    second: &str,
+    rounds: &[String],
+    green: Option<&[String; 6]>,
+) -> bool {
+    cards::same_board_neighbors(first, second, rounds, green)
+}
+/// Equal dimensions and contiguous coordinates model the classic printed layout.
+/// Board seams do not break a line; a differently sized intervening space does.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+struct ActionRectangle {
+    left: u8,
+    top: u8,
+    height: u8,
+}
+fn line_rectangle(space: &str, rounds: &[String], green: &[String; 6]) -> Option<ActionRectangle> {
+    let rectangle = |left, top, height| ActionRectangle { left, top, height };
+    if let Some(index) = FIXED_LEFT.iter().position(|&id| id == space) {
+        return Some(rectangle(2, index as u8, 1));
+    }
+    if let Some(index) = green.iter().position(|id| id == space) {
+        return Some(rectangle((index % 2) as u8, (index / 2 * 2) as u8, 2));
+    }
+    if let Some(index) = ["forest", "clay_pit", "reed_bank", "fishing"]
+        .iter()
+        .position(|&id| id == space)
+    {
+        return Some(rectangle(3, index as u8 + 2, 1));
+    }
+    let index = rounds.iter().position(|id| id == space)?;
+    Some(match index {
+        0 => rectangle(3, 0, 2),
+        1..=3 => rectangle(4, (index as u8 - 1) * 2, 2),
+        4..=6 => rectangle(5, (index as u8 - 4) * 2, 2),
+        7..=12 => rectangle(6 + (index as u8 - 7) / 2, (index as u8 - 7) % 2 * 2, 2),
+        13 => rectangle(9, 0, 2),
+        _ => return None,
+    })
+}
+pub fn equal_size_line_points(
+    spaces: &[String],
+    rounds: &[String],
+    green: Option<&[String; 6]>,
+) -> u32 {
+    let default = GREEN_ACTIONS.map(str::to_owned);
+    let occupied: BTreeSet<_> = spaces
+        .iter()
+        .filter_map(|space| line_rectangle(space, rounds, green.unwrap_or(&default)))
+        .collect();
+    let longest = occupied
+        .iter()
+        .flat_map(|&start| {
+            [false, true].map(|vertical| {
+                (0..5)
+                    .take_while(|&offset| {
+                        occupied.contains(&ActionRectangle {
+                            left: start.left + if vertical { 0 } else { offset },
+                            top: start.top + if vertical { offset * start.height } else { 0 },
+                            height: start.height,
+                        })
+                    })
+                    .count()
+            })
+        })
+        .max()
+        .unwrap_or(0);
+    match longest {
+        3 => 1,
+        4 => 3,
+        5 => 5,
+        _ => 0,
+    }
+}
+impl Game {
+    pub(crate) fn green_action_layout(&self) -> Option<&[String; 6]> {
+        self.state
+            .lifecycle_trace
+            .iter()
+            .find_map(|event| match event.result.as_ref()? {
+                LifecycleResult::BoardActionLayout { green_actions, .. }
+                    if event.boundary.is_none() =>
+                {
+                    Some(green_actions)
+                }
+                _ => None,
+            })
+    }
+    pub(crate) fn queue_green_action_layout(
+        &mut self,
+        card: CardId,
+        event_id: u64,
+        owner: usize,
+    ) -> Result<(), RuleError> {
+        if !matches!(card, CardId::Waltzer | CardId::Astronomer)
+            || self.green_action_layout().is_some()
+            || self
+                .state
+                .lifecycle
+                .iter()
+                .any(|step| matches!(step.effect, LifecycleEffect::ArrangeBoardActions { .. }))
+        {
+            return Ok(());
+        }
+        let source = self
+            .state
+            .card_table
+            .successful_plays()
+            .find(|play| play.event_id == event_id && play.owner == owner && play.card == card)
+            .expect("successful card body");
+        let operation = self.operation("card-random-draw", Some(event_id))?;
+        self.state.lifecycle.push_front(LifecycleStep::new(
+            self.state.phase,
+            self.state.round,
+            &operation,
+            None,
+            Some(owner),
+            LifecycleEffect::ArrangeBoardActions { source },
+        ));
+        Ok(())
+    }
+    pub(crate) fn draw_green_action_layout(
+        &mut self,
+        source: CardPlayHistory,
+    ) -> Result<LifecycleResult, RuleError> {
+        let qualified = self
+            .state
+            .card_table
+            .physical_rule_source(source.owner, source.card)
+            .filter(|live| live.activation_event_id == source.event_id)
+            .ok_or_else(|| RuleError::InvalidDecision("board layout source changed".into()))?;
+        if source.card == CardId::Waltzer {
+            self.validate_person_pair_source(crate::occupation_sources::RuleSource::Physical {
+                source: qualified,
+            })?;
+        } else if source.card != CardId::Astronomer {
+            return Err(RuleError::InvalidDecision(
+                "invalid board layout source".into(),
+            ));
+        }
+        if self.green_action_layout().is_some() {
+            return Err(RuleError::InvalidDecision(
+                "board action layout is already fixed".into(),
+            ));
+        }
+        let indices = self.state.card_random.draw_indices(6, 6)?;
+        let green_actions =
+            std::array::from_fn(|index| GREEN_ACTIONS[indices[index] as usize].to_owned());
+        self.undo = None;
+        Ok(LifecycleResult::BoardActionLayout {
+            source,
+            green_actions,
+        })
+    }
+    pub(crate) fn person_pair_origin(&self) -> Option<(usize, PersonPlacementDestination<'_>)> {
+        if self.state.lifecycle.is_empty() {
+            let pending = self.state.pending.as_ref()?;
+            return (pending.stage == Stage::Handoff
+                && pending.completion == PendingCompletion::WorkHandoff)
+                .then_some((
+                    pending.player,
+                    PersonPlacementDestination::ActionSpace(&pending.space),
+                ));
+        }
+        match self.state.lifecycle.front()?.effect {
+            LifecycleEffect::EndCardWorkTurn {
+                source,
+                completion: PendingCompletion::WorkHandoff,
+            } => Some((
+                source.user(),
+                PersonPlacementDestination::Card(source.card()),
+            )),
+            _ => None,
+        }
+    }
+    pub(crate) fn person_pair_source(
+        &self,
+        player: usize,
+        first: PersonPlacementDestination<'_>,
+        second: PersonPlacementDestination<'_>,
+    ) -> Option<crate::occupation_sources::RuleSource> {
+        let owned = self.state.card_table.rule_cards(player).ok()?;
+        let card = cards::person_pair_card(
+            &owned,
+            first,
+            second,
+            &self.round_order,
+            self.green_action_layout(),
+        )?;
+        if card == CardId::Waltzer
+            && [first, second].iter().any(|destination| match destination {
+                PersonPlacementDestination::ActionSpace(id) => {
+                    !self.state.spaces.iter().any(|space| {
+                        space.id == *id && space.source == action_spaces::ActionSpaceSource::Board
+                    })
+                }
+                PersonPlacementDestination::Card(_) => true,
+            })
+        {
+            return None;
+        }
+        self.state.card_table.rule_source(player, card)
+    }
+    pub(crate) fn validate_person_pair_source(
+        &self,
+        source: crate::occupation_sources::RuleSource,
+    ) -> Result<(), RuleError> {
+        if !self.state.card_table.rule_source_live(source) {
+            return Err(RuleError::InvalidDecision(
+                "person pair source is no longer active".into(),
+            ));
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn o_waltzer_printed_geometry_excludes_diagonal_and_cross_board_spaces() {
+        let green = GREEN_ACTIONS.map(str::to_owned);
+        assert!(adjacent_on_same_board(
+            &green[0],
+            &green[1],
+            &[],
+            Some(&green)
+        ));
+        assert!(adjacent_on_same_board(
+            &green[1],
+            &green[3],
+            &[],
+            Some(&green)
+        ));
+        assert!(adjacent_on_same_board(
+            &green[1],
+            "starting_player",
+            &[],
+            Some(&green)
+        ));
+        assert!(!adjacent_on_same_board(
+            &green[0],
+            &green[3],
+            &[],
+            Some(&green)
+        ));
+        assert!(!adjacent_on_same_board(
+            &green[0],
+            "starting_player",
+            &[],
+            Some(&green)
+        ));
+        assert!(!adjacent_on_same_board(
+            "grain_seeds",
+            "forest",
+            &[],
+            Some(&green)
+        ));
+        assert!(!adjacent_on_same_board(
+            "coffee_house",
+            &green[1],
+            &[],
+            Some(&green)
+        ));
+    }
+}
