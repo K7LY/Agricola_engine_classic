@@ -25,4 +25,6 @@ cargo test --workspace --locked
 
 ## ライセンス
 
-このプロジェクトのコードには現在、再利用・改変・再配布を許諾するソフトウェアライセンスを付与していません。Cargo で取得する依存ライブラリには、それぞれのライセンスが適用されます。
+このリポジトリのオリジナルのソースコードには [Mozilla Public License 2.0（MPL-2.0）](LICENSE) が適用されます。依存ライブラリはそれぞれのライセンスに従います。元のゲーム名や商標の使用権は、このソフトウェアライセンスの範囲外です。
+
+> This Source Code Form is subject to the terms of the Mozilla Public License, v. 2.0. If a copy of the MPL was not distributed with this file, You can obtain one at https://mozilla.org/MPL/2.0/.
