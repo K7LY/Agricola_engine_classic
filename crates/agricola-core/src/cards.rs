@@ -3947,6 +3947,7 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
         CardId::AnimalDealer => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::SheepFarmer => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::HutBuilder => (CardKind::Occupation, Inventory::new(), 0, 0),
+        CardId::Chef => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::PloughDriver => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::FieldWatchman => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::Groom => (CardKind::Occupation, Inventory::new(), 0, 0),
@@ -7196,6 +7197,9 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
                 allow_minor: true,
             },
         )),
+        CardId::Chef => d
+            .modifiers
+            .push(Modifier::CardWorkerPlacement { points: 0 }),
         CardId::HutBuilder => {
             let mut a = ability(Target::Round, Selector::Owner, vec![]);
             a.trigger.boundary = Boundary::Before;

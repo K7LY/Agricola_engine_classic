@@ -3297,6 +3297,38 @@ impl Game {
                         "card placement source changed".into(),
                     ));
                 }
+                if source.card() == CardId::Chef {
+                    if pair_source.is_some()
+                        || !self.card_person_eligible(source.user(), worker, source.card())
+                    {
+                        return Err(RuleError::InvalidDecision(
+                            "Chef requires the first Family member and a separate turn".into(),
+                        ));
+                    }
+                    let WorkerRef::Family { index } = worker else {
+                        unreachable!("qualified Chef placement")
+                    };
+                    let first_person = !self.has_placed_person_this_round(source.user());
+                    self.state.players[source.user()]
+                        .guest_workers
+                        .push(GuestWorker {
+                            timing: worker_availability::GuestPlacementTiming::Chef {
+                                source,
+                                family_index: index,
+                                first_person,
+                            },
+                            use_decision: worker_availability::GuestUseDecision::Accepted,
+                            round: self.state.round,
+                            space: None,
+                        });
+                    self.queue_card_receipts(
+                        source.card(),
+                        source.physical().activation_event_id,
+                        step.event.operation.event_id,
+                        vec![(source.user(), goods(&[(Good::Food, 2)]))],
+                        None,
+                    )?;
+                }
                 step.event.result = Some(LifecycleResult::CardWorkerPlacement {
                     source,
                     person,
