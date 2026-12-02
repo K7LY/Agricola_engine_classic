@@ -2008,6 +2008,35 @@ impl Game {
                     })
             })
     }
+    fn owner_completed_family_growth_in_work_phase(
+        &self,
+        owner: usize,
+        context: &TimingContext,
+    ) -> bool {
+        context.target() == Some(Target::WorkPhase)
+            && context.boundary == Boundary::End
+            && self
+                .state
+                .card_table
+                .rule_source(owner, CardId::Crib)
+                .is_some()
+            && self
+                .surviving_history()
+                .iter()
+                .rev()
+                .take_while(|entry| entry.transition.round == context.round)
+                .filter(|entry| entry.transition.phase == Phase::Work)
+                .flat_map(|entry| &entry.transition.events)
+                .any(|event| {
+                    event.actor == owner
+                        && event.stage == Stage::FamilyGrowBody
+                        && event
+                            .family
+                            .as_ref()
+                            .is_some_and(|fact| fact.after_count > fact.before_count)
+                })
+    }
+
     fn owner_births_before_play(&self, owner: usize, context: &TimingContext) -> u32 {
         if context.target() != Some(Target::CardPlay)
             || context.actor != Some(owner)
@@ -4737,6 +4766,8 @@ impl Game {
                     worker_action_repeat: (card == CardId::SundayWorker)
                         .then(|| self.worker_action_repeat(context))
                         .flatten(),
+                    owner_completed_family_growth_in_work_phase: self
+                        .owner_completed_family_growth_in_work_phase(owner, context),
                     owner_births_before_play: self.owner_births_before_play(owner, context),
                     owner_grain_harvested_in_phase,
                     owner_goods_harvested_in_phase,
@@ -5788,6 +5819,8 @@ impl Game {
                         .contains(&CardId::SundayWorker)
                         .then(|| self.worker_action_repeat(&context))
                         .flatten(),
+                    owner_completed_family_growth_in_work_phase: self
+                        .owner_completed_family_growth_in_work_phase(owner, &context),
                     owner_births_before_play: self.owner_births_before_play(owner, &context),
                     owner_grain_harvested_in_phase,
                     owner_goods_harvested_in_phase,
@@ -6855,6 +6888,8 @@ impl Game {
                                         owner_feeding_begging: self.feeding_begging(binding.owner()),
                                         owner_hand_size: self.state.card_table.hand(binding.owner()).expect("known owner").len(),
                                         owner_repayable_begging: self.repayable_begging(binding.owner()),
+                                        owner_completed_family_growth_in_work_phase: self
+                                            .owner_completed_family_growth_in_work_phase(binding.owner(), &frame.context),
                                         owner_births_before_play: self.owner_births_before_play(
                                             binding.owner(),
                                             &frame.context,
@@ -28630,6 +28665,119 @@ mod record_regression_tests {
                 )
         }));
     }
+    #[test]
+    fn crib_rewards_one_completed_growth_and_preserves_paid_points() {
+        let mut game = fixture(
+            0,
+            [
+                vec![CardId::Crib, CardId::Basket, CardId::MadonnaStatue],
+                vec![],
+                vec![],
+                vec![],
+                vec![],
+            ],
+        );
+        activate(&mut game, 0, CardId::Crib);
+        activate(&mut game, 0, CardId::Basket);
+        let space = "family_growth_without_room";
+        game.state.round = game.scheduled_space_round(space).unwrap();
+        if !game.state.spaces.iter().any(|s| s.id == space) {
+            game.state.spaces.push(crate::round_space(space));
+        }
+        apply(
+            &mut game,
+            Command::Place {
+                player: 0,
+                worker: 0,
+                space: space.into(),
+            },
+        );
+        until(&mut game, |game| {
+            game.state
+                .pending
+                .as_ref()
+                .is_some_and(|pending| pending.stage == Stage::FamilyGrowthChoice)
+        });
+        let mut placed_only = game.clone();
+        placed_only.state.pending = None;
+        let enter_work_end = |game: &mut Game| {
+            game.state.phase = Phase::WorkPhaseComplete;
+            let work = game.operation("work-phase", None).unwrap();
+            game.state.lifecycle.push_back(LifecycleStep::new(
+                game.state.phase,
+                game.state.round,
+                &work,
+                Some(Boundary::End),
+                None,
+                LifecycleEffect::None,
+            ));
+            apply(game, Command::Advance);
+        };
+        enter_work_end(&mut placed_only);
+        assert!(placed_only.timing_observation().is_none());
+
+        until(&mut game, |game| game.state.pending.is_none());
+        enter_work_end(&mut game);
+        let timing = game.timing_observation().unwrap();
+        assert_eq!(timing.choices.len(), 2);
+        assert!(
+            timing
+                .choices
+                .iter()
+                .all(|choice| choice.source_card == CardId::Crib)
+        );
+        let food = game.state.players[0].inventory[&Good::Food];
+        let points = game.calculate_outcome().scores[0].cards;
+        let free = game
+            .legal_actions()
+            .into_iter()
+            .find(|command| matches!(command, Command::ChooseEffect { player: 0, .. }))
+            .unwrap();
+        let pay = game
+            .legal_actions()
+            .into_iter()
+            .find(|command| matches!(command, Command::ChooseEffectOption { player: 0, .. }))
+            .unwrap();
+
+        let mut receive = game.clone();
+        apply(&mut receive, free.clone());
+        until(&mut receive, |game| {
+            game.state.lifecycle.is_empty() || game.timing_observation().is_some()
+        });
+        assert_eq!(receive.state.players[0].inventory[&Good::Food], food + 2);
+        assert!(!receive.legal_actions().contains(&pay));
+        assert_eq!(receive.calculate_outcome().scores[0].cards, points);
+
+        apply(&mut game, pay);
+        until(&mut game, |game| {
+            game.state.lifecycle.is_empty() || game.timing_observation().is_some()
+        });
+        assert_eq!(game.state.players[0].inventory[&Good::Food], food - 2);
+        assert!(!game.legal_actions().contains(&free));
+        assert_eq!(game.calculate_outcome().scores[0].cards, points + 1);
+
+        let returned = game
+            .state
+            .card_table
+            .prepare_play(
+                0,
+                CardId::MadonnaStatue,
+                &game.state.players[0].inventory,
+                CostChoice::ReturnImprovements {
+                    cards: vec![CardId::Crib, CardId::Basket],
+                },
+                None,
+                game.state.round,
+            )
+            .unwrap();
+        let activation = game.allocate_id().unwrap();
+        game.state
+            .card_table
+            .commit_play(returned, activation)
+            .unwrap();
+        assert_eq!(game.calculate_outcome().scores[0].cards, points + 3);
+    }
+
     #[test]
     fn k_family_growth_adoptive_parents_uses_newborn_after_paying_food() {
         let adoptive: CardId = "101267".parse().unwrap();

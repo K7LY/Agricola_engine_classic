@@ -352,6 +352,7 @@ pub enum Condition {
     OwnerFinalPlacementAction,
     OwnerFinalMovementAction,
     OwnerUsedFamilyGrowthSpaceThisRound,
+    OwnerCompletedFamilyGrowthInWorkPhase,
     NewPastureWithPreviouslyUnusedCell,
     OwnerActionStoneAdvanceAvailable,
     OwnerActionAdvanceFeeDue,
@@ -3685,6 +3686,7 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
         CardId::BrushMaker => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::HideFarmer => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::Mendicant | CardId::Borrower => (CardKind::Occupation, Inventory::new(), 0, 0),
+        CardId::Crib => (CardKind::MinorImprovement, goods(&[(Wood, 2)]), 0, 0),
         CardId::Almshouse => (
             CardKind::MinorImprovement,
             goods(&[(Wood, 1), (Reed, 1)]),
@@ -8466,6 +8468,20 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
             a.limit = Limit::OncePerSource;
             a.effect = AbilityEffect::PayUnusedCells;
             d.abilities.push(a);
+        }
+        CardId::Crib => {
+            let mut receive = ability(Target::WorkPhase, Selector::Owner, vec![gain(Food, 2)]);
+            receive.trigger.boundary = Boundary::End;
+            receive.condition = Condition::OwnerCompletedFamilyGrowthInWorkPhase;
+            receive.execution = Execution::Optional;
+            // Both alternatives consume the same physical source's round use.
+            receive.limit = Limit::OncePerRound;
+            let mut trade = receive.clone();
+            trade.effect = AbilityEffect::PayForPointsWithGoods {
+                costs: vec![goods(&[(Food, 2)])],
+                points: 1,
+            };
+            d.abilities.extend([receive, trade]);
         }
         CardId::Almshouse => {
             let mut a = ability(Target::HarvestFeeding, Selector::Owner, vec![]);
@@ -13588,6 +13604,7 @@ pub struct TriggerFacts<'a> {
     pub newly_fenced_unused_pastures: u32,
     pub between_actions: bool,
     pub owner_used_family_growth_space: bool,
+    pub owner_completed_family_growth_in_work_phase: bool,
     pub action_adjacent_to_occupied_family_growth: bool,
     pub owner_births_before_play: u32,
     pub owner_grain_harvested_in_phase: u32,
@@ -14306,6 +14323,11 @@ pub fn trigger_effect(
         {
             return Ok(None);
         }
+        Condition::OwnerCompletedFamilyGrowthInWorkPhase
+            if !ctx.card_facts.owner_completed_family_growth_in_work_phase =>
+        {
+            return Ok(None);
+        }
         Condition::OwnerActionStoneAdvanceAvailable
             if !ctx.card_facts.action_receipts.is_some_and(|facts| {
                 facts.cause.player == ctx.card_facts.owner
@@ -14861,6 +14883,7 @@ pub fn trigger_effect(
         | Condition::OwnerUsedFarmSpacesStrictlyGreatest
         | Condition::DuringHarvestFeeding
         | Condition::OwnerUsedFamilyGrowthSpaceThisRound
+        | Condition::OwnerCompletedFamilyGrowthInWorkPhase
         | Condition::SuccessfulFamilyGrowth
         | Condition::FamilyFedNormallyInRound { .. }
         | Condition::NewPastureWithPreviouslyUnusedCell => {}
