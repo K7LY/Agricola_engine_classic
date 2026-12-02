@@ -25803,6 +25803,67 @@ mod record_regression_tests {
     }
 
     #[test]
+    fn beta_grain_silo_caps_round_deposits_and_routes_owner_and_foreign_action_stock() {
+        let card = CardId::GrainSilo;
+        let mut game = fixture(0, [vec![card], vec![], vec![], vec![], vec![]]);
+        activate(&mut game, 0, card);
+        let source = game.stored_good_source(0, card).unwrap();
+        let balance = |g: &Game| g.stored_good_remaining(source, Good::Grain);
+        assert_eq!(balance(&game), 0);
+        for round in 2..=7 {
+            game.state.round = round;
+            let operation = game.operation("round", None).unwrap();
+            Game::queue_boundary(
+                &mut game.state.lifecycle,
+                Phase::RoundStart,
+                round,
+                &operation,
+                Boundary::Start,
+            );
+            crate::e_crop_tests::drive(&mut game, |g| g.state.lifecycle.is_empty());
+            assert_eq!(
+                balance(&game),
+                u32::from(round - 1).min(PLAYER_COUNT as u32)
+            );
+        }
+        assert!(game.stored_good_choices(0).is_empty());
+        game.state.phase = Phase::Work;
+        game.state.current_player = Some(0);
+
+        let place = |g: &mut Game, player, space: &str| {
+            apply(
+                g,
+                Command::Place {
+                    player,
+                    worker: 0,
+                    space: space.into(),
+                },
+            );
+            crate::e_crop_tests::drive(g, |g| {
+                g.state.pending.is_none() && g.state.lifecycle.is_empty()
+            });
+        };
+        let mut foreign = game.clone();
+        place(&mut game, 0, "grain_seeds");
+        assert_eq!(
+            game.state.players[0].inventory[&Good::Grain],
+            1 + PLAYER_COUNT as u32
+        );
+        assert_eq!(balance(&game), 0);
+
+        place(&mut foreign, 0, "day_laborer");
+        assert_eq!(balance(&foreign), PLAYER_COUNT as u32);
+        place(&mut foreign, 1, "grain_seeds");
+        assert_eq!(foreign.state.players[1].inventory[&Good::Grain], 1);
+        assert!(
+            !foreign.state.players[0]
+                .inventory
+                .contains_key(&Good::Grain)
+        );
+        assert_eq!(balance(&foreign), 0);
+    }
+
+    #[test]
     fn beta_oak_cask_refills_only_nonempty_stock_and_withdraws_all_at_once() {
         let card = CardId::OakCask;
         let mut game = fixture(0, [vec![card], vec![], vec![], vec![], vec![]]);

@@ -3364,6 +3364,7 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
         CardId::PearlSeeker => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::ResourceCollector => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::Birthstone => (CardKind::MinorImprovement, Inventory::new(), 0, 0),
+        CardId::GrainSilo => (CardKind::MinorImprovement, goods(&[(Wood, 2)]), 0, 0),
         CardId::OakCask => (CardKind::MinorImprovement, goods(&[(Wood, 1)]), 0, 0),
         CardId::GrainMarket => (CardKind::MinorImprovement, Inventory::new(), 0, 1),
         CardId::HolidayPresent => (CardKind::MinorImprovement, Inventory::new(), 0, 0),
@@ -4538,6 +4539,44 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
                     retroactive,
                 };
                 d.abilities.push(a);
+            }
+        }
+        CardId::GrainSilo => {
+            use crate::stored_goods::CardStockDestination;
+
+            let mut deposit = ability(Target::Round, Selector::Owner, vec![]);
+            deposit.trigger.boundary = Boundary::Start;
+            deposit.condition = Condition::CardStockCount {
+                minimum: 0,
+                maximum: Some(crate::PLAYER_COUNT as u32 - 1),
+            };
+            deposit.effect = AbilityEffect::DepositSupplyToCardStock {
+                good: Grain,
+                amount: std::num::NonZeroU32::MIN,
+            };
+            d.abilities.push(deposit);
+
+            for (selector, destination) in [
+                (
+                    Selector::OwnerActionSpace {
+                        space: "grain_seeds",
+                    },
+                    CardStockDestination::Owner,
+                ),
+                (
+                    Selector::OtherPlayerActionSpace {
+                        space: "grain_seeds",
+                    },
+                    CardStockDestination::GeneralSupply,
+                ),
+            ] {
+                let mut empty = ability(Target::ActionUse, selector, vec![]);
+                empty.effect = AbilityEffect::RemoveFromCardStock {
+                    good: Grain,
+                    destination,
+                    maximum: None,
+                };
+                d.abilities.push(empty);
             }
         }
         CardId::OakCask => {
