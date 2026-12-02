@@ -1112,6 +1112,9 @@ pub enum AbilityEffect {
     DiscardBegging {
         maximum: u32,
     },
+    RepayBegging {
+        food_cost: u32,
+    },
     PayUnusedCells,
     ArchiveHandCard,
     RepeatWorkerAction,
@@ -3644,7 +3647,7 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
         CardId::SpitRoast => (CardKind::MinorImprovement, goods(&[(Wood, 1)]), 0, 0),
         CardId::BrushMaker => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::HideFarmer => (CardKind::Occupation, Inventory::new(), 0, 0),
-        CardId::Mendicant => (CardKind::Occupation, Inventory::new(), 0, 0),
+        CardId::Mendicant | CardId::Borrower => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::MasterBaker => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::Baker => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::BreadSeller => (CardKind::Occupation, Inventory::new(), 0, 0),
@@ -8359,6 +8362,13 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
             a.effect = AbilityEffect::PayUnusedCells;
             d.abilities.push(a);
         }
+        CardId::Borrower => {
+            let mut a = ability(Target::Game, Selector::Owner, vec![]);
+            a.trigger.boundary = Boundary::During;
+            a.execution = Execution::Optional;
+            a.effect = AbilityEffect::RepayBegging { food_cost: 3 };
+            d.abilities.push(a);
+        }
         CardId::Mendicant => {
             d.unresolved_clauses.push("Ordering between this end-of-game effect and the start of final scoring remains undefined.");
             let mut a = ability(Target::FinalScoring, Selector::Owner, vec![]);
@@ -11936,6 +11946,14 @@ pub enum Effect {
         source: CardId,
         hand_size: usize,
     },
+    RepayBegging {
+        source: CardId,
+        food_cost: u32,
+    },
+    ReceiveBegging {
+        source: CardId,
+        amount: u32,
+    },
     PayUnusedCells {
         source: CardId,
         maximum: u32,
@@ -12211,6 +12229,18 @@ pub fn on_play_with_facts(
                 .map(|order| crate::ImmediateCardOption::ScheduleGoods { order })
                 .collect(),
         }]);
+    }
+    if id == CardId::Borrower {
+        return Ok(vec![
+            Effect::ReceiveBegging {
+                source: id,
+                amount: crate::begging::BORROWER_INITIAL_BEGGING,
+            },
+            Effect::Receive {
+                source: id,
+                goods: goods(&[(Good::Food, 7)]),
+            },
+        ]);
     }
     if id == CardId::HolidayPresent {
         return Ok(vec![Effect::ChooseImmediate {
@@ -13287,6 +13317,7 @@ pub struct TriggerFacts<'a> {
     pub owner_begging: u32,
     pub owner_hand_size: usize,
     pub worker_action_repeat: Option<WorkerActionRepeat>,
+    pub owner_repayable_begging: u32,
     /// Successful body of this exact family-feed operation, after payment.
     pub normal_family_feed_completed: bool,
     pub glutton_points_used: u32,
@@ -15443,6 +15474,17 @@ pub fn trigger_effect(
             Effect::DiscardBegging {
                 source: id,
                 maximum,
+            }
+        }
+        AbilityEffect::RepayBegging { food_cost } => {
+            if ctx.card_facts.owner_repayable_begging == 0
+                || affordable(ctx.owner_inventory, &goods(&[(Good::Food, food_cost)])).is_err()
+            {
+                return Ok(None);
+            }
+            Effect::RepayBegging {
+                source: id,
+                food_cost,
             }
         }
         AbilityEffect::BorrowOccupation => Effect::BorrowOccupation { source: id },

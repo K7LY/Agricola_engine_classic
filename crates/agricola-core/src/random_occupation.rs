@@ -323,10 +323,6 @@ impl Game {
             }
         }
         let begging = required_food.saturating_sub(available_food);
-        let next_begging = self.state.players[pending.player]
-            .begging
-            .checked_add(begging)
-            .ok_or_else(|| RuleError::InvalidDecision("begging count overflow".into()))?;
         let mut payment = prepared.quote().pay.clone();
         payment.remove(&Good::Food);
         let food = required_food.min(available_food);
@@ -342,7 +338,7 @@ impl Game {
         if let Some(card_food) = prepared.quote().card_food {
             *payment.entry(Good::Food).or_default() += card_food.amount.get();
         }
-        self.state.players[pending.player].begging = next_begging;
+        self.receive_begging(pending.player, BeggingOrigin::Other, begging)?;
         pending.forced_occupation_payment = Some(card_actions::OccupationPayment {
             goods: payment,
             begging,

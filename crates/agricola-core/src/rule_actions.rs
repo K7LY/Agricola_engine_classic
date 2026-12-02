@@ -277,6 +277,9 @@ pub enum TimingEffect {
     DiscardBegging {
         maximum: u32,
     },
+    RepayBegging {
+        food_cost: u32,
+    },
     PayUnusedCells {
         maximum: u32,
     },
@@ -2564,16 +2567,21 @@ impl Game {
                             | cards::AbilityEffect::BuyPriceMarkerStock
                     )
                 });
+                let begging_repayment_source = card == CardId::Borrower;
                 if ((matches!(card, CardId::VillageBeauty | CardId::Hero)
                     || stock_crop_source
-                    || finite_stock_source)
+                    || finite_stock_source
+                    || begging_repayment_source)
                     && self.village_beauty_game_ended())
                     || (farm_movement_source && !farm_movement_during)
                     || (!ordinary_during
                         && !matches!(card, CardId::ClassicStoneCarrier | CardId::JackOfAllTrades)
                         && !(matches!(card, CardId::VillageBeauty | CardId::Hero)
                             && village_beauty_during)
-                        && !((farm_movement_source || stock_crop_source || finite_stock_source)
+                        && !((farm_movement_source
+                            || stock_crop_source
+                            || finite_stock_source
+                            || begging_repayment_source)
                             && farm_movement_during))
                 {
                     continue;
@@ -2620,6 +2628,7 @@ impl Game {
                                 action_receipts: self.action_receipt_facts(),
                                 converted_animal_claims: None,
                                 owner,
+                                owner_repayable_begging: self.repayable_begging(owner),
                                 owner_cards: &owner_cards,
                                 owner_occupation_count: self
                                     .state
@@ -2722,6 +2731,8 @@ impl Game {
         match effect {
             Effect::WithdrawPlantedCrops { .. } => !self.fish_farm_crop_sites(player).is_empty(),
             Effect::ReturnAnimals { .. } => !self.animal_feed_due(player),
+            Effect::RepayBegging { food_cost, .. } => self
+                .action_food_ability_payment_available(player, &goods(&[(Good::Food, *food_cost)])),
             Effect::Convert { input, output, .. } => {
                 if !self.conversion_permitted(player, input, output) {
                     return false;
@@ -4521,6 +4532,7 @@ impl Game {
                         .hand(owner)
                         .expect("known owner")
                         .len(),
+                    owner_repayable_begging: self.repayable_begging(owner),
                     normal_family_feed_completed: self.normal_family_feed_completed(context, owner),
                     glutton_points_used: source
                         .map_or(0, |source| self.glutton_points_used(source, context)),
@@ -5566,6 +5578,7 @@ impl Game {
                         .hand(owner)
                         .expect("known owner")
                         .len(),
+                    owner_repayable_begging: self.repayable_begging(owner),
                     round_starting_player: Some(self.state.round_starting_player),
                     owner_has_available_family: self.has_available_family(owner),
                     normal_family_feed_completed: self
@@ -6223,6 +6236,9 @@ impl Game {
                     Effect::DiscardBegging { maximum, .. } => {
                         TimingEffect::DiscardBegging { maximum }
                     }
+                    Effect::RepayBegging { food_cost, .. } => {
+                        TimingEffect::RepayBegging { food_cost }
+                    }
                     _ => unreachable!("unsupported timing effect"),
                 };
                 TimingChoice {
@@ -6629,6 +6645,7 @@ impl Game {
                                         family_growth: None,
                                         owner_begging: self.state.players[binding.owner()].begging,
                                         owner_hand_size: self.state.card_table.hand(binding.owner()).expect("known owner").len(),
+                                        owner_repayable_begging: self.repayable_begging(binding.owner()),
                                         owner_births_before_play: self.owner_births_before_play(
                                             binding.owner(),
                                             &frame.context,
@@ -7303,6 +7320,7 @@ impl Game {
                                                 | cards::AbilityEffect::WithdrawStoredCrop
                                                 | cards::AbilityEffect::BuyCardStock { .. }
                                                 | cards::AbilityEffect::BuyPriceMarkerStock
+                                                | cards::AbilityEffect::RepayBegging { .. }
                                         )
                                     })
                             }))
@@ -8198,6 +8216,13 @@ impl Game {
                 None,
                 None,
                 Some(TimingChildEffect::DiscardBegging { amount: *amount }),
+                None,
+            ),
+            (Effect::RepayBegging { .. }, None) => (
+                vec![],
+                None,
+                None,
+                Some(TimingChildEffect::DiscardBegging { amount: 1 }),
                 None,
             ),
             (
@@ -10331,6 +10356,7 @@ impl Game {
                     }))
                 }
                 TimingEffect::BuyActionGood { .. }
+                | TimingEffect::RepayBegging { .. }
                 | TimingEffect::HarvestWinterRoom
                 | TimingEffect::DivertActionSpaceGoods { .. }
                 | TimingEffect::ClaimFishingFood { .. }

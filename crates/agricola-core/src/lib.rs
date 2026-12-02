@@ -2,7 +2,7 @@
 //!
 //! This is deliberately not a complete Agricola engine. Unsupported action
 //! branches remain visible and reject execution. The trace exposes extension
-//! points. Ten majors and 602 handcards execute through explicit effects;
+//! points. Ten majors and 603 handcards execute through explicit effects;
 //! the remaining physical cards are dealt but reject unsupported play.
 
 use serde::{Deserialize, Serialize};
@@ -15,8 +15,10 @@ mod animal_actions;
 mod animal_purchases;
 pub mod auctions;
 mod baking;
+mod begging;
 pub mod bountiful_harvest;
 pub mod card_random;
+pub use begging::BeggingOrigin;
 mod card_resource_storage;
 mod conversion_batches;
 mod conversion_permissions;
@@ -1750,6 +1752,8 @@ struct State {
     round_starting_player: usize,
     current_player: Option<usize>,
     players: Vec<Player>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    begging_origins: Option<[begging::BeggingOrigins; PLAYER_COUNT]>,
     spaces: Vec<ActionSpace>,
     pending: Option<Pending>,
     trace: Vec<TraceEntry>,
@@ -1780,6 +1784,8 @@ struct StateWire {
     round_starting_player: usize,
     current_player: Option<usize>,
     players: Vec<Player>,
+    #[serde(default)]
+    begging_origins: Option<[begging::BeggingOrigins; PLAYER_COUNT]>,
     spaces: Vec<ActionSpace>,
     pending: Option<Pending>,
     trace: Vec<TraceEntry>,
@@ -1816,6 +1822,7 @@ impl From<StateWire> for State {
             round_starting_player: wire.round_starting_player,
             current_player: wire.current_player,
             players: wire.players,
+            begging_origins: wire.begging_origins,
             spaces: wire.spaces,
             pending: wire.pending,
             trace: wire.trace,
@@ -2086,6 +2093,7 @@ impl Game {
                 round_starting_player: starting_player,
                 current_player: Some(starting_player),
                 players,
+                begging_origins: None,
                 spaces,
                 pending: None,
                 trace: Vec::new(),

@@ -321,6 +321,17 @@ pub enum LifecycleResult {
         before: u32,
         after: u32,
     },
+    BeggingReceipt {
+        source: crate::card_table::CardPlayHistory,
+        amount: u32,
+    },
+    BeggingRepayment {
+        source: AbilityReceiptSource,
+        origin: BeggingOrigin,
+        food_paid: u32,
+        before: u32,
+        after: u32,
+    },
     BakingMarkerPlacement {
         marker: crate::marked_baking::BakingActionMarker,
     },
@@ -1176,6 +1187,10 @@ pub(crate) enum LifecycleEffect {
         player: usize,
         source: AbilityReceiptSource,
         position: usize,
+    },
+    ReceiveBegging {
+        source: crate::card_table::CardPlayHistory,
+        amount: u32,
     },
     ReceiveActionAdvance {
         player: usize,
@@ -3399,10 +3414,6 @@ impl Game {
                     .unwrap_or(0)
                     .min(1);
                 let begging = 1 - paid;
-                let debt = self.state.players[payer]
-                    .begging
-                    .checked_add(begging)
-                    .ok_or_else(|| RuleError::InvalidDecision("begging count overflow".into()))?;
                 let received = self.state.players[player]
                     .inventory
                     .get(&Good::Food)
@@ -3417,7 +3428,7 @@ impl Game {
                     payment.insert(Good::Food, paid);
                 }
                 farm_actions::pay_inventory(&mut self.state.players[payer].inventory, &payment)?;
-                self.state.players[payer].begging = debt;
+                self.receive_begging(payer, BeggingOrigin::Other, begging)?;
                 self.state.players[player]
                     .inventory
                     .insert(Good::Food, received);
@@ -3676,20 +3687,11 @@ impl Game {
                 };
                 let definition = cards::card(source.card())
                     .map_err(|error| RuleError::InvalidDecision(error.to_string()))?;
-                let maximum = match definition.abilities.get(usize::from(ability_index)) {
-                    Some(cards::Ability {
-                        effect: cards::AbilityEffect::DiscardBegging { maximum },
-                        ..
-                    }) => *maximum,
-                    _ => {
-                        return Err(RuleError::InvalidDecision(
-                            "source does not allow begging discard".into(),
-                        ));
-                    }
-                };
-                if amount == 0
-                    || amount > maximum
-                    || !self.ability_payment_active(player, &source)
+                let effect = definition
+                    .abilities
+                    .get(usize::from(ability_index))
+                    .map(|a| &a.effect);
+                if !self.ability_payment_active(player, &source)
                     || !self
                         .state
                         .card_table
@@ -3708,17 +3710,56 @@ impl Game {
                     ));
                 }
                 let before = self.state.players[player].begging;
-                let after = before.checked_sub(amount).ok_or_else(|| {
-                    RuleError::InvalidDecision(
-                        "cannot discard more begging cards than owned".into(),
-                    )
-                })?;
-                self.state.players[player].begging = after;
-                step.event.result = Some(LifecycleResult::BeggingDiscard {
-                    source,
-                    before,
-                    after,
+                step.event.result = Some(match effect {
+                    Some(cards::AbilityEffect::DiscardBegging { maximum })
+                        if amount > 0 && amount <= *maximum =>
+                    {
+                        self.retire_begging(player, amount)?;
+                        LifecycleResult::BeggingDiscard {
+                            source,
+                            before,
+                            after: self.state.players[player].begging,
+                        }
+                    }
+                    Some(cards::AbilityEffect::RepayBegging { food_cost }) if amount == 1 => {
+                        let origin = self.repay_begging(player, *food_cost)?;
+                        LifecycleResult::BeggingRepayment {
+                            source,
+                            origin,
+                            food_paid: *food_cost,
+                            before,
+                            after: self.state.players[player].begging,
+                        }
+                    }
+                    _ => {
+                        return Err(RuleError::InvalidDecision(
+                            "invalid begging retirement".into(),
+                        ));
+                    }
                 });
+            }
+            LifecycleEffect::ReceiveBegging { source, amount } => {
+                if source.card != CardId::Borrower
+                    || amount != crate::begging::BORROWER_INITIAL_BEGGING
+                    || step.event.operation.parent_event_id != Some(source.event_id)
+                    || !self
+                        .state
+                        .card_table
+                        .successful_plays()
+                        .any(|played| played == source)
+                    || self.state.lifecycle_trace.iter().any(|event| {
+                        event.boundary.is_none()
+                            && matches!(event.result, Some(LifecycleResult::BeggingReceipt {
+                                source: prior, ..
+                            }) if prior == source)
+                    })
+                {
+                    return Err(RuleError::InvalidDecision(
+                        "invalid begging card receipt".into(),
+                    ));
+                }
+                self.receive_begging(source.owner, BeggingOrigin::Borrower, amount)?;
+                step.event.result = Some(LifecycleResult::BeggingReceipt { source, amount });
             }
             LifecycleEffect::ReceiveActionAdvance {
                 player,
@@ -4968,7 +5009,7 @@ impl Game {
                         .unwrap_or(0),
                     &self.feeding_modifiers(player),
                 );
-                self.state.players[player].begging += begging;
+                self.receive_begging(player, BeggingOrigin::Feeding, begging)?;
                 self.state.players[player].newborns.clear();
                 step.event.result = Some(LifecycleResult::Feeding {
                     required,

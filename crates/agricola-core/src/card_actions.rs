@@ -738,12 +738,7 @@ impl Game {
                     .map_err(card_error)?;
             }
             ImmediateCardOption::DiscardBegging { amount } => {
-                self.state.players[player].begging = self.state.players[player]
-                    .begging
-                    .checked_sub(amount)
-                    .ok_or_else(|| {
-                        RuleError::InvalidDecision("begging cards no longer available".into())
-                    })?;
+                self.retire_begging(player, amount)?;
             }
         }
         self.refresh_lifecycle_state();
@@ -2473,6 +2468,25 @@ impl Game {
                                 vec![(pending.player, goods.clone())],
                                 pending.action_cause(),
                             )?;
+                        }
+                        cards::Effect::ReceiveBegging { source, amount } => {
+                            let source = crate::card_table::CardPlayHistory {
+                                event_id: source_activation_event_id,
+                                owner: pending.player,
+                                card: source,
+                                round: self.state.round,
+                            };
+                            let operation = self.operation("begging-receive", Some(source.event_id))?;
+                            let mut step = rounds::LifecycleStep::new(
+                                self.state.phase,
+                                self.state.round,
+                                &operation,
+                                None,
+                                Some(pending.player),
+                                rounds::LifecycleEffect::ReceiveBegging { source, amount },
+                            );
+                            step.event.action_cause = pending.action_cause();
+                            self.state.lifecycle.push_front(step);
                         }
                         cards::Effect::ChooseReceive {
                             source,

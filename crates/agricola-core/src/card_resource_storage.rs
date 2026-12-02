@@ -123,7 +123,7 @@ impl Game {
             &mut self.state.players[player].inventory,
             &goods(&[(Good::Stone, u32::from(amount))]),
         )?;
-        self.state.players[player].begging -= u32::from(amount);
+        self.retire_begging(player, u32::from(amount))?;
         Ok(())
     }
     pub(crate) fn stored_card_goods_observations(&self) -> Vec<CardStoredGoodsObservation> {
