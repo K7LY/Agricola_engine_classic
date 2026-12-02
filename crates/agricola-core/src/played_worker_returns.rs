@@ -112,6 +112,81 @@ impl Game {
         let Some(returned) = self.playing_family_return(source, pending) else {
             return Ok(());
         };
+        self.queue_played_worker_return(returned, pending.action_cause())
+    }
+
+    pub(crate) fn closing_renovation_return(
+        &self,
+        owner: usize,
+        trigger: &OperationRef,
+    ) -> Option<PlayedWorkerReturn> {
+        let active = self
+            .state
+            .card_table
+            .physical_rule_source(owner, CardId::SlapdashRenovation)?;
+        let source = self.state.card_table.successful_plays().find(|play| {
+            play.owner == owner
+                && play.card == active.card
+                && play.event_id == active.activation_event_id
+        })?;
+        let pending = self.state.pending.as_ref()?;
+        let placement = pending.action_use.placement?;
+        if pending.player != owner
+            || pending.stage != Stage::Handoff
+            || !matches!(
+                pending.completion,
+                PendingCompletion::WorkHandoff | PendingCompletion::PersonPairSecond { .. }
+            )
+            || pending.action_operation() != *trigger
+            // The first use of a Golem action must leave its worker in place for the repeat.
+            || pending
+                .golem_repeat
+                .is_some_and(|repeat| repeat.stage == golem::RepeatStage::First)
+            || !matches!(
+                pending.space.as_str(),
+                "renovate_then_improvement" | "renovate_then_fences"
+            )
+            || !matches!(pending.worker, WorkerRef::Family { .. })
+            || placement.worker != pending.worker
+            || self.state.players[source.owner]
+                .person_location(placement.worker)
+                .and_then(|location| location.as_deref())
+                != Some(pending.space.as_str())
+        {
+            return None;
+        }
+        let placed = self.state.trace[self.state.round_context.work_trace_start..]
+            .iter()
+            .rev()
+            .any(|entry| {
+                entry.stage == Stage::WorkerPlaceBody
+                    && entry.actor == source.owner
+                    && entry.space == pending.space
+                    && entry.work_turn.event_id == pending.work_turn_event_id
+                    && entry.operation.as_ref().is_some_and(|operation| {
+                        operation.target == "worker-place"
+                            && operation.event_id == pending.worker_event_id
+                            && operation.parent_event_id == Some(pending.work_turn_event_id)
+                    })
+                    && entry
+                        .action_use
+                        .as_ref()
+                        .is_some_and(|action| action.placement == Some(placement))
+            });
+        placed.then(|| PlayedWorkerReturn {
+            source,
+            worker: placement.worker,
+            space: pending.space.clone(),
+            work_turn_event_id: pending.work_turn_event_id,
+        })
+    }
+
+    pub(crate) fn queue_played_worker_return(
+        &mut self,
+        returned: PlayedWorkerReturn,
+        cause: Option<ActionUseCause>,
+    ) -> Result<(), RuleError> {
+        let source = returned.source;
         let operation = self.operation("worker-return", Some(source.event_id))?;
         let mut steps = std::collections::VecDeque::new();
         Self::queue_operation(
@@ -125,7 +200,7 @@ impl Game {
             },
         );
         for step in &mut steps {
-            step.event.action_cause = pending.action_cause();
+            step.event.action_cause = cause;
             step.event.subject = Some(LifecycleSubject::PlayingWorkerReturn {
                 returned: returned.clone(),
             });
@@ -160,21 +235,33 @@ impl Game {
                                 && activation.round == source.round
                         })
             });
-        let mut pending = self.state.pending.as_ref();
-        let mut actual_play = false;
-        while let Some(action) = pending {
-            if action.card_event_id == Some(source.event_id)
-                && action
-                    .card_result
+        let actual_play = match source.card {
+            CardId::Bagpiper => std::iter::successors(self.state.pending.as_ref(), |action| {
+                action.suspended_pending.as_deref()
+            })
+            .any(|action| {
+                action.card_event_id == Some(source.event_id)
+                    && action
+                        .card_result
+                        .as_ref()
+                        .is_some_and(|result| result.card == source.card)
+                    && self.playing_family_return(source, action).as_ref() == Some(returned)
+            }),
+            CardId::SlapdashRenovation => {
+                self.state
+                    .pending
                     .as_ref()
-                    .is_some_and(|result| result.card == source.card)
-                && self.playing_family_return(source, action).as_ref() == Some(returned)
-            {
-                actual_play = true;
-                break;
+                    .and_then(|pending| {
+                        let trigger = pending.action_operation();
+                        self.slapdash_return_in_flight(source, &trigger)
+                            .then_some(())?;
+                        self.closing_renovation_return(source.owner, &trigger)
+                    })
+                    .as_ref()
+                    == Some(returned)
             }
-            pending = action.suspended_pending.as_deref();
-        }
+            _ => false,
+        };
         if !active
             || !actual_play
             || self

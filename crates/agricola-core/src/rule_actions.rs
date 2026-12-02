@@ -142,6 +142,7 @@ pub enum TimingEffect {
         choices: Vec<crate::irrigation::IrrigationChoice>,
     },
     WithdrawPlantedCrops,
+    ReturnPlayingFamily,
     ClaimMajorFoodMarker {
         major: CardId,
     },
@@ -1422,6 +1423,23 @@ impl Game {
             .timing_frames
             .iter()
             .any(|frame| frame.window.in_flight() == Some(key))
+    }
+
+    pub(crate) fn slapdash_return_in_flight(
+        &self,
+        source: crate::card_table::CardPlayHistory,
+        trigger: &OperationRef,
+    ) -> bool {
+        self.state.timing_frames.iter().any(|frame| {
+            frame.context.operation == *trigger
+                && frame.context.boundary == Boundary::End
+                && frame.bindings.iter().any(|binding| {
+                    frame.window.in_flight() == Some(binding.key)
+                        && binding.owner() == source.owner
+                        && binding.card() == source.card
+                        && binding.activation_event_id() == source.event_id
+                })
+        })
     }
 
     pub(crate) fn golem_repeat_continuation_waiting(&self) -> bool {
@@ -4942,6 +4960,9 @@ impl Game {
                     Effect::ClaimFishingFood { source } => self
                         .fishing_claim_food(owner, *source, activation)
                         .is_some(),
+                    Effect::ReturnPlayingFamily { .. } => self
+                        .closing_renovation_return(owner, &timing_operation)
+                        .is_some(),
                     Effect::HarvestOtherGrainField { .. } => {
                         !self.other_grain_fields(owner).is_empty()
                     }
@@ -6424,6 +6445,7 @@ impl Game {
                         TimingEffect::ClaimMajorFoodMarker { major }
                     }
                     Effect::WithdrawPlantedCrops { .. } => TimingEffect::WithdrawPlantedCrops,
+                    Effect::ReturnPlayingFamily { .. } => TimingEffect::ReturnPlayingFamily,
                     Effect::DepositPineForest { .. } => TimingEffect::DepositPineForest,
                     Effect::DepositSupplyToCardStock { good, amount, .. } => {
                         TimingEffect::DepositSupplyToCardStock { good, amount }
@@ -8097,6 +8119,36 @@ impl Game {
         let effect = self
             .timing_effect(frame, key)?
             .ok_or_else(|| invalid("effect is not currently applicable"))?;
+        if matches!(effect, Effect::ReturnPlayingFamily { .. }) {
+            if option.is_some() {
+                return Err(invalid("worker return has no target option"));
+            }
+            let frame_id = frame.id;
+            let trigger = frame.context.operation.clone();
+            let cause = frame.context.action_cause;
+            let returned = self
+                .closing_renovation_return(player, &trigger)
+                .ok_or_else(|| invalid("renovation worker return is unavailable"))?;
+            self.close_foreign_timing_checkpoint(player);
+            self.state
+                .timing_frames
+                .last_mut()
+                .expect("worker return frame")
+                .window
+                .choose(key, &live, |candidate| applicable.contains(&candidate.key))
+                .map_err(invalid)?;
+            self.state.lifecycle.push_front(LifecycleStep::new(
+                self.state.phase,
+                self.state.round,
+                &trigger,
+                None,
+                Some(player),
+                LifecycleEffect::CompleteTimingEffect { frame_id, key },
+            ));
+            self.queue_played_worker_return(returned, cause)?;
+            self.refresh_lifecycle_state();
+            return Ok(());
+        }
         if matches!(effect, Effect::Irrigate { .. }) {
             let Some(EffectOption::Irrigate { choice }) = option else {
                 return Err(invalid(
@@ -11099,6 +11151,7 @@ impl Game {
                 | TimingEffect::RemoveFromCardStock { .. }
                 | TimingEffect::DepositBountifulHarvest { .. }
                 | TimingEffect::WithdrawPlantedCrops
+                | TimingEffect::ReturnPlayingFamily
                 | TimingEffect::BakeOpportunity => actions.push(Command::ChooseEffect {
                     player: timing.player,
                     key: choice.key,
@@ -25442,7 +25495,8 @@ mod record_regression_tests {
     use super::*;
     use crate::card_table::CardTable;
     use crate::cards::CardKind;
-    use crate::farm::{CellId, FarmPlan};
+    use crate::farm::{CellId, FarmPlan, HouseMaterial};
+    use crate::worker_availability::WorkerAvailability;
     fn apply(game: &mut Game, command: Command) {
         let id = format!("record-{}", game.ledger.len());
         game.apply(&id, command).unwrap();
@@ -26044,6 +26098,93 @@ mod record_regression_tests {
         let mut corrupted = game.clone();
         corrupted.ledger[0].allocator_start = 0;
         assert!(corrupted.validate().is_err());
+    }
+
+    #[test]
+    fn delta_slapdash_returns_the_renovating_family_after_the_action_finishes() {
+        for space in ["renovate_then_improvement", "renovate_then_fences"] {
+            let card = CardId::SlapdashRenovation;
+            let mut game = fixture(0, [vec![card], vec![], vec![], vec![], vec![]]);
+            activate(&mut game, 0, card);
+            game.state.players[0].inventory = goods(&[(Good::Clay, 2), (Good::Reed, 1)]);
+            crate::set_current_round_space_for_test(&mut game, space);
+            apply(
+                &mut game,
+                Command::Place {
+                    player: 0,
+                    worker: 1,
+                    space: space.into(),
+                },
+            );
+            until(&mut game, |g| {
+                g.legal_actions()
+                    .iter()
+                    .any(|command| matches!(command, Command::ChooseFarm { .. }))
+            });
+            let renovate = game
+                .legal_actions()
+                .into_iter()
+                .find(|command| {
+                    matches!(
+                        command,
+                        Command::ChooseFarm {
+                            plan: FarmPlan::Renovate { .. },
+                            ..
+                        }
+                    )
+                })
+                .unwrap();
+            assert!(game.timing_observation().is_none());
+            apply(&mut game, renovate);
+            until(&mut game, |g| {
+                g.legal_actions()
+                    .contains(&Command::FinishAction { player: 0 })
+            });
+            assert!(game.timing_observation().is_none());
+            assert_eq!(game.state.players[0].farm.material(), HouseMaterial::Clay);
+            apply(&mut game, Command::FinishAction { player: 0 });
+            until(&mut game, |g| g.timing_observation().is_some());
+            let timing = game.timing_observation().unwrap();
+            let [choice] = timing.choices.as_slice() else {
+                panic!("expected a single worker return");
+            };
+            assert_eq!(choice.source_card, card);
+            assert_eq!(choice.effect, TimingEffect::ReturnPlayingFamily);
+            assert_eq!(
+                game.space_occupants(space),
+                vec![WorkerPlacement {
+                    player: 0,
+                    worker: WorkerRef::Family { index: 1 },
+                }]
+            );
+            let mut decline = game.clone();
+            apply(&mut decline, Command::FinishTiming { player: 0 });
+            settle(&mut decline);
+            assert_eq!(decline.state.players[0].workers[1].as_deref(), Some(space));
+
+            apply(
+                &mut game,
+                Command::ChooseEffect {
+                    player: 0,
+                    key: choice.key,
+                },
+            );
+            until(&mut game, |g| g.state.players[0].workers[1].is_none());
+            assert!(game.space_occupants(space).is_empty());
+            assert_eq!(game.worked_people_at_end(0), 1);
+            assert!(matches!(
+                game.worker_availability(0, 1).unwrap(),
+                WorkerAvailability::ReturnedThisTurn { .. }
+            ));
+            crate::e_crop_tests::drive(&mut game, |g| {
+                g.state.pending.is_none() && g.state.lifecycle.is_empty()
+            });
+            assert_eq!(game.decision_player(), Some(1));
+            assert_eq!(
+                game.worker_availability(0, 1).unwrap(),
+                WorkerAvailability::Available
+            );
+        }
     }
 
     #[test]

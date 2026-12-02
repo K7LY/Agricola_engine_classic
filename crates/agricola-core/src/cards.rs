@@ -1004,6 +1004,7 @@ pub enum AbilityEffect {
     SeekOccupation,
     ChooseNewActionResource,
     WithdrawPlantedCrops,
+    ReturnPlayingFamily,
     ClaimMajorFoodMarker,
     DepositPineForest,
     DepositSupplyToCardStock {
@@ -3305,6 +3306,12 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
         CardId::PearlSeeker => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::ResourceCollector => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::Birthstone => (CardKind::MinorImprovement, Inventory::new(), 0, 0),
+        CardId::SlapdashRenovation => (
+            CardKind::MinorImprovement,
+            goods(&[(Clay, 1), (Stone, 1)]),
+            0,
+            0,
+        ),
         CardId::WormBait => (CardKind::MinorImprovement, Inventory::new(), 0, 0),
         CardId::FreeRangeChickens => (
             CardKind::MinorImprovement,
@@ -4492,6 +4499,19 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
                 };
                 d.abilities.push(a);
             }
+        }
+        CardId::SlapdashRenovation => {
+            let mut a = ability(
+                Target::ActionUse,
+                Selector::OwnerActionSpaceAny {
+                    spaces: vec!["renovate_then_improvement", "renovate_then_fences"],
+                },
+                vec![],
+            );
+            a.trigger.boundary = Boundary::End;
+            a.execution = Execution::Optional;
+            a.effect = AbilityEffect::ReturnPlayingFamily;
+            d.abilities.push(a);
         }
         CardId::WormBait => {
             use crate::stored_goods::CardStockDestination;
@@ -15265,6 +15285,7 @@ pub fn trigger_effect(
             Effect::ClaimMajorFoodMarker { source: id, major }
         }
         AbilityEffect::WithdrawPlantedCrops => Effect::WithdrawPlantedCrops { source: id },
+        AbilityEffect::ReturnPlayingFamily => Effect::ReturnPlayingFamily { source: id },
         AbilityEffect::DepositPineForest => Effect::DepositPineForest { source: id },
         AbilityEffect::DepositSupplyToCardStock { good, amount } => {
             Effect::DepositSupplyToCardStock {
