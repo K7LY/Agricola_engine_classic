@@ -3926,6 +3926,22 @@ impl Game {
             )
             .collect()
     }
+    pub(crate) fn fish_hook_action_valid(&self, player: usize, action_event_id: u64) -> bool {
+        self.state.pending.as_ref().is_some_and(|pending| {
+            pending.player == player
+                && pending.action_event_id == action_event_id
+                && pending.completion.is_work_turn()
+                && matches!(pending.worker, crate::WorkerRef::Family { .. })
+                && (pending.action_use.placement.is_some() || pending.action_use.movement.is_some())
+                && cards::topology_edge(
+                    &pending.space,
+                    "fishing",
+                    &self.round_order,
+                    self.green_action_layout(),
+                )
+        })
+    }
+
     // Completed trace order distinguishes a prior reed take from one after
     // this activation; event IDs are allocated before nested card operations.
     pub(crate) fn fishing_claim_food(
@@ -3934,7 +3950,7 @@ impl Game {
         source: CardId,
         activation: Option<u64>,
     ) -> Option<u32> {
-        if source != CardId::NetFisherman {
+        if !matches!(source, CardId::NetFisherman | CardId::FishHook) {
             return None;
         }
         let active = self.state.card_table.activation(source)?;
@@ -3947,6 +3963,18 @@ impl Game {
             || active.round > self.state.round
         {
             return None;
+        }
+        let stock = self
+            .state
+            .spaces
+            .iter()
+            .find(|space| space.id == "fishing")?
+            .accumulation
+            .get(&Good::Food)
+            .copied()
+            .filter(|food| *food > 0)?;
+        if source == CardId::FishHook {
+            return Some(1);
         }
         let trace = &self.state.trace;
         let activation_end = if active.round == self.state.round {
@@ -3980,15 +4008,7 @@ impl Game {
                     bundle.base && bundle.goods.get(&Good::Reed).copied().unwrap_or(0) > 0
                 })
         });
-        if !eligible {
-            return None;
-        }
-        self.state
-            .spaces
-            .iter()
-            .find(|space| space.id == "fishing")
-            .and_then(|space| space.accumulation.get(&Good::Food).copied())
-            .filter(|food| *food > 0)
+        eligible.then_some(stock)
     }
 
     fn renovation_rank(&self, context: &TimingContext) -> Option<u32> {
@@ -4842,9 +4862,13 @@ impl Game {
                     Effect::ClaimActionSpace { .. } => {
                         !self.claimable_action_space_ids().is_empty()
                     }
-                    Effect::ClaimFishingFood { source } => self
-                        .fishing_claim_food(owner, *source, activation)
-                        .is_some(),
+                    Effect::ClaimFishingFood { source } => {
+                        (*source != CardId::FishHook
+                            || self.fish_hook_action_valid(owner, operation_event_id))
+                            && self
+                                .fishing_claim_food(owner, *source, activation)
+                                .is_some()
+                    }
                     Effect::HarvestOtherGrainField { .. } => {
                         !self.other_grain_fields(owner).is_empty()
                     }
@@ -24785,6 +24809,68 @@ mod tests {
             game.fence_piece_budget(0, &Inventory::new(), Some(&delivery), None),
             4
         );
+    }
+
+    #[test]
+    fn gamma_fish_hook_takes_one_food_only_after_adjacent_family_action() {
+        let card = CardId::FishHook;
+        let mut game = fixture(
+            0,
+            [
+                vec![card, CardId::Woodcutter, CardId::Fisherman],
+                vec![],
+                vec![],
+                vec![],
+                vec![],
+            ],
+        );
+        for owned in [CardId::Woodcutter, CardId::Fisherman, card] {
+            activate(&mut game, 0, owned);
+        }
+        let fishing = game
+            .state
+            .spaces
+            .iter()
+            .position(|space| space.id == "fishing")
+            .unwrap();
+        game.state.spaces[fishing].accumulation = goods(&[(Good::Food, 3)]);
+        let mut nonadjacent = game.clone();
+        begin_retention_take(&mut nonadjacent, "clay_pit");
+        until(&mut nonadjacent, |game| game.state.pending.is_none());
+        assert_eq!(
+            nonadjacent.state.spaces[fishing].accumulation[&Good::Food],
+            3
+        );
+
+        begin_retention_take(&mut game, "reed_bank");
+        until(&mut game, |game| game.timing_observation().is_some());
+        let timing = game.timing_observation().unwrap();
+        assert_eq!(timing.boundary, Boundary::After);
+        assert_eq!(timing.operation.target, "action-use");
+        let choice = timing
+            .choices
+            .iter()
+            .find(|choice| choice.source_card == card)
+            .unwrap();
+        assert_eq!(choice.effect, TimingEffect::ClaimFishingFood { food: 1 });
+        let food = game.state.players[0]
+            .inventory
+            .get(&Good::Food)
+            .copied()
+            .unwrap_or(0);
+        apply(
+            &mut game,
+            Command::ChooseEffect {
+                player: 0,
+                key: choice.key,
+            },
+        );
+        finish_selected(&mut game);
+        assert_eq!(game.state.players[0].inventory[&Good::Food], food + 1);
+        assert_eq!(game.state.spaces[fishing].accumulation[&Good::Food], 2);
+        assert!(game.state.lifecycle_trace.iter().any(|event| matches!(&event.result,
+            Some(LifecycleResult::AbilityReceipt { source, from: GoodsSource::ActionSpace { space }, goods, .. })
+            if source.card() == card && space == "fishing" && goods == &crate::goods(&[(Good::Food, 1)]))));
     }
 
     fn net_fisherman_fixture(space: &str) -> Game {

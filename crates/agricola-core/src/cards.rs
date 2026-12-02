@@ -3731,6 +3731,7 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
         CardId::DuckPond => (CardKind::MinorImprovement, Inventory::new(), 2, 1),
         CardId::Beehive => (CardKind::MinorImprovement, Inventory::new(), 0, 1),
         CardId::Granary => (CardKind::MinorImprovement, Inventory::new(), 0, 1),
+        CardId::FishHook => (CardKind::MinorImprovement, goods(&[(Wood, 1)]), 2, 1),
         CardId::FestivalHall => (
             CardKind::MinorImprovement,
             goods(&[(Wood, 1), (Clay, 1)]),
@@ -6302,6 +6303,12 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
                 deferred_take.trigger.boundary = Boundary::After;
                 d.abilities.push(deferred_take);
             }
+        }
+        CardId::FishHook => {
+            let mut claim = ability(Target::ActionUse, Selector::Owner, vec![]);
+            claim.execution = Execution::Optional;
+            claim.effect = AbilityEffect::ClaimFishingFood;
+            d.abilities.push(claim);
         }
         CardId::NetFisherman => {
             let mut claim = ability(Target::ReturnHome, Selector::Owner, vec![]);

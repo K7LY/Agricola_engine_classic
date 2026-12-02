@@ -4297,6 +4297,14 @@ impl Game {
                         })?;
                 }
                 let from = if claimed_food {
+                    if source.card() == CardId::FishHook
+                        && (!self.ability_payment_active(player, &source)
+                            || !self.fish_hook_action_valid(player, source.trigger_event_id))
+                    {
+                        return Err(RuleError::InvalidDecision(
+                            "Fish Hook requires its adjacent family action".into(),
+                        ));
+                    }
                     let food = self
                         .fishing_claim_food(
                             player,
@@ -4313,13 +4321,13 @@ impl Game {
                             "Fishing claim amount changed".into(),
                         ));
                     }
-                    self.state
+                    let fishing = self
+                        .state
                         .spaces
                         .iter_mut()
                         .find(|space| space.id == "fishing")
-                        .expect("printed Fishing space")
-                        .accumulation
-                        .remove(&Good::Food);
+                        .expect("printed Fishing space");
+                    farm_actions::pay_inventory(&mut fishing.accumulation, &goods)?;
                     GoodsSource::ActionSpace {
                         space: "fishing".into(),
                     }
