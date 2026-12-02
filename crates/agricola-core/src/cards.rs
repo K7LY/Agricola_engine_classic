@@ -109,6 +109,7 @@ pub enum Prerequisite {
         maximum: u32,
     },
     NoOccupations,
+    FirstOccupation,
     VacantFamilyRoom,
     OtherPlayerOccupationsBelow {
         maximum_exclusive: u32,
@@ -1705,6 +1706,7 @@ pub enum Modifier {
     ForbidAnimalToFoodConversion,
     WoodConstructionSubstitution,
     BibleFeedingDiscount,
+    BlockOccupationSpaces,
     StoredResourceEndBonus {
         good: Good,
         resources_per_point: u32,
@@ -3807,9 +3809,11 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
         | CardId::HedgeMaster => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::Ruins => (CardKind::MinorImprovement, goods(&[(Stone, 4)]), 0, 3),
         CardId::StoneCurator => (CardKind::Occupation, Inventory::new(), 0, 0),
-        CardId::Contractor | CardId::VillageFool | CardId::SundayWorker | CardId::Hoarder => {
-            (CardKind::Occupation, Inventory::new(), 0, 0)
-        }
+        CardId::Contractor
+        | CardId::VillageFool
+        | CardId::SundayWorker
+        | CardId::Hoarder
+        | CardId::FarmSchoolGraduate => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::Attic | CardId::EdibleRoots => (CardKind::MinorImprovement, Inventory::new(), 0, 0),
         CardId::Cookies => (CardKind::MinorImprovement, Inventory::new(), 1, 0),
         CardId::Keys | CardId::OpenGate => (CardKind::MinorImprovement, goods(&[(Stone, 1)]), 0, 1),
@@ -4220,6 +4224,7 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
             },
             CardId::MadonnaStatue => Prerequisite::ReturnOwnedImprovements { count: 2 },
             CardId::Alms => Prerequisite::NoOccupations,
+            CardId::FarmSchoolGraduate => Prerequisite::FirstOccupation,
             CardId::Outhouse | CardId::Bust => Prerequisite::OtherPlayerOccupationsBelow {
                 maximum_exclusive: 2,
             },
@@ -4463,6 +4468,20 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
                 bonus_points: 0,
             };
             d.abilities.push(a);
+        }
+        CardId::FarmSchoolGraduate => {
+            d.modifiers.push(Modifier::BlockOccupationSpaces);
+            d.abilities.push(granted_action_ability(
+                Target::Harvest,
+                Boundary::Start,
+                Selector::Owner,
+                Condition::Always,
+                GrantedAction::PlayCard {
+                    occupation_food_cost: 2,
+                    allow_occupation: true,
+                    allow_minor: false,
+                },
+            ));
         }
         CardId::FarmSchool => d.abilities.push(granted_action_ability(
             Target::HarvestField,
@@ -10161,10 +10180,12 @@ pub fn plan_play(
         Prerequisite::VacantFamilyRoom => None,
         Prerequisite::None => None,
         Prerequisite::InventoryGood { .. } | Prerequisite::OwnedGrain { .. } => None,
-        Prerequisite::NoOccupations if prerequisite_occupations > 0 => {
+        Prerequisite::NoOccupations | Prerequisite::FirstOccupation
+            if prerequisite_occupations > 0 =>
+        {
             return Err(CardError::PrerequisiteNotMet);
         }
-        Prerequisite::NoOccupations => None,
+        Prerequisite::NoOccupations | Prerequisite::FirstOccupation => None,
         Prerequisite::OtherPlayerOccupationsBelow { maximum_exclusive } => {
             if !ctx
                 .other_player_occupations
@@ -11675,6 +11696,7 @@ pub fn evaluate_end_score(
                 Modifier::BreedingBeforeField
                 | Modifier::WoodConstructionSubstitution
                 | Modifier::BibleFeedingDiscount
+                | Modifier::BlockOccupationSpaces
                 | Modifier::StoredResourceEndBonus { .. }
                 | Modifier::StoredCropEndBonus { .. }
                 | Modifier::EndWorkMovement { .. }

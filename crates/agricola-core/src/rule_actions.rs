@@ -17683,6 +17683,65 @@ mod tests {
     }
 
     #[test]
+    fn delta_farm_school_graduate_blocks_printed_occupation_spaces_and_grants_a_paid_harvest_play()
+    {
+        let graduate = CardId::FarmSchoolGraduate;
+        let occupation = CardId::Fieldsman;
+        let mut game = fixture(
+            0,
+            [vec![graduate, occupation], vec![], vec![], vec![], vec![]],
+        );
+        activate(&mut game, 0, graduate);
+        game.state.players[0].inventory = goods(&[(Good::Food, 2)]);
+        for space in ["occupation", "p5_occupation_or_family_growth"] {
+            assert!(game.card_choices_at(0, space).is_empty());
+        }
+        assert_eq!(
+            game.apply(
+                "closed-occupations",
+                Command::Place {
+                    player: 0,
+                    worker: 0,
+                    space: "occupation".into()
+                }
+            ),
+            Err(RuleError::NoLegalAction("occupation".into()))
+        );
+
+        let harvest = game.operation("harvest", None).unwrap();
+        game.enter_timing(TimingContext::round_start(harvest, 4))
+            .unwrap();
+        let timing = game.timing_observation().unwrap();
+        assert_eq!(timing.operation.target, "harvest");
+        let key = timing
+            .choices
+            .iter()
+            .find(|choice| choice.source_card == graduate)
+            .unwrap()
+            .key;
+        apply(&mut game, Command::ChooseEffect { player: 0, key });
+        let play = game
+            .legal_actions()
+            .into_iter()
+            .find(|command| {
+                matches!(
+                    command, Command::ChooseCard { card, .. } if *card == occupation
+                )
+            })
+            .expect("the harvest grants an occupation");
+        apply(&mut game, play);
+        finish_retention_take(&mut game);
+        assert!(
+            game.state
+                .card_table
+                .owned(0)
+                .unwrap()
+                .contains(&occupation)
+        );
+        assert!(!game.state.players[0].inventory.contains_key(&Good::Food));
+    }
+
+    #[test]
     fn alpha_food_connoisseur_draws_one_stock_good_after_eligible_action_food() {
         let stack = [
             Good::Reed,

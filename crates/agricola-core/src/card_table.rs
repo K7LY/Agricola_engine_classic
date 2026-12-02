@@ -808,6 +808,13 @@ impl CardTable {
         } else if !self.hands[player].contains(&id) {
             return Err(TableError::MissingFromHand(id));
         }
+        if id == CardId::FarmSchoolGraduate
+            && self.successful_plays().any(|played| {
+                played.owner == player && cards::metadata(played.card).kind == CardKind::Occupation
+            })
+        {
+            return Err(CardError::PrerequisiteNotMet.into());
+        }
         Ok(())
     }
     pub(crate) fn validate_occupation_fee_discount(
@@ -1929,6 +1936,28 @@ mod tests {
                 .is_err()
         );
         assert_eq!(table, before);
+    }
+
+    #[test]
+    fn delta_farm_school_graduate_requires_no_previously_played_occupation() {
+        let prior = CardId::Fieldsman;
+        let graduate = CardId::FarmSchoolGraduate;
+        let mut table =
+            CardTable::new([vec![prior, graduate], vec![], vec![], vec![], vec![]]).unwrap();
+        let stock = Inventory::new();
+        let prepared = table
+            .prepare_play(0, prior, &stock, CostChoice::Resources, Some(0), 1)
+            .unwrap();
+        table.commit_play(prepared, 1).unwrap();
+        table.discard_occupation(0, prior);
+        assert_eq!(table.occupation_count(0).unwrap(), 0);
+
+        assert_eq!(
+            table
+                .prepare_play(0, graduate, &stock, CostChoice::Resources, Some(0), 1)
+                .unwrap_err(),
+            TableError::Card(CardError::PrerequisiteNotMet)
+        );
     }
 
     #[test]

@@ -821,8 +821,19 @@ impl Game {
         }
     }
     pub(crate) fn occupation_fee(&self, player: usize, space: &str) -> Option<u32> {
-        if let Some(fee) = self.additional_space_occupation_fee(space) {
-            return Some(fee);
+        let additional_fee = self.additional_space_occupation_fee(space);
+        if (additional_fee.is_some()
+            || matches!(space, "occupation" | "p5_occupation_or_family_growth"))
+            && self
+                .state
+                .card_table
+                .rule_source(player, CardId::FarmSchoolGraduate)
+                .is_some()
+        {
+            return None;
+        }
+        if additional_fee.is_some() {
+            return additional_fee;
         }
         let count = self
             .state
@@ -861,13 +872,13 @@ impl Game {
     }
     fn card_kind_at(&self, player: usize, space: &str, card: CardId) -> bool {
         use cards::CardKind::*;
-        if self.additional_space_occupation_fee(space).is_some() {
-            return cards::metadata(card).kind == Occupation;
+        if matches!(space, "occupation" | "p5_occupation_or_family_growth")
+            || self.additional_space_occupation_fee(space).is_some()
+        {
+            return cards::metadata(card).kind == Occupation
+                && self.occupation_fee(player, space).is_some();
         }
         match space {
-            "occupation" | "p5_occupation_or_family_growth" => {
-                cards::metadata(card).kind == Occupation
-            }
             "major_or_minor" | "renovate_then_improvement" => matches!(
                 cards::metadata(card).kind,
                 MajorImprovement | MinorImprovement
@@ -1426,8 +1437,9 @@ impl Game {
         occupation_food_cost: Option<u32>,
     ) -> Vec<Command> {
         let mut choices = vec![];
-        if (matches!(space, "occupation" | "p5_occupation_or_family_growth")
-            || self.additional_space_occupation_fee(space).is_some())
+        if occupation_food_cost.is_some()
+            && (matches!(space, "occupation" | "p5_occupation_or_family_growth")
+                || self.additional_space_occupation_fee(space).is_some())
             && self.random_occupation_candidates(player).is_some()
         {
             choices.extend(
