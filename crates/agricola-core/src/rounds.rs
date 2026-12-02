@@ -53,6 +53,10 @@ pub enum LifecycleResult {
     ArchivedHandCard {
         source: RuleSource,
     },
+    RoomMarkerPlacement {
+        source: AbilityReceiptSource,
+        room: crate::farm::CellId,
+    },
     LateSleepDecision {
         source: RuleSource,
         sleep: bool,
@@ -492,6 +496,10 @@ pub enum LifecycleSubject {
     HandArchive {
         source: RuleSource,
     },
+    RoomMarkerPlacement {
+        source: AbilityReceiptSource,
+        room: crate::farm::CellId,
+    },
     MoochChoice {
         source: RuleSource,
         other_player: usize,
@@ -835,6 +843,10 @@ pub(crate) struct PastureReceiptPlacement {
 }
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) enum LifecycleEffect {
+    PlaceRoomMarker {
+        source: AbilityReceiptSource,
+        room: crate::farm::CellId,
+    },
     PlanLateSleepChoices,
     AwaitLateSleep {
         source: RuleSource,
@@ -3379,6 +3391,10 @@ impl Game {
                 step.event.result = Some(LifecycleResult::FutureRoundCards {
                     schedule: reveal.schedule,
                 });
+            }
+            LifecycleEffect::PlaceRoomMarker { source, room } => {
+                self.commit_room_marker(&source, room)?;
+                step.event.result = Some(LifecycleResult::RoomMarkerPlacement { source, room });
             }
             LifecycleEffect::AwardAbilityPoints {
                 source,

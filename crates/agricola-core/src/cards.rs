@@ -1024,6 +1024,9 @@ pub enum AbilityEffect {
     CollectGrowthFood,
     ClaimActionSpace,
     AwardEqualSizeLinePoints,
+    PlaceRoomMarker {
+        material: Good,
+    },
     AwardPoints {
         points: u32,
     },
@@ -1545,6 +1548,7 @@ pub enum EndScoreRule {
     },
     HopsFencePieces,
     UniformFarmColumns,
+    RoomMarkers,
     OwnedCardBonus {
         any_of: &'static [CardId],
         points: u32,
@@ -3795,7 +3799,7 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
         CardId::Contractor | CardId::VillageFool | CardId::SundayWorker | CardId::Hoarder => {
             (CardKind::Occupation, Inventory::new(), 0, 0)
         }
-        CardId::EdibleRoots => (CardKind::MinorImprovement, Inventory::new(), 0, 0),
+        CardId::Attic | CardId::EdibleRoots => (CardKind::MinorImprovement, Inventory::new(), 0, 0),
         CardId::Keys | CardId::OpenGate => (CardKind::MinorImprovement, goods(&[(Stone, 1)]), 0, 1),
         CardId::FieldWarden => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::HeadOfTheFamily => (CardKind::Occupation, Inventory::new(), 0, 0),
@@ -8476,6 +8480,15 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
             a.effect = AbilityEffect::EducateOccupation;
             d.abilities.push(a);
         }
+        CardId::Attic => {
+            let mut placement = ability(Target::HouseExtend, Selector::Owner, vec![]);
+            placement.execution = Execution::Optional;
+            placement.effect = AbilityEffect::PlaceRoomMarker { material: Wood };
+            d.abilities.push(placement);
+            d.modifiers.push(Modifier::EndScore {
+                rule: EndScoreRule::RoomMarkers,
+            });
+        }
         CardId::EdibleRoots => d.abilities.push(ability(
             Target::GoodsReceive,
             Selector::OwnerEmptiedCropFields,
@@ -10973,6 +10986,18 @@ fn end_score_points(
                     && total(Good::Vegetable)? >= *vegetables,
             ) * points
         }
+        EndScoreRule::RoomMarkers => owner
+            .farm
+            .room_markers()
+            .iter()
+            .filter(|marker| {
+                marker.source.card == source
+                    && marker.source.owner == player
+                    && owner
+                        .played_cards
+                        .contains(&(source, marker.source.activation_event_id))
+            })
+            .count() as u32,
         EndScoreRule::UniformFarmColumns => {
             use crate::farm::{Cell, CellId};
 
@@ -11771,6 +11796,11 @@ pub enum Effect {
     AwardPoints {
         source: CardId,
         bonus_points: u32,
+    },
+    PlaceRoomMarker {
+        source: CardId,
+        material: Good,
+        rooms: Vec<crate::farm::CellId>,
     },
     ChooseStoreGood {
         source: CardId,
@@ -13415,6 +13445,7 @@ pub struct TriggerFacts<'a> {
     pub owner_births_before_play: u32,
     pub owner_grain_harvested_in_phase: u32,
     pub owner_emptied_crop_fields: u32,
+    pub room_marker_choices: &'a [crate::farm::CellId],
 }
 #[derive(Clone, Default)]
 pub struct PlayerBoundaryFacts {
@@ -15176,6 +15207,16 @@ pub fn trigger_effect(
             source: id,
             bonus_points: points,
         },
+        AbilityEffect::PlaceRoomMarker { material } => {
+            if ctx.card_facts.room_marker_choices.is_empty() {
+                return Ok(None);
+            }
+            Effect::PlaceRoomMarker {
+                source: id,
+                material,
+                rooms: ctx.card_facts.room_marker_choices.to_vec(),
+            }
+        }
         AbilityEffect::AwardEqualSizeLinePoints => {
             let Some(facts) = work_player(ctx) else {
                 return Ok(None);

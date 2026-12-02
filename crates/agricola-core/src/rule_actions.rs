@@ -29,6 +29,9 @@ fn same_crop_bonus_target(a: CropStackRef, b: CropStackRef) -> bool {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum EffectOption {
+    PlaceRoomMarker {
+        room: crate::farm::CellId,
+    },
     MoochPlayer {
         player: usize,
     },
@@ -118,6 +121,10 @@ pub enum EffectOption {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum TimingEffect {
+    PlaceRoomMarker {
+        material: Good,
+        rooms: Vec<crate::farm::CellId>,
+    },
     ChooseMoochPeer {
         players: Vec<usize>,
     },
@@ -1056,6 +1063,9 @@ impl HandBinding {
 }
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum TimingChildEffect {
+    PlaceRoomMarker {
+        room: crate::farm::CellId,
+    },
     SelectMoochPeer {
         other_player: usize,
     },
@@ -4070,6 +4080,122 @@ impl Game {
                                 && source.trigger_event_id == context.operation.event_id)
             })
     }
+    fn room_marker_choices(
+        &self,
+        player: usize,
+        card: CardId,
+        context: &TimingContext,
+    ) -> Vec<crate::farm::CellId> {
+        use crate::farm::Cell;
+
+        let Some(material) = crate::farm::room_marker_material(card) else {
+            return vec![];
+        };
+        if context.actor != Some(player) || context.boundary != Boundary::After {
+            return vec![];
+        }
+        let actor = &self.state.players[player];
+        let stock = actor.inventory.get(&material).copied().unwrap_or(0);
+        if stock == 0 || context.target() != Some(Target::HouseExtend) {
+            return vec![];
+        }
+        // A combined construction can have already committed to later stable
+        // costs when the room extension ends. Leave that Wood for its payment.
+        let stable_wood = std::iter::successors(self.state.pending.as_ref(), |pending| {
+            pending.suspended_pending.as_deref()
+        })
+        .filter(|pending| pending.player == player)
+        .flat_map(|pending| pending.farm_steps.iter().skip(pending.farm_step_index))
+        .filter_map(|step| match step {
+            FarmStep::Operation {
+                operation, fact, ..
+            } if operation.target == "stable-build" && fact.result.is_none() => {
+                fact.cost.get(&material).copied()
+            }
+            _ => None,
+        })
+        .sum::<u32>();
+        if stock <= stable_wood {
+            return vec![];
+        }
+        let extension = self
+            .state
+            .trace
+            .iter()
+            .rev()
+            .find_map(|event| {
+                if event.boundary == Some(Boundary::After)
+                    && event.actor == player
+                    && event.operation.as_ref() == Some(&context.operation)
+                {
+                    let result = event.farm.as_ref()?.result.as_ref()?;
+                    Some((&result.before, &result.after))
+                } else {
+                    None
+                }
+            })
+            .or_else(|| {
+                self.state
+                    .lifecycle_trace
+                    .iter()
+                    .rev()
+                    .find_map(|event| match &event.result {
+                        Some(LifecycleResult::Remodeling { before, after, .. })
+                            if event.operation == context.operation
+                                && event.actor == Some(player)
+                                && event.boundary == Some(Boundary::After) =>
+                        {
+                            Some((before.as_ref(), after.as_ref()))
+                        }
+                        _ => None,
+                    })
+            });
+        let Some((before, after)) = extension else {
+            return vec![];
+        };
+        crate::farm::CellId::all()
+            .filter(|&room| {
+                !matches!(before.cell(room), Cell::Room)
+                    && matches!(after.cell(room), Cell::Room)
+                    && actor.farm.can_mark_room(room, card)
+            })
+            .collect()
+    }
+
+    pub(crate) fn commit_room_marker(
+        &mut self,
+        source: &AbilityReceiptSource,
+        room: crate::farm::CellId,
+    ) -> Result<(), RuleError> {
+        let player = source.source.user();
+        if !self.ability_payment_active(player, source) {
+            return Err(invalid("room marker lost its active source"));
+        }
+        let frame = self
+            .state
+            .timing_frames
+            .last()
+            .expect("active marker source");
+        if !self
+            .room_marker_choices(player, source.card(), &frame.context)
+            .contains(&room)
+        {
+            return Err(invalid("room is no longer an eligible marker site"));
+        }
+        let material = crate::farm::room_marker_material(source.card()).expect("eligible marker");
+        let actor = &mut self.state.players[player];
+        let farm = actor
+            .farm
+            .mark_room(crate::farm::RoomMarker {
+                room,
+                source: source.source.physical(),
+            })
+            .map_err(invalid)?;
+        crate::farm_actions::pay_inventory(&mut actor.inventory, &goods(&[(material, 1)]))?;
+        actor.farm = farm;
+        Ok(())
+    }
+
     fn newly_built_stables(&self, context: &TimingContext) -> Vec<crate::farm::CellId> {
         if context.target() != Some(Target::StableBuild) || context.boundary != Boundary::After {
             return vec![];
@@ -4358,6 +4484,7 @@ impl Game {
         let tax_window = card == CardId::TaxCollector && context.tax_collector_window(owner);
         let timing_operation = context.operation.clone();
         let new_stables = self.newly_built_stables(context);
+        let room_marker_choices = self.room_marker_choices(owner, card, context);
         let between_actions = if cards::card(card).is_ok_and(|definition| {
             definition
                 .abilities
@@ -4581,6 +4708,7 @@ impl Game {
                     source_used_this_round: source
                         .is_some_and(|source| self.source_used_in_round(source.use_key())),
                     newly_built_stables: &new_stables,
+                    room_marker_choices: &room_marker_choices,
                     source_used_this_turn: source.is_some_and(|source| {
                         self.source_used_for_reaction(card, source.use_key(), context)
                     }),
@@ -6109,6 +6237,9 @@ impl Game {
                     Effect::PayForPointsWithGoods { costs, points, .. } => {
                         TimingEffect::PayForPointsWithGoods { costs, points }
                     }
+                    Effect::PlaceRoomMarker {
+                        material, rooms, ..
+                    } => TimingEffect::PlaceRoomMarker { material, rooms },
                     Effect::AwardPoints { bonus_points, .. } => {
                         TimingEffect::AwardPoints { bonus_points }
                     }
@@ -6665,6 +6796,7 @@ impl Game {
                                                 &frame.context,
                                             ),
                                         owner_emptied_crop_fields: 0,
+                                        room_marker_choices: &[],
                                         normal_family_feed_completed: self
                                             .normal_family_feed_completed(
                                                 &frame.context,
@@ -8765,6 +8897,17 @@ impl Game {
                 Some(TimingChildEffect::OfferGrainSale),
                 None,
             ),
+            (
+                Effect::PlaceRoomMarker { rooms, .. },
+                Some(EffectOption::PlaceRoomMarker { room }),
+            ) if rooms.contains(room) => (
+                vec![],
+                None,
+                None,
+                Some(TimingChildEffect::PlaceRoomMarker { room: *room }),
+                None,
+            ),
+            (Effect::PlaceRoomMarker { .. }, _) => return Err(invalid("select an eligible room")),
             (Effect::AwardPoints { bonus_points, .. }, None) => (
                 vec![],
                 None,
@@ -9328,6 +9471,7 @@ impl Game {
             let operation = self.operation(
                 match &child_effect {
                     TimingChildEffect::SelectMoochPeer { .. } => "mooch-selection",
+                    TimingChildEffect::PlaceRoomMarker { .. } => "room-marker-place",
                     TimingChildEffect::AwardPoints { .. } => "bonus-points",
                     TimingChildEffect::DepositPineForest
                     | TimingChildEffect::DepositBountifulHarvest { .. } => "card-stock",
@@ -9396,6 +9540,14 @@ impl Game {
                 }
                 TimingChildEffect::Auction { reservation_id } => LifecycleEffect::AwaitAuction {
                     auction: crate::auctions::Auction::new(*reservation_id),
+                },
+                TimingChildEffect::PlaceRoomMarker { room } => LifecycleEffect::PlaceRoomMarker {
+                    source: AbilityReceiptSource {
+                        key,
+                        source: binding.source,
+                        trigger_event_id: trigger.event_id,
+                    },
+                    room: *room,
                 },
                 TimingChildEffect::AwardPoints { bonus_points } => {
                     LifecycleEffect::AwardAbilityPoints {
@@ -9765,6 +9917,16 @@ impl Game {
                     continue;
                 }
                 step.event.subject = Some(match &child_effect {
+                    TimingChildEffect::PlaceRoomMarker { room } => {
+                        LifecycleSubject::RoomMarkerPlacement {
+                            source: AbilityReceiptSource {
+                                key,
+                                source: binding.source,
+                                trigger_event_id: trigger.event_id,
+                            },
+                            room: *room,
+                        }
+                    }
                     TimingChildEffect::AwardPoints { bonus_points } => {
                         LifecycleSubject::AbilityPoints {
                             source: AbilityReceiptSource {
@@ -10104,22 +10266,26 @@ impl Game {
             .last()
             .filter(|frame| frame.id == frame_id)
             .ok_or_else(|| invalid("wrong timing completion frame"))?;
-        let remaining = frame
+        let card = frame
             .bindings
             .iter()
-            .any(|binding| binding.key == key && binding.card() == CardId::Miner)
-            && matches!(
+            .find(|binding| binding.key == key)
+            .map(Binding::card);
+        let remaining = match card {
+            Some(CardId::Miner) => matches!(
                 self.timing_effect(frame, key)?,
                 Some(Effect::ClaimMinerStone { .. })
-            )
-            || frame
-                .bindings
-                .iter()
-                .any(|binding| binding.key == key && binding.card() == CardId::Tanner)
-                && matches!(
-                    self.timing_effect(frame, key)?,
-                    Some(Effect::StoreConvertedAnimals { maximum: 1.., .. })
-                );
+            ),
+            Some(CardId::Tanner) => matches!(
+                self.timing_effect(frame, key)?,
+                Some(Effect::StoreConvertedAnimals { maximum: 1.., .. })
+            ),
+            Some(CardId::Attic) => matches!(
+                self.timing_effect(frame, key)?,
+                Some(Effect::PlaceRoomMarker { .. })
+            ),
+            _ => false,
+        };
         let completion = if remaining {
             crate::abilities::Completion::Remaining
         } else {
@@ -10225,6 +10391,13 @@ impl Game {
                         },
                     },
                 )),
+                TimingEffect::PlaceRoomMarker { rooms, .. } => {
+                    actions.extend(rooms.iter().map(|&room| Command::ChooseEffectOption {
+                        player: timing.player,
+                        key: choice.key,
+                        option: EffectOption::PlaceRoomMarker { room },
+                    }));
+                }
                 TimingEffect::PayForPointsWithGoods { costs, .. } => {
                     actions.extend(costs.iter().map(|cost| Command::ChooseEffectOption {
                         player: timing.player,

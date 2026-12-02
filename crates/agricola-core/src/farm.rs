@@ -233,6 +233,19 @@ struct DetachedPasture {
     cells: BTreeSet<CellId>,
     source: crate::occupation_sources::PhysicalRuleSource,
 }
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RoomMarker {
+    pub room: CellId,
+    pub source: crate::occupation_sources::PhysicalRuleSource,
+}
+pub(crate) fn room_marker_material(card: crate::cards::CardId) -> Option<Good> {
+    match card {
+        crate::cards::CardId::Attic => Some(Good::Wood),
+        _ => None,
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct FarmState {
@@ -243,6 +256,8 @@ struct FarmState {
     stable_family_room: Option<CellId>,
     #[serde(deserialize_with = "deserialize_purpose_markers")]
     purpose_markers: BTreeMap<CellId, FarmPurposeMarker>,
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    room_markers: BTreeSet<RoomMarker>,
     fences: BTreeSet<EdgeId>,
     shared_wall_source: Option<crate::occupation_sources::RuleSource>,
     incomplete_fences: BTreeSet<EdgeId>,
@@ -614,6 +629,7 @@ impl Farm {
             stables: BTreeSet::new(),
             stable_family_room: None,
             purpose_markers: BTreeMap::new(),
+            room_markers: BTreeSet::new(),
             fences: BTreeSet::new(),
             shared_wall_source: None,
             detached_pastures: vec![],
@@ -807,6 +823,30 @@ impl Farm {
     }
     pub fn cell(&self, cell: CellId) -> &Cell {
         &self.0.cells[cell.index()]
+    }
+    pub fn room_markers(&self) -> &BTreeSet<RoomMarker> {
+        &self.0.room_markers
+    }
+    pub(crate) fn can_mark_room(&self, room: CellId, card: crate::cards::CardId) -> bool {
+        matches!(self.cell(room), Cell::Room)
+            && !self
+                .0
+                .room_markers
+                .iter()
+                .any(|mark| mark.room == room && mark.source.card == card)
+    }
+    pub(crate) fn mark_room(&self, marker: RoomMarker) -> Result<Self, FarmError> {
+        if marker.source.validate().is_err()
+            || room_marker_material(marker.source.card).is_none()
+            || !self.can_mark_room(marker.room, marker.source.card)
+        {
+            return Err(invalid(
+                "room marker requires an unmarked room and valid source",
+            ));
+        }
+        let mut next = self.clone();
+        next.0.room_markers.insert(marker);
+        Ok(next)
     }
     pub fn room_count(&self) -> usize {
         self.0
@@ -1685,6 +1725,9 @@ impl Farm {
                 cost.insert(Good::Wood, edges.len() as u32);
             }
         }
+        next.0
+            .room_markers
+            .retain(|marker| matches!(next.0.cells[marker.room.index()], Cell::Room));
         next.validate()?;
         Ok((next, cost))
     }
@@ -2018,6 +2061,15 @@ impl Farm {
         }
     }
     pub fn validate(&self) -> Result<(), FarmError> {
+        let mut marks = BTreeSet::new();
+        if self.0.room_markers.iter().any(|marker| {
+            marker.source.validate().is_err()
+                || room_marker_material(marker.source.card).is_none()
+                || !matches!(self.cell(marker.room), Cell::Room)
+                || !marks.insert((marker.room, marker.source.card))
+        }) {
+            return Err(FarmError::InvalidState("invalid room marker".into()));
+        }
         for (&cell, marker) in &self.0.purpose_markers {
             let valid = match marker {
                 FarmPurposeMarker::ClaimedField {} => {

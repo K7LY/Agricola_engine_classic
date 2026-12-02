@@ -5066,6 +5066,77 @@ mod tests {
     }
 
     #[test]
+    fn attic_marks_only_new_rooms_and_preserves_the_queued_stable_payment() {
+        let new_rooms = [2, 3].map(|cell| CellId::try_from(cell).unwrap());
+        let stable = CellId::try_from(4).unwrap();
+        for paid_markers in [1, 2] {
+            let mut game = cost_reduction_fixture(
+                goods(&[(Good::Wood, 12 + paid_markers), (Good::Reed, 4)]),
+                &[CardId::Attic],
+            );
+            start(&mut game, "build_rooms_or_stables");
+            game.apply(
+                "attic-build",
+                Command::ChooseFarm {
+                    decline_hedge_keeper: false,
+                    construction_payment: None,
+                    wood_substitution: None,
+                    wood_carver: None,
+                    renovation_cost: None,
+                    room_costs: vec![cards::RoomCostChoice::Ordinary; 2],
+                    player: 0,
+                    plan: FarmPlan::Build {
+                        rooms: new_rooms.into(),
+                        stables: vec![stable],
+                    },
+                },
+            )
+            .unwrap();
+
+            for step in 0..100 {
+                if game.state.pending.is_none() {
+                    break;
+                }
+                let action = if let Some(timing) = game.timing_observation() {
+                    let choice = &timing.choices[0];
+                    assert_eq!(choice.source_card, CardId::Attic);
+                    let crate::rule_actions::TimingEffect::PlaceRoomMarker { material, rooms } =
+                        &choice.effect
+                    else {
+                        panic!("expected room marker choices")
+                    };
+                    assert_eq!(*material, Good::Wood);
+                    let marked = game.state.players[0].farm.room_markers().len();
+                    assert_eq!(rooms, &new_rooms[marked..]);
+                    Command::ChooseEffectOption {
+                        player: 0,
+                        key: choice.key,
+                        option: crate::rule_actions::EffectOption::PlaceRoomMarker {
+                            room: rooms[0],
+                        },
+                    }
+                } else {
+                    Command::Advance
+                };
+                game.apply(&format!("attic-{step}"), action).unwrap();
+            }
+            assert!(game.state.pending.is_none());
+            let actor = &game.state.players[0];
+            assert_eq!(actor.farm.stables(), [stable].into_iter().collect());
+            assert_eq!(actor.farm.room_markers().len(), paid_markers as usize);
+            assert!(actor.inventory.is_empty());
+            assert_eq!(
+                game.calculate_outcome().scores[0].cards,
+                i64::from(paid_markers)
+            );
+            assert_eq!(
+                serde_json::from_value::<Farm>(serde_json::to_value(&actor.farm).unwrap()).unwrap(),
+                actor.farm
+            );
+        }
+    }
+
+    #[test]
     fn rooms_pay_and_complete_individually_inside_one_extension() {
         let mut game = fixture(
             "build_rooms_or_stables",
