@@ -530,6 +530,9 @@ impl Game {
         parent_event_id: u64,
         action_cause: Option<ActionUseCause>,
     ) {
+        if source_card == CardId::FamilyPlanner && self.free_family_pieces(player) == 0 {
+            return;
+        }
         let operation = OperationRef {
             event_id: activation_event_id,
             parent_event_id: Some(parent_event_id),
@@ -538,9 +541,9 @@ impl Game {
         let options = options
             .into_iter()
             .filter(|option| match option {
-                ImmediateCardOption::Receive { .. } | ImmediateCardOption::ScheduleGoods { .. } => {
-                    true
-                }
+                ImmediateCardOption::Receive { .. }
+                | ImmediateCardOption::ScheduleGoods { .. }
+                | ImmediateCardOption::ReserveFamily { .. } => true,
                 ImmediateCardOption::DiscardBegging { amount } => {
                     *amount > 0 && *amount <= self.state.players[player].begging
                 }
@@ -639,10 +642,17 @@ impl Game {
         else {
             return None;
         };
+        let mut options = options.clone();
+        if *source_card == CardId::FamilyPlanner {
+            let available = self.free_family_pieces(*player) as usize;
+            options.retain(|option| {
+                !matches!(option, ImmediateCardOption::ReserveFamily { rounds } if rounds.len() > available)
+            });
+        }
         Some(ImmediateCardChoiceObservation {
             player: *player,
             source_card: *source_card,
-            options: options.clone(),
+            options,
         })
     }
 
@@ -732,6 +742,28 @@ impl Game {
                         source_activation_event_id: activation_event_id,
                         cause_event_id: activation_event_id,
                         created_round,
+                        receipts,
+                        repeat: cards::ScheduleRepeat::OncePerSource,
+                    })
+                    .map_err(card_error)?;
+            }
+            ImmediateCardOption::ReserveFamily { rounds } => {
+                let receipts = rounds
+                    .into_iter()
+                    .map(|round| cards::ScheduledReceipt {
+                        round,
+                        goods: Inventory::new(),
+                        resolution: cards::family_planner_resolution(),
+                    })
+                    .collect();
+                self.state
+                    .card_table
+                    .create_reservations(ReservationBatch {
+                        owner: player,
+                        source: source_card,
+                        source_activation_event_id: activation_event_id,
+                        cause_event_id: activation_event_id,
+                        created_round: self.state.round,
                         receipts,
                         repeat: cards::ScheduleRepeat::OncePerSource,
                     })
@@ -2356,11 +2388,8 @@ impl Game {
                             self.queue_playing_family_return(source, pending)?;
                         }
                         cards::Effect::CreateReedHutResident { .. } => {
-                            let actor = &mut self.state.players[pending.player];
-                            if actor.workers.len() + usize::from(actor.reed_hut_resident.is_some())
-                                < 5
-                            {
-                                actor.reed_hut_resident = Some(ReedHutResident {
+                            if self.free_family_pieces(pending.player) > 0 {
+                                self.state.players[pending.player].reed_hut_resident = Some(ReedHutResident {
                                     activation_event_id: source_activation_event_id,
                                     space: None,
                                 });

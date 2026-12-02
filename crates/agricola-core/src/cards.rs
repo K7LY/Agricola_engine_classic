@@ -3692,7 +3692,9 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
         CardId::SpitRoast => (CardKind::MinorImprovement, goods(&[(Wood, 1)]), 0, 0),
         CardId::BrushMaker => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::HideFarmer => (CardKind::Occupation, Inventory::new(), 0, 0),
-        CardId::Mendicant | CardId::Borrower => (CardKind::Occupation, Inventory::new(), 0, 0),
+        CardId::Mendicant | CardId::Borrower | CardId::FamilyPlanner => {
+            (CardKind::Occupation, Inventory::new(), 0, 0)
+        }
         CardId::Crib => (CardKind::MinorImprovement, goods(&[(Wood, 2)]), 0, 0),
         CardId::Almshouse => (
             CardKind::MinorImprovement,
@@ -4452,7 +4454,7 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
             a.effect = AbilityEffect::ClaimMinerStone;
             d.abilities.push(a);
         }
-        CardId::ResourceCollector | CardId::Auctioneer => {}
+        CardId::ResourceCollector | CardId::Auctioneer | CardId::FamilyPlanner => {}
         CardId::JobSeeker => {
             let mut a = ability(Target::Round, Selector::Owner, vec![]);
             a.trigger.boundary = Boundary::Start;
@@ -12443,6 +12445,23 @@ pub(crate) fn resource_collector_orders() -> Vec<[Good; 4]> {
     orders
 }
 
+pub(crate) fn family_planner_rounds(round: u8) -> impl Iterator<Item = u8> {
+    [4, 7, 10]
+        .into_iter()
+        .map(move |offset| round + offset)
+        .filter(|&due| due <= 14)
+}
+
+pub(crate) fn family_planner_resolution() -> ReservationResolution {
+    ReservationResolution::GrantAction {
+        action: GrantedAction::FamilyGrowth {
+            source: CardId::FamilyPlanner,
+            room_rule: FamilyGrowthRoomRule::Ordinary,
+            count: 1,
+        },
+    }
+}
+
 /// Resolve the card's printed immediate instruction, without a synthetic trigger.
 pub fn on_play(id: CardId, round: u8) -> Result<Vec<Effect>, CardError> {
     on_play_with_facts(
@@ -12489,6 +12508,25 @@ pub fn on_play_with_facts(
     }
     card(id)?;
     check_round(round)?;
+    if id == CardId::FamilyPlanner {
+        let eligible: Vec<_> = family_planner_rounds(round).collect();
+        if eligible.is_empty() {
+            return Ok(vec![]);
+        }
+        let options = (0..(1 << eligible.len()))
+            .map(|subset| crate::ImmediateCardOption::ReserveFamily {
+                rounds: eligible
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(index, &round)| (subset & (1 << index) != 0).then_some(round))
+                    .collect(),
+            })
+            .collect();
+        return Ok(vec![Effect::ChooseImmediate {
+            source: id,
+            options,
+        }]);
+    }
     if id == CardId::Bureaucrat {
         return Ok(vec![Effect::ChooseStoreGood {
             source: id,

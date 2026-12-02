@@ -1,6 +1,7 @@
 //! Round lifecycle operations are separate from work-turn traces. Each Advance
 //! exposes one boundary or body, and feeding is an explicit player decision.
 use super::*;
+use crate::card_actions::card_error;
 use crate::farm::FarmScore;
 use crate::occupation_sources::RuleSource;
 use std::collections::VecDeque;
@@ -1766,13 +1767,75 @@ impl Game {
             })
     }
     pub(crate) fn family_growth_capacity(&self, player: usize, requires_room: bool) -> u32 {
-        let actor = &self.state.players[player];
-        let supply = 5usize.saturating_sub(actor.workers.len()) as u32;
+        let supply = self.free_family_pieces(player)
+            + u32::from(self.state.players[player].reed_hut_resident.is_some());
         if !requires_room {
             return supply;
         }
         let rooms = self.vacant_family_rooms(player);
         supply.min(rooms + u32::from(self.next_growth_without_room_source(player).is_some()))
+    }
+    pub(crate) fn free_family_pieces(&self, player: usize) -> u32 {
+        let actor = &self.state.players[player];
+        let occupied = actor.workers.len() + usize::from(actor.reed_hut_resident.is_some());
+        if self
+            .state
+            .card_table
+            .activation(CardId::FamilyPlanner)
+            .is_none()
+        {
+            return 5usize.saturating_sub(occupied) as u32;
+        }
+        let reserved = self
+            .state
+            .card_table
+            .reservations()
+            .filter(|reservation| {
+                reservation.owner == player
+                    && reservation.status == card_table::ReservationStatus::Pending
+                    && reservation.reserves_family()
+            })
+            .count();
+        5usize.saturating_sub(occupied + reserved) as u32
+    }
+
+    fn due_family_reservation(&self, player: usize, id: Option<u64>) -> Option<u64> {
+        self.state
+            .card_table
+            .reservations()
+            .find(|reservation| {
+                reservation.owner == player
+                    && reservation.round == self.state.round
+                    && reservation.status == card_table::ReservationStatus::Pending
+                    && reservation.reserves_family()
+                    && id.is_none_or(|id| reservation.id == id)
+            })
+            .map(|reservation| reservation.id)
+    }
+
+    pub(crate) fn can_claim_reserved_family(&self, player: usize) -> bool {
+        self.due_family_reservation(player, None).is_some()
+            && !self
+                .growth_destinations_with_room_quota(
+                    player,
+                    None,
+                    cards::FamilyGrowthRoomRule::Ordinary,
+                    1,
+                    1,
+                    true,
+                )
+                .is_empty()
+    }
+
+    fn pending_family_reservation(&self, pending: &Pending) -> Option<u64> {
+        let PendingCompletion::TimingEffect {
+            key: abilities::BoundaryKey::Reservation { id },
+            ..
+        } = pending.completion
+        else {
+            return None;
+        };
+        self.due_family_reservation(pending.player, Some(id))
     }
     fn growth_actor_for_pending(&self, player: usize, pending: &Pending) -> Option<WorkerRef> {
         let cause = pending
@@ -1815,7 +1878,7 @@ impl Game {
         } else {
             cards::FamilyGrowthRoomRule::WithoutRoom
         };
-        self.growth_destinations_with_room_quota(player, person, room_rule, count, count)
+        self.growth_destinations_with_room_quota(player, person, room_rule, count, count, false)
     }
     fn growth_destinations_with_room_quota(
         &self,
@@ -1824,9 +1887,11 @@ impl Game {
         room_rule: cards::FamilyGrowthRoomRule,
         room_quota: u32,
         count: u32,
+        reserved: bool,
     ) -> Vec<FamilyGrowthDestination> {
         let actor = &self.state.players[player];
-        let supply = 5usize.saturating_sub(actor.workers.len()) as u32;
+        let unused = self.free_family_pieces(player) + u32::from(reserved);
+        let supply = unused + u32::from(actor.reed_hut_resident.is_some());
         let rooms = self.vacant_family_rooms(player);
         let room_capacity = match room_rule {
             cards::FamilyGrowthRoomRule::WithoutRoom => supply,
@@ -1838,9 +1903,6 @@ impl Game {
         if count == 0 || count > supply || room_quota > room_capacity {
             return vec![];
         }
-        let unused = 5usize
-            .saturating_sub(actor.workers.len() + usize::from(actor.reed_hut_resident.is_some()))
-            as u32;
         let mut destinations = Vec::new();
         if count <= unused {
             destinations.push(FamilyGrowthDestination::Supply);
@@ -1868,6 +1930,7 @@ impl Game {
                 room_rule,
                 count,
                 count,
+                false,
             )
             .is_empty()
     }
@@ -1917,6 +1980,7 @@ impl Game {
         pending: &Pending,
     ) -> Vec<FamilyGrowthDestination> {
         let person = self.growth_actor_for_pending(pending.player, pending);
+        let reserved = self.pending_family_reservation(pending).is_some();
         let (room_rule, count) = match pending
             .granted_action
             .as_ref()
@@ -1930,7 +1994,9 @@ impl Game {
                 if !self.granted_family_growth_source_active(pending, *source) {
                     return vec![];
                 }
-                if *source == CardId::VenusFigure && person.is_none() {
+                if (*source == CardId::VenusFigure && person.is_none())
+                    || (*source == CardId::FamilyPlanner && !reserved)
+                {
                     return vec![];
                 }
                 (*room_rule, *count)
@@ -1950,6 +2016,7 @@ impl Game {
             room_rule,
             count,
             count + u32::from(pending.growth_amendment.is_some()),
+            reserved,
         )
     }
     pub(crate) fn can_have_twins(&self, player: usize) -> bool {
@@ -1986,11 +2053,12 @@ impl Game {
             return false;
         }
         let person = self.growth_actor_for_pending(player, pending);
+        let reserved = self.pending_family_reservation(pending).is_some();
         pending.growth_destination.is_some_and(|destination| {
             self.pending_growth_destinations(pending)
                 .contains(&destination)
                 && self
-                    .growth_destinations_with_room_quota(player, person, room_rule, 1, 2)
+                    .growth_destinations_with_room_quota(player, person, room_rule, 1, 2, reserved)
                     .contains(&destination)
         })
     }
@@ -2091,6 +2159,14 @@ impl Game {
             .contains(&destination);
         if !legal {
             return Err(RuleError::NoLegalAction(pending.space.clone()));
+        }
+        // The newborn and the reservation are the same piece during later growth effects.
+        if let Some(id) = self.pending_family_reservation(pending) {
+            self.state
+                .card_table
+                .complete_reservation(id, self.state.round)
+                .map_err(card_error)?
+                .ok_or_else(|| RuleError::NoLegalAction(pending.space.clone()))?;
         }
         let source = if room_rule == cards::FamilyGrowthRoomRule::VacantRoomsOnly {
             None

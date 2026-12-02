@@ -7120,6 +7120,10 @@ impl Game {
                 self.has_legal_sow_plan(player, &Self::grain_sowing_stock(&stock), Some(action))
             }
             cards::GrantedAction::FamilyGrowth {
+                source: CardId::FamilyPlanner,
+                ..
+            } => self.can_claim_reserved_family(player),
+            cards::GrantedAction::FamilyGrowth {
                 room_rule, count, ..
             } => self.can_grant_family_growth(player, *room_rule, *count, action_cause),
             cards::GrantedAction::GovernorOccupations { .. }
@@ -7167,6 +7171,10 @@ impl Game {
         }
         match action.base_action() {
             cards::GrantedAction::Barbecue { .. } => true,
+            cards::GrantedAction::FamilyGrowth {
+                source: CardId::FamilyPlanner,
+                ..
+            } => self.can_claim_reserved_family(player),
             cards::GrantedAction::FamilyGrowth {
                 room_rule, count, ..
             } => self.can_grant_family_growth(player, *room_rule, *count, action_cause),
@@ -7530,7 +7538,14 @@ impl Game {
         frame_id: u64,
         key: BoundaryKey,
     ) -> Result<(), RuleError> {
-        if let BoundaryKey::Reservation { id } = key {
+        if let BoundaryKey::Reservation { id } = key
+            && !self.state.card_table.reservations().any(|reservation| {
+                reservation.id == id
+                    && reservation.round == self.state.round
+                    && reservation.reserves_family()
+                    && reservation.status == ReservationStatus::Completed
+            })
+        {
             self.state
                 .card_table
                 .complete_reservation(id, self.state.round)
@@ -21947,6 +21962,95 @@ mod tests {
         until(game, |game| {
             game.state.pending.is_none() && game.state.lifecycle.is_empty()
         });
+    }
+
+    #[test]
+    fn family_planner_holds_pieces_until_their_own_round_start() {
+        let card = CardId::FamilyPlanner;
+        let mut game = fixture(
+            0,
+            [
+                vec![card, CardId::FarmSteward],
+                vec![],
+                vec![],
+                vec![],
+                vec![],
+            ],
+        );
+        game.state.players[0].workers.push(None);
+        apply(
+            &mut game,
+            Command::Place {
+                player: 0,
+                worker: 0,
+                space: "occupation".into(),
+            },
+        );
+        until(&mut game, |game| {
+            game.legal_actions().contains(&Command::ChooseCard {
+                player: 0,
+                card,
+                cost: CostChoice::Resources,
+            })
+        });
+        apply(
+            &mut game,
+            Command::ChooseCard {
+                player: 0,
+                card,
+                cost: CostChoice::Resources,
+            },
+        );
+        until(&mut game, |game| {
+            game.immediate_card_choice_observation().is_some()
+        });
+        let reserve = |rounds| Command::ChooseImmediateCardEffect {
+            player: 0,
+            source_card: card,
+            option: ImmediateCardOption::ReserveFamily { rounds },
+        };
+        assert!(!game.legal_actions().contains(&reserve(vec![5, 8, 11])));
+        assert!(!game.legal_actions().contains(&reserve(vec![5, 6])));
+        apply(&mut game, reserve(vec![5, 8]));
+        until(&mut game, |game| game.state.pending.is_none());
+        assert_eq!(game.state.players[0].workers.len(), 3);
+        assert!(!game.can_grow_family(0, "family_growth_without_room"));
+
+        let mut no_room = game.clone();
+        enter_round_start(&mut no_room, 5);
+        assert!(no_room.timing_observation().is_none());
+        let returned = no_room.state.card_table.reservations().next().unwrap();
+        assert_eq!(returned.status, ReservationStatus::Declined);
+        assert_eq!(no_room.state.players[0].workers.len(), 3);
+        assert!(no_room.can_grow_family(0, "family_growth_without_room"));
+
+        activate(&mut game, 0, CardId::FarmSteward);
+        renovate_fixture_to_stone(&mut game, 0);
+        enter_round_start(&mut game, 4);
+        assert!(game.timing_observation().is_none());
+        enter_round_start(&mut game, 5);
+        let key = game.timing_observation().unwrap().choices[0].key;
+        apply(&mut game, Command::ChooseEffect { player: 0, key });
+        finish_granted_action(&mut game, 0);
+        assert_eq!(game.state.players[0].workers.len(), 4);
+        assert_eq!(
+            game.person_availability(0, WorkerRef::Family { index: 3 })
+                .unwrap(),
+            crate::worker_availability::WorkerAvailability::Newborn,
+        );
+        assert!(game.state.trace.iter().any(|trace| {
+            trace.family.as_ref().is_some_and(|growth| {
+                growth.origin == (FamilyGrowthOrigin::CardEffect { source: card })
+                    && growth.newborn_workers == [3]
+                    && !growth.requires_room
+            })
+        }));
+        assert!(!game.can_grow_family(0, "family_growth_without_room"));
+        let reservations: Vec<_> = game.state.card_table.reservations().collect();
+        assert_eq!(reservations[0].status, ReservationStatus::Completed);
+        assert_eq!(reservations[1].status, ReservationStatus::Pending);
+        enter_round_start(&mut game, 8);
+        assert!(game.can_grow_family(0, "family_growth_without_room"));
     }
 
     #[test]

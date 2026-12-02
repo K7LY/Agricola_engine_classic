@@ -43,6 +43,12 @@ pub struct Reservation {
     pub resolution: ReservationResolution,
     pub status: ReservationStatus,
 }
+impl Reservation {
+    pub(crate) fn reserves_family(&self) -> bool {
+        self.source == CardId::FamilyPlanner
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
 pub enum OccupationEffectStatus {
@@ -1785,6 +1791,15 @@ impl CardTable {
                 return Err(TableError::InvalidState(
                     "reservation must follow its source play",
                 ));
+            }
+            if reservation.reserves_family()
+                && (reservation.resolution != cards::family_planner_resolution()
+                    || reservation.source_schedule_ordinal != 1
+                    || reservation.cause_event_id != reservation.source_activation_event_id
+                    || !cards::family_planner_rounds(reservation.source_played_round)
+                        .any(|round| round == reservation.round))
+            {
+                return Err(TableError::InvalidState("invalid reserved family member"));
             }
             let origin = (
                 reservation.source,
