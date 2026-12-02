@@ -92,6 +92,16 @@ impl Game {
         worker: WorkerRef,
         space: &str,
     ) -> bool {
+        self.printed_space_action_available_without_mail(player, worker, space)
+            || self.mail_unlocks_space(player, worker, space)
+    }
+
+    pub(crate) fn printed_space_action_available_without_mail(
+        &self,
+        player: usize,
+        worker: WorkerRef,
+        space: &str,
+    ) -> bool {
         if self
             .state
             .spaces
@@ -169,7 +179,11 @@ impl Game {
             return None;
         }
         let pending = self.state.pending.as_ref()?;
-        let printed = self.printed_space_action_available(player, pending.worker, &pending.space);
+        let printed = self.printed_space_action_available_without_mail(
+            player,
+            pending.worker,
+            &pending.space,
+        );
         let bake = !self.begin_bake_candidates(player).is_empty();
         let mut choices = vec![];
         if printed {

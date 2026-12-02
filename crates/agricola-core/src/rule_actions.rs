@@ -127,6 +127,9 @@ pub enum EffectOption {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum TimingEffect {
+    BuyMail {
+        lot: MailLot,
+    },
     PlaceRoomMarker {
         material: Good,
         rooms: Vec<crate::farm::CellId>,
@@ -904,6 +907,16 @@ impl TimingContext {
                 && boundary == Boundary::After
             {
                 match &event.result {
+                    Some(LifecycleResult::MailPurchase { lot }) => Some(cards::GoodsReceiveFact {
+                        goods: lot.goods.clone(),
+                        from: GoodsSource::CardStock {
+                            card: lot.source.card,
+                            activation_event_id: lot.source.event_id,
+                        },
+                        cause: cards::GoodsReceiptCause::Card {
+                            card: lot.source.card,
+                        },
+                    }),
                     Some(LifecycleResult::DeferredActionReceipt { receipt, bundle_id }) => receipt
                         .bundles
                         .iter()
@@ -1110,6 +1123,9 @@ impl HandBinding {
 }
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum TimingChildEffect {
+    BuyMail {
+        lot: MailLot,
+    },
     AdmitReservedAdult {
         reservation_id: u64,
     },
@@ -2972,6 +2988,20 @@ impl Game {
             .filter(|space| space.implementation.usable())
             .map(|space| space.id.clone())
             .collect()
+    }
+
+    fn mail_offer_for_timing(
+        &self,
+        context: &TimingContext,
+        owner: usize,
+        activation: u64,
+    ) -> Option<&MailLot> {
+        let player = context.actor?;
+        let pending = self.state.pending.as_ref().filter(|pending| {
+            pending.player == player && pending.action_event_id == context.operation.event_id
+        })?;
+        self.purchasable_mail(player, &pending.space)
+            .filter(|lot| lot.source.owner == owner && lot.source.event_id == activation)
     }
 
     fn evenly_distributed_amount(
@@ -5151,6 +5181,17 @@ impl Game {
                     {
                         None
                     }
+                    Effect::BuyMail { .. }
+                        if self
+                            .mail_offer_for_timing(
+                                &frame.context,
+                                binding.owner(),
+                                binding.activation_event_id(),
+                            )
+                            .is_none() =>
+                    {
+                        None
+                    }
                     Effect::CreateReservations {
                         source,
                         repeat: cards::ScheduleRepeat::OncePerSource,
@@ -6056,9 +6097,18 @@ impl Game {
                         {
                             continue;
                         }
+                        let mail_purchase = matches!(ability.effect, cards::AbilityEffect::BuyMail);
+                        if mail_purchase
+                            && self
+                                .mail_offer_for_timing(&context, owner, activation.event_id)
+                                .is_none()
+                        {
+                            continue;
+                        }
                         let decision_player = if matches!(
                             ability.effect,
                             cards::AbilityEffect::GrantFamilyGrowthToActor
+                                | cards::AbilityEffect::BuyMail
                         ) {
                             context.actor.ok_or_else(|| {
                                 invalid("family growth offer lost its action actor")
@@ -6066,10 +6116,23 @@ impl Game {
                         } else {
                             owner
                         };
+                        let execution = if mail_purchase
+                            && self.state.pending.as_ref().is_some_and(|pending| {
+                                !self.printed_space_action_available_without_mail(
+                                    decision_player,
+                                    pending.worker,
+                                    &pending.space,
+                                ) && !self
+                                    .marked_space_bake_available(decision_player, &pending.space)
+                            }) {
+                            Execution::Mandatory
+                        } else {
+                            ability.execution
+                        };
                         eligible.push(Candidate {
                             key,
                             owner: decision_player,
-                            execution: ability.execution,
+                            execution,
                         });
                         bindings.push(Binding {
                             key,
@@ -6469,6 +6532,19 @@ impl Game {
                     Effect::ReceiveResourceStock { options, .. } => {
                         TimingEffect::ReceiveResourceStock { options }
                     }
+                    Effect::BuyMail { .. } => TimingEffect::BuyMail {
+                        lot: self
+                            .purchasable_mail(
+                                candidate.owner,
+                                frame
+                                    .context
+                                    .action_space
+                                    .as_deref()
+                                    .expect("mail's revealed action space"),
+                            )
+                            .expect("mail offer remains applicable")
+                            .clone(),
+                    },
                     Effect::BuyActionGoods { available, .. } => {
                         TimingEffect::BuyActionGoods { available }
                     }
@@ -9206,6 +9282,28 @@ impl Game {
                 }),
                 None,
             ),
+            (Effect::BuyMail { .. }, None) => {
+                let binding = frame
+                    .bindings
+                    .iter()
+                    .find(|binding| binding.key == key)
+                    .expect("bound mail purchase");
+                let lot = self
+                    .mail_offer_for_timing(
+                        &frame.context,
+                        binding.owner(),
+                        binding.activation_event_id(),
+                    )
+                    .ok_or_else(|| invalid("mail offer is no longer available"))?
+                    .clone();
+                (
+                    vec![],
+                    None,
+                    None,
+                    Some(TimingChildEffect::BuyMail { lot }),
+                    None,
+                )
+            }
             (Effect::AdmitReservedAdult { food }, None) => (
                 vec![],
                 Some(goods(&[(Good::Food, food)])),
@@ -9836,6 +9934,7 @@ impl Game {
                     TimingChildEffect::ReplaceOccupation => "occupation-replacement",
                     TimingChildEffect::Auction { .. } => "auction",
                     TimingChildEffect::AdmitReservedAdult { .. } => "adult-admission",
+                    TimingChildEffect::BuyMail { .. } => "goods-receive",
                     TimingChildEffect::OfferGrainSale => "grain-sale",
                     TimingChildEffect::Convert { .. }
                     | TimingChildEffect::ConvertStoredCrop { .. } => "goods-convert",
@@ -9904,6 +10003,15 @@ impl Game {
                         reservation_id: *reservation_id,
                     }
                 }
+                TimingChildEffect::BuyMail { lot } => LifecycleEffect::BuyMail {
+                    player,
+                    source: AbilityReceiptSource {
+                        key,
+                        source: binding.source,
+                        trigger_event_id: trigger.event_id,
+                    },
+                    lot: lot.clone(),
+                },
                 TimingChildEffect::PlaceRoomMarker { room } => LifecycleEffect::PlaceRoomMarker {
                     source: AbilityReceiptSource {
                         key,
@@ -10352,6 +10460,7 @@ impl Game {
                     child_effect,
                     TimingChildEffect::Auction { .. }
                         | TimingChildEffect::AdmitReservedAdult { .. }
+                        | TimingChildEffect::BuyMail { .. }
                         | TimingChildEffect::OfferGrainSale
                         | TimingChildEffect::ReplaceOccupation
                 ) {
@@ -10462,6 +10571,7 @@ impl Game {
                     },
                     TimingChildEffect::Auction { .. }
                     | TimingChildEffect::AdmitReservedAdult { .. }
+                    | TimingChildEffect::BuyMail { .. }
                     | TimingChildEffect::OfferGrainSale
                     | TimingChildEffect::ReplaceOccupation => {
                         unreachable!()
@@ -11070,6 +11180,7 @@ impl Game {
                 | TimingEffect::ReplaceOccupation
                 | TimingEffect::Auction
                 | TimingEffect::AdmitReservedAdult { .. }
+                | TimingEffect::BuyMail { .. }
                 | TimingEffect::OfferGrainSale
                 | TimingEffect::PlaceCrops { .. }
                 | TimingEffect::Receive { .. }

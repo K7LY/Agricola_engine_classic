@@ -1003,6 +1003,7 @@ pub enum CropBonusRule {
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum AbilityEffect {
     ScheduleWine,
+    BuyMail,
     ChooseMoochPeer,
     ClaimMinerStone,
     SeekOccupation,
@@ -3479,6 +3480,7 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
         CardId::Shepherd => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::Engineer => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::BreadCarrier => (CardKind::Occupation, Inventory::new(), 0, 0),
+        CardId::Mailman => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::ClearCutting => (CardKind::MinorImprovement, goods(&[(Wood, 1)]), 1, 0),
         CardId::DebrisDealer => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::HillFarmer | CardId::BeeKeeper | CardId::Cowboy => {
@@ -5143,6 +5145,13 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
                     ScheduleRepeat::OncePerSource,
                 ));
             }
+        }
+        CardId::Mailman => {
+            let mut a = ability(Target::ActionUse, Selector::AnyPlayer, vec![]);
+            a.trigger.boundary = Boundary::Before;
+            a.execution = Execution::Optional;
+            a.effect = AbilityEffect::BuyMail;
+            d.abilities.push(a);
         }
         CardId::Engineer => {
             let mut a = ability(
@@ -12031,6 +12040,12 @@ pub fn evaluate_end_score(
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Effect {
+    PlaceMail {
+        source: CardId,
+    },
+    BuyMail {
+        source: CardId,
+    },
     ReserveAdult {
         source: CardId,
         round: u8,
@@ -12579,6 +12594,9 @@ pub fn on_play_with_facts(
     }
     card(id)?;
     check_round(round)?;
+    if id == CardId::Mailman {
+        return Ok(vec![Effect::PlaceMail { source: id }]);
+    }
     if id == CardId::LadyInWaiting && round <= 4 {
         return Ok(vec![Effect::ReserveAdult {
             source: id,
@@ -15298,6 +15316,7 @@ pub fn trigger_effect(
                 },
             }
         }
+        AbilityEffect::BuyMail => Effect::BuyMail { source: id },
         AbilityEffect::BuyActionGoods => {
             if !ctx.cause_is_action {
                 return Ok(None);

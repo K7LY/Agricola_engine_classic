@@ -2,7 +2,7 @@
 //!
 //! This is deliberately not a complete Agricola engine. Unsupported action
 //! branches remain visible and reject execution. The trace exposes extension
-//! points. Ten majors and 623 handcards execute through explicit effects;
+//! points. Ten majors and 624 handcards execute through explicit effects;
 //! the remaining physical cards are dealt but reject unsupported play.
 
 use serde::{Deserialize, Serialize};
@@ -17,6 +17,8 @@ pub mod auctions;
 mod baking;
 mod begging;
 pub mod bountiful_harvest;
+mod mailman;
+pub use mailman::MailLot;
 pub mod card_random;
 pub use begging::BeggingOrigin;
 mod card_resource_storage;
@@ -216,6 +218,7 @@ pub enum ImmediateCardOption {
     Receive { goods: Inventory },
     DiscardBegging { amount: u32 },
     ScheduleGoods { order: [Good; 4] },
+    PlaceMail { good: Good, space: String },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
@@ -1741,6 +1744,8 @@ struct State {
     timing_frames: Vec<rule_actions::TimingFrame>,
     outcome: Option<GameOutcome>,
     card_table: CardTable,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    mail_lots: Vec<mailman::MailLot>,
     card_random: card_random::CardRandomStream,
     conversion_usage: Vec<ConversionUsage>,
     mooch_access: Option<mooch::MoochAccess>,
@@ -1772,6 +1777,8 @@ struct StateWire {
     timing_frames: Vec<rule_actions::TimingFrame>,
     outcome: Option<GameOutcome>,
     card_table: CardTable,
+    #[serde(default)]
+    mail_lots: Vec<mailman::MailLot>,
     card_random: card_random::CardRandomStream,
     conversion_usage: Vec<ConversionUsage>,
     mooch_access: Option<mooch::MoochAccess>,
@@ -1811,6 +1818,7 @@ impl From<StateWire> for State {
             timing_frames: wire.timing_frames,
             outcome: wire.outcome,
             card_table: wire.card_table,
+            mail_lots: wire.mail_lots,
             card_random: wire.card_random,
             conversion_usage: wire.conversion_usage,
             mooch_access: wire.mooch_access,
@@ -2082,6 +2090,7 @@ impl Game {
                 outcome: None,
                 card_table: CardTable::from_deal(dealt)
                     .map_err(|error| RuleError::InvalidSetup(error.to_string()))?,
+                mail_lots: Vec::new(),
                 card_random: card_random::CardRandomStream::new(seed),
                 conversion_usage: Vec::new(),
                 mooch_access: None,
@@ -3691,7 +3700,12 @@ impl Game {
                 !Self::family_space(&s.id)
                     || self.can_grow_family(player, &s.id)
                     || (s.id == "p5_occupation_or_family_growth"
-                        && self.has_card_opportunity_at(player, &s.id))
+                        && (self.has_card_opportunity_at(player, &s.id)
+                            || self.mail_unlocks_space(
+                                player,
+                                WorkerRef::Family { index: 0 },
+                                &s.id,
+                            )))
                     || self.marked_space_bake_available(player, &s.id)
             })
             .filter(|s| {
@@ -3701,11 +3715,13 @@ impl Game {
             .filter(|s| {
                 !Self::farm_only_space(&s.id)
                     || self.has_farm_action(player, &s.id)
+                    || self.mail_unlocks_space(player, WorkerRef::Family { index: 0 }, &s.id)
                     || self.marked_space_bake_available(player, &s.id)
             })
             .filter(|s| {
                 !self.card_only_space(&s.id)
                     || self.has_card_opportunity_at(player, &s.id)
+                    || self.mail_unlocks_space(player, WorkerRef::Family { index: 0 }, &s.id)
                     || self.marked_space_bake_available(player, &s.id)
             })
             .flat_map(|space| {
@@ -3717,7 +3733,8 @@ impl Game {
                             && (!Self::family_space(&space.id)
                                 || self.can_grow_family_with_person(player, &space.id, worker)
                                 || (space.id == "p5_occupation_or_family_growth"
-                                    && self.has_card_opportunity_at(player, &space.id))
+                                    && (self.has_card_opportunity_at(player, &space.id)
+                                        || self.mail_unlocks_space(player, worker, &space.id)))
                                 || self.marked_space_bake_available(player, &space.id))
                             && (self.repeat_projection.is_some()
                                 || self.golem_placement_is_legal(player, worker, &space.id))

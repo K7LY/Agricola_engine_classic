@@ -50,6 +50,9 @@ impl FamilyGrowthFact {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum LifecycleResult {
+    MailPurchase {
+        lot: MailLot,
+    },
     ReservedAdultAdmission {
         reservation_id: u64,
         worker: usize,
@@ -855,6 +858,11 @@ pub(crate) struct PastureReceiptPlacement {
 }
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) enum LifecycleEffect {
+    BuyMail {
+        player: usize,
+        source: AbilityReceiptSource,
+        lot: MailLot,
+    },
     PlaceRoomMarker {
         source: AbilityReceiptSource,
         room: crate::farm::CellId,
@@ -4487,6 +4495,14 @@ impl Game {
                 }
                 farm_actions::pay_inventory(&mut self.state.players[player].inventory, &goods)?;
                 step.event.result = Some(LifecycleResult::Payment { goods });
+            }
+            LifecycleEffect::BuyMail {
+                player,
+                source,
+                lot,
+            } => {
+                self.buy_mail(player, &source, &lot)?;
+                step.event.result = Some(LifecycleResult::MailPurchase { lot });
             }
             LifecycleEffect::AdmitReservedAdult {
                 player,

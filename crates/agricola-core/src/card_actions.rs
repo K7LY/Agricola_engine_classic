@@ -116,6 +116,8 @@ pub struct CardObservation {
     /// an implemented definition, the correct action, prerequisites, and cost.
     pub hand_play_enabled: bool,
     pub reservations: Vec<Reservation>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub mail_lots: Vec<MailLot>,
     pub fence_markers: [Option<String>; PLAYER_COUNT],
     pub conversion_usage: Vec<ConversionUsage>,
     pub stocks: Vec<CardStockObservation>,
@@ -543,9 +545,9 @@ impl Game {
         let options = options
             .into_iter()
             .filter(|option| match option {
-                ImmediateCardOption::Receive { .. } | ImmediateCardOption::ScheduleGoods { .. } => {
-                    true
-                }
+                ImmediateCardOption::Receive { .. }
+                | ImmediateCardOption::ScheduleGoods { .. }
+                | ImmediateCardOption::PlaceMail { .. } => true,
                 ImmediateCardOption::DiscardBegging { amount } => {
                     *amount > 0 && *amount <= self.state.players[player].begging
                 }
@@ -695,8 +697,29 @@ impl Game {
             option: option.clone(),
         });
         let action_cause = marker.event.action_cause;
+        let parent_event_id = marker.event.operation.parent_event_id;
         self.state.lifecycle_trace.push(marker.event);
         match option {
+            ImmediateCardOption::PlaceMail { good, space } => {
+                let source = self
+                    .state
+                    .card_table
+                    .successful_plays()
+                    .find(|source| {
+                        source.card == source_card
+                            && source.owner == player
+                            && source.event_id == activation_event_id
+                    })
+                    .ok_or_else(|| {
+                        RuleError::InvalidDecision("mail placement lost its card play".into())
+                    })?;
+                self.place_mail(source, good, space)?;
+                self.queue_mail_placement(
+                    source,
+                    parent_event_id.expect("immediate choice parent"),
+                    action_cause,
+                );
+            }
             ImmediateCardOption::Receive { goods } => self.queue_card_receipts(
                 source_card,
                 activation_event_id,
@@ -785,6 +808,25 @@ impl Game {
             .map_err(card_error)?;
         Ok(())
     }
+
+    fn queue_mail_placement(
+        &mut self,
+        source: crate::card_table::CardPlayHistory,
+        parent_event_id: u64,
+        action_cause: Option<ActionUseCause>,
+    ) {
+        let options = self.mail_placements(source);
+        if !options.is_empty() {
+            self.queue_immediate_card_choice(
+                source.owner,
+                source.card,
+                source.event_id,
+                options,
+                parent_event_id,
+                action_cause,
+            );
+        }
+    }
     pub(crate) fn card_only_space(&self, space: &str) -> bool {
         matches!(space, "major_or_minor" | "occupation" | "card_grant")
             || self.additional_space_occupation_fee(space).is_some()
@@ -795,6 +837,7 @@ impl Game {
     pub(crate) fn card_observation(&self, viewer: usize) -> CardObservation {
         CardObservation {
             occupation_lease: self.state.card_table.occupation_lease(),
+            mail_lots: self.live_mail().cloned().collect(),
             face_down_occupations: (0..PLAYER_COUNT)
                 .flat_map(|player| {
                     self.state
@@ -2396,6 +2439,11 @@ impl Game {
                                     cards::ReservationResolution::AdmitAdult { food },
                                 )?;
                             }
+                        }
+                        cards::Effect::PlaceMail { source } => {
+                            self.queue_mail_placement(crate::card_table::CardPlayHistory {
+                                card: source, owner: pending.player, event_id: source_activation_event_id, round: self.state.round,
+                            }, pending.action_event_id, pending.action_cause());
                         }
                         cards::Effect::CreateRoomResidentGuest { round, .. } => {
                             self.state.players[pending.player].guest_workers.push(GuestWorker {
@@ -7621,6 +7669,118 @@ mod tests {
                 .contains(&CardId::Outrider)
         );
         assert_eq!(game.state.players[0].inventory[&Good::Food], 4);
+    }
+
+    #[test]
+    fn mailman_delivers_four_distinct_lots_and_funds_the_buyers_action() {
+        let mut game = fixture();
+        let card = CardId::Mailman;
+        game.state.card_table =
+            CardTable::new([vec![card], vec![], vec![], vec![], vec![]]).unwrap();
+        game.state.players[0].inventory.insert(Good::Food, 3);
+        game.state.players[1].inventory = goods(&[(Good::Food, 1), (Good::Stone, 3)]);
+        apply(
+            &mut game,
+            Command::Place {
+                player: 0,
+                worker: 0,
+                space: "occupation".into(),
+            },
+        );
+        run_until(&mut game, |game| {
+            game.state
+                .pending
+                .as_ref()
+                .is_some_and(|p| p.stage == Stage::ActionChoice)
+        });
+        apply(
+            &mut game,
+            Command::ChooseCard {
+                player: 0,
+                card,
+                cost: CostChoice::Resources,
+            },
+        );
+        run_until(&mut game, |game| {
+            game.immediate_card_choice_observation().is_some()
+        });
+        for (good, space) in [
+            (Good::Wood, "major_or_minor"),
+            (Good::Clay, "forest"),
+            (Good::Reed, "fishing"),
+            (Good::Stone, "day_laborer"),
+        ] {
+            let command = |space: &str| Command::ChooseImmediateCardEffect {
+                player: 0,
+                source_card: card,
+                option: ImmediateCardOption::PlaceMail {
+                    good,
+                    space: space.into(),
+                },
+            };
+            if good != Good::Wood {
+                assert!(!game.legal_actions().contains(&command("major_or_minor")));
+            }
+            apply(&mut game, command(space));
+        }
+        run_until(&mut game, |game| game.state.pending.is_none());
+        assert_eq!(game.card_observation(1).mail_lots.len(), 4);
+        let owner_food = game.state.players[0]
+            .inventory
+            .get(&Good::Food)
+            .copied()
+            .unwrap_or(0);
+        let place = Command::Place {
+            player: 1,
+            worker: 0,
+            space: "major_or_minor".into(),
+        };
+        let mut decline = game.clone();
+        decline.state.players[1].inventory.insert(Good::Wood, 1);
+        apply(&mut decline, place.clone());
+        run_until(&mut decline, |game| game.timing_observation().is_some());
+        apply(&mut decline, Command::FinishTiming { player: 1 });
+        assert_eq!(decline.card_observation(1).mail_lots.len(), 4);
+        assert_eq!(decline.state.players[1].inventory[&Good::Food], 1);
+
+        assert!(game.legal_actions().contains(&place));
+        apply(&mut game, place);
+        run_until(&mut game, |game| game.timing_observation().is_some());
+        let offer = game.timing_observation().unwrap();
+        assert_eq!(offer.boundary, Boundary::Before);
+        assert_eq!(offer.player, 1);
+        assert!(matches!(
+            offer.choices[0].effect,
+            TimingEffect::BuyMail { .. }
+        ));
+        assert!(
+            !game
+                .legal_actions()
+                .contains(&Command::FinishTiming { player: 1 })
+        );
+        apply(
+            &mut game,
+            Command::ChooseEffect {
+                player: 1,
+                key: offer.choices[0].key,
+            },
+        );
+        run_until(&mut game, |game| game.state.lifecycle.is_empty());
+        assert_eq!(game.state.players[0].inventory[&Good::Food], owner_food + 1);
+        assert_eq!(game.state.players[1].inventory.get(&Good::Food), None);
+        assert_eq!(game.state.players[1].inventory[&Good::Wood], 2);
+        assert_eq!(game.card_observation(0).mail_lots.len(), 3);
+
+        apply(
+            &mut game,
+            Command::ChooseCard {
+                player: 1,
+                card: CardId::Well,
+                cost: CostChoice::Resources,
+            },
+        );
+        run_until(&mut game, |game| game.state.pending.is_none());
+        assert_eq!(game.state.players[1].inventory, goods(&[(Good::Wood, 1)]));
     }
 
     #[test]
