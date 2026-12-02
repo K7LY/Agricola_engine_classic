@@ -8967,6 +8967,106 @@ mod tests {
         );
     }
     #[test]
+    fn alpha_open_gate_returns_a_housed_sheep_and_keeps_its_earned_point() {
+        use crate::farm::{Animal, AnimalPen, AnimalPlacement};
+
+        let mut game = work_end_fixture(4, 0);
+        game.state.card_table = crate::card_table::CardTable::new([
+            vec![CardId::OpenGate, CardId::Spices, CardId::MadonnaStatue],
+            vec![],
+            vec![],
+            vec![],
+            vec![],
+        ])
+        .unwrap();
+        for card in [CardId::OpenGate, CardId::Spices] {
+            let prepared = game
+                .state
+                .card_table
+                .prepare_play(
+                    0,
+                    card,
+                    &goods(&[(Good::Stone, 1)]),
+                    cards::CostChoice::Resources,
+                    None,
+                    4,
+                )
+                .unwrap();
+            let event = game.allocate_id().unwrap();
+            game.state.card_table.commit_play(prepared, event).unwrap();
+        }
+        game.state.players[0].inventory.insert(Good::Sheep, 1);
+        game.state.players[0].housing = vec![AnimalPlacement {
+            pen: AnimalPen::House {},
+            animal: Animal::Sheep,
+            count: 1,
+        }];
+
+        run_until(&mut game, "open-gate-offer", |game| {
+            game.timing_observation().is_some()
+        });
+        let timing = game.timing_observation().unwrap();
+        assert_eq!(timing.operation.target, "harvest-feeding");
+        assert_eq!(timing.boundary, Boundary::Start);
+        let choice = timing
+            .choices
+            .iter()
+            .find(|choice| choice.source_card == CardId::OpenGate)
+            .unwrap();
+        let payment = Command::ChooseEffectOption {
+            player: 0,
+            key: choice.key,
+            option: EffectOption::PayThenReceive {
+                cost: goods(&[(Good::Sheep, 1)]),
+                goods: Inventory::new(),
+            },
+        };
+        assert!(game.legal_actions().contains(&payment));
+        game.apply("open-gate-pay", payment).unwrap();
+        run_until(&mut game, "open-gate-housing", |game| {
+            game.housing_observation().is_some()
+        });
+        let housing = game.housing_observation().unwrap();
+        assert!(housing.owned.is_empty());
+        assert!(housing.recommended.released.is_empty());
+        game.apply(
+            "open-gate-settle-housing",
+            Command::ChooseHousing {
+                player: 0,
+                plan: housing.recommended,
+            },
+        )
+        .unwrap();
+        run_until(&mut game, "open-gate-feed", |game| {
+            game.feeding_observation().is_some()
+        });
+        assert!(game.state.players[0].housing.is_empty());
+        assert!(!game.state.players[0].inventory.contains_key(&Good::Sheep));
+        assert_eq!(game.calculate_outcome().scores[0].cards, 2);
+
+        let return_gate = game
+            .state
+            .card_table
+            .prepare_play(
+                0,
+                CardId::MadonnaStatue,
+                &Inventory::new(),
+                cards::CostChoice::ReturnImprovements {
+                    cards: vec![CardId::OpenGate, CardId::Spices],
+                },
+                None,
+                5,
+            )
+            .unwrap();
+        let event = game.allocate_id().unwrap();
+        game.state
+            .card_table
+            .commit_play(return_gate, event)
+            .unwrap();
+        assert_eq!(game.calculate_outcome().scores[0].cards, 3);
+    }
+
+    #[test]
     fn feeding_during_receipt_resolves_before_that_players_payment() {
         let mut game = work_end_fixture(4, 0);
         game.state.card_table = crate::card_table::CardTable::new([

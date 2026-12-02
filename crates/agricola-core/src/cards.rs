@@ -3728,7 +3728,7 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
         CardId::Fisherman => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::Ratcatcher => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::CloisterDweller => (CardKind::Occupation, Inventory::new(), 0, 0),
-        CardId::Keys => (CardKind::MinorImprovement, goods(&[(Stone, 1)]), 0, 1),
+        CardId::Keys | CardId::OpenGate => (CardKind::MinorImprovement, goods(&[(Stone, 1)]), 0, 1),
         CardId::FieldWarden => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::HeadOfTheFamily => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::ClayDigger => (CardKind::Occupation, Inventory::new(), 0, 0),
@@ -4486,6 +4486,16 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
                 maximum: 2,
             };
             d.abilities.push(a);
+        }
+        CardId::OpenGate => {
+            let mut payment = ability(Target::HarvestFeeding, Selector::Owner, vec![]);
+            payment.trigger.boundary = Boundary::Start;
+            payment.execution = Execution::Optional;
+            payment.effect = AbilityEffect::PayForPointsWithGoods {
+                costs: vec![goods(&[(Sheep, 1)])],
+                points: 1,
+            };
+            d.abilities.push(payment);
         }
         CardId::CubeCutter => {
             let mut a = ability(Target::HarvestField, Selector::Owner, vec![]);
