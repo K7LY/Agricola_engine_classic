@@ -262,6 +262,9 @@ pub enum Selector {
     OwnerImprovementPlayIncludingSelf,
     OwnerSourcePlay,
     OwnerPositiveGrainHarvest,
+    OwnerHarvestedGoodsAtLeast {
+        minimum: u32,
+    },
     OwnerEmptiedCropFields,
     OwnerFamilyGrowthSpace,
     OwnerVegetableReceiptOutsideFullHarvest,
@@ -3283,6 +3286,12 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
         CardId::ResourceCollector => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::Birthstone => (CardKind::MinorImprovement, Inventory::new(), 0, 0),
         CardId::GrainMarket => (CardKind::MinorImprovement, Inventory::new(), 0, 1),
+        CardId::FarmSchool => (
+            CardKind::MinorImprovement,
+            goods(&[(Wood, 1), (Reed, 1)]),
+            2,
+            1,
+        ),
         CardId::HolidayPresent => (CardKind::MinorImprovement, Inventory::new(), 0, 0),
         CardId::TreeHouse => (
             CardKind::MinorImprovement,
@@ -4455,6 +4464,17 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
             };
             d.abilities.push(a);
         }
+        CardId::FarmSchool => d.abilities.push(granted_action_ability(
+            Target::HarvestField,
+            Boundary::End,
+            Selector::OwnerHarvestedGoodsAtLeast { minimum: 2 },
+            Condition::Always,
+            GrantedAction::PlayCard {
+                occupation_food_cost: 2,
+                allow_occupation: true,
+                allow_minor: false,
+            },
+        )),
         CardId::HolidayPresent => {}
         CardId::TreeHouse => d.modifiers.push(Modifier::FamilyRoomCapacity {
             materials: &[HouseMaterial::Clay, HouseMaterial::Stone],
@@ -13480,6 +13500,7 @@ pub struct TriggerFacts<'a> {
     pub action_adjacent_to_occupied_family_growth: bool,
     pub owner_births_before_play: u32,
     pub owner_grain_harvested_in_phase: u32,
+    pub owner_goods_harvested_in_phase: u32,
     pub owner_emptied_crop_fields: u32,
     pub room_marker_choices: &'a [crate::farm::CellId],
 }
@@ -13739,6 +13760,9 @@ fn matches_trigger(id: CardId, a: &Ability, ctx: &TriggerContext<'_>) -> bool {
             Selector::OwnerSourcePlay => ctx.actor_is_owner && ctx.played_card == Some(id),
             Selector::OwnerPositiveGrainHarvest => {
                 ctx.actor_is_owner && ctx.card_facts.owner_grain_harvested_in_phase > 0
+            }
+            Selector::OwnerHarvestedGoodsAtLeast { minimum } => {
+                ctx.actor_is_owner && ctx.card_facts.owner_goods_harvested_in_phase >= minimum
             }
             Selector::OwnerEmptiedCropFields => {
                 ctx.actor_is_owner && ctx.card_facts.owner_emptied_crop_fields > 0

@@ -2121,18 +2121,18 @@ impl Game {
         )
     }
 
-    fn owner_grain_harvested_in_phase(&self, owner: usize, context: &TimingContext) -> u32 {
+    fn owner_field_harvest_counts(&self, owner: usize, context: &TimingContext) -> (u32, u32) {
         if context.target() != Some(Target::HarvestField)
             || context.boundary != Boundary::End
-            || context.actor != Some(owner)
-            || self
-                .state
-                .card_table
-                .rule_source(owner, CardId::GrainMarket)
-                .is_none()
+            || context.actor.is_some_and(|actor| actor != owner)
+            || ![CardId::GrainMarket, CardId::FarmSchool]
+                .into_iter()
+                .any(|card| self.state.card_table.rule_source(owner, card).is_some())
         {
-            return 0;
+            return (0, 0);
         }
+        // A harvest can spend its crop before a stock receipt. The completed
+        // harvest body belongs to its phase even when the destination changes.
         self.state
             .lifecycle_trace
             .iter()
@@ -2147,12 +2147,15 @@ impl Game {
                     source_player,
                     goods,
                     ..
-                }) if *source_player == owner => {
-                    Some(goods.get(&Good::Grain).copied().unwrap_or(0))
-                }
+                }) if *source_player == owner => Some(goods),
                 _ => None,
             })
-            .sum()
+            .fold((0_u32, 0_u32), |(grain, total), goods| {
+                (
+                    grain.saturating_add(goods.get(&Good::Grain).copied().unwrap_or(0)),
+                    goods.values().copied().fold(total, u32::saturating_add),
+                )
+            })
     }
     pub(crate) fn source_uses(&self, activation: AbilityUseKey) -> u32 {
         self.state
@@ -4550,6 +4553,8 @@ impl Game {
         } else {
             (Vec::new(), false, false)
         };
+        let (owner_grain_harvested_in_phase, owner_goods_harvested_in_phase) =
+            self.owner_field_harvest_counts(owner, context);
         let context = context
             .card_context(
                 owner,
@@ -4703,8 +4708,8 @@ impl Game {
                         .then(|| self.worker_action_repeat(context))
                         .flatten(),
                     owner_births_before_play: self.owner_births_before_play(owner, context),
-                    owner_grain_harvested_in_phase: self
-                        .owner_grain_harvested_in_phase(owner, context),
+                    owner_grain_harvested_in_phase,
+                    owner_goods_harvested_in_phase,
                     owner_emptied_crop_fields: if card == CardId::EdibleRoots {
                         self.owner_emptied_crop_fields(owner, context)
                     } else {
@@ -5688,6 +5693,8 @@ impl Game {
                 .iter()
                 .copied()
                 .collect();
+            let (owner_grain_harvested_in_phase, owner_goods_harvested_in_phase) =
+                self.owner_field_harvest_counts(owner, &context);
             let Some(trigger) = context.card_context(
                 owner,
                 &self.state.players[owner].inventory,
@@ -5751,8 +5758,8 @@ impl Game {
                         .then(|| self.worker_action_repeat(&context))
                         .flatten(),
                     owner_births_before_play: self.owner_births_before_play(owner, &context),
-                    owner_grain_harvested_in_phase: self
-                        .owner_grain_harvested_in_phase(owner, &context),
+                    owner_grain_harvested_in_phase,
+                    owner_goods_harvested_in_phase,
                     owner_emptied_crop_fields: if owner_cards.contains(&CardId::EdibleRoots) {
                         self.owner_emptied_crop_fields(owner, &context)
                     } else {
@@ -6711,6 +6718,8 @@ impl Game {
                         } else {
                             (Vec::new(), false, false)
                         };
+                        let (owner_grain_harvested_in_phase, owner_goods_harvested_in_phase) =
+                            self.owner_field_harvest_counts(binding.owner(), &frame.context);
                         deferred_payment
                             || frame
                                 .context
@@ -6815,11 +6824,8 @@ impl Game {
                                             binding.owner(),
                                             &frame.context,
                                         ),
-                                        owner_grain_harvested_in_phase: self
-                                            .owner_grain_harvested_in_phase(
-                                                binding.owner(),
-                                                &frame.context,
-                                            ),
+                                        owner_grain_harvested_in_phase,
+                                        owner_goods_harvested_in_phase,
                                         owner_emptied_crop_fields: 0,
                                         room_marker_choices: &[],
                                         normal_family_feed_completed: self

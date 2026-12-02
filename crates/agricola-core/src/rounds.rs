@@ -8186,6 +8186,144 @@ mod tests {
         assert_eq!(game.state.players[1].inventory[&Good::Grain], 1);
     }
     #[test]
+    fn delta_farm_school_counts_its_own_harvest_and_grants_a_paid_occupation() {
+        fn planted(crops: &[Crop]) -> Farm {
+            let cells: Vec<_> = (0..crops.len())
+                .map(|i| CellId::new(2 + i as u8, 0).unwrap())
+                .collect();
+            let (farm, _) = Farm::new()
+                .plan(FarmPlan::Plow {
+                    cells: cells.clone(),
+                    source: crate::PlowSource::Ordinary,
+                })
+                .unwrap();
+            farm.plan(FarmPlan::Sow {
+                plantings: cells
+                    .into_iter()
+                    .zip(crops.iter().copied())
+                    .map(|(cell, crop)| Planting {
+                        site: cell.into(),
+                        crop,
+                    })
+                    .collect(),
+            })
+            .unwrap()
+            .0
+        }
+
+        let card = CardId::FarmSchool;
+        let occupation = CardId::Fieldsman;
+        let owned = [
+            CardId::Woodcutter,
+            CardId::ClayMixer,
+            card,
+            CardId::GrainMarket,
+        ];
+        for (crops, qualifies) in [
+            (&[Crop::Grain][..], false),
+            (&[Crop::Grain, Crop::Vegetable][..], true),
+        ] {
+            let mut game = work_end_fixture(4, 0);
+            game.state.card_table = crate::card_table::CardTable::new([
+                owned.into_iter().chain([occupation]).collect(),
+                vec![],
+                vec![],
+                vec![],
+                vec![],
+            ])
+            .unwrap();
+            game.state.players[0].farm = planted(&[Crop::Grain; 3]);
+            for played in owned {
+                let fee =
+                    (cards::metadata(played).kind == cards::CardKind::Occupation).then_some(0);
+                let conditions = game.card_play_conditions(0, fee);
+                let prepared = game
+                    .state
+                    .card_table
+                    .prepare_play_with_conditions(
+                        0,
+                        played,
+                        &goods(&[(Good::Wood, 1), (Good::Reed, 1)]),
+                        cards::CostChoice::Resources,
+                        conditions,
+                        4,
+                    )
+                    .unwrap();
+                let event = game.allocate_id().unwrap();
+                game.state
+                    .card_table
+                    .commit_play_with_farm(
+                        prepared,
+                        event,
+                        conditions.farm,
+                        cards::CardPlayTiming::Ordinary,
+                    )
+                    .unwrap();
+            }
+            game.state.players[0].farm = planted(crops);
+            game.state.players[0].inventory = goods(&[(Good::Food, 2), (Good::Grain, 2)]);
+            game.state.players[1].farm = planted(&[Crop::Grain, Crop::Vegetable]);
+
+            run_until(&mut game, "farm-school-field", |g| {
+                g.timing_observation().is_some() || g.feeding_observation().is_some()
+            });
+            let timing = game.timing_observation().unwrap();
+            assert_eq!(timing.operation.target, "harvest-field");
+            assert_eq!(timing.boundary, Boundary::End);
+            assert!(
+                timing
+                    .choices
+                    .iter()
+                    .any(|choice| choice.source_card == CardId::GrainMarket)
+            );
+            let school = timing
+                .choices
+                .iter()
+                .find(|choice| choice.source_card == card);
+            assert_eq!(school.is_some(), qualifies);
+            let Some(school) = school else {
+                continue;
+            };
+            assert_eq!(
+                school.effect,
+                TimingEffect::GrantAction {
+                    action: cards::GrantedAction::PlayCard {
+                        occupation_food_cost: 2,
+                        allow_occupation: true,
+                        allow_minor: false,
+                    },
+                }
+            );
+
+            game.apply(
+                "farm-school-grant",
+                Command::ChooseEffect {
+                    player: 0,
+                    key: school.key,
+                },
+            )
+            .unwrap();
+            let play = Command::ChooseCard {
+                player: 0,
+                card: occupation,
+                cost: CostChoice::Resources,
+            };
+            assert!(game.legal_actions().contains(&play));
+            game.apply("farm-school-play", play).unwrap();
+            run_until(&mut game, "farm-school-commit", |game| {
+                game.state
+                    .card_table
+                    .owned(0)
+                    .unwrap()
+                    .contains(&occupation)
+            });
+            assert!(!game.state.players[0].inventory.contains_key(&Good::Food));
+            assert_eq!(game.state.players[0].inventory[&Good::Grain], 3);
+            assert_eq!(game.state.players[0].inventory[&Good::Vegetable], 1);
+        }
+    }
+
+    #[test]
     fn i_harvest_helper_offers_only_remaining_opponent_grain_fields() {
         let card = CardId::try_from(101223).unwrap();
         let mut game = harvest_card_fixture(card);
