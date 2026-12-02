@@ -3728,6 +3728,7 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
         CardId::Fisherman => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::Ratcatcher => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::CloisterDweller => (CardKind::Occupation, Inventory::new(), 0, 0),
+        CardId::Ruins => (CardKind::MinorImprovement, goods(&[(Stone, 4)]), 0, 3),
         CardId::Keys | CardId::OpenGate => (CardKind::MinorImprovement, goods(&[(Stone, 1)]), 0, 1),
         CardId::FieldWarden => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::HeadOfTheFamily => (CardKind::Occupation, Inventory::new(), 0, 0),
@@ -4463,6 +4464,17 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
                 points: 3,
             },
         }),
+        CardId::Ruins => {
+            let mut withdrawal = ability(Target::HarvestField, Selector::Owner, vec![]);
+            withdrawal.trigger.boundary = Boundary::During;
+            withdrawal.execution = Execution::Optional;
+            withdrawal.effect = AbilityEffect::BuyCardStock {
+                good: Stone,
+                quantity: 4,
+                food_cost: 0,
+            };
+            d.abilities.push(withdrawal);
+        }
         CardId::SeedTrader => {
             for (good, food_cost) in [(Grain, 2), (Vegetable, 3)] {
                 let mut a = ability(Target::Game, Selector::Owner, vec![]);
@@ -14885,10 +14897,18 @@ pub fn trigger_effect(
             {
                 return Ok(None);
             }
-            Effect::PayThenReceive {
-                source: id,
-                cost,
-                goods: goods(&[(good, 1)]),
+            let withdrawal = goods(&[(good, 1)]);
+            if cost.is_empty() {
+                Effect::Receive {
+                    source: id,
+                    goods: withdrawal,
+                }
+            } else {
+                Effect::PayThenReceive {
+                    source: id,
+                    cost,
+                    goods: withdrawal,
+                }
             }
         }
         AbilityEffect::BuyGoodsSequence { top_first } => {

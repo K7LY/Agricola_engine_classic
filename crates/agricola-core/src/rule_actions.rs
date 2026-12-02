@@ -1749,14 +1749,22 @@ impl Game {
                     .abilities
                     .iter()
                     .enumerate()
-                    .any(|(index, ability)| match ability.effect {
-                        cards::AbilityEffect::BuyCardStock { .. } => {
-                            self.finite_card_stock_remaining(card, Some(source), index as u16) > 0
+                    .any(|(index, ability)| {
+                        if ability.trigger.target != Target::Game
+                            || ability.trigger.boundary != Boundary::During
+                        {
+                            return false;
                         }
-                        cards::AbilityEffect::BuyPriceMarkerStock => {
-                            self.source_uses(source.use_key()) == 0
+                        match ability.effect {
+                            cards::AbilityEffect::BuyCardStock { .. } => {
+                                self.finite_card_stock_remaining(card, Some(source), index as u16)
+                                    > 0
+                            }
+                            cards::AbilityEffect::BuyPriceMarkerStock => {
+                                self.source_uses(source.use_key()) == 0
+                            }
+                            _ => false,
                         }
-                        _ => false,
                     })
             })
     }
@@ -16536,6 +16544,98 @@ mod tests {
             goods(&[(Good::Food, 10), (Good::Grain, 2), (Good::Vegetable, 2)])
         );
         assert!(game.during_ability_choices().is_empty());
+    }
+
+    #[test]
+    fn alpha_ruins_field_harvest_withdrawal_preserves_the_finite_card_stock() {
+        let ruins = CardId::Ruins;
+        let mut game = fixture(0, [vec![ruins], vec![], vec![], vec![], vec![]]);
+        activate(&mut game, 0, ruins);
+        game.state.players[0].inventory.clear();
+        let activation_event_id = game.state.card_table.activation(ruins).unwrap().event_id;
+        let stock = |game: &Game| {
+            game.card_stock_observations()
+                .into_iter()
+                .find(|stock| stock.card == ruins && stock.owner == 0)
+                .unwrap()
+                .goods
+        };
+        assert_eq!(stock(&game), vec![Good::Stone; 4]);
+        assert!(game.during_ability_choices().is_empty());
+
+        for (round, expected) in [(4, 0), (7, 1), (9, 2), (11, 3), (13, 4), (14, 4)] {
+            game.state.phase = Phase::Harvest;
+            game.state.round = round;
+            let harvest = game.operation("harvest", None).unwrap();
+            game.state.round_context.harvest_id = Some(harvest.event_id);
+            let field = game
+                .operation("harvest-field", Some(harvest.event_id))
+                .unwrap();
+            let during = LifecycleStep::new(
+                Phase::Harvest,
+                round,
+                &field,
+                Some(Boundary::During),
+                Some(0),
+                LifecycleEffect::None,
+            );
+            game.state.lifecycle.push_back(during.clone());
+            apply(&mut game, Command::Advance);
+
+            if round == 14 {
+                assert!(game.timing_observation().is_none());
+            } else {
+                let timing = game.timing_observation().unwrap();
+                assert_eq!(timing.choices.len(), 1);
+                let choice = &timing.choices[0];
+                assert_eq!(choice.source_card, ruins);
+                apply(
+                    &mut game,
+                    if round == 4 {
+                        Command::FinishTiming { player: 0 }
+                    } else {
+                        Command::ChooseEffect {
+                            player: 0,
+                            key: choice.key,
+                        }
+                    },
+                );
+                finish_selected(&mut game);
+                if game.timing_observation().is_some() {
+                    apply(&mut game, Command::FinishTiming { player: 0 });
+                }
+            }
+            assert_eq!(
+                game.state.players[0]
+                    .inventory
+                    .get(&Good::Stone)
+                    .copied()
+                    .unwrap_or(0),
+                expected
+            );
+            assert_eq!(stock(&game), vec![Good::Stone; (4 - expected) as usize]);
+
+            if round == 7 {
+                // The field phase can expose a second During checkpoint.
+                game.state.lifecycle.push_back(during);
+                apply(&mut game, Command::Advance);
+                assert!(game.timing_observation().is_none());
+            }
+        }
+
+        let receipts = game.state.lifecycle_trace.iter().filter(|event| {
+            event.boundary.is_none()
+                && matches!(
+                    &event.result,
+                    Some(LifecycleResult::AbilityReceipt {
+                        from: GoodsSource::CardStock { card, activation_event_id: actual },
+                        goods,
+                        ..
+                    }) if *card == ruins && *actual == activation_event_id
+                        && goods.get(&Good::Stone) == Some(&1)
+                )
+        });
+        assert_eq!(receipts.count(), 4);
     }
 
     #[test]
