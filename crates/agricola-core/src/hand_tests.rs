@@ -1057,8 +1057,12 @@ fn k_clapper_printed_cost_and_points() {
 }
 
 #[test]
-fn k_ploughs_source_limits_and_exhaustion_use_existing_activation_counter() {
-    for (card, uses) in [(CardId::SwingPlough, 2), (CardId::CrookedPlough, 1)] {
+fn ploughs_limit_fields_by_action_space_and_exhaust_on_final_use() {
+    for (card, uses) in [
+        (CardId::SwingPlough, 2),
+        (CardId::CrookedPlough, 1),
+        (CardId::SteelPlow, 1),
+    ] {
         let occupations = [
             CardId::OrganicFarmer,
             CardId::Constable,
@@ -1073,7 +1077,7 @@ fn k_ploughs_source_limits_and_exhaustion_use_existing_activation_counter() {
             }
         }))
         .unwrap();
-        let stock = goods(&[(Good::Food, 10), (Good::Wood, 3)]);
+        let stock = goods(&[(Good::Food, 10), (Good::Wood, 3), (Good::Stone, 1)]);
         for (index, id) in occupations.into_iter().chain([card]).enumerate() {
             let prepared = game
                 .state
@@ -1091,9 +1095,13 @@ fn k_ploughs_source_limits_and_exhaustion_use_existing_activation_counter() {
             game.state.card_table.commit_play(prepared, event).unwrap();
         }
         assert!(game.upgraded_plow_plans(1, "plow_field").is_empty());
-        assert!(game.upgraded_plow_plans(0, "plow_and_sow").is_empty());
+        assert_eq!(
+            game.upgraded_plow_plans(0, "plow_and_sow").is_empty(),
+            card != CardId::SteelPlow
+        );
         let source = PlowSource::Card { card };
-        let cells = [2, 3, 4].map(|cell| CellId::try_from(cell).unwrap());
+        let field_cells = [2, 3, 4, 7].map(|cell| CellId::try_from(cell).unwrap());
+        let cells = &field_cells[..if card == CardId::SteelPlow { 4 } else { 3 }];
         assert!(
             game.upgraded_plow_plans(0, "plow_field")
                 .contains(&FarmPlan::Plow {
@@ -1113,7 +1121,7 @@ fn k_ploughs_source_limits_and_exhaustion_use_existing_activation_counter() {
             )
             .unwrap()
             .unwrap();
-        assert!(
+        assert_eq!(
             game.validate_plow_source(
                 0,
                 "plow_and_sow",
@@ -1123,7 +1131,8 @@ fn k_ploughs_source_limits_and_exhaustion_use_existing_activation_counter() {
                     cells: cells.to_vec()
                 }
             )
-            .is_err()
+            .is_ok(),
+            card == CardId::SteelPlow
         );
         assert!(
             game.validate_plow_source(

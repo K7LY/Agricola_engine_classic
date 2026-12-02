@@ -775,7 +775,9 @@ impl CardId {
     pub const Hoarder: Self = Self(110030);
     pub const Attic: Self = Self(110060);
     pub const Cookies: Self = Self(110071);
-    pub const IMPLEMENTED: [Self; 616] = [
+    pub const SteelPlow: Self = Self(110109);
+    pub const IMPLEMENTED: [Self; 617] = [
+        Self::SteelPlow,
         Self::Cookies,
         Self::Attic,
         Self::Hoarder,
@@ -1490,7 +1492,7 @@ mod tests {
         assert_eq!(counts, [(53, 73), (43, 48), (43, 48)]);
         assert_eq!(Deck::ALL_ACTIVE.len(), 18);
         assert_eq!(all_metadata().len(), 1033);
-        assert_eq!(CardId::IMPLEMENTED.len(), 616);
+        assert_eq!(CardId::IMPLEMENTED.len(), 617);
         assert_eq!(CardId::MAJORS.len(), 10);
         assert_eq!(
             CardId::IMPLEMENTED
@@ -1563,9 +1565,9 @@ mod tests {
                 .iter()
                 .filter(|&&id| metadata(id).kind == CardKind::MinorImprovement)
                 .count(),
-            284
+            285
         );
-        assert_eq!(CardId::IMPLEMENTED.len() - CardId::MAJORS.len(), 606);
+        assert_eq!(CardId::IMPLEMENTED.len() - CardId::MAJORS.len(), 607);
         for id in CardId::MAJORS {
             assert_eq!(metadata(id).kind, CardKind::MajorImprovement);
         }

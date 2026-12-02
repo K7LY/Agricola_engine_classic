@@ -1599,7 +1599,7 @@ pub enum EndScoreRule {
     },
     FieldMinimum {
         ordinary_minimum: u32,
-        conflicting_cards: [CardId; 9],
+        conflicting_cards: [CardId; 10],
         conflicting_minimum: u32,
         points: u32,
     },
@@ -3571,6 +3571,12 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
         ),
         CardId::BakersKitchen => (CardKind::MinorImprovement, goods(&[(Stone, 2)]), 0, 4),
         CardId::VillageWell => (CardKind::MinorImprovement, Inventory::new(), 0, 5),
+        CardId::SteelPlow => (
+            CardKind::MinorImprovement,
+            goods(&[(Wood, 3), (Stone, 1)]),
+            3,
+            0,
+        ),
         CardId::RidingPlough => (CardKind::MinorImprovement, goods(&[(Wood, 4)]), 3, 0),
         CardId::TurnwrestPlow => (CardKind::MinorImprovement, goods(&[(Wood, 3)]), 2, 0),
         CardId::MoldboardPlough => (CardKind::MinorImprovement, goods(&[(Wood, 2)]), 1, 0),
@@ -5497,6 +5503,7 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
                     CardId::CrookedPlough,
                     CardId::Yoke,
                     CardId::StumpJumpPlow,
+                    CardId::SteelPlow,
                 ],
                 conflicting_minimum: 6,
                 points: 2,
@@ -5908,18 +5915,16 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
         | CardId::MoldboardPlough
         | CardId::Harrow
         | CardId::SwingPlough
+        | CardId::SteelPlow
         | CardId::CrookedPlough => d.modifiers.push(Modifier::PlowUpgrade {
             rule: crate::ploughs::PlowUpgradeRule {
-                maximum_fields: if matches!(
-                    id,
+                maximum_fields: match id {
+                    CardId::SteelPlow => 4,
                     CardId::RidingPlough
-                        | CardId::TurnwrestPlow
-                        | CardId::SwingPlough
-                        | CardId::CrookedPlough
-                ) {
-                    3
-                } else {
-                    2
+                    | CardId::TurnwrestPlow
+                    | CardId::SwingPlough
+                    | CardId::CrookedPlough => 3,
+                    _ => 2,
                 },
                 maximum_uses: if matches!(
                     id,
