@@ -5210,6 +5210,7 @@ fn designer_room(
         base_card: None,
         substitutions: cards::HouseCostPlan {
             construction_discount: None,
+            contractor_resource: None,
             reed,
             frame,
             designer: Some(cards::DesignerRoomPlan {
@@ -5813,6 +5814,7 @@ fn g_stone_crane_designer_bounds_copied_room_options_and_accepts_unlisted_paymen
                     base_card: None,
                     substitutions: cards::HouseCostPlan {
                         construction_discount: Some(Good::Wood),
+                        contractor_resource: None,
                         reed: cards::ReedCostPlan::Ordinary,
                         frame: None,
                         designer: Some(cards::DesignerRoomPlan {

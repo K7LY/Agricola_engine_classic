@@ -357,6 +357,7 @@ fn k_wood_carver_rejects_substituted_wood_in_clay_and_stone_room_quotes() {
             base_card: None,
             substitutions: cards::HouseCostPlan {
                 construction_discount: None,
+                contractor_resource: None,
                 designer: None,
                 reed: cards::ReedCostPlan::Ordinary,
                 frame: Some(if material == HouseMaterial::Clay {

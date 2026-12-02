@@ -809,6 +809,7 @@ impl Game {
                             reed: cards::ReedCostPlan::Ordinary,
                             frame: None,
                             construction_discount: None,
+                            contractor_resource: None,
                         },
                     ),
                     cards::RoomCostChoice::Card { card } => (
@@ -818,6 +819,7 @@ impl Game {
                             reed: cards::ReedCostPlan::Ordinary,
                             frame: None,
                             construction_discount: None,
+                            contractor_resource: None,
                         },
                     ),
                     cards::RoomCostChoice::Modified {
@@ -991,6 +993,7 @@ impl Game {
                                 reed: cards::ReedCostPlan::Ordinary,
                                 frame: None,
                                 construction_discount: None,
+                                contractor_resource: None,
                             });
                             cost.keys()
                                 .filter(|good| {
@@ -3144,6 +3147,7 @@ mod tests {
     fn clay_roof_substitution(amount: u32) -> cards::HouseCostPlan {
         cards::HouseCostPlan {
             construction_discount: None,
+            contractor_resource: None,
             designer: None,
             reed: cards::ReedCostPlan::Roofs {
                 clay: amount,
@@ -3194,6 +3198,7 @@ mod tests {
                 let substitutions = cards::HouseCostPlan {
                     designer: None,
                     construction_discount: None,
+                    contractor_resource: None,
                     reed: cards::ReedCostPlan::Ordinary,
                     frame: Some(cards::FrameMaterial::Clay),
                 };
@@ -4870,6 +4875,7 @@ mod tests {
                         room_costs: vec![],
                         renovation_cost: Some(cards::HouseCostPlan {
                             construction_discount: None,
+                            contractor_resource: None,
                             designer: None,
                             reed: cards::ReedCostPlan::Roofs { clay: 1, wood: 0 },
                             frame: None

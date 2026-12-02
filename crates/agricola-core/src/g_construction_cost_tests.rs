@@ -375,6 +375,7 @@ fn discounted(good: Good) -> cards::RoomCostChoice {
             reed: cards::ReedCostPlan::Ordinary,
             frame: None,
             construction_discount: Some(good),
+            contractor_resource: None,
         },
     }
 }
@@ -680,6 +681,7 @@ fn g_stone_crane_renovation_grant_copies_only_next_material_and_whole_cost() {
         reed: cards::ReedCostPlan::Ordinary,
         frame: None,
         construction_discount: Some(Good::Clay),
+        contractor_resource: None,
     };
     assert_eq!(
         game.quote_farm_cost(

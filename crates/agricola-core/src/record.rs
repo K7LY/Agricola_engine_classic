@@ -3278,6 +3278,7 @@ mod tests {
     fn mixed_house_wire_is_strict_and_round_trips() {
         let plan = cards::HouseCostPlan {
             construction_discount: None,
+            contractor_resource: None,
             designer: None,
             reed: cards::ReedCostPlan::Roofs { clay: 1, wood: 1 },
             frame: Some(cards::FrameMaterial::Clay),
@@ -3312,6 +3313,7 @@ mod tests {
     fn clay_roof_renovation_choice_round_trips_through_semantic_record() {
         let choice = cards::HouseCostPlan {
             construction_discount: None,
+            contractor_resource: None,
             designer: None,
             reed: cards::ReedCostPlan::Roofs { clay: 1, wood: 0 },
             frame: None,

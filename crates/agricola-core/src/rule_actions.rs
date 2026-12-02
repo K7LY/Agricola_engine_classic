@@ -14266,6 +14266,7 @@ mod tests {
         apply(&mut game, claim);
         let sub = cards::HouseCostPlan {
             construction_discount: None,
+            contractor_resource: None,
             designer: None,
             reed: cards::ReedCostPlan::Roofs { clay: 1, wood: 0 },
             frame: None,
@@ -14758,6 +14759,7 @@ mod tests {
             trowel_plan(Some(cards::HouseCostPlan {
                 designer: None,
                 construction_discount: None,
+                contractor_resource: None,
                 reed: cards::ReedCostPlan::Roofs { clay: 1, wood: 0 },
                 frame: None,
             })),

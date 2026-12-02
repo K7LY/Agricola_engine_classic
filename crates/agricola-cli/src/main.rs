@@ -3295,6 +3295,7 @@ mod tests {
             serde_json::from_str::<agricola_core::cards::HouseCostPlan>(&parsed).unwrap(),
             agricola_core::cards::HouseCostPlan {
                 construction_discount: None,
+                contractor_resource: None,
                 designer: None,
                 reed: agricola_core::cards::ReedCostPlan::Roofs { clay: 1, wood: 0 },
                 frame: None
