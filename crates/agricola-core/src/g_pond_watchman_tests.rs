@@ -576,3 +576,70 @@ fn g_pond_watchman_and_acrobat_move_in_starting_player_order() {
         2
     );
 }
+
+#[test]
+fn delta_forest_farmer_spends_wood_on_an_originally_empty_action() {
+    let card = CardId::ForestFarmer;
+    let mut game = Game::new(7, 0).unwrap();
+    game.state.card_table = CardTable::new([vec![card], vec![], vec![], vec![], vec![]]).unwrap();
+    activate(&mut game, 0, card);
+    for player in &mut game.state.players {
+        player.workers.fill(Some(format!("fixture-{}", player.id)));
+    }
+    game.state.players[0].inventory = goods(&[(Good::Wood, 1)]);
+    game.state.players[0].workers[0] = None;
+    game.state.players[1].workers[0] = Some("forest".into());
+    apply(
+        &mut game,
+        Command::Place {
+            player: 0,
+            worker: 0,
+            space: "plow_field".into(),
+        },
+    );
+    until(&mut game, |game| {
+        game.legal_actions()
+            .iter()
+            .any(|action| matches!(action, Command::ChooseFarm { .. }))
+    });
+    let plow = game
+        .legal_actions()
+        .into_iter()
+        .find(|action| matches!(action, Command::ChooseFarm { .. }))
+        .unwrap();
+    apply(&mut game, plow);
+    until(&mut game, |game| {
+        game.active_work_movement_window().is_some()
+    });
+    assert_eq!(
+        game.active_work_movement_window().unwrap().owner_order,
+        vec![1, 2, 3, 4, 0]
+    );
+    game.state.players[1].workers[0] = Some("vacated-fixture".into());
+    let move_to = |game: &Game, space: &str| {
+        game.legal_actions().into_iter().find(|action| {
+        matches!(action, Command::MoveFamily { source, space: actual, .. } if *source == card && actual == space)
+    })
+    };
+    assert!(move_to(&game, "forest").is_none());
+    let mut unfunded = game.clone();
+    unfunded.state.players[0].inventory = goods(&[(Good::Food, 3)]);
+    assert!(move_to(&unfunded, "day_laborer").is_none());
+
+    let move_worker = move_to(&game, "day_laborer").unwrap();
+    apply(&mut game, move_worker);
+    until(&mut game, |game| {
+        game.state.pending.is_none() && game.state.lifecycle.is_empty()
+    });
+    assert_eq!(
+        game.state.players[0].workers[0].as_deref(),
+        Some("day_laborer")
+    );
+    assert_eq!(game.state.players[0].inventory, goods(&[(Good::Food, 2)]));
+    assert!(
+        !game
+            .legal_actions()
+            .iter()
+            .any(|action| matches!(action, Command::MoveFamily { source, .. } if *source == card))
+    );
+}

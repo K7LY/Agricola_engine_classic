@@ -781,7 +781,9 @@ impl CardId {
     pub const Almshouse: Self = Self(110056);
     pub const AppleTree: Self = Self(110058);
     pub const FreeRangeChickens: Self = Self(110083);
-    pub const IMPLEMENTED: [Self; 622] = [
+    pub const ForestFarmer: Self = Self(110023);
+    pub const IMPLEMENTED: [Self; 623] = [
+        Self::ForestFarmer,
         Self::FreeRangeChickens,
         Self::AppleTree,
         Self::Almshouse,
@@ -1502,7 +1504,7 @@ mod tests {
         assert_eq!(counts, [(53, 73), (43, 48), (43, 48)]);
         assert_eq!(Deck::ALL_ACTIVE.len(), 18);
         assert_eq!(all_metadata().len(), 1033);
-        assert_eq!(CardId::IMPLEMENTED.len(), 622);
+        assert_eq!(CardId::IMPLEMENTED.len(), 623);
         assert_eq!(CardId::MAJORS.len(), 10);
         assert_eq!(
             CardId::IMPLEMENTED
@@ -1568,7 +1570,7 @@ mod tests {
                 .iter()
                 .filter(|&&id| metadata(id).kind == CardKind::Occupation)
                 .count(),
-            324
+            325
         );
         assert_eq!(
             CardId::IMPLEMENTED
@@ -1577,7 +1579,7 @@ mod tests {
                 .count(),
             288
         );
-        assert_eq!(CardId::IMPLEMENTED.len() - CardId::MAJORS.len(), 612);
+        assert_eq!(CardId::IMPLEMENTED.len() - CardId::MAJORS.len(), 613);
         for id in CardId::MAJORS {
             assert_eq!(metadata(id).kind, CardKind::MajorImprovement);
         }

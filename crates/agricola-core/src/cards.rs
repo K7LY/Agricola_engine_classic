@@ -3462,7 +3462,9 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
         CardId::Opportunist => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::LateSleeper => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::LateBloomer => (CardKind::Occupation, Inventory::new(), 0, 0),
-        CardId::PondWatchman => (CardKind::Occupation, Inventory::new(), 0, 0),
+        CardId::PondWatchman | CardId::ForestFarmer => {
+            (CardKind::Occupation, Inventory::new(), 0, 0)
+        }
         CardId::Pilgrim => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::Mathematician => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::Hobbyist => (CardKind::Occupation, Inventory::new(), 0, 0),
@@ -5850,7 +5852,7 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
             a.effect = AbilityEffect::TakeFirstWorkTurn { fee: 1 };
             d.abilities.push(a);
         }
-        CardId::Acrobat | CardId::Countryman | CardId::PondWatchman => {
+        CardId::Acrobat | CardId::Countryman | CardId::PondWatchman | CardId::ForestFarmer => {
             d.modifiers.push(Modifier::EndWorkMovement {
                 rule: crate::work_movements::movement_rule(id).expect("movement card"),
             })
