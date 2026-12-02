@@ -14144,6 +14144,33 @@ fn clay_roof_real_e_hand_room_payment_save_retry_undo_and_public_record() {
 }
 
 #[test]
+fn alpha_hedge_master_awards_one_point_for_the_fence_operation_it_grants() {
+    let card = CardId::HedgeMaster;
+    let mut game = Game::new(57, 0).unwrap();
+    game.state.card_table = CardTable::new([vec![card], vec![], vec![], vec![], vec![]]).unwrap();
+    game.state.players[0].inventory = goods(&[(Good::Wood, 4), (Good::Food, 2)]);
+
+    place(&mut game, "occupation");
+    let play = game
+        .card_choices_for_card_at(0, "occupation", card)
+        .into_iter()
+        .next()
+        .unwrap();
+    apply(&mut game, play);
+    automatic(&mut game);
+    let fence = game.legal_actions().into_iter().find(|command| {
+        matches!(command, Command::ChooseFarm { plan: FarmPlan::Fence { edges }, .. } if edges.len() == 4)
+    }).expect("playing the occupation grants an ordinary fence operation");
+    apply(&mut game, fence);
+    finish(&mut game);
+
+    assert_eq!(game.state.players[0].farm.fences().len(), 4);
+    assert_eq!(game.state.players[0].inventory.get(&Good::Wood), None);
+    assert_eq!(game.calculate_outcome().scores[0].cards, 1);
+    assert_eq!(game.state.players[0].workers.iter().flatten().count(), 1);
+}
+
+#[test]
 fn fence_contracts_real_hedge_keeper_payment_save_retry_undo_and_public_record() {
     let mut game = (0..10_000)
         .map(|seed| Game::new(seed, 0).unwrap())

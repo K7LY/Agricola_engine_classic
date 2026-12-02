@@ -1021,6 +1021,9 @@ pub enum AbilityEffect {
     CollectGrowthFood,
     ClaimActionSpace,
     AwardEqualSizeLinePoints,
+    AwardPoints {
+        points: u32,
+    },
     PayForPoints {
         good: Good,
         cost_per_point: std::num::NonZeroU32,
@@ -3734,9 +3737,10 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
         CardId::Conservator => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::Fisherman => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::Ratcatcher => (CardKind::Occupation, Inventory::new(), 0, 0),
-        CardId::CloisterDweller | CardId::Godfather | CardId::FoodConnoisseur => {
-            (CardKind::Occupation, Inventory::new(), 0, 0)
-        }
+        CardId::CloisterDweller
+        | CardId::Godfather
+        | CardId::FoodConnoisseur
+        | CardId::HedgeMaster => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::Ruins => (CardKind::MinorImprovement, goods(&[(Stone, 4)]), 0, 3),
         CardId::Keys | CardId::OpenGate => (CardKind::MinorImprovement, goods(&[(Stone, 1)]), 0, 1),
         CardId::FieldWarden => (CardKind::Occupation, Inventory::new(), 0, 0),
@@ -6735,6 +6739,12 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
                     },
                 ));
             }
+        }
+        CardId::HedgeMaster => {
+            let mut reward = ability(Target::FenceBuild, Selector::Owner, vec![]);
+            reward.condition = Condition::ActualFencesBuiltAtLeast { amount: 1 };
+            reward.effect = AbilityEffect::AwardPoints { points: 1 };
+            d.abilities.push(reward);
         }
         CardId::HoeMaker => d.abilities.push(granted_action_ability(
             Target::FenceBuild,
@@ -12317,6 +12327,7 @@ pub fn on_play_with_facts(
             },
             true,
         )),
+        CardId::HedgeMaster => Some((GrantedAction::Fence, true)),
         CardId::MiniPasture => Some((GrantedAction::FenceSingleSpace, false)),
         CardId::Field => Some((
             GrantedAction::Plow {
@@ -14994,6 +15005,10 @@ pub fn trigger_effect(
                 goods: goods(&[(good, 1)]),
             }
         }
+        AbilityEffect::AwardPoints { points } => Effect::AwardPoints {
+            source: id,
+            bonus_points: points,
+        },
         AbilityEffect::AwardEqualSizeLinePoints => {
             let Some(facts) = work_player(ctx) else {
                 return Ok(None);
