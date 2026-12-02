@@ -1000,6 +1000,7 @@ pub enum AbilityEffect {
     ClaimMinerStone,
     SeekOccupation,
     ChooseNewActionResource,
+    ScheduleAlternatingCrops,
     WithdrawPlantedCrops,
     ClaimMajorFoodMarker,
     DepositPineForest,
@@ -3903,7 +3904,7 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
         CardId::MilkingHand => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::Greenhouse => (CardKind::MinorImprovement, goods(&[(Wood, 2)]), 1, 1),
         CardId::Maid => (CardKind::Occupation, Inventory::new(), 0, 0),
-        CardId::Manservant => (CardKind::Occupation, Inventory::new(), 0, 0),
+        CardId::SiloGirl | CardId::Manservant => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::ClayHutBuilder => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::WaterCarrier => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::ShepherdBoy => (CardKind::Occupation, Inventory::new(), 0, 0),
@@ -6626,6 +6627,14 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
             ScheduleRounds::Next { count: 5 },
             ScheduleRepeat::OncePerSource,
         )),
+        CardId::SiloGirl => {
+            let mut a = ability(Target::HouseRenovate, Selector::Owner, vec![]);
+            a.condition = Condition::HouseMaterialReached {
+                material: HouseMaterial::Stone,
+            };
+            a.effect = AbilityEffect::ScheduleAlternatingCrops;
+            d.abilities.push(a);
+        }
         CardId::Manservant | CardId::ShepherdBoy => d.abilities.push(schedule_ability(
             Target::HouseRenovate,
             Selector::Owner,
@@ -13133,6 +13142,23 @@ pub fn on_play_with_facts(
         .collect())
 }
 
+fn alternating_crop_receipts(round: u8) -> Vec<ScheduledReceipt> {
+    ((round + 1)..=14)
+        .map(|due| ScheduledReceipt {
+            round: due,
+            goods: goods(&[(
+                if due % 2 == 0 {
+                    Good::Grain
+                } else {
+                    Good::Vegetable
+                },
+                1,
+            )]),
+            resolution: ReservationResolution::Receive,
+        })
+        .collect()
+}
+
 /// Reservations caused immediately by playing a conditional scheduling card.
 /// The caller supplies live domain facts; generated reservations retain the
 /// resulting facts and are never reconstructed from this function later.
@@ -13145,6 +13171,9 @@ pub fn initial_conditional_schedule(
     card(id)?;
     check_round(round)?;
     let receipts = match id {
+        CardId::SiloGirl if farm.house_material == HouseMaterial::Stone => {
+            alternating_crop_receipts(round)
+        }
         CardId::ArdennesForest => ((round + 1)..=14)
             .filter(|due| due % 2 == 0)
             .map(|round| ScheduledReceipt {
@@ -15815,6 +15844,17 @@ pub fn trigger_effect(
             }
         }
         AbilityEffect::GrantAction { action } => Effect::GrantAction { source: id, action },
+        AbilityEffect::ScheduleAlternatingCrops => {
+            let receipts = alternating_crop_receipts(ctx.round);
+            if receipts.is_empty() {
+                return Ok(None);
+            }
+            Effect::CreateReservations {
+                source: id,
+                receipts,
+                repeat: ScheduleRepeat::OncePerSource,
+            }
+        }
         AbilityEffect::ChooseNewActionResource => {
             if !ctx.card_facts.owner_final_action_available
                 || ctx.card_facts.new_direct_action_resources.is_empty()

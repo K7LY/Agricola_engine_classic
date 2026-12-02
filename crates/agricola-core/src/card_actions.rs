@@ -4854,6 +4854,39 @@ mod tests {
         assert_eq!(game.state, before);
     }
     #[test]
+    fn gamma_silo_girl_reserves_the_remaining_calendar_when_played_in_a_stone_house() {
+        let mut game = fixture();
+        let girl = CardId::SiloGirl;
+        game.state.round = 11;
+        game.state.card_table =
+            CardTable::new([vec![girl], vec![], vec![], vec![], vec![]]).unwrap();
+        for _ in 0..2 {
+            game.state.players[0].farm = game.state.players[0]
+                .farm
+                .plan(FarmPlan::Renovate {
+                    route: farm::RenovationRoute::NextMaterial,
+                })
+                .unwrap()
+                .0;
+        }
+        acquire_at(&mut game, "occupation", girl, CostChoice::Resources);
+        let receipts = game
+            .state
+            .card_table
+            .reservations()
+            .map(|r| (r.round, r.goods.clone()))
+            .collect::<Vec<_>>();
+        assert_eq!(
+            receipts,
+            vec![
+                (12, goods(&[(Good::Grain, 1)])),
+                (13, goods(&[(Good::Vegetable, 1)])),
+                (14, goods(&[(Good::Grain, 1)]))
+            ]
+        );
+    }
+
+    #[test]
     fn gamma_glassblowers_shop_returns_pottery_and_scores_the_clay_bonus_once() {
         let mut game = fixture();
         let shop = CardId::GlassblowersShop;
