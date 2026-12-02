@@ -5326,6 +5326,9 @@ impl Game {
                     }
                     self.validate_early_newborn_conversion(player, &input)?;
                 }
+                if source.card() == CardId::Hunter {
+                    self.validate_hunter_input(player, &source, &input)?;
+                }
                 if matches!(source.key, BoundaryKey::SharedConversion { .. }) {
                     let owner = self
                         .shared_conversion_source_owned(player, &source)

@@ -1061,6 +1061,10 @@ pub enum AbilityEffect {
     DrawAnimals,
     BuyActionAnimals,
     BuyReceivedAnimal,
+    HuntReceivedAnimals {
+        animal: Good,
+        food: u32,
+    },
     RevealFutureRoundActions,
     DeactivateOccupation,
     ReplaceOccupation,
@@ -3468,7 +3472,7 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
         CardId::MasterBakersApprentice => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::Opportunist => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::LateSleeper => (CardKind::Occupation, Inventory::new(), 0, 0),
-        CardId::LateBloomer => (CardKind::Occupation, Inventory::new(), 0, 0),
+        CardId::LateBloomer | CardId::Hunter => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::PondWatchman | CardId::ForestFarmer | CardId::TapestryWeaver => {
             (CardKind::Occupation, Inventory::new(), 0, 0)
         }
@@ -4525,6 +4529,14 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
                 maximum: Some(std::num::NonZeroU32::MIN),
             };
             d.abilities.push(decay);
+        }
+        CardId::Hunter => {
+            for (animal, food) in [(Sheep, 2), (Boar, 3), (Cattle, 4)] {
+                let mut hunt = ability(Target::GoodsReceive, Selector::Owner, vec![]);
+                hunt.execution = Execution::Optional;
+                hunt.effect = AbilityEffect::HuntReceivedAnimals { animal, food };
+                d.abilities.push(hunt);
+            }
         }
         CardId::FreeRangeChickens => {
             let mut deposit = ability(Target::Round, Selector::Owner, vec![]);
@@ -12067,6 +12079,12 @@ pub enum Effect {
         costs: Vec<Inventory>,
         points: u32,
     },
+    HuntReceivedAnimals {
+        source: CardId,
+        animal: Good,
+        food: u32,
+        maximum: u32,
+    },
     BuyReceivedAnimal {
         source: CardId,
         animals: Vec<Good>,
@@ -13664,6 +13682,7 @@ pub struct TriggerFacts<'a> {
     pub goods_receipt: Option<&'a GoodsReceiveFact>,
     pub full_harvest_event_id: Option<u64>,
     pub resource_seller_receipt: Option<&'a Inventory>,
+    pub huntable_receipt: Option<&'a Inventory>,
     /// Actual Food from the matching physical Traveling Players take.
     pub animal_purchase_budget: Option<u32>,
     /// Card that granted this bread-baking opportunity, frozen at completion.
@@ -15020,6 +15039,27 @@ pub fn trigger_effect(
         AbilityEffect::HarvestOtherGrainField => Effect::HarvestOtherGrainField { source: id },
         AbilityEffect::ExtraBreeding { animal } => Effect::ExtraBreeding { source: id, animal },
         AbilityEffect::DrawAnimals => Effect::DrawAnimals { source: id },
+        AbilityEffect::HuntReceivedAnimals { animal, food } => {
+            let maximum = ctx
+                .card_facts
+                .huntable_receipt
+                .and_then(|stock| stock.get(&animal))
+                .copied()
+                .unwrap_or(0)
+                .min(ctx.owner_inventory.get(&animal).copied().unwrap_or(0))
+                .min(
+                    (u32::MAX - ctx.owner_inventory.get(&Good::Food).copied().unwrap_or(0)) / food,
+                );
+            if maximum == 0 || ctx.card_facts.owner_cards.contains(&CardId::Vegetarian) {
+                return Ok(None);
+            }
+            Effect::HuntReceivedAnimals {
+                source: id,
+                animal,
+                food,
+                maximum,
+            }
+        }
         AbilityEffect::BuyReceivedAnimal => {
             let Some(receipt) = ctx.card_facts.goods_receipt else {
                 return Ok(None);

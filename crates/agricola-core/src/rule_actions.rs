@@ -64,6 +64,9 @@ pub enum EffectOption {
         card: CardId,
         goods: Inventory,
     },
+    HuntReceivedAnimals {
+        amount: u32,
+    },
     BuyReceivedAnimal {
         animal: Good,
     },
@@ -192,6 +195,11 @@ pub enum TimingEffect {
     },
     ClaimActionSpace {
         spaces: Vec<String>,
+    },
+    HuntReceivedAnimals {
+        animal: Good,
+        food: u32,
+        maximum: u32,
     },
     BuyReceivedAnimal {
         seller: usize,
@@ -447,6 +455,8 @@ pub(crate) struct TimingContext {
     baking_source_card: Option<CardId>,
     goods_receipt: Option<cards::GoodsReceiveFact>,
     resource_seller_receipt: Option<Inventory>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    huntable_receipt: Option<Inventory>,
     taken: Inventory,
     taken_from_action_space: Inventory,
     #[serde(default)]
@@ -507,6 +517,7 @@ impl TimingContext {
             baking_source_card: None,
             goods_receipt: None,
             resource_seller_receipt: None,
+            huntable_receipt: None,
             taken: Inventory::new(),
             taken_from_action_space: Inventory::new(),
             retained_from_action_space: Inventory::new(),
@@ -576,6 +587,7 @@ impl TimingContext {
         card_facts.conversion_contributions = &self.conversion_contributions;
         card_facts.goods_receipt = self.goods_receipt.as_ref();
         card_facts.resource_seller_receipt = self.resource_seller_receipt.as_ref();
+        card_facts.huntable_receipt = self.huntable_receipt.as_ref();
         card_facts.deferred_conversion_output = Some(&self.deferred_conversion_output);
         Some(TriggerContext {
             target: self.target()?,
@@ -747,6 +759,7 @@ impl TimingContext {
             baking_source_card: None,
             goods_receipt,
             resource_seller_receipt: None,
+            huntable_receipt: None,
             taken,
             taken_from_action_space,
             retained_from_action_space: Inventory::new(),
@@ -867,6 +880,7 @@ impl TimingContext {
                 _ => None,
             },
             resource_seller_receipt: None,
+            huntable_receipt: None,
             goods_receipt: if event.operation.target == "goods-receive"
                 && boundary == Boundary::After
             {
@@ -2358,6 +2372,7 @@ impl Game {
             baking_source_card: None,
             goods_receipt: None,
             resource_seller_receipt: None,
+            huntable_receipt: None,
             taken: Inventory::new(),
             taken_from_action_space: Inventory::new(),
             retained_from_action_space: Inventory::new(),
@@ -4643,17 +4658,19 @@ impl Game {
         ) {
             counted_inventory = self.inventory_with_taxidermist(owner);
             &counted_inventory
-        } else if cards::card(card).is_ok_and(|definition| {
-            definition
-                .abilities
-                .get(usize::from(ability_index))
-                .is_some_and(|ability| {
-                    matches!(
-                        ability.effect,
-                        cards::AbilityEffect::PayForPointsWithGoods { .. }
-                    )
-                })
-        }) {
+        } else if card == CardId::Hunter
+            || cards::card(card).is_ok_and(|definition| {
+                definition
+                    .abilities
+                    .get(usize::from(ability_index))
+                    .is_some_and(|ability| {
+                        matches!(
+                            ability.effect,
+                            cards::AbilityEffect::PayForPointsWithGoods { .. }
+                        )
+                    })
+            })
+        {
             counted_inventory = self.conversion_input_stock(owner);
             &counted_inventory
         } else {
@@ -4743,6 +4760,7 @@ impl Game {
                     conversion_harvest_event_id: self
                         .conversion_harvest_ancestor(owner, &context.operation),
                     resource_seller_receipt: None,
+                    huntable_receipt: None,
                     animal_purchase_budget: self.animal_purchase_physical_budget(owner, context),
                     newly_fenced_unused_pastures: self.newly_fenced_unused_pastures(context),
                     source_resolved_this_window: source
@@ -5648,7 +5666,119 @@ impl Game {
         self.enter_timing_with_during_claim(context, None, Some(binding))
     }
 
+    // Nested receipts can qualify independently. Charge consumption to the most
+    // recent outstanding receipt before touching any older receipt or stock.
+    pub(crate) fn open_hunter_stock(&self) -> Vec<(usize, Good, u32)> {
+        let mut before = Vec::new();
+        for frame in &self.state.timing_frames {
+            let Some(receipt) = &frame.context.huntable_receipt else {
+                continue;
+            };
+            let Some(owner) = frame.context.actor else {
+                continue;
+            };
+            for good in receipt.keys().copied() {
+                if !before
+                    .iter()
+                    .any(|&(player, animal, _)| player == owner && animal == good)
+                {
+                    before.push((
+                        owner,
+                        good,
+                        self.state.players[owner]
+                            .inventory
+                            .get(&good)
+                            .copied()
+                            .unwrap_or(0),
+                    ));
+                }
+            }
+        }
+        before
+    }
+
+    pub(crate) fn validate_hunter_input(
+        &self,
+        player: usize,
+        source: &AbilityReceiptSource,
+        input: &Inventory,
+    ) -> Result<(), RuleError> {
+        let receipt =
+            self.state
+                .timing_frames
+                .iter()
+                .rev()
+                .find(|frame| {
+                    frame.context.operation.event_id == source.trigger_event_id
+                        && frame.context.actor == Some(player)
+                        && frame.bindings.iter().any(|binding| {
+                            binding.key == source.key && binding.source == source.source
+                        })
+                })
+                .and_then(|frame| frame.context.huntable_receipt.as_ref());
+        if self.resolving_breeding()
+            || !self.state.card_table.rule_source_live(source.source)
+            || !receipt.is_some_and(|receipt| {
+                input.iter().all(|(animal, amount)| {
+                    *amount > 0 && receipt.get(animal).is_some_and(|left| left >= amount)
+                })
+            })
+        {
+            return Err(invalid(
+                "received animals are no longer available for conversion",
+            ));
+        }
+        Ok(())
+    }
+
+    pub(crate) fn consume_hunter_stock(&mut self, before: Vec<(usize, Good, u32)>) {
+        for (owner, good, prior) in before {
+            let mut spent = prior.saturating_sub(
+                self.state.players[owner]
+                    .inventory
+                    .get(&good)
+                    .copied()
+                    .unwrap_or(0),
+            );
+            for frame in self.state.timing_frames.iter_mut().rev() {
+                if spent == 0 {
+                    break;
+                }
+                if frame.context.actor == Some(owner)
+                    && let Some(quantity) = frame
+                        .context
+                        .huntable_receipt
+                        .as_mut()
+                        .and_then(|stock| stock.get_mut(&good))
+                {
+                    let used = spent.min(*quantity);
+                    *quantity -= used;
+                    spent -= used;
+                }
+            }
+        }
+    }
+
     pub(crate) fn enter_timing(&mut self, mut context: TimingContext) -> Result<(), RuleError> {
+        if context.target() == Some(Target::GoodsReceive)
+            && context.boundary == Boundary::After
+            && let Some(receipt) = &context.goods_receipt
+            && crate::animal_actions::has_animals(&receipt.goods)
+            && let Some(owner) = context.actor
+            && self
+                .state
+                .card_table
+                .rule_source(owner, CardId::Hunter)
+                .is_some()
+            && !self.resolving_breeding()
+        {
+            context.huntable_receipt = Some(
+                [Good::Sheep, Good::Boar, Good::Cattle]
+                    .into_iter()
+                    .filter_map(|good| receipt.goods.get(&good).map(|&n| (good, n)))
+                    .collect(),
+            );
+        }
         if context.target() == Some(Target::CropHarvest)
             && (context.boundary != Boundary::After
                 || context.actor.is_none_or(|owner| {
@@ -6224,6 +6354,16 @@ impl Game {
                     Effect::ExtraFieldHarvest { .. } => TimingEffect::ExtraFieldHarvest,
                     Effect::HarvestOtherGrainField { .. } => TimingEffect::HarvestOtherGrainField {
                         fields: self.other_grain_fields(candidate.owner),
+                    },
+                    Effect::HuntReceivedAnimals {
+                        animal,
+                        food,
+                        maximum,
+                        ..
+                    } => TimingEffect::HuntReceivedAnimals {
+                        animal,
+                        food,
+                        maximum,
                     },
                     Effect::BuyReceivedAnimal { animals, .. } => {
                         let receipt = AbilityReceiptSource {
@@ -6916,6 +7056,7 @@ impl Game {
                                         full_harvest_event_id: self.full_harvest_ancestor(&frame.context.operation),
                                         conversion_harvest_event_id: self.conversion_harvest_ancestor(binding.owner(), &frame.context.operation),
                                         resource_seller_receipt: None,
+                                        huntable_receipt: None,
                                         animal_purchase_budget: self
                                             .animal_purchase_physical_budget(
                                                 binding.owner(),
@@ -9113,6 +9254,25 @@ impl Game {
                 None,
             ),
             (Effect::PlaceRoomMarker { .. }, _) => return Err(invalid("select an eligible room")),
+            (
+                Effect::HuntReceivedAnimals {
+                    animal,
+                    food,
+                    maximum,
+                    ..
+                },
+                Some(EffectOption::HuntReceivedAnimals { amount }),
+            ) if (1..=maximum).contains(amount) => (
+                vec![],
+                None,
+                None,
+                Some(TimingChildEffect::Convert {
+                    bonus_points: 0,
+                    input: goods(&[(animal, *amount)]),
+                    output: goods(&[(Good::Food, amount * food)]),
+                }),
+                None,
+            ),
             (Effect::AwardPoints { bonus_points, .. }, None) => (
                 vec![],
                 None,
@@ -10818,6 +10978,15 @@ impl Game {
                     player: timing.player,
                     key: choice.key,
                 }),
+                TimingEffect::HuntReceivedAnimals { maximum, .. } => {
+                    for amount in 1..=*maximum {
+                        actions.push(Command::ChooseEffectOption {
+                            player: timing.player,
+                            key: choice.key,
+                            option: EffectOption::HuntReceivedAnimals { amount },
+                        });
+                    }
+                }
                 TimingEffect::BuyReceivedAnimal { animals, .. } => {
                     actions.extend(animals.iter().map(|&animal| Command::ChooseEffectOption {
                         player: timing.player,
@@ -19096,6 +19265,7 @@ mod tests {
             baking_source_card: None,
             goods_receipt: None,
             resource_seller_receipt: None,
+            huntable_receipt: None,
             taken: Inventory::new(),
             taken_from_action_space: Inventory::new(),
             retained_from_action_space: Inventory::new(),
@@ -19181,6 +19351,7 @@ mod tests {
             baking_source_card: None,
             goods_receipt: None,
             resource_seller_receipt: None,
+            huntable_receipt: None,
             taken: Inventory::new(),
             taken_from_action_space: Inventory::new(),
             retained_from_action_space: Inventory::new(),
@@ -19682,6 +19853,7 @@ mod tests {
             baking_source_card: None,
             goods_receipt: None,
             resource_seller_receipt: None,
+            huntable_receipt: None,
             taken: Inventory::new(),
             taken_from_action_space: Inventory::new(),
             retained_from_action_space: Inventory::new(),
@@ -19721,6 +19893,7 @@ mod tests {
             baking_source_card: None,
             goods_receipt: None,
             resource_seller_receipt: None,
+            huntable_receipt: None,
             taken: Inventory::new(),
             taken_from_action_space: Inventory::new(),
             retained_from_action_space: Inventory::new(),
@@ -20162,6 +20335,7 @@ mod tests {
             baking_source_card: None,
             goods_receipt: None,
             resource_seller_receipt: None,
+            huntable_receipt: None,
             taken: Inventory::new(),
             taken_from_action_space: Inventory::new(),
             retained_from_action_space: Inventory::new(),
@@ -20763,6 +20937,7 @@ mod tests {
             baking_source_card: None,
             goods_receipt: None,
             resource_seller_receipt: None,
+            huntable_receipt: None,
             taken: goods(&[(Good::Boar, 1)]),
             taken_from_action_space: Inventory::new(),
             retained_from_action_space: Inventory::new(),
@@ -20912,6 +21087,7 @@ mod tests {
             baking_source_card: None,
             goods_receipt: None,
             resource_seller_receipt: None,
+            huntable_receipt: None,
             taken: Inventory::new(),
             taken_from_action_space: Inventory::new(),
             retained_from_action_space: Inventory::new(),
@@ -21072,6 +21248,7 @@ mod tests {
             baking_source_card: None,
             goods_receipt: None,
             resource_seller_receipt: None,
+            huntable_receipt: None,
             taken: Inventory::new(),
             taken_from_action_space: Inventory::new(),
             retained_from_action_space: Inventory::new(),
@@ -21448,6 +21625,7 @@ mod tests {
             baking_source_card: None,
             goods_receipt: None,
             resource_seller_receipt: None,
+            huntable_receipt: None,
             taken: Inventory::new(),
             taken_from_action_space: Inventory::new(),
             retained_from_action_space: Inventory::new(),
@@ -21553,6 +21731,7 @@ mod tests {
             baking_source_card: None,
             goods_receipt: None,
             resource_seller_receipt: None,
+            huntable_receipt: None,
             taken: Inventory::new(),
             taken_from_action_space: Inventory::new(),
             retained_from_action_space: Inventory::new(),
@@ -23334,6 +23513,7 @@ mod tests {
             baking_source_card: None,
             goods_receipt: None,
             resource_seller_receipt: None,
+            huntable_receipt: None,
             taken: Inventory::new(),
             taken_from_action_space: Inventory::new(),
             retained_from_action_space: Inventory::new(),
@@ -23526,6 +23706,7 @@ mod tests {
             baking_source_card: None,
             goods_receipt: None,
             resource_seller_receipt: None,
+            huntable_receipt: None,
             taken: Inventory::new(),
             taken_from_action_space: Inventory::new(),
             retained_from_action_space: Inventory::new(),
@@ -23804,6 +23985,7 @@ mod tests {
                 baking_source_card: None,
                 goods_receipt: None,
                 resource_seller_receipt: None,
+                huntable_receipt: None,
                 taken: Inventory::new(),
                 taken_from_action_space: Inventory::new(),
                 retained_from_action_space: Inventory::new(),
@@ -23854,6 +24036,7 @@ mod tests {
             baking_source_card: None,
             goods_receipt: None,
             resource_seller_receipt: None,
+            huntable_receipt: None,
             taken: Inventory::new(),
             taken_from_action_space: Inventory::new(),
             retained_from_action_space: Inventory::new(),
@@ -26477,6 +26660,7 @@ mod record_regression_tests {
             baking_source_card: None,
             goods_receipt: None,
             resource_seller_receipt: None,
+            huntable_receipt: None,
             taken: Inventory::new(),
             taken_from_action_space: Inventory::new(),
             retained_from_action_space: Inventory::new(),

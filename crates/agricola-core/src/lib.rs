@@ -2,7 +2,7 @@
 //!
 //! This is deliberately not a complete Agricola engine. Unsupported action
 //! branches remain visible and reject execution. The trace exposes extension
-//! points. Ten majors and 618 handcards execute through explicit effects;
+//! points. Ten majors and 619 handcards execute through explicit effects;
 //! the remaining physical cards are dealt but reject unsupported play.
 
 use serde::{Deserialize, Serialize};
@@ -2228,6 +2228,7 @@ impl Game {
         {
             self.undo = None;
         }
+        let hunter_stock = self.open_hunter_stock();
         let previous_lease = self.state.card_table.occupation_lease();
         let previous_feeding_order = self.feeding_order();
         if self.repeat_projection.is_none()
@@ -2646,6 +2647,9 @@ impl Game {
                 Vec::new()
             }
         };
+        if !matches!(command, Command::Undo { .. }) {
+            self.consume_hunter_stock(hunter_stock);
+        }
         let current_round_action_space = self
             .state
             .round
