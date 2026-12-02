@@ -7376,6 +7376,66 @@ mod tests {
     }
 
     #[test]
+    fn bargaining_baker_discounts_the_oven_and_provides_grain_for_its_bake() {
+        let card = CardId::BargainingBaker;
+        let mut game = fixture();
+        game.state.card_table =
+            CardTable::new([vec![card], vec![], vec![], vec![], vec![]]).unwrap();
+        activate_from_hand(&mut game, card);
+        game.state.players[0].inventory = goods(&[(Good::Clay, 2), (Good::Stone, 1)]);
+        apply(
+            &mut game,
+            Command::Place {
+                player: 0,
+                worker: 0,
+                space: "major_or_minor".into(),
+            },
+        );
+        run_until(&mut game, |game| {
+            game.state
+                .pending
+                .as_ref()
+                .is_some_and(|p| p.stage == Stage::ActionChoice)
+        });
+        let oven = game
+            .legal_actions()
+            .into_iter()
+            .find(|command| {
+                matches!(
+                    command,
+                    Command::ChooseCard {
+                        card: CardId::ClayOven,
+                        cost: CostChoice::ResourceReduction { .. },
+                        ..
+                    }
+                )
+            })
+            .expect("the chosen discount buys the Clay Oven");
+        apply(&mut game, oven);
+        run_until(&mut game, |game| game.timing_observation().is_some());
+        let timing = game.timing_observation().unwrap();
+        assert_eq!(timing.boundary, Boundary::Before);
+        assert_eq!(timing.choices[0].source_card, card);
+        apply(
+            &mut game,
+            Command::ChooseEffect {
+                player: 0,
+                key: timing.choices[0].key,
+            },
+        );
+        run_until(&mut game, |game| game.baking_observation().is_some());
+        assert_eq!(game.state.players[0].inventory, goods(&[(Good::Grain, 1)]));
+        assert!(game.legal_actions().iter().any(|command| matches!(
+            command,
+            Command::BeginBake {
+                card: CardId::ClayOven,
+                units: 1,
+                ..
+            }
+        )));
+    }
+
+    #[test]
     fn engineer_receipt_precedes_and_funds_same_card_play_payment() {
         let mut game = fixture();
         game.state.card_table = crate::card_table::CardTable::new([

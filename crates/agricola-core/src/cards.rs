@@ -320,6 +320,7 @@ pub enum Selector {
         cards: Vec<CardId>,
     },
     AnyBreadIconImprovementPlayed,
+    OwnerBreadIconImprovementPlayed,
     OwnerConversionByPanIconImprovement,
     OwnerBuildingResourceToFoodByImprovement,
     OwnerGoodToFoodConversion {
@@ -3374,6 +3375,7 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
         CardId::Stablemaster => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::Shepherd => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::Engineer => (CardKind::Occupation, Inventory::new(), 0, 0),
+        CardId::BargainingBaker => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::ClearCutting => (CardKind::MinorImprovement, goods(&[(Wood, 1)]), 1, 0),
         CardId::DebrisDealer => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::HillFarmer => (CardKind::Occupation, Inventory::new(), 0, 0),
@@ -4917,6 +4919,20 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
             );
             a.condition = Condition::OwnerFamilyExactly { count: 2 };
             d.abilities.push(a);
+        }
+        CardId::BargainingBaker => {
+            d.modifiers.push(Modifier::ChooseResourceReduction {
+                eligibility: ResourceReductionEligibility::Cards { cards: &OVENS },
+                amount: 1,
+                house_materials: None,
+            });
+            let mut grain = ability(
+                Target::CardPlay,
+                Selector::OwnerBreadIconImprovementPlayed,
+                vec![gain(Grain, 1)],
+            );
+            grain.trigger.boundary = Boundary::Before;
+            d.abilities.push(grain);
         }
         CardId::Engineer => {
             let mut a = ability(
@@ -13723,6 +13739,14 @@ pub(crate) fn family_growth_space(space: &str, round: u8) -> bool {
         "family_growth_then_minor" | "family_growth_without_room"
     ) || space == "p5_occupation_or_family_growth" && round >= 5
 }
+const OVENS: [CardId; 5] = [
+    CardId::ClayOven,
+    CardId::StoneOven,
+    CardId::WoodFiredOven,
+    CardId::BakersOven,
+    CardId::BeehiveOven,
+];
+
 fn matches_trigger(id: CardId, a: &Ability, ctx: &TriggerContext<'_>) -> bool {
     // A card activated by this card-play has already missed that operation's
     // after window. Existing cards may react; the card just played may not.
@@ -13989,12 +14013,15 @@ fn matches_trigger(id: CardId, a: &Ability, ctx: &TriggerContext<'_>) -> bool {
                         .played_card
                         .is_some_and(|played_card| cards.contains(&played_card))
             }
-            Selector::AnyBreadIconImprovementPlayed => ctx.played_card.is_some_and(|card| {
-                matches!(
-                    metadata(card).kind,
-                    CardKind::MajorImprovement | CardKind::MinorImprovement
-                ) && has_bread_icon(card)
-            }),
+            Selector::AnyBreadIconImprovementPlayed | Selector::OwnerBreadIconImprovementPlayed => {
+                (ctx.actor_is_owner || a.selector == Selector::AnyBreadIconImprovementPlayed)
+                    && ctx.played_card.is_some_and(|card| {
+                        matches!(
+                            metadata(card).kind,
+                            CardKind::MajorImprovement | CardKind::MinorImprovement
+                        ) && has_bread_icon(card)
+                    })
+            }
             Selector::OwnerConversionByPanIconImprovement => {
                 ctx.actor_is_owner
                     && if ctx.card_facts.conversion_contributions.is_empty() {
