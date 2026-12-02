@@ -1888,6 +1888,7 @@ pub enum Modifier {
     ResowExistingCrops,
     HouseBoundaryForPastures,
     RoomCropCultivation,
+    GrainOrVegetableCardField,
     CardCropField {
         crop: crate::farm::Crop,
         slots: u8,
@@ -3756,6 +3757,7 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
         CardId::WineCellar => (CardKind::MinorImprovement, goods(&[(Stone, 2)]), 0, 1),
         CardId::Apprenticeship => (CardKind::MinorImprovement, goods(&[(Food, 1)]), 0, 0),
         CardId::ChangingPlans => (CardKind::MinorImprovement, Inventory::new(), 0, 0),
+        CardId::CashCrop => (CardKind::MinorImprovement, Inventory::new(), 1, 0),
         CardId::Ram => (CardKind::MinorImprovement, goods(&[(Sheep, 1)]), 0, 1),
         CardId::WagonFort => (CardKind::MinorImprovement, Inventory::new(), 0, 0),
         CardId::HopsField => (CardKind::MinorImprovement, Inventory::new(), 0, 0),
@@ -6298,6 +6300,7 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
             reward.effect = AbilityEffect::StoreBountifulHarvestFood;
             d.abilities.push(reward);
         }
+        CardId::CashCrop => d.modifiers.push(Modifier::GrainOrVegetableCardField),
         CardId::BakingField => d.modifiers.push(Modifier::CardCropField {
             crop: crate::farm::Crop::Grain,
             slots: 1,
@@ -11948,6 +11951,7 @@ pub fn evaluate_end_score(
                 | Modifier::ResowExistingCrops
                 | Modifier::RoomCropCultivation
                 | Modifier::CardCropField { .. }
+                | Modifier::GrainOrVegetableCardField
                 | Modifier::FewFieldsSowBonus
                 | Modifier::RoomAdjacentSowBonus
                 | Modifier::StableAdjacentSowBonus

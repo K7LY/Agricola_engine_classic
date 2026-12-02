@@ -1405,6 +1405,10 @@ pub(crate) enum LifecycleEffect {
         source: CropStackRef,
         receive_id: u64,
     },
+    CashCropHarvest {
+        player: usize,
+        source: CropStackRef,
+    },
     AwaitHarvestUse {
         player: usize,
         receipt: HarvestReceiptRef,
@@ -2567,6 +2571,26 @@ impl Game {
         for source in self.harvest_sources(player) {
             let first = queue.len();
             let crop = self.operation("crop-harvest", Some(field_phase.event_id))?;
+            if matches!(
+                source,
+                CropStackRef::Card {
+                    card: CardId::CashCrop,
+                    ..
+                }
+            ) {
+                Self::queue_operation(
+                    queue,
+                    phase,
+                    round,
+                    &crop,
+                    Some(player),
+                    LifecycleEffect::CashCropHarvest { player, source },
+                );
+                for step in queue.iter_mut().skip(first) {
+                    step.event.subject = Some(LifecycleSubject::CropStack { source });
+                }
+                continue;
+            }
             let receive = self.operation("goods-receive", Some(crop.event_id))?;
             Self::queue_operation(
                 queue,
@@ -4988,9 +5012,40 @@ impl Game {
                     player,
                     player,
                     source,
-                    receive_id,
+                    Some(receive_id),
                     step.event.operation.event_id,
                 )?);
+            }
+            LifecycleEffect::CashCropHarvest { player, source } => {
+                let card = self.stored_good_source(player, CardId::CashCrop)
+                    .filter(|card| matches!(source, CropStackRef::Card { card: CardId::CashCrop, activation_event_id, .. } if card.event_id == activation_event_id))
+                    .ok_or_else(|| RuleError::InvalidDecision("Cash Crop lost its field activation".into()))?;
+                let harvest = self.harvest_crop_receipt(
+                    player,
+                    player,
+                    source,
+                    None,
+                    step.event.operation.event_id,
+                )?;
+                let LifecycleResult::CropHarvest { goods, .. } = &harvest else {
+                    unreachable!("Cash Crop harvest returns actual crop evidence");
+                };
+                let points = self.operation("card-points", Some(step.event.operation.event_id))?;
+                let mut queue = VecDeque::new();
+                Self::queue_operation(
+                    &mut queue,
+                    step.phase,
+                    step.event.round,
+                    &points,
+                    Some(player),
+                    LifecycleEffect::AwardCardPoints {
+                        source: card,
+                        bonus_points: goods.values().copied().sum(),
+                    },
+                );
+                queue.append(&mut self.state.lifecycle);
+                self.state.lifecycle = queue;
+                step.event.result = Some(harvest);
             }
             LifecycleEffect::HarvestFieldTransfer {
                 player,
@@ -5010,7 +5065,7 @@ impl Game {
                     source_player,
                     player,
                     source,
-                    receive_id,
+                    Some(receive_id),
                     step.event.operation.event_id,
                 )?);
             }
@@ -5695,17 +5750,55 @@ impl Game {
         source_player: usize,
         recipient: usize,
         source: CropStackRef,
-        receive_id: u64,
+        receive_id: Option<u64>,
         cause_event_id: u64,
     ) -> Result<LifecycleResult, RuleError> {
         let good = self.crop_good(source_player, source)?;
-        self.state.players[recipient]
-            .inventory
-            .get(&good)
-            .copied()
-            .unwrap_or(0)
-            .checked_add(1)
-            .ok_or_else(|| RuleError::InvalidDecision("receipt count overflow".into()))?;
+        if receive_id.is_some() {
+            self.state.players[recipient]
+                .inventory
+                .get(&good)
+                .copied()
+                .unwrap_or(0)
+                .checked_add(1)
+                .ok_or_else(|| RuleError::InvalidDecision("receipt count overflow".into()))?;
+        }
+        let before = self.state.players[source_player].farm.clone();
+        let before_card_crops = self.state.players[source_player].card_crops.clone();
+        let (harvested, from) =
+            self.collect_crop_for_harvest(source_player, recipient, source, good)?;
+        if let Some(receive_id) = receive_id {
+            self.state
+                .round_context
+                .harvest_holding
+                .insert(recipient, harvested.clone());
+            self.set_harvest_receipt(
+                receive_id,
+                source_player,
+                source,
+                cause_event_id,
+                &harvested,
+                from.clone(),
+            );
+        }
+        Ok(LifecycleResult::CropHarvest {
+            source,
+            source_player,
+            from,
+            before: Box::new(before),
+            after: Box::new(self.state.players[source_player].farm.clone()),
+            before_card_crops: Box::new(before_card_crops),
+            after_card_crops: Box::new(self.state.players[source_player].card_crops.clone()),
+            goods: harvested,
+        })
+    }
+    fn collect_crop_for_harvest(
+        &mut self,
+        source_player: usize,
+        recipient: usize,
+        source: CropStackRef,
+        good: Good,
+    ) -> Result<(Inventory, GoodsSource), RuleError> {
         let preserve = source_player == recipient
             && good == Good::Vegetable
             && self
@@ -5720,8 +5813,6 @@ impl Game {
                         .modifiers
                         .contains(&cards::Modifier::PreserveHarvestedVegetables)
                 });
-        let before = self.state.players[source_player].farm.clone();
-        let before_card_crops = self.state.players[source_player].card_crops.clone();
         let harvested = if preserve {
             goods(&[(good, 1)])
         } else {
@@ -5744,28 +5835,7 @@ impl Game {
                 source,
             }
         };
-        self.state
-            .round_context
-            .harvest_holding
-            .insert(recipient, harvested.clone());
-        self.set_harvest_receipt(
-            receive_id,
-            source_player,
-            source,
-            cause_event_id,
-            &harvested,
-            from.clone(),
-        );
-        Ok(LifecycleResult::CropHarvest {
-            source,
-            source_player,
-            from,
-            before: Box::new(before),
-            after: Box::new(self.state.players[source_player].farm.clone()),
-            before_card_crops: Box::new(before_card_crops),
-            after_card_crops: Box::new(self.state.players[source_player].card_crops.clone()),
-            goods: harvested,
-        })
+        Ok((harvested, from))
     }
     fn set_harvest_receipt(
         &mut self,
@@ -7289,6 +7359,133 @@ mod tests {
         let event = game.allocate_id().unwrap();
         game.state.card_table.commit_play(prepared, event).unwrap();
         game
+    }
+
+    #[test]
+    fn cash_crop_sows_either_crop_and_exchanges_only_field_phase_harvests() {
+        let cash = CardId::CashCrop;
+        let mut game = work_end_fixture(4, 0);
+        let active = [CardId::Academic, CardId::Spices, cash];
+        game.state.card_table = crate::card_table::CardTable::new([
+            active.into_iter().chain([CardId::MadonnaStatue]).collect(),
+            vec![],
+            vec![],
+            vec![],
+            vec![],
+        ])
+        .unwrap();
+        for card in active {
+            let plan = game
+                .state
+                .card_table
+                .prepare_play(
+                    0,
+                    card,
+                    &Inventory::new(),
+                    cards::CostChoice::Resources,
+                    Some(0),
+                    4,
+                )
+                .unwrap();
+            let id = game.allocate_id().unwrap();
+            game.state.card_table.commit_play(plan, id).unwrap();
+        }
+        let site = SowSite::Card {
+            card: cash,
+            slot: 0,
+        };
+        let earned = |game: &Game| {
+            crate::earned_points::earned_card_points(
+                &game.state.trace,
+                &game.state.lifecycle_trace,
+                0,
+            )
+        };
+        assert!(
+            game.sow_candidates(0, None)
+                .iter()
+                .any(|candidate| candidate.site == site
+                    && candidate.crops == [Crop::Grain, Crop::Vegetable])
+        );
+        for crop in [Crop::Grain, Crop::Vegetable] {
+            let mut game = game.clone();
+            let plan = FarmPlan::Sow {
+                plantings: vec![Planting { site, crop }],
+            };
+            let (_, cost, result) = game
+                .plan_farm_with_crops(0, &game.state.players[0].farm, &plan, None)
+                .unwrap();
+            assert_eq!(cost, goods(&[(crop.good(), 1)]));
+            game.state.players[0].inventory.clear();
+            game.state.players[0].card_crops = result.unwrap().card_crops;
+            let source = game.harvest_sources(0)[0];
+            if crop == Crop::Grain {
+                let mut outside = game.clone();
+                outside.state.players[1].inventory.clear();
+                let feeding = outside.operation("harvest-feeding", None).unwrap();
+                let harvest = outside
+                    .operation("crop-harvest", Some(feeding.event_id))
+                    .unwrap();
+                let receive = outside
+                    .operation("goods-receive", Some(harvest.event_id))
+                    .unwrap();
+                Game::queue_operation(
+                    &mut outside.state.lifecycle,
+                    Phase::Feeding,
+                    4,
+                    &harvest,
+                    Some(1),
+                    LifecycleEffect::HarvestFieldTransfer {
+                        player: 1,
+                        source_player: 0,
+                        source,
+                        receive_id: receive.event_id,
+                    },
+                );
+                Game::queue_operation(
+                    &mut outside.state.lifecycle,
+                    Phase::Feeding,
+                    4,
+                    &receive,
+                    Some(1),
+                    LifecycleEffect::ReceiveHarvest { player: 1 },
+                );
+                run_until(&mut outside, "cash-outside", |game| {
+                    game.state.lifecycle.is_empty()
+                });
+                assert_eq!(outside.state.players[1].inventory[&Good::Grain], 1);
+                assert_eq!(earned(&outside), 0);
+            }
+            run_until(&mut game, "cash-field", |game| earned(game) == 1);
+            assert!(game.state.players[0].inventory.is_empty());
+            assert_eq!(
+                game.state.players[0].card_crops.goods(),
+                goods(&[(crop.good(), crop.initial_count() - 1)])
+            );
+            assert!(game.state.lifecycle_trace.iter().any(|event| event.boundary.is_none()
+                && matches!(&event.result, Some(LifecycleResult::CropHarvest { source: harvested, goods: actual, .. }) if *harvested == source && *actual == goods(&[(crop.good(), 1)]))));
+            let statue = game
+                .state
+                .card_table
+                .prepare_play(
+                    0,
+                    CardId::MadonnaStatue,
+                    &Inventory::new(),
+                    cards::CostChoice::ReturnImprovements {
+                        cards: vec![cash, CardId::Spices],
+                    },
+                    None,
+                    4,
+                )
+                .unwrap();
+            let activation = game.allocate_id().unwrap();
+            game.state
+                .card_table
+                .commit_play(statue, activation)
+                .unwrap();
+            assert!(!game.state.card_table.effect_is_active(cash));
+            assert_eq!(earned(&game), 1);
+        }
     }
 
     #[test]

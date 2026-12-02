@@ -415,6 +415,11 @@ pub(crate) fn card_cultivation(card: CardId) -> Option<CardCultivationRule> {
                     is_field: true,
                 })
             }
+            crate::cards::Modifier::GrainOrVegetableCardField => Some(CardCultivationRule {
+                crops: CultivationCrops::GrainAndVegetable,
+                slots: 1,
+                is_field: true,
+            }),
             crate::cards::Modifier::RoomCropCultivation => Some(CardCultivationRule {
                 crops: CultivationCrops::GrainAndVegetable,
                 slots: 1,
