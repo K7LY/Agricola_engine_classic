@@ -1524,6 +1524,7 @@ pub enum EndScoreRule {
         points_per_field: u32,
     },
     HopsFencePieces,
+    UniformFarmColumns,
     OwnedCardBonus {
         any_of: &'static [CardId],
         points: u32,
@@ -3726,6 +3727,7 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
         CardId::Conservator => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::Fisherman => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::Ratcatcher => (CardKind::Occupation, Inventory::new(), 0, 0),
+        CardId::CloisterDweller => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::Keys => (CardKind::MinorImprovement, goods(&[(Stone, 1)]), 0, 1),
         CardId::FieldWarden => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::HeadOfTheFamily => (CardKind::Occupation, Inventory::new(), 0, 0),
@@ -5363,6 +5365,9 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
         }),
         CardId::Clogs => d.modifiers.push(Modifier::EndScore {
             rule: EndScoreRule::HouseMaterialBonus { clay: 1, stone: 2 },
+        }),
+        CardId::CloisterDweller => d.modifiers.push(Modifier::EndScore {
+            rule: EndScoreRule::UniformFarmColumns,
         }),
         CardId::Rake => d.modifiers.push(Modifier::EndScore {
             rule: EndScoreRule::FieldMinimum {
@@ -10784,6 +10789,25 @@ fn end_score_points(
                     && total(Good::Grain)? >= *grain
                     && total(Good::Vegetable)? >= *vegetables,
             ) * points
+        }
+        EndScoreRule::UniformFarmColumns => {
+            use crate::farm::{Cell, CellId};
+
+            let pastures = owner.farm.pastures();
+            (0..5)
+                .filter(|&x| {
+                    let column = [0, 1, 2].map(|y| CellId::new(x, y).expect("valid farm cell"));
+                    column
+                        .iter()
+                        .all(|&cell| matches!(owner.farm.cell(cell), Cell::Room))
+                        || column
+                            .iter()
+                            .all(|&cell| matches!(owner.farm.cell(cell), Cell::Field { .. }))
+                        || pastures
+                            .iter()
+                            .any(|pasture| column.iter().all(|cell| pasture.cells.contains(cell)))
+                })
+                .count() as u32
         }
         EndScoreRule::OccupiedHouseAdjacentFields { points_per_field } => {
             empty_house_adjacent_fields(owner.farm)
@@ -16266,6 +16290,57 @@ mod tests {
             begging: 0,
             animals: crate::animal_actions::score_animals(inventory),
         }
+    }
+
+    #[test]
+    fn alpha_cloister_dweller_scores_columns_of_one_kind_or_one_pasture() {
+        use crate::farm::{CellId, FarmPlan};
+
+        let cell = |x, y| CellId::new(x, y).unwrap();
+        let (farm, _) = Farm::new()
+            .plan(FarmPlan::Build {
+                rooms: vec![cell(0, 1), cell(0, 2)],
+                stables: vec![],
+            })
+            .unwrap();
+        let (farm, _) = farm
+            .plan(FarmPlan::Plow {
+                cells: (0..3).map(|y| cell(2, y)).collect(),
+                source: crate::PlowSource::Ordinary,
+            })
+            .unwrap();
+        let mut edges = BTreeSet::new();
+        for x in [3, 4] {
+            for y in 0..3 {
+                for edge in cell(x, y).edges() {
+                    if !edges.insert(edge) {
+                        edges.remove(&edge);
+                    }
+                }
+            }
+        }
+        let (farm, _) = farm
+            .plan(FarmPlan::Fence {
+                edges: edges.into_iter().collect(),
+            })
+            .unwrap();
+        assert_eq!(farm.pastures().len(), 1);
+        let inventory = Inventory::new();
+        let context = ScoreContext {
+            players: &[ScorePlayerContext {
+                family_members: 2,
+                worked_people_in_round14: 0,
+                external_crops: Inventory::new(),
+                farm: &farm,
+                inventory: &inventory,
+                housing: &[],
+                owned_cards: &[CardId::CloisterDweller],
+                played_cards: &[(CardId::CloisterDweller, 1)],
+            }],
+            card_animal_states: &[],
+        };
+        let score = evaluate_end_score(&context, 0, base_score(&farm, &inventory)).unwrap();
+        assert_eq!(score.cards, 4);
     }
 
     #[test]

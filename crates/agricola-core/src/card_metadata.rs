@@ -761,7 +761,9 @@ impl CardId {
     pub const Mooch: Self = Self(108041);
     pub const SharedWall: Self = Self(108106);
     pub const Keys: Self = Self(110092);
-    pub const IMPLEMENTED: [Self; 602] = [
+    pub const CloisterDweller: Self = Self(110010);
+    pub const IMPLEMENTED: [Self; 603] = [
+        Self::CloisterDweller,
         Self::Keys,
         Self::Opportunist,
         Self::SharedWall,
@@ -1462,7 +1464,7 @@ mod tests {
         assert_eq!(counts, [(53, 73), (43, 48), (43, 48)]);
         assert_eq!(Deck::ALL_ACTIVE.len(), 18);
         assert_eq!(all_metadata().len(), 1033);
-        assert_eq!(CardId::IMPLEMENTED.len(), 602);
+        assert_eq!(CardId::IMPLEMENTED.len(), 603);
         assert_eq!(CardId::MAJORS.len(), 10);
         assert_eq!(
             CardId::IMPLEMENTED
@@ -1534,7 +1536,7 @@ mod tests {
                 .iter()
                 .filter(|&&id| metadata(id).kind == CardKind::Occupation)
                 .count(),
-            313
+            314
         );
         assert_eq!(
             CardId::IMPLEMENTED
@@ -1543,7 +1545,7 @@ mod tests {
                 .count(),
             279
         );
-        assert_eq!(CardId::IMPLEMENTED.len() - CardId::MAJORS.len(), 592);
+        assert_eq!(CardId::IMPLEMENTED.len() - CardId::MAJORS.len(), 593);
         for id in CardId::MAJORS {
             assert_eq!(metadata(id).kind, CardKind::MajorImprovement);
         }
