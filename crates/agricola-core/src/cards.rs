@@ -459,6 +459,7 @@ pub enum Condition {
         minimum: u32,
     },
     OwnerHasNoEmptyField,
+    OwnerHasEmptyHomeRoom,
     OwnerCenterThreeUnusedOnOddRound,
     OwnerHasAnimalDivisor {
         sheep_per: u32,
@@ -1555,6 +1556,7 @@ pub struct ScheduledReceipt {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum EndScoreRule {
+    EmptyHomeRooms,
     OccupiedHouseAdjacentFields {
         points_per_field: u32,
     },
@@ -3948,6 +3950,7 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
         CardId::SheepFarmer => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::HutBuilder => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::Chef => (CardKind::Occupation, Inventory::new(), 0, 0),
+        CardId::TavernKeeper => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::PloughDriver => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::FieldWatchman => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::Groom => (CardKind::Occupation, Inventory::new(), 0, 0),
@@ -5164,6 +5167,19 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
                 minimum: 1,
             };
             d.abilities.push(a);
+        }
+        CardId::TavernKeeper => {
+            let mut receipt = ability(
+                Target::Harvest,
+                Selector::Owner,
+                vec![gain(Food, 1), gain(Grain, 1)],
+            );
+            receipt.trigger.boundary = Boundary::Start;
+            receipt.condition = Condition::OwnerHasEmptyHomeRoom;
+            d.abilities.push(receipt);
+            d.modifiers.push(Modifier::EndScore {
+                rule: EndScoreRule::EmptyHomeRooms,
+            });
         }
         CardId::Digger => {
             let mut a = ability(
@@ -11154,6 +11170,9 @@ fn end_score_points(
                     && total(Good::Vegetable)? >= *vegetables,
             ) * points
         }
+        EndScoreRule::EmptyHomeRooms => {
+            (owner.farm.room_count() as u32).saturating_sub(owner.family_members)
+        }
         EndScoreRule::RoomMarkers => owner
             .farm
             .room_markers()
@@ -14670,6 +14689,11 @@ pub fn trigger_effect(
         {
             return Ok(None);
         }
+        Condition::OwnerHasEmptyHomeRoom
+            if ctx.owner_farm.rooms <= ctx.owner_farm.family_members =>
+        {
+            return Ok(None);
+        }
         Condition::OwnerHasNoEmptyField
             if ctx.owner_farm.fields > ctx.owner_farm.planted_fields =>
         {
@@ -14922,6 +14946,7 @@ pub fn trigger_effect(
         | Condition::ActualFieldsPlowedAtLeast { .. }
         | Condition::ActualStablesBuiltAtLeast { .. }
         | Condition::OwnerHasNoEmptyField
+        | Condition::OwnerHasEmptyHomeRoom
         | Condition::StableCountCrossed { .. }
         | Condition::ActorFamilyExceedsOwner
         | Condition::HouseMaterialReached { .. }

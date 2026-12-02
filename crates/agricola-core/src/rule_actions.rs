@@ -21745,6 +21745,55 @@ mod tests {
     }
 
     #[test]
+    fn tavern_keeper_pays_once_at_harvest_and_scores_each_empty_home_room() {
+        let card = CardId::TavernKeeper;
+        let mut game = fixture(0, [vec![card], vec![], vec![], vec![], vec![]]);
+        activate(&mut game, 0, card);
+        game.state.players[0].farm = game.state.players[0]
+            .farm
+            .plan(farm::FarmPlan::Build {
+                rooms: vec![
+                    farm::CellId::new(2, 0).unwrap(),
+                    farm::CellId::new(3, 0).unwrap(),
+                ],
+                stables: vec![],
+            })
+            .unwrap()
+            .0;
+        let harvest_start = |game: &mut Game| {
+            game.state.round = 14;
+            game.state.phase = Phase::Harvest;
+            let operation = game.operation("harvest", None).unwrap();
+            game.state.round_context.harvest_id = Some(operation.event_id);
+            game.enter_timing(TimingContext::round_start(operation, 14))
+                .unwrap();
+        };
+        let mut occupied = game.clone();
+        occupied.state.players[0].workers.resize(4, None);
+        harvest_start(&mut occupied);
+        assert!(occupied.timing_observation().is_none());
+        assert_eq!(occupied.calculate_outcome().scores[0].cards, 0);
+
+        game.state.players[0].inventory.clear();
+        harvest_start(&mut game);
+        let timing = game.timing_observation().unwrap();
+        assert_eq!(timing.choices[0].source_card, card);
+        apply(
+            &mut game,
+            Command::ChooseEffect {
+                player: 0,
+                key: timing.choices[0].key,
+            },
+        );
+        until(&mut game, |game| game.state.lifecycle.is_empty());
+        assert_eq!(
+            game.state.players[0].inventory,
+            goods(&[(Good::Food, 1), (Good::Grain, 1)])
+        );
+        assert_eq!(game.calculate_outcome().scores[0].cards, 2);
+    }
+
+    #[test]
     fn timed_farm_grants_use_normal_payment_and_farm_operations() {
         let mut game = fixture(
             0,
