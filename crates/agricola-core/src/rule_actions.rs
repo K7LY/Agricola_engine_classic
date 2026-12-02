@@ -4689,6 +4689,7 @@ impl Game {
                     school_replacement: context.school_replacement,
                     family_growth: None,
                     owner_begging: self.state.players[owner].begging,
+                    owner_feeding_begging: self.feeding_begging(owner),
                     owner_hand_size: self
                         .state
                         .card_table
@@ -5738,6 +5739,7 @@ impl Game {
                     improvement_opportunities: self.improvement_opportunities(&context),
                     family_growth: None,
                     owner_begging: self.state.players[owner].begging,
+                    owner_feeding_begging: self.feeding_begging(owner),
                     owner_hand_size: self
                         .state
                         .card_table
@@ -6818,6 +6820,7 @@ impl Game {
                                             .improvement_opportunities(&frame.context),
                                         family_growth: None,
                                         owner_begging: self.state.players[binding.owner()].begging,
+                                        owner_feeding_begging: self.feeding_begging(binding.owner()),
                                         owner_hand_size: self.state.card_table.hand(binding.owner()).expect("known owner").len(),
                                         owner_repayable_begging: self.repayable_begging(binding.owner()),
                                         owner_births_before_play: self.owner_births_before_play(

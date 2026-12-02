@@ -2123,6 +2123,9 @@ impl Game {
                 if let Some(activation) = pending.wood_carver_activation {
                     self.record_source_use(activation.use_key(), Some(pending.work_turn_event_id))?;
                 }
+                if outcome.quote.card == CardId::Almshouse {
+                    self.track_begging_origins()?;
+                }
                 for &returned in &outcome.quote.return_cards {
                     self.state.players[pending.player]
                         .card_crops

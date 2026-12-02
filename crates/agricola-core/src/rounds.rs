@@ -3737,6 +3737,14 @@ impl Game {
                             after: self.state.players[player].begging,
                         }
                     }
+                    Some(cards::AbilityEffect::DiscardFeedingBegging) if amount == 1 => {
+                        self.retire_feeding_begging(player)?;
+                        LifecycleResult::BeggingDiscard {
+                            source,
+                            before,
+                            after: self.state.players[player].begging,
+                        }
+                    }
                     Some(cards::AbilityEffect::RepayBegging { food_cost }) if amount == 1 => {
                         let origin = self.repay_begging(player, *food_cost)?;
                         LifecycleResult::BeggingRepayment {

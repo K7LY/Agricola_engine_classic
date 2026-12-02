@@ -1120,6 +1120,7 @@ pub enum AbilityEffect {
     DiscardBegging {
         maximum: u32,
     },
+    DiscardFeedingBegging,
     RepayBegging {
         food_cost: u32,
     },
@@ -3668,6 +3669,12 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
         CardId::BrushMaker => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::HideFarmer => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::Mendicant | CardId::Borrower => (CardKind::Occupation, Inventory::new(), 0, 0),
+        CardId::Almshouse => (
+            CardKind::MinorImprovement,
+            goods(&[(Wood, 1), (Reed, 1)]),
+            0,
+            0,
+        ),
         CardId::MasterBaker => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::Baker => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::BreadSeller => (CardKind::Occupation, Inventory::new(), 0, 0),
@@ -8410,6 +8417,13 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
             a.execution = Execution::Optional;
             a.limit = Limit::OncePerSource;
             a.effect = AbilityEffect::PayUnusedCells;
+            d.abilities.push(a);
+        }
+        CardId::Almshouse => {
+            let mut a = ability(Target::HarvestFeeding, Selector::Owner, vec![]);
+            a.trigger.boundary = Boundary::End;
+            a.execution = Execution::Optional;
+            a.effect = AbilityEffect::DiscardFeedingBegging;
             d.abilities.push(a);
         }
         CardId::Borrower => {
@@ -13457,6 +13471,7 @@ pub struct TriggerFacts<'a> {
     pub owner_fence_marker: Option<&'a str>,
     pub owner: usize,
     pub owner_begging: u32,
+    pub owner_feeding_begging: u32,
     pub owner_hand_size: usize,
     pub worker_action_repeat: Option<WorkerActionRepeat>,
     pub owner_repayable_begging: u32,
@@ -15639,6 +15654,15 @@ pub fn trigger_effect(
             Effect::DiscardBegging {
                 source: id,
                 maximum,
+            }
+        }
+        AbilityEffect::DiscardFeedingBegging => {
+            if ctx.card_facts.owner_feeding_begging == 0 {
+                return Ok(None);
+            }
+            Effect::DiscardBegging {
+                source: id,
+                maximum: 1,
             }
         }
         AbilityEffect::RepayBegging { food_cost } => {
