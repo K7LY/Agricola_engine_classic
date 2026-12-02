@@ -3800,6 +3800,7 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
             (CardKind::Occupation, Inventory::new(), 0, 0)
         }
         CardId::Attic | CardId::EdibleRoots => (CardKind::MinorImprovement, Inventory::new(), 0, 0),
+        CardId::Cookies => (CardKind::MinorImprovement, Inventory::new(), 1, 0),
         CardId::Keys | CardId::OpenGate => (CardKind::MinorImprovement, goods(&[(Stone, 1)]), 0, 1),
         CardId::FieldWarden => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::HeadOfTheFamily => (CardKind::Occupation, Inventory::new(), 0, 0),
@@ -8480,10 +8481,15 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
             a.effect = AbilityEffect::EducateOccupation;
             d.abilities.push(a);
         }
-        CardId::Attic => {
-            let mut placement = ability(Target::HouseExtend, Selector::Owner, vec![]);
+        CardId::Attic | CardId::Cookies => {
+            let (target, material) = if id == CardId::Attic {
+                (Target::HouseExtend, Wood)
+            } else {
+                (Target::BreadBake, Food)
+            };
+            let mut placement = ability(target, Selector::Owner, vec![]);
             placement.execution = Execution::Optional;
-            placement.effect = AbilityEffect::PlaceRoomMarker { material: Wood };
+            placement.effect = AbilityEffect::PlaceRoomMarker { material };
             d.abilities.push(placement);
             d.modifiers.push(Modifier::EndScore {
                 rule: EndScoreRule::RoomMarkers,

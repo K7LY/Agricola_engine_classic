@@ -774,7 +774,9 @@ impl CardId {
     pub const Borrower: Self = Self(110006);
     pub const Hoarder: Self = Self(110030);
     pub const Attic: Self = Self(110060);
-    pub const IMPLEMENTED: [Self; 615] = [
+    pub const Cookies: Self = Self(110071);
+    pub const IMPLEMENTED: [Self; 616] = [
+        Self::Cookies,
         Self::Attic,
         Self::Hoarder,
         Self::Borrower,
@@ -1488,7 +1490,7 @@ mod tests {
         assert_eq!(counts, [(53, 73), (43, 48), (43, 48)]);
         assert_eq!(Deck::ALL_ACTIVE.len(), 18);
         assert_eq!(all_metadata().len(), 1033);
-        assert_eq!(CardId::IMPLEMENTED.len(), 615);
+        assert_eq!(CardId::IMPLEMENTED.len(), 616);
         assert_eq!(CardId::MAJORS.len(), 10);
         assert_eq!(
             CardId::IMPLEMENTED
@@ -1512,21 +1514,12 @@ mod tests {
                 .count(),
             91
         );
-        assert_eq!(
-            CardId::IMPLEMENTED
-                .iter()
-                .filter(|&&id| metadata(id).deck == Some(Deck::O))
-                .count(),
-            24
-        );
-        assert_eq!(
-            CardId::IMPLEMENTED
-                .iter()
-                .filter(|&&id| metadata(id).deck == Some(Deck::Cz))
-                .count(),
-            24
-        );
-        for deck in [Deck::O, Deck::Cz, Deck::Z] {
+        for (deck, occupations) in [
+            (Deck::Alpha, 11),
+            (Deck::O, 12),
+            (Deck::Cz, 12),
+            (Deck::Z, 12),
+        ] {
             let expected: std::collections::BTreeSet<_> = all_metadata()
                 .iter()
                 .filter(|entry| entry.deck == Some(deck))
@@ -1538,14 +1531,17 @@ mod tests {
                 .filter(|&id| metadata(id).deck == Some(deck))
                 .collect();
             assert_eq!(implemented, expected, "{deck:?} card IDs differ");
-            assert_eq!(implemented.len(), 24);
-            for kind in [CardKind::Occupation, CardKind::MinorImprovement] {
+            assert_eq!(implemented.len(), occupations + 12);
+            for (kind, count) in [
+                (CardKind::Occupation, occupations),
+                (CardKind::MinorImprovement, 12),
+            ] {
                 assert_eq!(
                     implemented
                         .iter()
                         .filter(|&&id| metadata(id).kind == kind)
                         .count(),
-                    12
+                    count
                 );
             }
         }
@@ -1567,9 +1563,9 @@ mod tests {
                 .iter()
                 .filter(|&&id| metadata(id).kind == CardKind::MinorImprovement)
                 .count(),
-            283
+            284
         );
-        assert_eq!(CardId::IMPLEMENTED.len() - CardId::MAJORS.len(), 605);
+        assert_eq!(CardId::IMPLEMENTED.len() - CardId::MAJORS.len(), 606);
         for id in CardId::MAJORS {
             assert_eq!(metadata(id).kind, CardKind::MajorImprovement);
         }

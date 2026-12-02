@@ -1771,6 +1771,78 @@ mod tests {
         ));
     }
     #[test]
+    fn cookies_mark_one_room_per_grain_and_share_rooms_with_other_marks() {
+        let mut game = fixture(
+            &[
+                CardId::Woodcutter,
+                CardId::Attic,
+                CardId::Cookies,
+                CardId::StoneOven,
+            ],
+            2,
+        );
+        let rooms = [0, 1, 2].map(|cell| CellId::try_from(cell).unwrap());
+        let attic = game.state.card_table.rule_source(0, CardId::Attic).unwrap();
+        game.state.players[0].farm = game.state.players[0]
+            .farm
+            .plan(FarmPlan::Build {
+                rooms: vec![rooms[2]],
+                stables: vec![],
+            })
+            .unwrap()
+            .0
+            .mark_room(crate::farm::RoomMarker {
+                room: rooms[0],
+                source: attic.physical(),
+            })
+            .unwrap();
+        let points_before = game.calculate_outcome().scores[0].cards;
+
+        start(&mut game, "sow_and_bake");
+        begin(&mut game, CardId::StoneOven, 0, 2);
+        assert!(game.timing_observation().is_none());
+        apply(&mut game, Command::FinishBake { player: 0 });
+        advance_to_choice(&mut game);
+        for used in 0..2 {
+            let timing = game.timing_observation().unwrap();
+            assert_eq!(timing.operation.target, "bread-bake");
+            assert_eq!(timing.boundary, Boundary::After);
+            let choice = &timing.choices[0];
+            assert_eq!(choice.source_card, CardId::Cookies);
+            assert_eq!(
+                choice.effect,
+                TimingEffect::PlaceRoomMarker {
+                    material: Good::Food,
+                    rooms: rooms[used..].to_vec()
+                },
+            );
+            apply(
+                &mut game,
+                Command::ChooseEffectOption {
+                    player: 0,
+                    key: choice.key,
+                    option: crate::rule_actions::EffectOption::PlaceRoomMarker {
+                        room: rooms[used],
+                    },
+                },
+            );
+            advance_to_choice(&mut game);
+        }
+        assert!(game.timing_observation().is_none());
+        assert_eq!(game.state.players[0].inventory[&Good::Food], 6);
+        let markers = game.state.players[0].farm.room_markers();
+        assert_eq!(
+            markers
+                .iter()
+                .filter(|marker| marker.room == rooms[0])
+                .count(),
+            2
+        );
+        assert_eq!(markers.len(), 3);
+        assert_eq!(game.calculate_outcome().scores[0].cards, points_before + 2);
+    }
+
+    #[test]
     fn bread_seller_receives_food_for_each_grain_baked() {
         let mut game = fixture(&[CardId::StoneOven, CardId::BreadSeller], 2);
         start(&mut game, "sow_and_bake");

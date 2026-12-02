@@ -242,6 +242,7 @@ pub struct RoomMarker {
 pub(crate) fn room_marker_material(card: crate::cards::CardId) -> Option<Good> {
     match card {
         crate::cards::CardId::Attic => Some(Good::Wood),
+        crate::cards::CardId::Cookies => Some(Good::Food),
         _ => None,
     }
 }

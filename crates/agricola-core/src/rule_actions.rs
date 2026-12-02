@@ -4096,8 +4096,33 @@ impl Game {
         }
         let actor = &self.state.players[player];
         let stock = actor.inventory.get(&material).copied().unwrap_or(0);
-        if stock == 0 || context.target() != Some(Target::HouseExtend) {
+        if stock == 0 {
             return vec![];
+        }
+        match (card, context.target()) {
+            (CardId::Cookies, Some(Target::BreadBake)) => {
+                let baked = context
+                    .actual_conversion_input
+                    .get(&Good::Grain)
+                    .copied()
+                    .unwrap_or(0);
+                let marks = self.state.lifecycle_trace.iter().filter(|event| {
+                    event.boundary.is_none()
+                        && matches!(&event.result, Some(LifecycleResult::RoomMarkerPlacement { source, .. })
+                            if source.card() == card
+                                && source.source.user() == player
+                                && source.trigger_event_id == context.operation.event_id)
+                }).count();
+                return if marks < baked as usize {
+                    crate::farm::CellId::all()
+                        .filter(|&room| actor.farm.can_mark_room(room, card))
+                        .collect()
+                } else {
+                    vec![]
+                };
+            }
+            (CardId::Attic, Some(Target::HouseExtend)) => {}
+            _ => return vec![],
         }
         // A combined construction can have already committed to later stable
         // costs when the room extension ends. Leave that Wood for its payment.
@@ -10280,7 +10305,7 @@ impl Game {
                 self.timing_effect(frame, key)?,
                 Some(Effect::StoreConvertedAnimals { maximum: 1.., .. })
             ),
-            Some(CardId::Attic) => matches!(
+            Some(CardId::Attic | CardId::Cookies) => matches!(
                 self.timing_effect(frame, key)?,
                 Some(Effect::PlaceRoomMarker { .. })
             ),
