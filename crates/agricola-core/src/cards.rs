@@ -3481,6 +3481,7 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
         CardId::Engineer => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::BreadCarrier => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::Mailman => (CardKind::Occupation, Inventory::new(), 0, 0),
+        CardId::Politician => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::ClearCutting => (CardKind::MinorImprovement, goods(&[(Wood, 1)]), 1, 0),
         CardId::DebrisDealer => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::HillFarmer | CardId::BeeKeeper | CardId::Cowboy => {
@@ -5152,6 +5153,19 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
             a.execution = Execution::Optional;
             a.effect = AbilityEffect::BuyMail;
             d.abilities.push(a);
+        }
+        CardId::Politician => {
+            for (input, output) in [(Reed, Stone), (Stone, Reed)] {
+                let mut exchange = inventory_recipe(
+                    goods(&[(input, 1)]),
+                    goods(&[(output, 1)]),
+                    Target::Game,
+                    None,
+                    ConversionCondition::Always,
+                );
+                exchange.limit = Limit::InputPerCardOpportunity { maximum: 2 };
+                d.conversions.push(exchange);
+            }
         }
         CardId::Engineer => {
             let mut a = ability(
@@ -13085,6 +13099,12 @@ pub fn on_play_with_facts(
         return Ok(vec![Effect::Receive {
             source: id,
             goods: goods(&[(Good::Wood, 2)]),
+        }]);
+    }
+    if id == CardId::Politician {
+        return Ok(vec![Effect::Receive {
+            source: id,
+            goods: goods(&[(Good::Stone, 1)]),
         }]);
     }
     if id == CardId::HutBuilder {

@@ -2979,6 +2979,9 @@ impl Game {
             ));
         }
         let (target, opportunity_id) = match recipe.trigger.target {
+            Target::Game if card == CardId::Politician => {
+                (Target::Game, Some(self.state.round_context.round_id))
+            }
             Target::CardPlay if card == CardId::Barbecue => (
                 Target::CardPlay,
                 self.barbecue_maximum(player, None).map(|(_, event)| event),
@@ -7669,6 +7672,42 @@ mod tests {
                 .contains(&CardId::Outrider)
         );
         assert_eq!(game.state.players[0].inventory[&Good::Food], 4);
+    }
+
+    #[test]
+    fn politician_shares_one_round_budget_between_directions() {
+        let mut game = fixture();
+        let card = CardId::Politician;
+        assert!(matches!(cards::on_play(card, 1).unwrap().as_slice(),
+            [cards::Effect::Receive { goods: granted, .. }] if *granted == goods(&[(Good::Stone, 1)])
+        ));
+        game.state.card_table =
+            CardTable::new([vec![card], vec![], vec![], vec![], vec![]]).unwrap();
+        game.state.players[0].inventory = goods(&[(Good::Stone, 1)]);
+        activate_from_hand(&mut game, card);
+        let exchange = |recipe_index| Command::ConvertCard {
+            player: 0,
+            card,
+            recipe_index,
+            units: 1,
+        };
+        for recipe in [1, 0] {
+            apply(&mut game, exchange(recipe));
+            run_until(&mut game, |game| game.state.lifecycle.is_empty());
+        }
+        assert_eq!(game.state.players[0].inventory, goods(&[(Good::Stone, 1)]));
+        assert!(!game.legal_actions().contains(&exchange(1)));
+        assert!(
+            game.apply("third-politician-exchange", exchange(1))
+                .is_err()
+        );
+
+        game.state.round += 1;
+        game.state.round_context.round_id = game.allocate_id().unwrap();
+        assert!(game.legal_actions().contains(&exchange(1)));
+        apply(&mut game, exchange(1));
+        run_until(&mut game, |game| game.state.lifecycle.is_empty());
+        assert_eq!(game.state.players[0].inventory, goods(&[(Good::Reed, 1)]));
     }
 
     #[test]
