@@ -538,9 +538,9 @@ impl Game {
         let options = options
             .into_iter()
             .filter(|option| match option {
-                ImmediateCardOption::Receive { .. } | ImmediateCardOption::ScheduleGoods { .. } => {
-                    true
-                }
+                ImmediateCardOption::MedalCategory { .. }
+                | ImmediateCardOption::Receive { .. }
+                | ImmediateCardOption::ScheduleGoods { .. } => true,
                 ImmediateCardOption::DiscardBegging { amount } => {
                     *amount > 0 && *amount <= self.state.players[player].begging
                 }
@@ -692,6 +692,7 @@ impl Game {
         let action_cause = marker.event.action_cause;
         self.state.lifecycle_trace.push(marker.event);
         match option {
+            ImmediateCardOption::MedalCategory { .. } => {}
             ImmediateCardOption::Receive { goods } => self.queue_card_receipts(
                 source_card,
                 activation_event_id,
@@ -4909,6 +4910,61 @@ mod tests {
                 (14, goods(&[(Good::Food, 1)]))
             ]
         );
+    }
+
+    #[test]
+    fn gamma_gold_medal_rewards_a_tie_on_points_even_with_different_animal_counts() {
+        let mut game = fixture();
+        let medal = CardId::GoldMedal;
+        game.state.card_table =
+            CardTable::new([vec![medal], vec![], vec![], vec![], vec![]]).unwrap();
+        apply(
+            &mut game,
+            Command::Place {
+                player: 0,
+                worker: 0,
+                space: "starting_player".into(),
+            },
+        );
+        let play = Command::ChooseCard {
+            player: 0,
+            card: medal,
+            cost: CostChoice::Resources,
+        };
+        run_until(&mut game, |g| g.legal_actions().contains(&play));
+        apply(&mut game, play);
+        run_until(&mut game, |g| {
+            g.immediate_card_choice_observation().is_some()
+        });
+        assert_eq!(
+            game.immediate_card_choice_observation()
+                .unwrap()
+                .options
+                .len(),
+            8
+        );
+        apply(
+            &mut game,
+            Command::ChooseImmediateCardEffect {
+                player: 0,
+                source_card: medal,
+                option: ImmediateCardOption::MedalCategory {
+                    category: MedalCategory::Boar,
+                },
+            },
+        );
+        game.state.players[1].inventory.insert(Good::Boar, 1);
+        game.state.players[2].inventory.insert(Good::Boar, 2);
+        let bonuses = |g: &Game| {
+            g.calculate_outcome()
+                .scores
+                .iter()
+                .map(|p| p.cards)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(bonuses(&game), vec![0, 2, 2, 0, 0]);
+        game.state.players[3].inventory.insert(Good::Boar, 3);
+        assert_eq!(bonuses(&game), vec![0, 0, 0, 2, 0]);
     }
 
     #[test]

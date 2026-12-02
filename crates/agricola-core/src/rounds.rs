@@ -6896,7 +6896,7 @@ impl Game {
             card_animal_states: &self.state.card_animal_states,
             players: &score_players,
         };
-        let scores: Vec<_> = self
+        let mut scores: Vec<_> = self
             .state
             .players
             .iter()
@@ -6954,6 +6954,7 @@ impl Game {
                 }
             })
             .collect();
+        self.award_gold_medal(&mut scores, &counted_inventories, &owned_cards);
         let best = scores.iter().map(|s| s.total).max().expect("five players");
         let winners = scores
             .iter()
