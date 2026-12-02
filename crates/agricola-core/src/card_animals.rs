@@ -90,6 +90,20 @@ impl Game {
             player.card_crops.clear_expired_borrowed(table);
         }
     }
+    pub(crate) fn additional_scoring_animals(&self, player: usize) -> Inventory {
+        let mut animals = Inventory::new();
+        if self
+            .state
+            .card_table
+            .rule_source(player, CardId::Ram)
+            .is_some()
+        {
+            let sheep = animals.entry(Good::Sheep).or_insert(0);
+            *sheep = sheep.saturating_add(1);
+        }
+        animals
+    }
+
     /// Dead markers affect the printed counting rules, never live housing or breeding.
     pub(crate) fn inventory_with_taxidermist(&self, player: usize) -> Inventory {
         let mut inventory = self.state.players[player].inventory.clone();

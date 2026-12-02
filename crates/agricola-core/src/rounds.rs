@@ -395,6 +395,9 @@ pub enum LifecycleResult {
         parents: u32,
         offspring: u32,
     },
+    RamDiscarded {
+        source: crate::occupation_sources::PhysicalRuleSource,
+    },
     AnimalReceipt {
         bundle_id: u64,
         goods: Inventory,
@@ -1420,6 +1423,9 @@ pub(crate) enum LifecycleEffect {
     },
     AwaitFeed {
         player: usize,
+    },
+    DiscardUnfedRam {
+        source: crate::occupation_sources::PhysicalRuleSource,
     },
     PayFeed {
         player: usize,
@@ -5089,6 +5095,13 @@ impl Game {
                 }
             }
             LifecycleEffect::AwaitFeed { .. } => unreachable!(),
+            LifecycleEffect::DiscardUnfedRam { source } => {
+                self.state
+                    .card_table
+                    .discard_ram(source)
+                    .map_err(|error| RuleError::InvalidDecision(error.to_string()))?;
+                step.event.result = Some(LifecycleResult::RamDiscarded { source });
+            }
             LifecycleEffect::PayFeed { player, food } => {
                 farm_actions::pay_inventory(
                     &mut self.state.players[player].inventory,
@@ -5986,6 +5999,22 @@ impl Game {
         let marker = self.state.lifecycle.pop_front().expect("feeding marker");
         let operation = self.operation("family-feed", Some(marker.event.operation.event_id))?;
         let mut steps = VecDeque::new();
+        if let Some(source) = self.state.card_table.rule_source(player, CardId::Ram)
+            && !self.source_used_in_round(source.use_key())
+        {
+            let discard =
+                self.operation("improvement-discard", Some(marker.event.operation.event_id))?;
+            Self::queue_operation(
+                &mut steps,
+                Phase::Feeding,
+                self.state.round,
+                &discard,
+                Some(player),
+                LifecycleEffect::DiscardUnfedRam {
+                    source: source.physical(),
+                },
+            );
+        }
         steps.push_back(LifecycleStep::new(
             Phase::Feeding,
             self.state.round,
@@ -6995,8 +7024,30 @@ impl Game {
                 played
             })
             .collect();
+        let extra_animals = (0..PLAYER_COUNT)
+            .map(|player| self.additional_scoring_animals(player))
+            .collect::<Vec<_>>();
         let counted_inventories: Vec<_> = (0..PLAYER_COUNT)
-            .map(|player| self.inventory_with_taxidermist(player))
+            .map(|player| {
+                let mut inventory = self.inventory_with_taxidermist(player);
+                add_goods(&mut inventory, &extra_animals[player]);
+                inventory
+            })
+            .collect();
+        let score_inventories: Vec<_> = self
+            .state
+            .players
+            .iter()
+            .enumerate()
+            .map(|(player, state)| {
+                if !extra_animals[player].is_empty() {
+                    let mut inventory = state.inventory.clone();
+                    add_goods(&mut inventory, &extra_animals[player]);
+                    std::borrow::Cow::Owned(inventory)
+                } else {
+                    std::borrow::Cow::Borrowed(&state.inventory)
+                }
+            })
             .collect();
         let score_players = self
             .state
@@ -7016,7 +7067,7 @@ impl Game {
                     0
                 },
                 farm: &state.farm,
-                inventory: &state.inventory,
+                inventory: &score_inventories[player],
                 housing: &state.housing,
                 owned_cards: &owned_cards[player],
                 played_cards: &played_cards[player],

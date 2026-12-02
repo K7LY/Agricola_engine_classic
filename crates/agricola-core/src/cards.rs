@@ -3756,6 +3756,7 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
         CardId::WineCellar => (CardKind::MinorImprovement, goods(&[(Stone, 2)]), 0, 1),
         CardId::Apprenticeship => (CardKind::MinorImprovement, goods(&[(Food, 1)]), 0, 0),
         CardId::ChangingPlans => (CardKind::MinorImprovement, Inventory::new(), 0, 0),
+        CardId::Ram => (CardKind::MinorImprovement, goods(&[(Sheep, 1)]), 0, 1),
         CardId::WagonFort => (CardKind::MinorImprovement, Inventory::new(), 0, 0),
         CardId::HopsField => (CardKind::MinorImprovement, Inventory::new(), 0, 0),
         CardId::Maypole => (CardKind::MinorImprovement, goods(&[(Wood, 1)]), 0, 0),
@@ -8277,6 +8278,26 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
             a.effect = AbilityEffect::BakeOpportunity;
             a.execution = Execution::Optional;
             d.abilities.push(a);
+        }
+        CardId::Ram => {
+            let mut feed = ability(Target::HarvestFeeding, Selector::Owner, vec![]);
+            feed.trigger.boundary = Boundary::During;
+            feed.execution = Execution::Optional;
+            feed.limit = Limit::OncePerRound;
+            feed.effect = AbilityEffect::PayThenReceive {
+                cost: goods(&[(Food, 1)]),
+                gains: vec![],
+            };
+            d.abilities.push(feed);
+            let mut breed = ability(Target::Round, Selector::Owner, vec![]);
+            breed.trigger.boundary = Boundary::End;
+            breed.condition = Condition::RoundIn {
+                rounds: vec![6, 8, 10, 12],
+            };
+            breed.effect = AbilityEffect::ExtraBreeding {
+                animal: Animal::Sheep,
+            };
+            d.abilities.push(breed);
         }
         CardId::PigBreeder | CardId::CattleBreeder => {
             let mut a = ability(Target::Round, Selector::Owner, vec![]);

@@ -5520,6 +5520,109 @@ mod tests {
     }
 
     #[test]
+    fn ram_requires_feeding_and_breeds_without_becoming_movable_stock() {
+        let mut game = fixture();
+        let card = CardId::Ram;
+        game.state.card_table =
+            crate::card_table::CardTable::new([vec![card], vec![], vec![], vec![], vec![]])
+                .unwrap();
+        game.state.players[0].inventory = goods(&[(Good::Food, 2), (Good::Sheep, 2)]);
+        let cell = CellId::new(2, 0).unwrap();
+        game.state.players[0].farm = Farm::new()
+            .plan(FarmPlan::Fence {
+                edges: cell.edges().to_vec(),
+            })
+            .unwrap()
+            .0;
+        game.state.players[0].housing = crate::livestock::recommend_housing(
+            &game.effective_animal_capacities(0),
+            &game.state.players[0].inventory,
+        )
+        .unwrap()
+        .placements;
+        begin_immediate_farm_play(&mut game, card);
+        run_until(&mut game, |game| {
+            game.state.pending.is_none() && game.state.lifecycle.is_empty()
+        });
+        assert_eq!(game.state.players[0].inventory[&Good::Sheep], 1);
+        assert_eq!(game.conversion_input_stock(0)[&Good::Sheep], 1);
+        assert_eq!(
+            game.additional_scoring_animals(0),
+            goods(&[(Good::Sheep, 1)])
+        );
+        assert_eq!(game.calculate_outcome().scores[0].cards, 1);
+        for feed_ram in [false, true] {
+            let mut branch = game.clone();
+            branch.state.round = 4;
+            branch.state.phase = Phase::WorkPhaseComplete;
+            branch.state.current_player = None;
+            run_until(&mut branch, |game| {
+                game.timing_observation().is_some_and(|window| {
+                    window
+                        .choices
+                        .iter()
+                        .any(|choice| choice.source_card == card)
+                })
+            });
+            let choice = branch
+                .timing_observation()
+                .unwrap()
+                .choices
+                .into_iter()
+                .find(|choice| choice.source_card == card)
+                .unwrap();
+            let command = if feed_ram {
+                Command::ChooseEffect {
+                    player: 0,
+                    key: choice.key,
+                }
+            } else {
+                Command::FinishTiming { player: 0 }
+            };
+            apply(&mut branch, command);
+            run_until(&mut branch, |game| {
+                game.feeding_observation()
+                    .is_some_and(|feed| feed.player == 0)
+            });
+            assert_eq!(
+                branch.state.players[0].inventory[&Good::Food],
+                if feed_ram { 1 } else { 2 }
+            );
+            apply(&mut branch, Command::Feed { player: 0, food: 0 });
+            run_until(&mut branch, |game| {
+                game.state.lifecycle_trace.iter().any(|event| {
+                    event.actor == Some(0)
+                        && event.operation.target == "family-feed"
+                        && event.boundary == Some(Boundary::After)
+                })
+            });
+            assert_eq!(branch.state.card_table.effect_is_active(card), feed_ram);
+            assert_eq!(
+                branch.calculate_outcome().scores[0].cards,
+                i64::from(feed_ram)
+            );
+        }
+        game.state.round = 6;
+        game.state.phase = Phase::WorkPhaseComplete;
+        game.state.current_player = None;
+        run_until(&mut game, |game| {
+            game.breeding_observation()
+                .is_some_and(|breeding| breeding.player == 0)
+        });
+        assert_eq!(
+            game.breeding_observation().unwrap().parents[&Good::Sheep],
+            2
+        );
+        let birth = game.legal_actions().into_iter().find(|command| {
+            matches!(command, Command::ChooseBreeding { offspring, .. } if offspring.get(&Good::Sheep) == Some(&1))
+        }).expect("Ram adds a breeding parent at the end of round six");
+        apply(&mut game, birth);
+        run_until(&mut game, |game| {
+            game.state.players[0].inventory[&Good::Sheep] == 2
+        });
+    }
+
+    #[test]
     fn bee_keeper_free_stable_scores_when_fenced_and_feeds_only_while_present() {
         let mut game = fixture();
         let card = CardId::BeeKeeper;

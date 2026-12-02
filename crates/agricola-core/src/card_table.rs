@@ -629,7 +629,20 @@ impl CardTable {
             };
         }
     }
-    fn discard_occupation(&mut self, owner: usize, card: CardId) {
+    pub(crate) fn discard_ram(
+        &mut self,
+        source: crate::occupation_sources::PhysicalRuleSource,
+    ) -> Result<(), TableError> {
+        if source.card != CardId::Ram
+            || self.physical_rule_source(source.owner, source.card) != Some(source)
+        {
+            return Err(TableError::InvalidState("Ram discard source changed"));
+        }
+        self.discard_owned_card(source.owner, source.card);
+        Ok(())
+    }
+
+    fn discard_owned_card(&mut self, owner: usize, card: CardId) {
         self.owned[owner].remove(&card);
         let activation = self
             .activations
@@ -1243,7 +1256,7 @@ impl CardTable {
                 })
                 .collect();
             for card in discarded {
-                next.discard_occupation(player, card);
+                next.discard_owned_card(player, card);
             }
         }
         next.owned[player].insert(id);

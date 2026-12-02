@@ -571,6 +571,30 @@ impl Game {
             released: validated.released,
         })
     }
+    fn breeding_parent_count(&self, player: usize, animal: Good) -> u32 {
+        self.state.players[player]
+            .inventory
+            .get(&animal)
+            .copied()
+            .unwrap_or(0)
+            .saturating_add(u32::from(
+                animal == Good::Sheep
+                    && self
+                        .state
+                        .card_table
+                        .rule_source(player, CardId::Ram)
+                        .is_some(),
+            ))
+    }
+    fn breeding_stock(&self, player: usize) -> Inventory {
+        ANIMAL_GOODS
+            .into_iter()
+            .filter_map(|animal| {
+                let count = self.breeding_parent_count(player, animal);
+                (count > 0).then_some((animal, count))
+            })
+            .collect()
+    }
     pub(crate) fn eligible_breeding(
         &self,
         player: usize,
@@ -585,12 +609,7 @@ impl Game {
                     crate::rounds::BreedingScope::SingleSpecies { animal } => {
                         *good == animal.good()
                     }
-                }) && self.state.players[player]
-                    .inventory
-                    .get(good)
-                    .copied()
-                    .unwrap_or(0)
-                    >= 2
+                }) && self.breeding_parent_count(player, *good) >= 2
             })
             .collect()
     }
@@ -605,7 +624,7 @@ impl Game {
         }
         Some(BreedingObservation {
             player,
-            parents: animal_inventory(&self.state.players[player].inventory),
+            parents: self.breeding_stock(player),
             eligible,
         })
     }
@@ -626,23 +645,15 @@ impl Game {
                     .iter()
                     .copied()
                     .collect::<Vec<_>>();
-                cards::breeding_yields(&self.state.players[player].inventory, &owned)
+                cards::breeding_yields(&self.breeding_stock(player), &owned)
             }
             crate::rounds::BreedingScope::SingleSpecies { animal } => {
                 let good = animal.good();
-                Ok(
-                    if self.state.players[player]
-                        .inventory
-                        .get(&good)
-                        .copied()
-                        .unwrap_or(0)
-                        >= 2
-                    {
-                        goods(&[(good, 1)])
-                    } else {
-                        Inventory::new()
-                    },
-                )
+                Ok(if self.breeding_parent_count(player, good) >= 2 {
+                    goods(&[(good, 1)])
+                } else {
+                    Inventory::new()
+                })
             }
         }
     }
@@ -816,7 +827,7 @@ impl Game {
         let marker = self.state.lifecycle.pop_front().expect("breeding marker");
         let mut steps = VecDeque::new();
         for &animal in offspring.keys() {
-            let parents = self.state.players[player].inventory[&animal];
+            let parents = self.breeding_parent_count(player, animal);
             let count = offspring[&animal];
             let breed = self.operation("animal-breed", Some(marker.event.operation.event_id))?;
             Self::queue_operation(

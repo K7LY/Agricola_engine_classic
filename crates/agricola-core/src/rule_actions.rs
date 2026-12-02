@@ -8861,9 +8861,16 @@ impl Game {
                     None,
                 )
             }
-            (Effect::PayThenReceive { cost, goods, .. }, None) => {
-                (vec![(player, goods)], Some(cost), None, None, None)
-            }
+            (Effect::PayThenReceive { cost, goods, .. }, None) => (
+                (!goods.is_empty())
+                    .then_some((player, goods))
+                    .into_iter()
+                    .collect(),
+                Some(cost),
+                None,
+                None,
+                None,
+            ),
             (
                 Effect::ChoosePayThenReceive { cost, options, .. },
                 Some(EffectOption::PayThenReceive {
