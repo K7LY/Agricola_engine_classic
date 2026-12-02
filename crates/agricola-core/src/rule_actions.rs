@@ -1732,6 +1732,25 @@ impl Game {
             .expect("accepted finite stock receipts preserve its quantity")
     }
 
+    fn action_adjacent_to_occupied_family_growth(&self, context: &TimingContext) -> bool {
+        if context.target() != Some(Target::ActionUse) || context.boundary != Boundary::Before {
+            return false;
+        }
+        let Some(space) = context.action_space.as_deref() else {
+            return false;
+        };
+        let occupied: Vec<_> = ["family_growth_then_minor", "family_growth_without_room"]
+            .into_iter()
+            .filter(|space| !self.space_occupants(space).is_empty())
+            .collect();
+        crate::board_layout::adjacent_to_occupied_family_growth(
+            space,
+            &occupied,
+            &self.round_order,
+            self.green_action_layout(),
+        )
+    }
+
     fn has_remaining_finite_card_stock(&self, owner: usize) -> bool {
         self.state
             .card_table
@@ -4400,6 +4419,8 @@ impl Game {
                     round_starting_player: Some(self.state.round_starting_player),
                     owner_has_available_family: self.has_available_family(owner),
                     owner_used_family_growth_space: self.owner_used_family_growth_space(owner),
+                    action_adjacent_to_occupied_family_growth: card == CardId::Godfather
+                        && self.action_adjacent_to_occupied_family_growth(context),
                     owner_births_before_play: self.owner_births_before_play(owner, context),
                     owner_grain_harvested_in_phase: self
                         .owner_grain_harvested_in_phase(owner, context),
@@ -5428,6 +5449,9 @@ impl Game {
                     normal_family_feed_completed: self
                         .normal_family_feed_completed(&context, owner),
                     owner_used_family_growth_space: self.owner_used_family_growth_space(owner),
+                    action_adjacent_to_occupied_family_growth: owner_cards
+                        .contains(&CardId::Godfather)
+                        && self.action_adjacent_to_occupied_family_growth(&context),
                     owner_births_before_play: self.owner_births_before_play(owner, &context),
                     owner_grain_harvested_in_phase: self
                         .owner_grain_harvested_in_phase(owner, &context),
@@ -6488,6 +6512,8 @@ impl Game {
                                             .has_available_family(binding.owner()),
                                         owner_used_family_growth_space: self
                                             .owner_used_family_growth_space(binding.owner()),
+                                        action_adjacent_to_occupied_family_growth: binding.card() == CardId::Godfather
+                                            && self.action_adjacent_to_occupied_family_growth(&frame.context),
                                         owner: binding.owner(),
                                         owner_cards: &owner_cards,
                                         owner_occupation_count: self.state.card_table.occupation_count(binding.owner()).expect("known owner"),

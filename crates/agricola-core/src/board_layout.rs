@@ -29,6 +29,21 @@ pub fn adjacent_on_same_board(
 ) -> bool {
     cards::same_board_neighbors(first, second, rounds, green)
 }
+pub(crate) fn adjacent_to_occupied_family_growth(
+    action_space: &str,
+    occupied_spaces: &[&str],
+    rounds: &[String],
+    green: Option<&[String; 6]>,
+) -> bool {
+    occupied_spaces.iter().any(|&space| {
+        // The two round cards qualify even if an effect changes their positions.
+        matches!(
+            space,
+            "family_growth_then_minor" | "family_growth_without_room"
+        ) && cards::topology_edge(action_space, space, rounds, green)
+    })
+}
+
 /// Equal dimensions and contiguous coordinates model the classic printed layout.
 /// Board seams do not break a line; a differently sized intervening space does.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -240,6 +255,67 @@ impl Game {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn godfather_uses_occupied_growth_round_cards_across_board_seams() {
+        let mut rounds = [
+            "sow_and_bake",
+            "sheep",
+            "major_or_minor",
+            "fences",
+            "family_growth_then_minor",
+            "stone_1",
+            "renovate_then_improvement",
+            "vegetable",
+            "wild_boar",
+            "cattle",
+            "stone_2",
+            "family_growth_without_room",
+            "plow_and_sow",
+            "renovate_then_fences",
+        ]
+        .map(str::to_owned);
+
+        assert!(adjacent_to_occupied_family_growth(
+            "vegetable",
+            &["family_growth_then_minor"],
+            &rounds,
+            None,
+        ));
+        assert!(adjacent_to_occupied_family_growth(
+            "renovate_then_fences",
+            &["family_growth_without_room"],
+            &rounds,
+            None,
+        ));
+        assert!(!adjacent_to_occupied_family_growth(
+            "major_or_minor",
+            &["family_growth_then_minor"],
+            &rounds,
+            None,
+        ));
+        assert!(!adjacent_to_occupied_family_growth(
+            "vegetable",
+            &[],
+            &rounds,
+            None,
+        ));
+        let green = GREEN_ACTIONS.map(str::to_owned);
+        assert!(!adjacent_to_occupied_family_growth(
+            "p5_take_animals",
+            &["p5_occupation_or_family_growth"],
+            &rounds,
+            Some(&green),
+        ));
+
+        rounds.swap(4, 7);
+        assert!(adjacent_to_occupied_family_growth(
+            "vegetable",
+            &["family_growth_then_minor"],
+            &rounds,
+            None,
+        ));
+    }
+
     #[test]
     fn o_waltzer_printed_geometry_excludes_diagonal_and_cross_board_spaces() {
         let green = GREEN_ACTIONS.map(str::to_owned);

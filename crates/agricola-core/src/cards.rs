@@ -230,6 +230,7 @@ pub struct Trigger {
 pub enum Selector {
     Owner,
     OwnerMarkedFenceActionSpace,
+    OwnerAdjacentToOccupiedFamilyGrowth,
     OwnerActionSpace {
         space: &'static str,
     },
@@ -3727,7 +3728,9 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
         CardId::Conservator => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::Fisherman => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::Ratcatcher => (CardKind::Occupation, Inventory::new(), 0, 0),
-        CardId::CloisterDweller => (CardKind::Occupation, Inventory::new(), 0, 0),
+        CardId::CloisterDweller | CardId::Godfather => {
+            (CardKind::Occupation, Inventory::new(), 0, 0)
+        }
         CardId::Ruins => (CardKind::MinorImprovement, goods(&[(Stone, 4)]), 0, 3),
         CardId::Keys | CardId::OpenGate => (CardKind::MinorImprovement, goods(&[(Stone, 1)]), 0, 1),
         CardId::FieldWarden => (CardKind::Occupation, Inventory::new(), 0, 0),
@@ -6562,6 +6565,15 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
                 cost: goods(&[(Food, 1)]),
             },
         )),
+        CardId::Godfather => {
+            let mut reward = ability(
+                Target::ActionUse,
+                Selector::OwnerAdjacentToOccupiedFamilyGrowth,
+                vec![gain(Grain, 1)],
+            );
+            reward.trigger.boundary = Boundary::Before;
+            d.abilities.push(reward);
+        }
         CardId::FieldWatchman => d.abilities.push(granted_action_ability(
             Target::ActionUse,
             Boundary::After,
@@ -13199,6 +13211,7 @@ pub struct TriggerFacts<'a> {
     pub newly_fenced_unused_pastures: u32,
     pub between_actions: bool,
     pub owner_used_family_growth_space: bool,
+    pub action_adjacent_to_occupied_family_growth: bool,
     pub owner_births_before_play: u32,
     pub owner_grain_harvested_in_phase: u32,
 }
@@ -13299,7 +13312,12 @@ fn has_owned_adjacency(spaces: &[String], rounds: &[String], green: Option<&[Str
 /// Original board columns have unequal heights. Their orthogonal neighbours
 /// are therefore modeled as explicit undirected edges, rather than inferred
 /// from coordinates.
-fn topology_edge(left: &str, right: &str, rounds: &[String], green: Option<&[String; 6]>) -> bool {
+pub(crate) fn topology_edge(
+    left: &str,
+    right: &str,
+    rounds: &[String],
+    green: Option<&[String; 6]>,
+) -> bool {
     if left == right {
         return false;
     }
@@ -13436,6 +13454,9 @@ fn matches_trigger(id: CardId, a: &Ability, ctx: &TriggerContext<'_>) -> bool {
                                 }
                             }
                     })
+            }
+            Selector::OwnerAdjacentToOccupiedFamilyGrowth => {
+                ctx.actor_is_owner && ctx.card_facts.action_adjacent_to_occupied_family_growth
             }
             Selector::OwnerMarkedFenceActionSpace => {
                 ctx.actor_is_owner
