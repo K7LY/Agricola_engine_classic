@@ -464,6 +464,9 @@ pub enum Condition {
         minimum: u8,
         card: CardId,
     },
+    OvenBuilt {
+        permit_earlier_play: bool,
+    },
     RoundIn {
         rounds: Vec<u8>,
     },
@@ -3455,6 +3458,7 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
         CardId::Stablemaster => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::Shepherd => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::Engineer => (CardKind::Occupation, Inventory::new(), 0, 0),
+        CardId::BreadCarrier => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::ClearCutting => (CardKind::MinorImprovement, goods(&[(Wood, 1)]), 1, 0),
         CardId::DebrisDealer => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::HillFarmer | CardId::BeeKeeper => (CardKind::Occupation, Inventory::new(), 0, 0),
@@ -5068,6 +5072,23 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
             );
             a.condition = Condition::OwnerFamilyExactly { count: 2 };
             d.abilities.push(a);
+        }
+        CardId::BreadCarrier => {
+            for (selector, permit_earlier_play) in [
+                (Selector::OwnerSourcePlay, true),
+                (Selector::AnyPlayer, false),
+            ] {
+                d.abilities.push(schedule_ability(
+                    Target::CardPlay,
+                    selector,
+                    Condition::OvenBuilt {
+                        permit_earlier_play,
+                    },
+                    goods(&[(Food, 1)]),
+                    ScheduleRounds::AllFuture,
+                    ScheduleRepeat::OncePerSource,
+                ));
+            }
         }
         CardId::Engineer => {
             let mut a = ability(
@@ -7473,13 +7494,7 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
             Target::Game,
             None,
             ConversionCondition::OwnerOwnsAny {
-                cards: vec![
-                    CardId::ClayOven,
-                    CardId::StoneOven,
-                    CardId::WoodFiredOven,
-                    CardId::BakersOven,
-                    CardId::BeehiveOven,
-                ],
+                cards: OVENS.to_vec(),
             },
         )),
         CardId::SimpleFireplace => {
@@ -7513,13 +7528,6 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
         }
         CardId::Turner => d.conversions.push(recipe(Wood, 1, Target::Game, None)),
         CardId::MeatSeller => {
-            let ovens = vec![
-                CardId::ClayOven,
-                CardId::StoneOven,
-                CardId::WoodFiredOven,
-                CardId::BakersOven,
-                CardId::BeehiveOven,
-            ];
             for (animal, food) in [(Sheep, 2), (Boar, 3), (Cattle, 4)] {
                 d.conversions.push(inventory_recipe(
                     goods(&[(animal, 1)]),
@@ -7527,7 +7535,7 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
                     Target::Game,
                     None,
                     ConversionCondition::OwnerOwnsAny {
-                        cards: ovens.clone(),
+                        cards: OVENS.to_vec(),
                     },
                 ));
             }
@@ -13891,6 +13899,14 @@ fn indexed_ability(id: CardId, index: usize) -> Result<Ability, CardError> {
         .nth(index)
         .ok_or(CardError::UnknownAbility)
 }
+
+const OVENS: [CardId; 5] = [
+    CardId::ClayOven,
+    CardId::StoneOven,
+    CardId::WoodFiredOven,
+    CardId::BakersOven,
+    CardId::BeehiveOven,
+];
 fn printed_cost_includes(id: CardId, good: Good) -> Result<bool, CardError> {
     Ok(match card(id)?.cost {
         CardCost::Resources { goods } | CardCost::ResourcesOrReturn { goods, .. } => {
@@ -14731,6 +14747,21 @@ pub fn trigger_effect(
             return Ok(None);
         }
         Condition::RoundIn { rounds } if !rounds.contains(&ctx.round) => return Ok(None),
+        Condition::OvenBuilt {
+            permit_earlier_play,
+        } => {
+            let oven_built = if *permit_earlier_play {
+                ctx.card_facts
+                    .played_cards
+                    .iter()
+                    .any(|card| OVENS.contains(card))
+            } else {
+                ctx.played_card.is_some_and(|card| OVENS.contains(&card))
+            };
+            if ctx.round >= 14 || !oven_built {
+                return Ok(None);
+            }
+        }
         Condition::PlannedCardPrintedCostIncludes { good } => {
             let Some(card_id) = ctx.played_card else {
                 return Ok(None);

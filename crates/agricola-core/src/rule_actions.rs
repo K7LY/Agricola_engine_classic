@@ -21867,6 +21867,62 @@ mod tests {
     }
 
     #[test]
+    fn bread_carrier_schedules_only_once_whichever_card_is_built_first() {
+        let carrier = CardId::BreadCarrier;
+        for plays in [
+            [(0, carrier), (1, CardId::ClayOven)],
+            [(1, CardId::ClayOven), (0, carrier)],
+        ] {
+            let mut game = fixture(0, [vec![carrier], vec![], vec![], vec![], vec![]]);
+            game.state.round = 12;
+            let play = |game: &mut Game, player, card| {
+                activate(game, player, card);
+                let event_id = game.state.card_table.activation(card).unwrap().event_id;
+                let operation = OperationRef {
+                    event_id,
+                    parent_event_id: None,
+                    target: "card-play".into(),
+                };
+                let mut context = TimingContext::round_start(operation, game.state.round);
+                context.boundary = Boundary::After;
+                context.actor = Some(player);
+                context.played_card = Some(card);
+                game.enter_timing(context).unwrap();
+            };
+            play(&mut game, plays[0].0, plays[0].1);
+            assert!(game.timing_observation().is_none());
+            play(&mut game, plays[1].0, plays[1].1);
+            let timing = game.timing_observation().unwrap();
+            assert_eq!(timing.player, 0);
+            assert_eq!(timing.choices[0].source_card, carrier);
+            apply(
+                &mut game,
+                Command::ChooseEffect {
+                    player: 0,
+                    key: timing.choices[0].key,
+                },
+            );
+            until(&mut game, |game| game.state.lifecycle.is_empty());
+            play(&mut game, 2, CardId::StoneOven);
+            assert!(game.timing_observation().is_none());
+            let schedule: Vec<_> = game
+                .state
+                .card_table
+                .reservations()
+                .map(|r| r.round)
+                .collect();
+            assert_eq!(schedule, [13, 14]);
+
+            let food = game.state.players[0].inventory[&Good::Food];
+            enter_round_start(&mut game, 13);
+            let key = game.timing_observation().unwrap().choices[0].key;
+            apply(&mut game, Command::ChooseEffect { player: 0, key });
+            until(&mut game, |game| game.state.lifecycle.is_empty());
+            assert_eq!(game.state.players[0].inventory[&Good::Food], food + 1);
+        }
+    }
+
+    #[test]
     fn heiress_room_grant_applies_its_material_and_discount_to_the_actual_payment() {
         let card = CardId::Heiress;
         let mut game = fixture(
