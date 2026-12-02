@@ -4496,6 +4496,18 @@ impl Game {
         context: &TimingContext,
         between_actions: bool,
     ) -> Result<Option<Effect>, RuleError> {
+        if card == CardId::GemHunter
+            && !self.state.spaces.iter().any(|space| {
+                context.action_space.as_deref() == Some(space.id.as_str())
+                    && space
+                        .refill
+                        .keys()
+                        .copied()
+                        .any(cards::is_building_resource)
+            })
+        {
+            return Ok(None);
+        }
         let activation = source.map(|source| source.activation_event_id());
         let owner_cards: Vec<_> = self
             .state
@@ -5296,10 +5308,14 @@ impl Game {
         if context.target() == Some(Target::GoodsTake) && context.boundary == Boundary::Before {
             context.taken.clear();
             context.taken_from_action_space.clear();
+            context.retained_from_action_space.clear();
             if let Some(pending) = self.state.pending.as_ref().filter(|pending| {
                 pending.stage == Stage::GoodsTakeBody
                     && pending.take_event_id == Some(context.operation.event_id)
             }) {
+                for retention in &pending.take_retentions {
+                    add_goods(&mut context.retained_from_action_space, &retention.left);
+                }
                 for bundle in pending.bundles.iter().filter(|bundle| bundle.base) {
                     add_goods(&mut context.taken, &bundle.goods);
                     if matches!(bundle.from, GoodsSource::ActionSpace { .. }) {
@@ -5382,6 +5398,15 @@ impl Game {
             .iter()
             .filter(|retention| animal_actions::has_animals(&retention.reward) == animal_rewards)
         {
+            if retention.source.card() == CardId::GemHunter
+                && !pending.original_take_snapshot.as_ref().is_some_and(|bundles| {
+                    bundles.iter().any(|bundle| bundle.base
+                        && matches!(&bundle.from, GoodsSource::ActionSpace { space } if space == &pending.space)
+                        && bundle.goods.get(&Good::Clay).is_some_and(|&amount| amount > 0))
+                })
+            {
+                continue;
+            }
             let operation =
                 self.operation("goods-receive", Some(retention.source.trigger_event_id))?;
             let bundle_id = self.allocate_id()?;
@@ -17609,6 +17634,38 @@ mod tests {
             apply(game, command);
         }
         panic!("retained take did not finish");
+    }
+
+    #[test]
+    fn gem_hunter_leaves_clay_only_for_a_large_pile_through_round_nine() {
+        let card = CardId::GemHunter;
+        for (round, pile, retained) in [(9, 3, 1), (9, 2, 0), (10, 3, 0)] {
+            let space = "clay_pit";
+            let mut game = take_retention_fixture(&[card], space, goods(&[(Good::Clay, pile)]));
+            game.state.round = round;
+            begin_retention_take(&mut game, space);
+            select_take_retention(&mut game, card);
+            finish_retention_take(&mut game);
+            assert_eq!(
+                game.state.players[0].inventory,
+                goods(&[(Good::Clay, pile - retained), (Good::Stone, 1)])
+            );
+            let pile_after = game
+                .state
+                .spaces
+                .iter()
+                .find(|candidate| candidate.id == space)
+                .unwrap();
+            assert_eq!(pile_after.accumulation, goods(&[(Good::Clay, retained)]));
+        }
+
+        let mut fishing = take_retention_fixture(&[card], "fishing", goods(&[(Good::Clay, 3)]));
+        begin_retention_take(&mut fishing, "fishing");
+        finish_retention_take(&mut fishing);
+        assert_eq!(
+            fishing.state.players[0].inventory,
+            goods(&[(Good::Clay, 3)])
+        );
     }
 
     #[test]

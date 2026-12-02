@@ -998,6 +998,7 @@ pub enum CropBonusRule {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum AbilityEffect {
+    GemHunter,
     ChooseMoochPeer,
     ClaimMinerStone,
     SeekOccupation,
@@ -3381,6 +3382,7 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
         CardId::Shepherd => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::Engineer => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::BargainingBaker => (CardKind::Occupation, Inventory::new(), 0, 0),
+        CardId::GemHunter => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::ClearCutting => (CardKind::MinorImprovement, goods(&[(Wood, 1)]), 1, 0),
         CardId::DebrisDealer => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::HillFarmer => (CardKind::Occupation, Inventory::new(), 0, 0),
@@ -4952,6 +4954,17 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
             );
             grain.trigger.boundary = Boundary::Before;
             d.abilities.push(grain);
+        }
+        CardId::GemHunter => {
+            let mut a = ability(
+                Target::GoodsTake,
+                Selector::OwnerTakeFromActionSpace { good: Clay },
+                vec![],
+            );
+            a.trigger.boundary = Boundary::Before;
+            a.execution = Execution::Optional;
+            a.effect = AbilityEffect::GemHunter;
+            d.abilities.push(a);
         }
         CardId::Engineer => {
             let mut a = ability(
@@ -15011,6 +15024,31 @@ pub fn trigger_effect(
                 return Ok(None);
             }
             Effect::DoubleActionFood { source: id, food }
+        }
+        AbilityEffect::GemHunter => {
+            let take = ctx
+                .taken_from_action_space
+                .get(&Good::Clay)
+                .copied()
+                .unwrap_or(0);
+            let retained = ctx
+                .retained_from_action_space
+                .and_then(|goods| goods.get(&Good::Clay))
+                .copied()
+                .unwrap_or(0);
+            let leave_clay = ctx.round <= 9 && take.saturating_add(retained) >= 3;
+            if !ctx.cause_is_action || take <= u32::from(leave_clay) {
+                return Ok(None);
+            }
+            Effect::LeaveGoodsOnActionSpace {
+                source: id,
+                left: if leave_clay {
+                    goods(&[(Good::Clay, 1)])
+                } else {
+                    Inventory::new()
+                },
+                reward: goods(&[(Good::Stone, 1)]),
+            }
         }
         AbilityEffect::LeaveGoodsOnActionSpace { left, reward } => {
             if left.is_empty() || left.values().any(|amount| *amount == 0) || reward.is_empty() {
