@@ -11,6 +11,9 @@ pub enum CardAnimalHolding {
     DrawBag {
         bag: crate::veterinarian::VeterinarianBag,
     },
+    NurseryBirths {
+        animals: Inventory,
+    },
     LoanReturned {
         animals: Inventory,
     },
@@ -90,6 +93,72 @@ impl Game {
             player.card_crops.clear_expired_borrowed(table);
         }
     }
+    pub(crate) fn nursery_animals(&self, player: usize) -> Option<&Inventory> {
+        let source = self
+            .state
+            .card_table
+            .rule_source(player, CardId::AnimalNursery)?;
+        self.state
+            .card_animal_states
+            .iter()
+            .find_map(|state| match &state.holding {
+                CardAnimalHolding::NurseryBirths { animals } if state.source == source => {
+                    Some(animals)
+                }
+                _ => None,
+            })
+    }
+
+    pub(crate) fn store_nursery_birth(
+        &mut self,
+        source: RuleSource,
+        operation: &OperationRef,
+        animal: Good,
+        amount: u32,
+    ) -> Result<LifecycleResult, RuleError> {
+        let invalid = || {
+            RuleError::InvalidDecision(
+                "Animal Nursery requires an active card and a matching newborn".into(),
+            )
+        };
+        if source.card() != CardId::AnimalNursery
+            || !self.state.card_table.rule_source_live(source)
+            || operation.target != "animal-nursery-store"
+            || amount == 0
+            || !self.state.lifecycle_trace.iter().rev().any(|event| {
+                Some(event.operation.event_id) == operation.parent_event_id
+                    && event.actor == Some(source.user()) && event.boundary.is_none()
+                    && matches!(event.result, Some(LifecycleResult::Breeding { animal: born, offspring, .. }) if born == animal && offspring >= amount)
+            })
+        {
+            return Err(invalid());
+        }
+        let held = self
+            .state
+            .card_animal_states
+            .iter_mut()
+            .find(|state| state.source == source);
+        if let Some(held) = held {
+            let CardAnimalHolding::NurseryBirths { animals } = &mut held.holding else {
+                return Err(invalid());
+            };
+            let count = animals.entry(animal).or_insert(0);
+            *count = count.checked_add(amount).ok_or_else(invalid)?;
+        } else {
+            self.state.card_animal_states.push(CardAnimalState {
+                source,
+                holding: CardAnimalHolding::NurseryBirths {
+                    animals: goods(&[(animal, amount)]),
+                },
+            });
+        }
+        Ok(LifecycleResult::NurseryBirth {
+            source,
+            animal,
+            amount,
+        })
+    }
+
     /// Dead markers affect the printed counting rules, never live housing or breeding.
     pub(crate) fn inventory_with_taxidermist(&self, player: usize) -> Inventory {
         let mut inventory = self.state.players[player].inventory.clone();

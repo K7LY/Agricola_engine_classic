@@ -387,6 +387,11 @@ pub enum LifecycleResult {
         parents: u32,
         offspring: u32,
     },
+    NurseryBirth {
+        source: RuleSource,
+        animal: Good,
+        amount: u32,
+    },
     AnimalReceipt {
         bundle_id: u64,
         goods: Inventory,
@@ -1373,6 +1378,11 @@ pub(crate) enum LifecycleEffect {
         animal: Good,
         parents: u32,
         offspring: u32,
+    },
+    StoreNurseryBirth {
+        source: RuleSource,
+        animal: Good,
+        amount: u32,
     },
     ReceiveBirth {
         player: usize,
@@ -4858,6 +4868,18 @@ impl Game {
                     offspring,
                 });
             }
+            LifecycleEffect::StoreNurseryBirth {
+                source,
+                animal,
+                amount,
+            } => {
+                step.event.result = Some(self.store_nursery_birth(
+                    source,
+                    &step.event.operation,
+                    animal,
+                    amount,
+                )?);
+            }
             LifecycleEffect::ReceiveBirth {
                 player,
                 animal,
@@ -6960,8 +6982,32 @@ impl Game {
                 played
             })
             .collect();
+        let nursery = (0..PLAYER_COUNT)
+            .map(|player| self.nursery_animals(player))
+            .collect::<Vec<_>>();
         let counted_inventories: Vec<_> = (0..PLAYER_COUNT)
-            .map(|player| self.inventory_with_taxidermist(player))
+            .map(|player| {
+                let mut inventory = self.inventory_with_taxidermist(player);
+                if let Some(animals) = nursery[player] {
+                    add_goods(&mut inventory, animals);
+                }
+                inventory
+            })
+            .collect();
+        let score_inventories: Vec<_> = self
+            .state
+            .players
+            .iter()
+            .enumerate()
+            .map(|(player, state)| {
+                if let Some(animals) = nursery[player] {
+                    let mut inventory = state.inventory.clone();
+                    add_goods(&mut inventory, animals);
+                    std::borrow::Cow::Owned(inventory)
+                } else {
+                    std::borrow::Cow::Borrowed(&state.inventory)
+                }
+            })
             .collect();
         let score_players = self
             .state
@@ -6981,7 +7027,7 @@ impl Game {
                     0
                 },
                 farm: &state.farm,
-                inventory: &state.inventory,
+                inventory: &score_inventories[player],
                 housing: &state.housing,
                 owned_cards: &owned_cards[player],
                 played_cards: &played_cards[player],

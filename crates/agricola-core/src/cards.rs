@@ -3688,6 +3688,7 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
         CardId::WineCellar => (CardKind::MinorImprovement, goods(&[(Stone, 2)]), 0, 1),
         CardId::AppleTree => (CardKind::MinorImprovement, goods(&[(Wood, 1)]), 0, 1),
         CardId::Downsizing => (CardKind::MinorImprovement, Inventory::new(), 1, 0),
+        CardId::AnimalNursery => (CardKind::MinorImprovement, goods(&[(Wood, 2)]), 0, 1),
         CardId::WagonFort => (CardKind::MinorImprovement, Inventory::new(), 0, 0),
         CardId::HopsField => (CardKind::MinorImprovement, Inventory::new(), 0, 0),
         CardId::Maypole => (CardKind::MinorImprovement, goods(&[(Wood, 1)]), 0, 0),
@@ -9517,6 +9518,7 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
         | CardId::WoodDeliveryman
         | CardId::Greenhouse
         | CardId::AnimalHandler
+        | CardId::AnimalNursery
         | CardId::Hayrick
         | CardId::Haystack
         | CardId::StarMeal

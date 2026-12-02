@@ -4330,6 +4330,46 @@ fn early_riser_enter(game: &mut Game) {
     });
 }
 #[test]
+fn animal_nursery_accepts_early_riser_birth_without_a_cooking_improvement() {
+    let riser = CardId::EarlyRiser;
+    let nursery = CardId::AnimalNursery;
+    let mut game = fixture(
+        [vec![riser, nursery], vec![], vec![], vec![], vec![]],
+        &[(0, riser), (0, nursery)],
+    );
+    early_riser_animals(&mut game, 0, true);
+    early_riser_enter(&mut game);
+    let birth = Command::ChooseBreeding {
+        player: 0,
+        offspring: goods(&[(Good::Sheep, 1)]),
+        placements: vec![farm::AnimalPlacement {
+            pen: farm::AnimalPen::Card { card: nursery },
+            animal: farm::Animal::Sheep,
+            count: 1,
+        }],
+    };
+    assert!(game.legal_actions().contains(&birth));
+    assert!(
+        !game
+            .legal_actions()
+            .iter()
+            .any(|command| matches!(command, Command::ChooseEarlyBreeding { .. }))
+    );
+    apply(&mut game, birth);
+    until(&mut game, |game| game.housing_observation().is_some());
+    assert_eq!(game.nursery_animals(0), Some(&goods(&[(Good::Sheep, 1)])));
+    assert_eq!(game.early_newborn_budget(0), Some(Inventory::new()));
+    assert_eq!(game.state.players[0].inventory[&Good::Sheep], 2);
+    assert!(
+        game.housing_observation()
+            .unwrap()
+            .recommended
+            .released
+            .is_empty()
+    );
+}
+
+#[test]
 fn g_early_riser_actual_harvest_unhoused_birth_cooks_once_and_other_players_keep_normal_order() {
     let riser = card(108014);
     let mut game = fixture(
