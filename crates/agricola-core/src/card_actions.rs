@@ -4854,6 +4854,64 @@ mod tests {
         assert_eq!(game.state, before);
     }
     #[test]
+    fn gamma_home_garden_counts_the_renovation_immediately_preceding_its_play() {
+        let mut game = fixture();
+        game.state.round = 12;
+        let garden = CardId::HomeGarden;
+        game.state.card_table =
+            CardTable::new([vec![garden], vec![], vec![], vec![], vec![]]).unwrap();
+        let space = "renovate_then_improvement";
+        crate::set_current_round_space_for_test(&mut game, space);
+        apply(
+            &mut game,
+            Command::Place {
+                player: 0,
+                worker: 0,
+                space: space.into(),
+            },
+        );
+        let is_renovation = |cmd: &Command| {
+            matches!(
+                cmd,
+                Command::ChooseFarm {
+                    plan: FarmPlan::Renovate { .. },
+                    ..
+                }
+            )
+        };
+        run_until(&mut game, |g| g.legal_actions().iter().any(is_renovation));
+        let renovate = game
+            .legal_actions()
+            .into_iter()
+            .find(is_renovation)
+            .unwrap();
+        apply(&mut game, renovate);
+        let play = Command::ChooseCard {
+            player: 0,
+            card: garden,
+            cost: CostChoice::Resources,
+        };
+        run_until(&mut game, |g| g.legal_actions().contains(&play));
+        apply(&mut game, play);
+        crate::e_crop_tests::drive(&mut game, |g| {
+            g.state.pending.is_none() && g.state.lifecycle.is_empty()
+        });
+        let reserved = game
+            .state
+            .card_table
+            .reservations()
+            .map(|receipt| (receipt.round, receipt.goods.clone()))
+            .collect::<Vec<_>>();
+        assert_eq!(
+            reserved,
+            vec![
+                (13, goods(&[(Good::Food, 1)])),
+                (14, goods(&[(Good::Food, 1)]))
+            ]
+        );
+    }
+
+    #[test]
     fn gamma_silo_girl_reserves_the_remaining_calendar_when_played_in_a_stone_house() {
         let mut game = fixture();
         let girl = CardId::SiloGirl;

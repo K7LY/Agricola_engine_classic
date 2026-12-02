@@ -432,6 +432,7 @@ pub enum Condition {
         from: HouseMaterial,
         to: HouseMaterial,
     },
+    OwnerRenovatedThisRound,
     OwnerHouseMaterial {
         material: HouseMaterial,
     },
@@ -3795,7 +3796,9 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
         CardId::Countryman => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::Academic => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::Cook => (CardKind::Occupation, Inventory::new(), 0, 0),
-        CardId::Kindling => (CardKind::MinorImprovement, goods(&[(Wood, 1)]), 0, 0),
+        CardId::HomeGarden | CardId::Kindling => {
+            (CardKind::MinorImprovement, goods(&[(Wood, 1)]), 0, 0)
+        }
         CardId::BakingTray => (CardKind::MinorImprovement, goods(&[(Wood, 1)]), 0, 0),
         CardId::Ceramics => (CardKind::MinorImprovement, goods(&[(Clay, 1)]), 0, 0),
         CardId::Axe => (
@@ -6686,6 +6689,25 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
                     .to_vec(),
             };
             d.abilities.push(exchange);
+        }
+        CardId::HomeGarden => {
+            for (target, selector, condition) in [
+                (
+                    Target::CardPlay,
+                    Selector::OwnerSourcePlay,
+                    Condition::OwnerRenovatedThisRound,
+                ),
+                (Target::HouseRenovate, Selector::Owner, Condition::Always),
+            ] {
+                d.abilities.push(schedule_ability(
+                    target,
+                    selector,
+                    condition,
+                    goods(&[(Food, 1)]),
+                    ScheduleRounds::Next { count: 3 },
+                    ScheduleRepeat::PerTrigger,
+                ));
+            }
         }
         CardId::SiloGirl => {
             let mut a = ability(Target::HouseRenovate, Selector::Owner, vec![]);
@@ -13524,6 +13546,7 @@ pub enum WorkerActionRepeat {
 
 #[derive(Clone, Default)]
 pub struct TriggerFacts<'a> {
+    pub owner_renovated_this_round: bool,
     pub actual_card_payment: Option<&'a Inventory>,
     pub first_paid_resource_claim: Option<Good>,
     /// Actual Food retained on cards whose stock is part of personal supply.
@@ -14567,6 +14590,11 @@ pub fn trigger_effect(
             ) != (Some(*from), Some(*to)) =>
         {
             return Ok(None);
+        }
+        Condition::OwnerRenovatedThisRound => {
+            if !ctx.card_facts.owner_renovated_this_round {
+                return Ok(None);
+            }
         }
         Condition::OwnerHouseMaterial { material }
             if ctx.farm_change.house_material_after != Some(*material) =>

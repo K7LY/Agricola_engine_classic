@@ -2866,6 +2866,25 @@ impl Game {
             })
             .collect()
     }
+    fn owner_renovated_this_round(&self, player: usize) -> bool {
+        let since = self.state.round_context.round_id;
+        self.state
+            .trace
+            .iter()
+            .rev()
+            .take_while(|entry| entry.work_turn.event_id >= since)
+            .any(|entry| {
+                entry.actor == player
+                    && entry.stage == Stage::FarmBody
+                    && entry.farm.as_ref().is_some_and(|farm| {
+                        matches!(farm.plan, crate::farm::FarmPlan::Renovate { .. })
+                            && farm.result.as_ref().is_some_and(|result| {
+                                result.before.material() != result.after.material()
+                            })
+                    })
+            })
+    }
+
     fn work_phase_facts_for_context(
         &self,
         context: &TimingContext,
@@ -4597,6 +4616,8 @@ impl Game {
                     .flatten(),
                     occupation_fee_discount_used: source
                         .is_some_and(|source| context.occupation_fee_discount_used(source)),
+                    owner_renovated_this_round: card == CardId::HomeGarden
+                        && self.owner_renovated_this_round(owner),
                     actual_card_payment: tax_window
                         .then(|| self.completed_card_payment(operation_event_id))
                         .flatten(),
@@ -6763,6 +6784,7 @@ impl Game {
                                         occupation_fee_discount_used: frame
                                             .context
                                             .occupation_fee_discount_used(binding.source),
+                                        owner_renovated_this_round: binding.card() == CardId::HomeGarden && self.owner_renovated_this_round(binding.owner()),
                                         actual_card_payment: (binding.card() == CardId::TaxCollector
                                             && frame.context.tax_collector_window(binding.owner()))
                                             .then(|| self.completed_card_payment(frame.context.operation.event_id))
