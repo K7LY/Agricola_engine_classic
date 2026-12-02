@@ -80,6 +80,41 @@ pub(crate) struct DeferredAnimalReceiptPurchase {
     pub source: crate::occupation_sources::RuleSource,
 }
 
+pub(crate) fn harvest_price(animals: &Inventory) -> Result<u32, RuleError> {
+    let mut count = 0;
+    let mut cost = 0;
+    for (&good, &number) in animals {
+        if number == 0 || number > 2 - count {
+            return Err(invalid());
+        }
+        count += number;
+        cost += number * receipt_price(good).ok_or_else(invalid)?;
+    }
+    if count == 0 {
+        return Err(invalid());
+    }
+    Ok(cost)
+}
+
+pub(crate) fn harvest_candidates(food: u32) -> Vec<Inventory> {
+    let species = [Good::Sheep, Good::Boar, Good::Cattle];
+    let mut options = Vec::new();
+    for (index, &first) in species.iter().enumerate() {
+        let one = crate::goods(&[(first, 1)]);
+        if harvest_price(&one).is_ok_and(|price| price <= food) {
+            options.push(one.clone());
+        }
+        for &second in &species[index..] {
+            let mut pair = one.clone();
+            *pair.entry(second).or_default() += 1;
+            if harvest_price(&pair).is_ok_and(|price| price <= food) {
+                options.push(pair);
+            }
+        }
+    }
+    options
+}
+
 pub(crate) fn receipt_price(animal: Good) -> Option<u32> {
     match animal {
         Good::Sheep => Some(2),

@@ -221,6 +221,9 @@ pub enum TimingEffect {
         available: Inventory,
     },
     DrawAnimals,
+    BuyHarvestAnimals {
+        budget: u32,
+    },
     BuyActionAnimals {
         budget: u32,
     },
@@ -3047,6 +3050,21 @@ impl Game {
             })
             .try_fold(0u32, |budget, bundle| {
                 budget.checked_add(bundle.goods.get(&Good::Food).copied().unwrap_or(0))
+            })
+    }
+
+    pub(crate) fn harvest_animal_purchase_active(
+        &self,
+        owner: usize,
+        source: &AbilityReceiptSource,
+    ) -> bool {
+        self.ability_payment_active(owner, source)
+            && self.state.timing_frames.last().is_some_and(|frame| {
+                let context = &frame.context;
+                context.target() == Some(Target::HarvestField)
+                    && context.boundary == Boundary::End
+                    && context.actor.is_none_or(|actor| actor == owner)
+                    && self.harvest_participates(owner, &context.operation)
             })
     }
 
@@ -6297,6 +6315,9 @@ impl Game {
                     Effect::BuyFishingItems { budget, .. } => {
                         TimingEffect::BuyFishingItems { budget }
                     }
+                    Effect::BuyHarvestAnimals { budget, .. } => {
+                        TimingEffect::BuyHarvestAnimals { budget }
+                    }
                     Effect::BuyActionAnimals { budget, .. } => {
                         TimingEffect::BuyActionAnimals { budget }
                     }
@@ -8142,10 +8163,16 @@ impl Game {
                 None,
             ),
             (
-                Effect::BuyActionAnimals { budget, .. },
+                ref purchase @ (Effect::BuyActionAnimals { budget, .. }
+                | Effect::BuyHarvestAnimals { budget, .. }),
                 Some(EffectOption::BuyAnimals { animals }),
             ) => {
-                let price = crate::animal_purchases::price(animals, budget)?;
+                let price = match purchase {
+                    Effect::BuyHarvestAnimals { .. } => {
+                        crate::animal_purchases::harvest_price(animals)?
+                    }
+                    _ => crate::animal_purchases::price(animals, budget)?,
+                };
                 let cost = goods(&[(Good::Food, price)]);
                 if !self.action_food_ability_payment_available(player, &cost) {
                     return Err(RuleError::InsufficientGoods);
@@ -10744,16 +10771,21 @@ impl Game {
                             }),
                     );
                 }
-                TimingEffect::BuyActionAnimals { budget } => {
-                    actions.extend(
-                        crate::animal_purchases::candidates(*budget)
-                            .into_iter()
-                            .map(|animals| Command::ChooseEffectOption {
-                                player: timing.player,
-                                key: choice.key,
-                                option: EffectOption::BuyAnimals { animals },
-                            }),
-                    );
+                purchase @ (TimingEffect::BuyActionAnimals { budget }
+                | TimingEffect::BuyHarvestAnimals { budget }) => {
+                    let options = match purchase {
+                        TimingEffect::BuyHarvestAnimals { .. } => {
+                            crate::animal_purchases::harvest_candidates(*budget)
+                        }
+                        _ => crate::animal_purchases::candidates(*budget),
+                    };
+                    actions.extend(options.into_iter().map(|animals| {
+                        Command::ChooseEffectOption {
+                            player: timing.player,
+                            key: choice.key,
+                            option: EffectOption::BuyAnimals { animals },
+                        }
+                    }));
                 }
                 TimingEffect::SettleActionAdvance {
                     can_pay,

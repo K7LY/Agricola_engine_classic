@@ -1062,6 +1062,7 @@ pub enum AbilityEffect {
     EducateOccupation,
     DrawAnimals,
     BuyActionAnimals,
+    BuyHarvestAnimals,
     BuyReceivedAnimal,
     RevealFutureRoundActions,
     DeactivateOccupation,
@@ -3915,7 +3916,9 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
         CardId::FieldWarden => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::HeadOfTheFamily => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::ClayDigger => (CardKind::Occupation, Inventory::new(), 0, 0),
-        CardId::AnimalTrainer => (CardKind::Occupation, Inventory::new(), 0, 0),
+        CardId::AnimalBuyer | CardId::AnimalTrainer => {
+            (CardKind::Occupation, Inventory::new(), 0, 0)
+        }
         CardId::Juggler => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::MasterForester => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::Renovator => (CardKind::Occupation, Inventory::new(), 0, 0),
@@ -5422,6 +5425,13 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
                 Selector::OtherPlayerActionSpace { space: "fishing" },
                 vec![gain(Reed, 1), gain(Food, 1)],
             ));
+        }
+        CardId::AnimalBuyer => {
+            let mut buy = ability(Target::HarvestField, Selector::Owner, vec![]);
+            buy.trigger.boundary = Boundary::End;
+            buy.execution = Execution::Optional;
+            buy.effect = AbilityEffect::BuyHarvestAnimals;
+            d.abilities.push(buy);
         }
         CardId::AnimalTrainer => {
             let mut a = ability(
@@ -12118,6 +12128,10 @@ pub enum Effect {
     DrawAnimals {
         source: CardId,
     },
+    BuyHarvestAnimals {
+        source: CardId,
+        budget: u32,
+    },
     BuyActionAnimals {
         source: CardId,
         budget: u32,
@@ -15134,6 +15148,13 @@ pub fn trigger_effect(
                 good: Good::Reed,
                 amount,
             }
+        }
+        AbilityEffect::BuyHarvestAnimals => {
+            let budget = ctx.owner_inventory.get(&Good::Food).copied().unwrap_or(0);
+            if budget < 2 {
+                return Ok(None);
+            }
+            Effect::BuyHarvestAnimals { source: id, budget }
         }
         AbilityEffect::BuyActionAnimals => {
             let budget = ctx

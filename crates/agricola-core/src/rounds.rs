@@ -1542,12 +1542,23 @@ impl Game {
         Ok((cost.clone(), goods))
     }
 
-    fn animal_trainer_purchase_cost(
+    fn selected_animal_purchase_cost(
         &self,
         player: usize,
         source: &AbilityReceiptSource,
         animals: &Inventory,
     ) -> Result<Inventory, RuleError> {
+        if source.card() == CardId::AnimalBuyer {
+            if !self.harvest_animal_purchase_active(player, source) {
+                return Err(RuleError::InvalidDecision(
+                    "animal purchase requires the owner's field phase".into(),
+                ));
+            }
+            return Ok(goods(&[(
+                Good::Food,
+                crate::animal_purchases::harvest_price(animals)?,
+            )]));
+        }
         let budget = self
             .animal_trainer_purchase_budget(player, source)
             .ok_or_else(|| {
@@ -1557,7 +1568,7 @@ impl Game {
         Ok(goods(&[(Good::Food, price)]))
     }
 
-    fn animal_trainer_selected_animals(
+    fn selected_purchase_animals(
         &self,
         player: usize,
         source: &AbilityReceiptSource,
@@ -4208,12 +4219,15 @@ impl Game {
                 if source.card() == CardId::Pieceworker {
                     self.validate_pieceworker_receipt(player, &source, &step.event)?;
                 }
-                if matches!(source.card(), CardId::AnimalBreeder | CardId::AnimalTrainer) {
+                if matches!(
+                    source.card(),
+                    CardId::AnimalBreeder | CardId::AnimalTrainer | CardId::AnimalBuyer
+                ) {
                     let (cost, expected_goods) = if source.card() == CardId::AnimalBreeder {
                         self.animal_breeder_purchase_terms(player, &source)?
                     } else {
                         (
-                            self.animal_trainer_purchase_cost(player, &source, &goods)?,
+                            self.selected_animal_purchase_cost(player, &source, &goods)?,
                             goods.clone(),
                         )
                     };
@@ -4223,7 +4237,7 @@ impl Game {
                         || step.event.actor != Some(player)
                         || step.event.operation.target != "goods-receive"
                         || step.event.operation.parent_event_id != Some(source.trigger_event_id)
-                        || (source.card() == CardId::AnimalTrainer
+                        || (source.card() != CardId::AnimalBreeder
                             && !self.state.lifecycle_trace.iter().any(|event| {
                                 event.operation == step.event.operation
                                     && event.boundary == Some(Boundary::Before)
@@ -4674,18 +4688,21 @@ impl Game {
                         "twins payment no longer has an eligible growth".into(),
                     ));
                 }
-                if matches!(source.card(), CardId::AnimalBreeder | CardId::AnimalTrainer) {
+                if matches!(
+                    source.card(),
+                    CardId::AnimalBreeder | CardId::AnimalTrainer | CardId::AnimalBuyer
+                ) {
                     let cost = if source.card() == CardId::AnimalBreeder {
                         self.animal_breeder_purchase_terms(player, &source)?.0
                     } else {
-                        let animals = self
-                            .animal_trainer_selected_animals(player, &source)
-                            .ok_or_else(|| {
-                                RuleError::InvalidDecision(
-                                    "animal trainer purchase lost its selected animals".into(),
-                                )
-                            })?;
-                        self.animal_trainer_purchase_cost(player, &source, animals)?
+                        let animals =
+                            self.selected_purchase_animals(player, &source)
+                                .ok_or_else(|| {
+                                    RuleError::InvalidDecision(
+                                        "animal trainer purchase lost its selected animals".into(),
+                                    )
+                                })?;
+                        self.selected_animal_purchase_cost(player, &source, animals)?
                     };
                     if goods != cost
                         || step.event.boundary.is_some()
@@ -7288,6 +7305,51 @@ mod tests {
         assert_eq!(
             game.state.players[0].farm.field_stacks(vegetable)[0].count,
             1
+        );
+    }
+
+    #[test]
+    fn beta_animal_buyer_pays_the_species_prices_before_feeding_and_houses_both_animals() {
+        let mut game = harvest_card_fixture(CardId::AnimalBuyer);
+        game.state.players[0].inventory = goods(&[(Good::Food, 5)]);
+        game.state.players[0].farm = Farm::new()
+            .plan(FarmPlan::Build {
+                rooms: vec![],
+                stables: vec![CellId::new(4, 2).unwrap()],
+            })
+            .unwrap()
+            .0;
+        run_until(&mut game, "buyer-field-end", |game| {
+            game.timing_observation().is_some()
+        });
+        let timing = game.timing_observation().unwrap();
+        assert_eq!(timing.boundary, Boundary::End);
+        assert_eq!(timing.operation.target, "harvest-field");
+        let key = timing
+            .choices
+            .iter()
+            .find(|choice| choice.source_card == CardId::AnimalBuyer)
+            .unwrap()
+            .key;
+        let buy = |animals| Command::ChooseEffectOption {
+            player: 0,
+            key,
+            option: crate::rule_actions::EffectOption::BuyAnimals { animals },
+        };
+        let allowed = game.legal_actions();
+        assert!(allowed.contains(&buy(goods(&[(Good::Sheep, 2)]))));
+        assert!(allowed.contains(&buy(goods(&[(Good::Cattle, 1)]))));
+        assert!(!allowed.contains(&buy(goods(&[(Good::Boar, 2)]))));
+        assert!(
+            game.apply("three-animals", buy(goods(&[(Good::Sheep, 3)])))
+                .is_err()
+        );
+        game.apply("buy-pair", buy(goods(&[(Good::Sheep, 1), (Good::Boar, 1)])))
+            .unwrap();
+        crate::e_crop_tests::drive(&mut game, |g| g.feeding_observation().is_some());
+        assert_eq!(
+            game.state.players[0].inventory,
+            goods(&[(Good::Sheep, 1), (Good::Boar, 1)])
         );
     }
 
