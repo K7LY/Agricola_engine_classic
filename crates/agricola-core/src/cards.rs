@@ -1548,6 +1548,7 @@ pub enum EndScoreRule {
     },
     HopsFencePieces,
     UniformFarmColumns,
+    SheepAndBoarPairsWithAllAnimals,
     RoomMarkers,
     OwnedCardBonus {
         any_of: &'static [CardId],
@@ -3709,6 +3710,7 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
         CardId::Beehive => (CardKind::MinorImprovement, Inventory::new(), 0, 1),
         CardId::Granary => (CardKind::MinorImprovement, Inventory::new(), 0, 1),
         CardId::Sawmill => (CardKind::MinorImprovement, Inventory::new(), 0, 3),
+        CardId::PettingZoo => (CardKind::MinorImprovement, goods(&[(Wood, 2)]), 0, 1),
         CardId::SwanLake => (CardKind::MinorImprovement, Inventory::new(), 4, 2),
         CardId::BoarBreeding => (CardKind::MinorImprovement, goods(&[(Food, 1)]), 0, 0),
         CardId::StoneCart => (CardKind::MinorImprovement, goods(&[(Wood, 2)]), 2, 0),
@@ -5486,6 +5488,9 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
         }),
         CardId::Clogs => d.modifiers.push(Modifier::EndScore {
             rule: EndScoreRule::HouseMaterialBonus { clay: 1, stone: 2 },
+        }),
+        CardId::PettingZoo => d.modifiers.push(Modifier::EndScore {
+            rule: EndScoreRule::SheepAndBoarPairsWithAllAnimals,
         }),
         CardId::CloisterDweller => d.modifiers.push(Modifier::EndScore {
             rule: EndScoreRule::UniformFarmColumns,
@@ -11009,6 +11014,14 @@ fn end_score_points(
                         .contains(&(source, marker.source.activation_event_id))
             })
             .count() as u32,
+        EndScoreRule::SheepAndBoarPairsWithAllAnimals => {
+            if missing_animal_count(owner.inventory) == 0 {
+                u32::from(animal_count(owner.inventory, Animal::Sheep) >= 2)
+                    + u32::from(animal_count(owner.inventory, Animal::Boar) >= 2)
+            } else {
+                0
+            }
+        }
         EndScoreRule::UniformFarmColumns => {
             use crate::farm::{Cell, CellId};
 
@@ -16812,6 +16825,38 @@ mod tests {
         assert_eq!(score.cards, 4);
     }
 
+    #[test]
+    fn beta_petting_zoo_needs_all_species_and_counts_each_qualifying_pair_once() {
+        let farm = Farm::new();
+        for (sheep, boar, cattle, points) in
+            [(4, 2, 0, 1), (1, 1, 2, 1), (1, 2, 1, 2), (4, 2, 1, 3)]
+        {
+            let inventory = goods(&[
+                (Good::Sheep, sheep),
+                (Good::Boar, boar),
+                (Good::Cattle, cattle),
+            ]);
+            let ctx = ScoreContext {
+                players: &[ScorePlayerContext {
+                    family_members: 2,
+                    worked_people_in_round14: 0,
+                    external_crops: Inventory::new(),
+                    farm: &farm,
+                    inventory: &inventory,
+                    housing: &[],
+                    owned_cards: &[CardId::PettingZoo],
+                    played_cards: &[(CardId::PettingZoo, 1)],
+                }],
+                card_animal_states: &[],
+            };
+            assert_eq!(
+                evaluate_end_score(&ctx, 0, base_score(&farm, &inventory))
+                    .unwrap()
+                    .cards,
+                points
+            );
+        }
+    }
     #[test]
     fn room_score_rules_compose_and_mansion_suppresses_half_timbered_house() {
         use crate::farm::{CellId, FarmPlan};
