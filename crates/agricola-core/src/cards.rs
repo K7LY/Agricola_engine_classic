@@ -1114,6 +1114,7 @@ pub enum AbilityEffect {
     },
     PayUnusedCells,
     ArchiveHandCard,
+    RepeatWorkerAction,
     AdvanceActionStone,
     SettleActionAdvance,
     LeaveGoodsOnActionSpace {
@@ -1208,6 +1209,7 @@ impl FamilyGrowthRoomRule {
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum GrantedAction {
+    RepeatWorkerAction,
     PlowThenSowGrain,
     SowGrainInNewField {
         cell: crate::farm::CellId,
@@ -3783,7 +3785,9 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
         | CardId::FoodConnoisseur
         | CardId::HedgeMaster => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::Ruins => (CardKind::MinorImprovement, goods(&[(Stone, 4)]), 0, 3),
-        CardId::Contractor | CardId::VillageFool => (CardKind::Occupation, Inventory::new(), 0, 0),
+        CardId::Contractor | CardId::VillageFool | CardId::SundayWorker => {
+            (CardKind::Occupation, Inventory::new(), 0, 0)
+        }
         CardId::EdibleRoots => (CardKind::MinorImprovement, Inventory::new(), 0, 0),
         CardId::Keys | CardId::OpenGate => (CardKind::MinorImprovement, goods(&[(Stone, 1)]), 0, 1),
         CardId::FieldWarden => (CardKind::Occupation, Inventory::new(), 0, 0),
@@ -6646,6 +6650,16 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
                 cost: goods(&[(Food, 1)]),
             },
         )),
+        CardId::SundayWorker => {
+            let mut repeat = ability(Target::ActionUse, Selector::Owner, vec![]);
+            repeat.condition = Condition::RoundIn {
+                rounds: vec![7, 14],
+            };
+            repeat.execution = Execution::Optional;
+            repeat.limit = Limit::OncePerRound;
+            repeat.effect = AbilityEffect::RepeatWorkerAction;
+            d.abilities.push(repeat);
+        }
         CardId::VillageFool => {
             let mut archive = ability(Target::Round, Selector::Owner, vec![]);
             archive.trigger.boundary = Boundary::Start;
@@ -13251,6 +13265,12 @@ pub struct GoodsReceiveFact {
 }
 /// Card-related observations supplied by the game boundary adapter. Frozen
 /// operation results and live ownership facts remain typed and separate.
+#[derive(Clone)]
+pub enum WorkerActionRepeat {
+    TakeAccumulation(Inventory),
+    ResolveAction,
+}
+
 #[derive(Clone, Default)]
 pub struct TriggerFacts<'a> {
     pub actual_card_payment: Option<&'a Inventory>,
@@ -13266,6 +13286,7 @@ pub struct TriggerFacts<'a> {
     pub owner: usize,
     pub owner_begging: u32,
     pub owner_hand_size: usize,
+    pub worker_action_repeat: Option<WorkerActionRepeat>,
     /// Successful body of this exact family-feed operation, after payment.
     pub normal_family_feed_completed: bool,
     pub glutton_points_used: u32,
@@ -15381,6 +15402,27 @@ pub fn trigger_effect(
             Effect::AdoptNewborns {
                 source: id,
                 workers: fact.newborn_workers.clone(),
+            }
+        }
+        AbilityEffect::RepeatWorkerAction => {
+            let cost = goods(&[(Good::Food, 1)]);
+            if affordable(ctx.owner_inventory, &cost).is_err() {
+                return Ok(None);
+            }
+            match ctx.card_facts.worker_action_repeat {
+                Some(WorkerActionRepeat::TakeAccumulation(ref taken)) => Effect::PayThenReceive {
+                    source: id,
+                    cost,
+                    goods: taken.clone(),
+                },
+                Some(WorkerActionRepeat::ResolveAction) => Effect::GrantAction {
+                    source: id,
+                    action: GrantedAction::AfterPayingSupply {
+                        payment: cost,
+                        action: Box::new(GrantedAction::RepeatWorkerAction),
+                    },
+                },
+                None => return Ok(None),
             }
         }
         AbilityEffect::ArchiveHandCard => {

@@ -2715,12 +2715,10 @@ impl Game {
                     Self::return_to_card_choice(pending);
                     return Ok(Stage::ActionChoice);
                 }
-                Ok(match pending.completion {
-                    PendingCompletion::WorkHandoff
-                    | PendingCompletion::PersonPairSecond { .. }
-                    | PendingCompletion::WorkMovement { .. } => Stage::ActionUseAfter,
-                    PendingCompletion::TimingEffect { .. }
-                    | PendingCompletion::ImmediateCardEffect { .. } => Stage::Handoff,
+                Ok(if pending.completion.is_work_turn() {
+                    Stage::ActionUseAfter
+                } else {
+                    Stage::Handoff
                 })
             }
             _ => Err(RuleError::DecisionRequired),

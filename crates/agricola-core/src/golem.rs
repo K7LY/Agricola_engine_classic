@@ -345,6 +345,7 @@ impl Game {
             fee,
             first.completion,
             Some(repeat),
+            None,
         )?;
         // Both uses belong to the successful original placement. Only the
         // first use emits the placement operation and pays for access.

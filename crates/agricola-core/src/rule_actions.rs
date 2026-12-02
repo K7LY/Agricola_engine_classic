@@ -1741,6 +1741,45 @@ impl Game {
             .expect("accepted finite stock receipts preserve its quantity")
     }
 
+    fn worker_action_repeat(&self, context: &TimingContext) -> Option<cards::WorkerActionRepeat> {
+        let pending = self.state.pending.as_ref()?;
+        if context.target() != Some(Target::ActionUse)
+            || context.boundary != Boundary::After
+            || context.operation.event_id != pending.action_event_id
+            || context.actor != Some(pending.player)
+            || !pending.completion.is_work_turn()
+            || matches!(pending.completion, PendingCompletion::RepeatedAction { .. })
+            || pending
+                .golem_repeat
+                .is_some_and(|repeat| repeat.stage == crate::golem::RepeatStage::Second)
+        {
+            return None;
+        }
+        let action = self
+            .state
+            .spaces
+            .iter()
+            .find(|space| space.id == pending.space)?;
+        let accumulation = !action.refill.is_empty()
+            && (pending.space != "p5_build_room_or_traveling_players"
+                || pending
+                    .action_use
+                    .completed_branches
+                    .contains(&ActionBranch::TravelingPlayers));
+        if !accumulation {
+            return Some(cards::WorkerActionRepeat::ResolveAction);
+        }
+        let mut taken = Inventory::new();
+        for bundle in pending.original_take_snapshot.as_ref()? {
+            if bundle.base
+                && matches!(&bundle.from, GoodsSource::ActionSpace { space } if space == &pending.space)
+            {
+                add_goods(&mut taken, &bundle.goods);
+            }
+        }
+        (!taken.is_empty()).then_some(cards::WorkerActionRepeat::TakeAccumulation(taken))
+    }
+
     fn action_adjacent_to_occupied_family_growth(&self, context: &TimingContext) -> bool {
         if context.target() != Some(Target::ActionUse) || context.boundary != Boundary::Before {
             return false;
@@ -4490,6 +4529,9 @@ impl Game {
                     owner_used_family_growth_space: self.owner_used_family_growth_space(owner),
                     action_adjacent_to_occupied_family_growth: card == CardId::Godfather
                         && self.action_adjacent_to_occupied_family_growth(context),
+                    worker_action_repeat: (card == CardId::SundayWorker)
+                        .then(|| self.worker_action_repeat(context))
+                        .flatten(),
                     owner_births_before_play: self.owner_births_before_play(owner, context),
                     owner_grain_harvested_in_phase: self
                         .owner_grain_harvested_in_phase(owner, context),
@@ -5532,6 +5574,10 @@ impl Game {
                     action_adjacent_to_occupied_family_growth: owner_cards
                         .contains(&CardId::Godfather)
                         && self.action_adjacent_to_occupied_family_growth(&context),
+                    worker_action_repeat: owner_cards
+                        .contains(&CardId::SundayWorker)
+                        .then(|| self.worker_action_repeat(&context))
+                        .flatten(),
                     owner_births_before_play: self.owner_births_before_play(owner, &context),
                     owner_grain_harvested_in_phase: self
                         .owner_grain_harvested_in_phase(owner, &context),
@@ -6608,6 +6654,8 @@ impl Game {
                                             .owner_used_family_growth_space(binding.owner()),
                                         action_adjacent_to_occupied_family_growth: binding.card() == CardId::Godfather
                                             && self.action_adjacent_to_occupied_family_growth(&frame.context),
+                                        worker_action_repeat: (binding.card() == CardId::SundayWorker)
+                                            .then(|| self.worker_action_repeat(&frame.context)).flatten(),
                                         owner: binding.owner(),
                                         owner_cards: &owner_cards,
                                         owner_occupation_count: self.state.card_table.occupation_count(binding.owner()).expect("known owner"),
@@ -6719,6 +6767,26 @@ impl Game {
             return true;
         }
         match action.base_action() {
+            cards::GrantedAction::RepeatWorkerAction => {
+                let Some(pending) = self
+                    .state
+                    .pending
+                    .as_ref()
+                    .filter(|pending| pending.player == player)
+                else {
+                    return false;
+                };
+                let mut after_payment = self.clone();
+                after_payment.state.players[player].inventory = stock;
+                after_payment
+                    .action_space_fee(player, &pending.space)
+                    .is_ok()
+                    && (after_payment.printed_space_action_available(
+                        player,
+                        pending.worker,
+                        &pending.space,
+                    ) || after_payment.marked_space_bake_available(player, &pending.space))
+            }
             cards::GrantedAction::Barbecue { .. } => true,
             cards::GrantedAction::SowFiveYearPlan => {
                 self.state.players[player].farm.claimed_field().is_some()
@@ -7022,6 +7090,45 @@ impl Game {
             .suspended_lifecycle = std::mem::take(&mut self.state.lifecycle);
         self.state.lifecycle = payment_steps;
         let suspended_pending = self.state.pending.take().map(Box::new);
+        if matches!(
+            action.base_action(),
+            cards::GrantedAction::RepeatWorkerAction
+        ) {
+            let original = suspended_pending
+                .filter(|pending| {
+                    pending.player == player && pending.action_event_id == trigger.event_id
+                })
+                .ok_or_else(|| invalid("repeated action lost its completed worker action"))?;
+            let space = self
+                .state
+                .spaces
+                .iter()
+                .find(|space| space.id == original.space)
+                .cloned()
+                .ok_or_else(|| invalid("repeated board space disappeared"))?;
+            let fee = self.action_space_fee(player, &original.space)?;
+            self.begin_action_resolution(
+                WorkerPlacement {
+                    player,
+                    worker: original.worker,
+                },
+                space,
+                None,
+                fee,
+                PendingCompletion::RepeatedAction { frame_id, key },
+                None,
+                Some((original.work_turn_event_id, trigger.event_id)),
+            )?;
+            let pending = self
+                .state
+                .pending
+                .as_mut()
+                .expect("repeated action was initialized");
+            pending.action_use.placement = original.action_use.placement;
+            pending.suspended_pending = Some(original);
+            self.refresh_lifecycle_state();
+            return Ok(());
+        }
         let is_growth = matches!(
             action.base_action(),
             cards::GrantedAction::FamilyGrowth { .. }
@@ -17209,6 +17316,61 @@ mod tests {
             apply(game, command);
         }
         panic!("retained take did not finish");
+    }
+
+    #[test]
+    fn alpha_sunday_worker_doubles_accumulation_or_repeats_printed_action_without_another_person() {
+        for (space, round, stored, expected_food, uses) in
+            [("fishing", 7, 3, 5, 1), ("day_laborer", 14, 0, 3, 2)]
+        {
+            let card = CardId::SundayWorker;
+            let mut game = take_retention_fixture(&[card], space, goods(&[(Good::Food, stored)]));
+            game.state.round = round;
+            begin_retention_take(&mut game, space);
+            until(&mut game, |game| {
+                game.timing_observation().is_some_and(|observation| {
+                    observation
+                        .choices
+                        .iter()
+                        .any(|choice| choice.source_card == card)
+                })
+            });
+            let timing = game.timing_observation().unwrap();
+            assert_eq!(timing.operation.target, "action-use");
+            assert_eq!(timing.boundary, Boundary::After);
+            let key = timing
+                .choices
+                .iter()
+                .find(|choice| choice.source_card == card)
+                .unwrap()
+                .key;
+            apply(&mut game, Command::ChooseEffect { player: 0, key });
+            game = serde_json::from_value(serde_json::to_value(&game).unwrap()).unwrap();
+            finish_retention_take(&mut game);
+            assert_eq!(game.state.players[0].inventory[&Good::Food], expected_food);
+            let actions: Vec<_> = game
+                .state
+                .trace
+                .iter()
+                .filter(|event| {
+                    event.stage == Stage::ActionUseAfter && event.actor == 0 && event.space == space
+                })
+                .collect();
+            assert_eq!(actions.len(), uses);
+            assert!(
+                actions
+                    .iter()
+                    .all(|event| event.work_turn.event_id == actions[0].work_turn.event_id)
+            );
+            assert_eq!(
+                game.state
+                    .trace
+                    .iter()
+                    .filter(|event| event.stage == Stage::WorkerPlaceBody)
+                    .count(),
+                1
+            );
+        }
     }
 
     #[test]

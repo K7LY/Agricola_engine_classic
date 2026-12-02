@@ -2,7 +2,7 @@
 //!
 //! This is deliberately not a complete Agricola engine. Unsupported action
 //! branches remain visible and reject execution. The trace exposes extension
-//! points. Ten majors and 601 handcards execute through explicit effects;
+//! points. Ten majors and 602 handcards execute through explicit effects;
 //! the remaining physical cards are dealt but reject unsupported play.
 
 use serde::{Deserialize, Serialize};
@@ -1467,6 +1467,10 @@ enum PendingCompletion {
         frame_id: u64,
         key: BoundaryKey,
     },
+    RepeatedAction {
+        frame_id: u64,
+        key: BoundaryKey,
+    },
     ImmediateCardEffect {
         optional: bool,
     },
@@ -1476,7 +1480,10 @@ impl PendingCompletion {
     fn is_work_turn(self) -> bool {
         matches!(
             self,
-            Self::WorkHandoff | Self::PersonPairSecond { .. } | Self::WorkMovement { .. }
+            Self::WorkHandoff
+                | Self::PersonPairSecond { .. }
+                | Self::WorkMovement { .. }
+                | Self::RepeatedAction { .. }
         )
     }
 }
@@ -1583,7 +1590,9 @@ impl Pending {
     }
     pub(crate) fn action_operation(&self) -> OperationRef {
         let parent = match self.completion {
-            PendingCompletion::TimingEffect { .. } => self.worker_event_id,
+            PendingCompletion::TimingEffect { .. } | PendingCompletion::RepeatedAction { .. } => {
+                self.worker_event_id
+            }
             PendingCompletion::ImmediateCardEffect { .. } => self
                 .suspended_pending
                 .as_ref()
@@ -2818,9 +2827,11 @@ impl Game {
             action_space_fee,
             completion,
             repeat,
+            None,
         )
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn begin_action_resolution(
         &mut self,
         person: WorkerPlacement,
@@ -2829,11 +2840,14 @@ impl Game {
         action_space_fee: Option<action_spaces::ActionSpaceFee>,
         completion: PendingCompletion,
         golem_repeat: Option<golem::GolemRepeat>,
+        repeated_placement: Option<(u64, u64)>,
     ) -> Result<(), RuleError> {
         let WorkerPlacement { player, worker } = person;
-        let existing_placement = golem_repeat
-            .filter(|repeat| repeat.stage == golem::RepeatStage::Second)
-            .map(|repeat| (repeat.work_turn_event_id, repeat.worker_event_id));
+        let existing_placement = repeated_placement.or_else(|| {
+            golem_repeat
+                .filter(|repeat| repeat.stage == golem::RepeatStage::Second)
+                .map(|repeat| (repeat.work_turn_event_id, repeat.worker_event_id))
+        });
         let space_id = space.id.clone();
         let (work_turn_event_id, worker_event_id) = if let Some(ids) = existing_placement {
             ids
@@ -3249,7 +3263,8 @@ impl Game {
                     return Ok(event);
                 }
                 match pending.completion {
-                    PendingCompletion::TimingEffect { frame_id, key } => {
+                    PendingCompletion::TimingEffect { frame_id, key }
+                    | PendingCompletion::RepeatedAction { frame_id, key } => {
                         self.state.trace.push(event.clone());
                         // Sibling reactions must see their enclosing action
                         // when grant completion revalidates the timing window.

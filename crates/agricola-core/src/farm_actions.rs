@@ -207,13 +207,8 @@ impl Pending {
         match self.farm_steps.get(self.farm_step_index) {
             Some(FarmStep::Boundary { .. }) => Stage::FarmBoundary,
             Some(FarmStep::Operation { .. }) => Stage::FarmBefore,
-            None => match self.completion {
-                PendingCompletion::WorkHandoff
-                | PendingCompletion::PersonPairSecond { .. }
-                | PendingCompletion::WorkMovement { .. } => self.progress.farm_continuation(),
-                PendingCompletion::TimingEffect { .. }
-                | PendingCompletion::ImmediateCardEffect { .. } => Stage::Handoff,
-            },
+            None if self.completion.is_work_turn() => self.progress.farm_continuation(),
+            None => Stage::Handoff,
         }
     }
 }
