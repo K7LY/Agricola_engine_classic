@@ -480,6 +480,10 @@ pub enum Condition {
     OwnerGoodCountEqualsRound {
         good: Good,
     },
+    CardStockCount {
+        minimum: u32,
+        maximum: Option<u32>,
+    },
     OwnerFamilyExactly {
         count: u32,
     },
@@ -1001,6 +1005,15 @@ pub enum AbilityEffect {
     WithdrawPlantedCrops,
     ClaimMajorFoodMarker,
     DepositPineForest,
+    DepositSupplyToCardStock {
+        good: Good,
+        amount: std::num::NonZeroU32,
+    },
+    RemoveFromCardStock {
+        good: Good,
+        destination: crate::stored_goods::CardStockDestination,
+        maximum: Option<std::num::NonZeroU32>,
+    },
     PayForPointsWithGoods {
         costs: Vec<Inventory>,
         points: u32,
@@ -3351,6 +3364,7 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
         CardId::PearlSeeker => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::ResourceCollector => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::Birthstone => (CardKind::MinorImprovement, Inventory::new(), 0, 0),
+        CardId::OakCask => (CardKind::MinorImprovement, goods(&[(Wood, 1)]), 0, 0),
         CardId::GrainMarket => (CardKind::MinorImprovement, Inventory::new(), 0, 1),
         CardId::HolidayPresent => (CardKind::MinorImprovement, Inventory::new(), 0, 0),
         CardId::TreeHouse => (
@@ -4488,7 +4502,10 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
             a.effect = AbilityEffect::ClaimMinerStone;
             d.abilities.push(a);
         }
-        CardId::ResourceCollector | CardId::Auctioneer | CardId::LadyInWaiting | CardId::Heiress => {}
+        CardId::ResourceCollector
+        | CardId::Auctioneer
+        | CardId::LadyInWaiting
+        | CardId::Heiress => {}
         CardId::JobSeeker => {
             let mut a = ability(Target::Round, Selector::Owner, vec![]);
             a.trigger.boundary = Boundary::Start;
@@ -4519,6 +4536,26 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
                 a.effect = AbilityEffect::PayForBornFamilyPoints {
                     good: Stone,
                     retroactive,
+                };
+                d.abilities.push(a);
+            }
+        }
+        CardId::OakCask => {
+            for (target, selector) in [
+                (Target::CardPlay, Selector::OwnerSourcePlay),
+                (Target::HarvestField, Selector::Owner),
+            ] {
+                let mut a = ability(target, selector, vec![]);
+                if target == Target::HarvestField {
+                    a.trigger.boundary = Boundary::Start;
+                    a.condition = Condition::CardStockCount {
+                        minimum: 1,
+                        maximum: None,
+                    };
+                }
+                a.effect = AbilityEffect::DepositSupplyToCardStock {
+                    good: Food,
+                    amount: std::num::NonZeroU32::MIN,
                 };
                 d.abilities.push(a);
             }
@@ -11899,6 +11936,17 @@ pub enum Effect {
     DepositPineForest {
         source: CardId,
     },
+    DepositSupplyToCardStock {
+        source: CardId,
+        good: Good,
+        amount: std::num::NonZeroU32,
+    },
+    RemoveFromCardStock {
+        source: CardId,
+        good: Good,
+        destination: crate::stored_goods::CardStockDestination,
+        amount: std::num::NonZeroU32,
+    },
     PayFencedOpponents {
         source: CardId,
     },
@@ -14670,6 +14718,13 @@ pub fn trigger_effect(
         {
             return Ok(None);
         }
+        Condition::CardStockCount { minimum, maximum }
+            if ctx.card_facts.finite_stock_remaining < *minimum
+                || maximum
+                    .is_some_and(|maximum| ctx.card_facts.finite_stock_remaining > maximum) =>
+        {
+            return Ok(None);
+        }
         Condition::OwnerFamilyExactly { count } if ctx.family_counts.owner_current != *count => {
             return Ok(None);
         }
@@ -14875,6 +14930,7 @@ pub fn trigger_effect(
         | Condition::BorrowedRoundGrant { .. }
         | Condition::OwnerGoodExactly { .. }
         | Condition::OwnerGoodCountEqualsRound { .. }
+        | Condition::CardStockCount { .. }
         | Condition::OwnerFamilyExactly { .. }
         | Condition::WorkFamilySameBoardCount { .. }
         | Condition::WorkFamilyOnAllBoards
@@ -15124,6 +15180,30 @@ pub fn trigger_effect(
         }
         AbilityEffect::WithdrawPlantedCrops => Effect::WithdrawPlantedCrops { source: id },
         AbilityEffect::DepositPineForest => Effect::DepositPineForest { source: id },
+        AbilityEffect::DepositSupplyToCardStock { good, amount } => {
+            Effect::DepositSupplyToCardStock {
+                source: id,
+                good,
+                amount,
+            }
+        }
+        AbilityEffect::RemoveFromCardStock {
+            good,
+            destination,
+            maximum,
+        } => {
+            let available = ctx.card_facts.finite_stock_remaining;
+            let amount = maximum.map_or(available, |limit| available.min(limit.get()));
+            let Some(amount) = std::num::NonZeroU32::new(amount) else {
+                return Ok(None);
+            };
+            Effect::RemoveFromCardStock {
+                source: id,
+                good,
+                destination,
+                amount,
+            }
+        }
         AbilityEffect::ChooseCropBonus { rule } => Effect::ChooseCropBonus { source: id, rule },
         AbilityEffect::AddSownCropBonus => Effect::AddSownCropBonus { source: id },
         AbilityEffect::AddPlantedCropBonus { crops, amount } => Effect::AddPlantedCropBonus {

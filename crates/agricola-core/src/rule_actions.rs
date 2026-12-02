@@ -146,6 +146,15 @@ pub enum TimingEffect {
         major: CardId,
     },
     DepositPineForest,
+    DepositSupplyToCardStock {
+        good: Good,
+        amount: std::num::NonZeroU32,
+    },
+    RemoveFromCardStock {
+        good: Good,
+        destination: crate::stored_goods::CardStockDestination,
+        amount: std::num::NonZeroU32,
+    },
     DepositBountifulHarvest {
         harvest: crate::bountiful_harvest::HarvestScope,
     },
@@ -1090,6 +1099,15 @@ enum TimingChildEffect {
         bonus_points: u32,
     },
     DepositPineForest,
+    DepositSupplyToCardStock {
+        good: Good,
+        amount: std::num::NonZeroU32,
+    },
+    RemoveFromCardStock {
+        good: Good,
+        destination: crate::stored_goods::CardStockDestination,
+        amount: std::num::NonZeroU32,
+    },
     ArchiveHandCard {
         position: usize,
     },
@@ -1728,12 +1746,20 @@ impl Game {
             return 0;
         };
         let definition = cards::card(card).expect("stock source has an enabled definition");
-        let Some(cards::Ability {
-            effect: cards::AbilityEffect::BuyCardStock { good, quantity, .. },
-            ..
-        }) = definition.abilities.get(usize::from(ability_index))
-        else {
-            return 0;
+        let (good, quantity) = match definition
+            .abilities
+            .get(usize::from(ability_index))
+            .map(|ability| &ability.effect)
+        {
+            Some(cards::AbilityEffect::BuyCardStock { good, quantity, .. }) => (good, quantity),
+            Some(cards::AbilityEffect::RemoveFromCardStock { good, .. })
+            | Some(cards::AbilityEffect::DepositSupplyToCardStock { good, .. }) => {
+                return self
+                    .stored_good_source(source.user(), card)
+                    .filter(|play| play.event_id == source.activation_event_id())
+                    .map_or(0, |play| self.stored_good_remaining(play, *good));
+            }
+            _ => return 0,
         };
         let received: u32 = self
             .state
@@ -1872,31 +1898,20 @@ impl Game {
                     .card_table
                     .rule_cards(owner)
                     .expect("known player");
-                for card in [
-                    CardId::Bureaucrat,
-                    CardId::Golem,
-                    CardId::PineForest,
-                    CardId::BountifulHarvest,
-                ] {
-                    if let Some(source) = self.stored_good_source(owner, card) {
-                        visible.insert(source.card);
-                    }
-                }
+                visible.extend(
+                    self.state
+                        .card_table
+                        .owned(owner)
+                        .expect("known player")
+                        .iter()
+                        .copied()
+                        .filter(|&card| {
+                            crate::stored_goods::ledger_card_stock_good(card).is_some()
+                        }),
+                );
                 visible.into_iter().filter_map(move |card| {
-                    if matches!(
-                        card,
-                        CardId::Bureaucrat
-                            | CardId::Golem
-                            | CardId::PineForest
-                            | CardId::BountifulHarvest
-                    ) {
+                    if let Some(good) = crate::stored_goods::ledger_card_stock_good(card) {
                         let source = self.stored_good_source(owner, card)?;
-                        let good = match card {
-                            CardId::Bureaucrat | CardId::BountifulHarvest => Good::Food,
-                            CardId::Golem => Good::Clay,
-                            CardId::PineForest => Good::Wood,
-                            _ => unreachable!(),
-                        };
                         return Some(CardStockObservation {
                             owner,
                             card,
@@ -3112,6 +3127,52 @@ impl Game {
                 })
         })
     }
+    pub(crate) fn live_card_stock_effect(
+        &self,
+        source: crate::card_table::CardPlayHistory,
+        key: BoundaryKey,
+        trigger_event_id: u64,
+    ) -> Option<Effect> {
+        let physical = self
+            .state
+            .card_table
+            .physical_rule_source(source.owner, source.card)?;
+        if physical.activation_event_id != source.event_id {
+            return None;
+        }
+        let receipt = AbilityReceiptSource {
+            key,
+            source: crate::occupation_sources::RuleSource::Physical { source: physical },
+            trigger_event_id,
+        };
+        if !self.ability_payment_active(source.owner, &receipt) {
+            return None;
+        }
+        let frame = self.state.timing_frames.last()?;
+        self.timing_effect(frame, key).ok().flatten()
+    }
+
+    pub(crate) fn active_card_stock_withdrawal(
+        &self,
+        source: crate::card_table::CardPlayHistory,
+        good: Good,
+        amount: u32,
+    ) -> bool {
+        self.state.timing_frames.last().is_some_and(|frame| {
+            frame.window.in_flight().is_some_and(|key| {
+                matches!(
+                    self.live_card_stock_effect(source, key, frame.context.operation.event_id),
+                    Some(Effect::RemoveFromCardStock {
+                        good: offered,
+                        destination: crate::stored_goods::CardStockDestination::Owner,
+                        amount: available,
+                        ..
+                    }) if offered == good && available.get() == amount
+                )
+            })
+        })
+    }
+
     pub(crate) fn bountiful_deposit_trigger_active(
         &self,
         source: crate::card_table::CardPlayHistory,
@@ -6176,6 +6237,19 @@ impl Game {
                     }
                     Effect::WithdrawPlantedCrops { .. } => TimingEffect::WithdrawPlantedCrops,
                     Effect::DepositPineForest { .. } => TimingEffect::DepositPineForest,
+                    Effect::DepositSupplyToCardStock { good, amount, .. } => {
+                        TimingEffect::DepositSupplyToCardStock { good, amount }
+                    }
+                    Effect::RemoveFromCardStock {
+                        good,
+                        destination,
+                        amount,
+                        ..
+                    } => TimingEffect::RemoveFromCardStock {
+                        good,
+                        destination,
+                        amount,
+                    },
                     Effect::StoreBountifulHarvestFood { harvest, .. } => {
                         TimingEffect::DepositBountifulHarvest { harvest }
                     }
@@ -8469,6 +8543,32 @@ impl Game {
                 Some(TimingChildEffect::DepositBountifulHarvest { harvest }),
                 None,
             ),
+            (
+                Effect::RemoveFromCardStock {
+                    good,
+                    destination,
+                    amount,
+                    ..
+                },
+                None,
+            ) => (
+                vec![],
+                None,
+                None,
+                Some(TimingChildEffect::RemoveFromCardStock {
+                    good,
+                    destination,
+                    amount,
+                }),
+                None,
+            ),
+            (Effect::DepositSupplyToCardStock { good, amount, .. }, None) => (
+                vec![],
+                None,
+                None,
+                Some(TimingChildEffect::DepositSupplyToCardStock { good, amount }),
+                None,
+            ),
             (Effect::DepositPineForest { .. }, None) => (
                 vec![],
                 None,
@@ -9530,7 +9630,15 @@ impl Game {
                     TimingChildEffect::PlaceRoomMarker { .. } => "room-marker-place",
                     TimingChildEffect::AwardPoints { .. } => "bonus-points",
                     TimingChildEffect::DepositPineForest
+                    | TimingChildEffect::DepositSupplyToCardStock { .. }
                     | TimingChildEffect::DepositBountifulHarvest { .. } => "card-stock",
+                    TimingChildEffect::RemoveFromCardStock { destination, .. } => match destination
+                    {
+                        crate::stored_goods::CardStockDestination::Owner => "goods-receive",
+                        crate::stored_goods::CardStockDestination::GeneralSupply => {
+                            "card-stock-return"
+                        }
+                    },
                     TimingChildEffect::BorrowOccupation { .. } => "goods-pay",
                     TimingChildEffect::FarmCardMovement { movement } => movement.target(),
                     TimingChildEffect::ReturnPriceMarker { .. } => "card-price-marker-return",
@@ -9633,6 +9741,53 @@ impl Game {
                         amount: 1,
                         change: crate::stored_goods::StoredGoodChange::HarvestDeposit {
                             harvest: *harvest,
+                            receipt_key: key,
+                            trigger_event_id: trigger.event_id,
+                        },
+                    }
+                }
+                TimingChildEffect::RemoveFromCardStock {
+                    good,
+                    destination,
+                    amount,
+                } => {
+                    let source = self
+                        .stored_good_source(player, binding.card())
+                        .filter(|source| source.event_id == binding.activation_event_id())
+                        .ok_or_else(|| invalid("card stock removal lost its actual play source"))?;
+                    match destination {
+                        crate::stored_goods::CardStockDestination::Owner => {
+                            LifecycleEffect::WithdrawStoredGood {
+                                source,
+                                good: *good,
+                                amount: amount.get(),
+                                bundle_id: self.allocate_id()?,
+                            }
+                        }
+                        crate::stored_goods::CardStockDestination::GeneralSupply => {
+                            LifecycleEffect::ChangeStoredGood {
+                                source,
+                                good: *good,
+                                amount: amount.get(),
+                                change:
+                                    crate::stored_goods::StoredGoodChange::TriggeredSupplyReturn {
+                                        receipt_key: key,
+                                        trigger_event_id: trigger.event_id,
+                                    },
+                            }
+                        }
+                    }
+                }
+                TimingChildEffect::DepositSupplyToCardStock { good, amount } => {
+                    let source = self
+                        .stored_good_source(player, binding.card())
+                        .filter(|source| source.event_id == binding.activation_event_id())
+                        .ok_or_else(|| invalid("supply deposit lost its actual play source"))?;
+                    LifecycleEffect::ChangeStoredGood {
+                        source,
+                        good: *good,
+                        amount: amount.get(),
+                        change: crate::stored_goods::StoredGoodChange::TriggeredSupplyDeposit {
                             receipt_key: key,
                             trigger_event_id: trigger.event_id,
                         },
@@ -9920,6 +10075,36 @@ impl Game {
                 },
             };
             let stock_subject = match &effect {
+                LifecycleEffect::WithdrawStoredGood {
+                    source,
+                    good,
+                    amount,
+                    bundle_id,
+                } => Some(LifecycleSubject::ImmediateCardReceipt {
+                    bundle_id: *bundle_id,
+                    card: source.card,
+                    activation_event_id: source.event_id,
+                    from: GoodsSource::CardStock {
+                        card: source.card,
+                        activation_event_id: source.event_id,
+                    },
+                    goods: goods(&[(*good, *amount)]),
+                }),
+                LifecycleEffect::ChangeStoredGood {
+                    source,
+                    good,
+                    amount,
+                    change: crate::stored_goods::StoredGoodChange::TriggeredSupplyReturn { .. },
+                } => Some(LifecycleSubject::StoredGoodPayment {
+                    source: *source,
+                    good: *good,
+                    amount: *amount,
+                    from: GoodsSource::CardStock {
+                        card: source.card,
+                        activation_event_id: source.event_id,
+                    },
+                    to: GoodsSource::GeneralStock,
+                }),
                 LifecycleEffect::ReceiveActionSpaceGoods {
                     bundle_id,
                     source,
@@ -10017,6 +10202,16 @@ impl Game {
                             other_player: *other_player,
                         }
                     }
+                    TimingChildEffect::DepositSupplyToCardStock { good, amount } => {
+                        LifecycleSubject::StoredGoodDeposit {
+                            source: self
+                                .stored_good_source(player, binding.card())
+                                .expect("live source"),
+                            good: *good,
+                            amount: amount.get(),
+                            from: GoodsSource::GeneralStock,
+                        }
+                    }
                     TimingChildEffect::DepositPineForest => LifecycleSubject::StoredGoodDeposit {
                         source: self
                             .stored_good_source(player, CardId::PineForest)
@@ -10098,8 +10293,9 @@ impl Game {
                     }
                     TimingChildEffect::ReceiveFromActionSpace { .. }
                     | TimingChildEffect::DeactivateOccupation { .. }
-                    | TimingChildEffect::ReceiveResourceStock { .. } => {
-                        stock_subject.clone().expect("stock receipt subject")
+                    | TimingChildEffect::ReceiveResourceStock { .. }
+                    | TimingChildEffect::RemoveFromCardStock { .. } => {
+                        stock_subject.clone().expect("stock movement subject")
                     }
                     TimingChildEffect::BuyActionGoods { cost, .. } => {
                         LifecycleSubject::AbilityPayment {
@@ -10691,6 +10887,8 @@ impl Game {
                 }
                 TimingEffect::ClaimMajorFoodMarker { .. }
                 | TimingEffect::DepositPineForest
+                | TimingEffect::DepositSupplyToCardStock { .. }
+                | TimingEffect::RemoveFromCardStock { .. }
                 | TimingEffect::DepositBountifulHarvest { .. }
                 | TimingEffect::WithdrawPlantedCrops
                 | TimingEffect::BakeOpportunity => actions.push(Command::ChooseEffect {
@@ -25602,6 +25800,71 @@ mod record_regression_tests {
         let mut corrupted = game.clone();
         corrupted.ledger[0].allocator_start = 0;
         assert!(corrupted.validate().is_err());
+    }
+
+    #[test]
+    fn beta_oak_cask_refills_only_nonempty_stock_and_withdraws_all_at_once() {
+        let card = CardId::OakCask;
+        let mut game = fixture(0, [vec![card], vec![], vec![], vec![], vec![]]);
+        game.state.players[0].inventory = goods(&[(Good::Wood, 1)]);
+        apply(
+            &mut game,
+            Command::Place {
+                player: 0,
+                worker: 0,
+                space: "starting_player".into(),
+            },
+        );
+        let play = |g: &Game| {
+            g.legal_actions().into_iter().find(
+                |command| matches!(command, Command::ChooseCard { card: choice, .. } if *choice == card),
+            )
+        };
+        until(&mut game, |g| play(g).is_some());
+        let command = play(&game).unwrap();
+        apply(&mut game, command);
+        crate::e_crop_tests::drive(&mut game, |g| {
+            g.state.pending.is_none() && g.state.lifecycle.is_empty()
+        });
+        let source = game.stored_good_source(0, card).unwrap();
+        assert_eq!(game.stored_good_remaining(source, Good::Food), 1);
+        assert!(game.state.players[0].inventory.is_empty());
+
+        let field_phase = |g: &mut Game| {
+            let harvest = g
+                .operation("harvest", Some(g.state.round_context.round_id))
+                .unwrap();
+            g.state.round_context.harvest_id = Some(harvest.event_id);
+            let field = g
+                .operation("harvest-field", Some(harvest.event_id))
+                .unwrap();
+            Game::queue_boundary(
+                &mut g.state.lifecycle,
+                Phase::Harvest,
+                g.state.round,
+                &field,
+                Boundary::Start,
+            );
+            crate::e_crop_tests::drive(g, |g| g.state.lifecycle.is_empty());
+        };
+        field_phase(&mut game);
+        assert_eq!(game.stored_good_remaining(source, Good::Food), 2);
+        assert!(game.state.players[0].inventory.is_empty());
+        let withdraw = |amount| Command::UseStoredGood {
+            player: 0,
+            source,
+            action: crate::stored_goods::StoredGoodAction::Withdraw { amount },
+        };
+        let choices = game.legal_actions_for(0).unwrap();
+        assert!(choices.contains(&withdraw(2)));
+        assert!(!choices.contains(&withdraw(1)));
+        assert!(game.apply("partial-cask-withdrawal", withdraw(1)).is_err());
+        apply(&mut game, withdraw(2));
+        until(&mut game, |g| g.state.lifecycle.is_empty());
+        assert_eq!(game.state.players[0].inventory[&Good::Food], 2);
+        assert_eq!(game.stored_good_remaining(source, Good::Food), 0);
+        field_phase(&mut game);
+        assert_eq!(game.stored_good_remaining(source, Good::Food), 0);
     }
 
     #[test]

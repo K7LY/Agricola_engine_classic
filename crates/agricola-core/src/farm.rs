@@ -199,7 +199,9 @@ pub enum FarmPurposeMarker {
     },
     WineCellar {},
     WagonFort {},
-    HopsField { fences: u8 },
+    HopsField {
+        fences: u8,
+    },
 }
 impl FarmPurposeMarker {
     fn fence_pieces(self) -> usize {
