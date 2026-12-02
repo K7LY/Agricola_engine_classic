@@ -1549,6 +1549,7 @@ pub enum EndScoreRule {
     HopsFencePieces,
     UniformFarmColumns,
     RoomMarkers,
+    StoneRoomAndStoneImprovementPairs,
     OwnedCardBonus {
         any_of: &'static [CardId],
         points: u32,
@@ -3796,6 +3797,7 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
         | CardId::FoodConnoisseur
         | CardId::HedgeMaster => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::Ruins => (CardKind::MinorImprovement, goods(&[(Stone, 4)]), 0, 3),
+        CardId::StoneCurator => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::Contractor | CardId::VillageFool | CardId::SundayWorker | CardId::Hoarder => {
             (CardKind::Occupation, Inventory::new(), 0, 0)
         }
@@ -8885,6 +8887,18 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
             };
             d.abilities.push(a);
         }
+        CardId::StoneCurator => {
+            d.abilities.push(ability(
+                Target::ActionUse,
+                Selector::OwnerActionSpaceAny {
+                    spaces: vec!["stone_1", "stone_2"],
+                },
+                vec![gain(Food, 1)],
+            ));
+            d.modifiers.push(Modifier::EndScore {
+                rule: EndScoreRule::StoneRoomAndStoneImprovementPairs,
+            });
+        }
         CardId::StoneTongs => {
             // These are the two printed round-card actions, not every source
             // of stone and not a restriction to playing within those rounds.
@@ -11166,6 +11180,22 @@ fn end_score_points(
             } else {
                 owner.farm.room_count() as u32 * points_per_room
             }
+        }
+        EndScoreRule::StoneRoomAndStoneImprovementPairs => {
+            let rooms = if owner.farm.material() == HouseMaterial::Stone {
+                owner.farm.room_count() as u32
+            } else {
+                0
+            };
+            let mut improvements = 0;
+            for &card in owner.owned_cards {
+                if metadata(card).kind != CardKind::Occupation
+                    && printed_cost_includes(card, Good::Stone)?
+                {
+                    improvements += 1;
+                }
+            }
+            rooms / 2 + improvements / 2
         }
         EndScoreRule::PastureAreaThresholds { thresholds } => {
             let area: u32 = owner
@@ -13641,15 +13671,7 @@ fn indexed_ability(id: CardId, index: usize) -> Result<Ability, CardError> {
         .ok_or(CardError::UnknownAbility)
 }
 fn printed_cost_includes(id: CardId, good: Good) -> Result<bool, CardError> {
-    Ok(match card(id)?.cost {
-        CardCost::Resources { goods } | CardCost::ResourcesOrReturn { goods, .. } => {
-            goods.get(&good).copied().unwrap_or(0) > 0
-        }
-        CardCost::ResourceAlternatives { options } => options
-            .iter()
-            .any(|goods| goods.get(&good).copied().unwrap_or(0) > 0),
-        CardCost::OccupationActionFee => false,
-    })
+    Ok(card(id)?.cost.contains_printed_resource(good))
 }
 pub(crate) fn family_growth_space(space: &str, round: u8) -> bool {
     matches!(
@@ -16805,6 +16827,56 @@ mod tests {
         };
         let score = evaluate_end_score(&context, 0, base_score(&farm, &inventory)).unwrap();
         assert_eq!(score.cards, 4);
+    }
+
+    #[test]
+    fn delta_stone_curator_scores_room_and_printed_stone_improvement_pairs_separately() {
+        use crate::farm::{CellId, FarmPlan, RenovationRoute};
+
+        let (wood, _) = Farm::new()
+            .plan(FarmPlan::Build {
+                rooms: vec![CellId::new(2, 0).unwrap()],
+                stables: vec![],
+            })
+            .unwrap();
+        let renovate = || FarmPlan::Renovate {
+            route: RenovationRoute::NextMaterial,
+        };
+        let (clay, _) = wood.plan(renovate()).unwrap();
+        let (stone, _) = clay.plan(renovate()).unwrap();
+        let inventory = Inventory::new();
+        let cards = [
+            CardId::StoneCurator,
+            CardId::Fireplace2,
+            CardId::StoneOven,
+            CardId::StoneCarversHall,
+        ];
+
+        for (farm, owned, expected) in [
+            (&stone, &cards[..3], 1),
+            (&stone, cards.as_slice(), 2),
+            (&clay, cards.as_slice(), 1),
+        ] {
+            let context = ScoreContext {
+                players: &[ScorePlayerContext {
+                    family_members: 2,
+                    worked_people_in_round14: 0,
+                    external_crops: Inventory::new(),
+                    farm,
+                    inventory: &inventory,
+                    housing: &[],
+                    owned_cards: owned,
+                    played_cards: &[],
+                }],
+                card_animal_states: &[],
+            };
+            let scored = evaluate_end_score(&context, 0, base_score(farm, &inventory)).unwrap();
+            let printed_points: i32 = owned
+                .iter()
+                .map(|&id| card(id).unwrap().printed_points as i32)
+                .sum();
+            assert_eq!(scored.cards - printed_points, expected);
+        }
     }
 
     #[test]

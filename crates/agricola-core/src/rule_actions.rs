@@ -25438,6 +25438,60 @@ mod record_regression_tests {
     }
 
     #[test]
+    fn delta_stone_curator_rewards_only_the_two_stone_accumulation_spaces() {
+        for (space, food) in [("stone_1", 1), ("stone_2", 1), ("p5_reed_stone_wood", 0)] {
+            let mut game = fixture(
+                0,
+                [vec![CardId::StoneCurator], vec![], vec![], vec![], vec![]],
+            );
+            activate(&mut game, 0, CardId::StoneCurator);
+            game.state.players[0].inventory.clear();
+            if food == 1 {
+                crate::schedule_round_space_for_test(&mut game, space);
+                if !game.state.spaces.iter().any(|action| action.id == space) {
+                    game.state.spaces.push(round_space(space));
+                }
+            }
+            apply(
+                &mut game,
+                Command::Place {
+                    player: 0,
+                    worker: 0,
+                    space: space.into(),
+                },
+            );
+            until(&mut game, |game| {
+                game.timing_observation().is_some() || game.state.pending.is_none()
+            });
+            if let Some(timing) = game.timing_observation() {
+                assert_eq!(food, 1);
+                assert_eq!(timing.operation.target, "action-use");
+                assert_eq!(timing.boundary, Boundary::After);
+                let [choice] = timing.choices.as_slice() else {
+                    panic!("expected a single Stone Curator receipt");
+                };
+                assert_eq!(choice.source_card, CardId::StoneCurator);
+                apply(
+                    &mut game,
+                    Command::ChooseEffect {
+                        player: 0,
+                        key: choice.key,
+                    },
+                );
+                until(&mut game, |game| game.state.pending.is_none());
+            }
+            assert_eq!(
+                game.state.players[0]
+                    .inventory
+                    .get(&Good::Food)
+                    .copied()
+                    .unwrap_or(0),
+                food,
+            );
+        }
+    }
+
+    #[test]
     fn wooden_crane_records_one_semantic_choice_and_one_card_receipt_bundle() {
         for pay in [false, true] {
             let mut game = fixture(
