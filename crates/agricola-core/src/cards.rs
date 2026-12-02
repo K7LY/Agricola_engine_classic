@@ -3768,6 +3768,7 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
         CardId::Countryman => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::Academic => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::Cook => (CardKind::Occupation, Inventory::new(), 0, 0),
+        CardId::Kindling => (CardKind::MinorImprovement, goods(&[(Wood, 1)]), 0, 0),
         CardId::BakingTray => (CardKind::MinorImprovement, goods(&[(Wood, 1)]), 0, 0),
         CardId::Ceramics => (CardKind::MinorImprovement, goods(&[(Clay, 1)]), 0, 0),
         CardId::Axe => (
@@ -6130,6 +6131,25 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
                 eligibility: ResourceReductionEligibility::Cards { cards: workshops },
                 amount: 2,
                 house_materials,
+            });
+        }
+        CardId::Kindling => {
+            let hearths = &[
+                CardId::Fireplace2,
+                CardId::Fireplace3,
+                CardId::CookingHearth4,
+                CardId::CookingHearth5,
+            ];
+            d.modifiers.push(Modifier::MinorImprovementPermission {
+                cards: hearths,
+                house_materials: None,
+            });
+            d.modifiers.push(Modifier::CostReduction {
+                rule: CostReduction {
+                    scope: CostReductionScope::Improvements { cards: hearths },
+                    good: Clay,
+                    amount: 1,
+                },
             });
         }
         CardId::BakingTray => {

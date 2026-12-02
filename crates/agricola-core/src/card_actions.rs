@@ -4854,6 +4854,32 @@ mod tests {
         assert_eq!(game.state, before);
     }
     #[test]
+    fn gamma_kindling_opens_only_major_fireplaces_and_hearths_at_the_discounted_price() {
+        let mut game = fixture();
+        game.state.card_table = CardTable::new([
+            vec![CardId::Kindling, CardId::SimpleFireplace],
+            vec![],
+            vec![],
+            vec![],
+            vec![],
+        ])
+        .unwrap();
+        setup_owned(&mut game, CardId::Kindling);
+        game.state.players[0].inventory = goods(&[(Good::Clay, 1)]);
+        let offers = |g: &Game, card| {
+            !g.card_choices_for_card_at(0, "starting_player", card)
+                .is_empty()
+        };
+        assert!(offers(&game, CardId::Fireplace2));
+        assert!(!offers(&game, CardId::Fireplace3));
+        direct_play(&mut game, 0, CardId::Fireplace2, CostChoice::Resources);
+        assert!(game.state.players[0].inventory.is_empty());
+        assert!(!offers(&game, CardId::SimpleFireplace));
+        assert!(offers(&game, CardId::CookingHearth5));
+        assert!(!offers(&game, CardId::ClayOven));
+    }
+
+    #[test]
     fn oven_minor_normal_and_granted_choices_use_owned_permissions() {
         let mut game = fixture();
         game.state.card_table = crate::card_table::CardTable::new([
