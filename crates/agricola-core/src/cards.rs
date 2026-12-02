@@ -231,6 +231,9 @@ pub enum Selector {
     Owner,
     OwnerMarkedFenceActionSpace,
     OwnerAdjacentToOccupiedFamilyGrowth,
+    OwnerActionFoodReceipt {
+        spaces: &'static [&'static str],
+    },
     OwnerActionSpace {
         space: &'static str,
     },
@@ -1137,6 +1140,9 @@ pub enum AbilityEffect {
         food_cost: u32,
     },
     BuyGoodsSequence {
+        top_first: &'static [Good],
+    },
+    TakeTopCardGood {
         top_first: &'static [Good],
     },
     ChoosePayOrReceive {
@@ -3728,7 +3734,7 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
         CardId::Conservator => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::Fisherman => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::Ratcatcher => (CardKind::Occupation, Inventory::new(), 0, 0),
-        CardId::CloisterDweller | CardId::Godfather => {
+        CardId::CloisterDweller | CardId::Godfather | CardId::FoodConnoisseur => {
             (CardKind::Occupation, Inventory::new(), 0, 0)
         }
         CardId::Ruins => (CardKind::MinorImprovement, goods(&[(Stone, 4)]), 0, 3),
@@ -4774,6 +4780,26 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
             a.execution = Execution::Optional;
             a.limit = Limit::OncePerSource;
             d.abilities.push(a);
+        }
+        CardId::FoodConnoisseur => {
+            let top_first = &[Reed, Wood, Grain, Stone, Vegetable, Clay];
+            let mut reward = ability(
+                Target::GoodsReceive,
+                Selector::OwnerActionFoodReceipt {
+                    spaces: &[
+                        "day_laborer",
+                        "fishing",
+                        "traveling_players",
+                        "p5_build_room_or_traveling_players",
+                    ],
+                },
+                vec![],
+            );
+            reward.limit = Limit::TimesPerSource {
+                maximum: top_first.len() as u32,
+            };
+            reward.effect = AbilityEffect::TakeTopCardGood { top_first };
+            d.abilities.push(reward);
         }
         CardId::Grocer => {
             let top_first = &[Reed, Grain, Stone, Vegetable, Wood, Clay, Reed, Vegetable];
@@ -13455,6 +13481,19 @@ fn matches_trigger(id: CardId, a: &Ability, ctx: &TriggerContext<'_>) -> bool {
                             }
                     })
             }
+            Selector::OwnerActionFoodReceipt { spaces } => {
+                ctx.actor_is_owner
+                    && ctx
+                        .action_space
+                        .is_some_and(|space| spaces.contains(&space))
+                    && ctx.card_facts.goods_receipt.is_some_and(|receipt| {
+                        receipt.cause == GoodsReceiptCause::Action
+                            && receipt
+                                .goods
+                                .get(&Good::Food)
+                                .is_some_and(|amount| *amount > 0)
+                    })
+            }
             Selector::OwnerAdjacentToOccupiedFamilyGrowth => {
                 ctx.actor_is_owner && ctx.card_facts.action_adjacent_to_occupied_family_growth
             }
@@ -14930,6 +14969,15 @@ pub fn trigger_effect(
                     cost,
                     goods: withdrawal,
                 }
+            }
+        }
+        AbilityEffect::TakeTopCardGood { top_first } => {
+            let Some(&good) = top_first.get(ctx.card_facts.source_uses as usize) else {
+                return Ok(None);
+            };
+            Effect::Receive {
+                source: id,
+                goods: goods(&[(good, 1)]),
             }
         }
         AbilityEffect::BuyGoodsSequence { top_first } => {

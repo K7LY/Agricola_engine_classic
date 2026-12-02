@@ -1870,7 +1870,8 @@ impl Game {
                             .iter()
                             .find_map(|ability| match &ability.effect {
                                 cards::AbilityEffect::BuyGoodsSequence { top_first }
-                                | cards::AbilityEffect::ReceiveGoodsSequence { top_first } => {
+                                | cards::AbilityEffect::ReceiveGoodsSequence { top_first }
+                                | cards::AbilityEffect::TakeTopCardGood { top_first } => {
                                     Some(*top_first)
                                 }
                                 _ => None,
@@ -8864,7 +8865,18 @@ impl Game {
             );
         }
         for (recipient, goods) in receipts {
-            let card_stock = matches!(key, BoundaryKey::Ability { ability_index, .. } | BoundaryKey::BorrowedAbility {ability_index,..} if cards::card(binding.card()).is_ok_and(|definition| matches!(definition.abilities[usize::from(ability_index)].effect, cards::AbilityEffect::BuyCardStock { .. })));
+            let card_stock = match key {
+                BoundaryKey::Ability { ability_index, .. }
+                | BoundaryKey::BorrowedAbility { ability_index, .. } => cards::card(binding.card())
+                    .is_ok_and(|definition| {
+                        matches!(
+                            definition.abilities[usize::from(ability_index)].effect,
+                            cards::AbilityEffect::BuyCardStock { .. }
+                                | cards::AbilityEffect::TakeTopCardGood { .. }
+                        )
+                    }),
+                _ => false,
+            };
             let receipt_from = if let Some(purchase) = &animal_purchase {
                 GoodsSource::PlayerStock {
                     player: purchase.seller,
@@ -17068,6 +17080,70 @@ mod tests {
             apply(game, command);
         }
         panic!("retained take did not finish");
+    }
+
+    #[test]
+    fn alpha_food_connoisseur_draws_one_stock_good_after_eligible_action_food() {
+        let stack = [
+            Good::Reed,
+            Good::Wood,
+            Good::Grain,
+            Good::Stone,
+            Good::Vegetable,
+            Good::Clay,
+        ];
+        for (space, accumulation, used, expected) in [
+            ("day_laborer", 0, 0, Some(Good::Reed)),
+            ("fishing", 2, 1, Some(Good::Wood)),
+            ("p5_build_room_or_traveling_players", 2, 5, Some(Good::Clay)),
+            ("day_laborer", 0, 6, None),
+            ("forest", 2, 0, None),
+        ] {
+            let card = CardId::FoodConnoisseur;
+            let accumulated_good = if space == "forest" {
+                Good::Wood
+            } else {
+                Good::Food
+            };
+            let mut game =
+                take_retention_fixture(&[card], space, goods(&[(accumulated_good, accumulation)]));
+            let source = game.state.card_table.rule_source(0, card).unwrap();
+            for _ in 0..used {
+                game.record_source_use(source.use_key(), None).unwrap();
+            }
+            begin_retention_take(&mut game, space);
+            finish_retention_take(&mut game);
+            let withdrawals: Vec<_> = game
+                .state
+                .lifecycle_trace
+                .iter()
+                .filter_map(|event| match &event.result {
+                    Some(LifecycleResult::AbilityReceipt {
+                        from:
+                            GoodsSource::CardStock {
+                                card: source_card, ..
+                            },
+                        goods,
+                        ..
+                    }) if event.boundary.is_none() && *source_card == card => Some(goods),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(
+                withdrawals,
+                expected
+                    .map(|good| goods(&[(good, 1)]))
+                    .iter()
+                    .collect::<Vec<_>>(),
+                "{space}"
+            );
+            let stock = game
+                .card_stock_observations()
+                .into_iter()
+                .find(|stock| stock.card == card)
+                .unwrap();
+            assert_eq!(stock.goods, stack[used + usize::from(expected.is_some())..]);
+        }
     }
 
     #[test]
