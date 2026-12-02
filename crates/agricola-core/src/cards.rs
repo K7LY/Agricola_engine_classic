@@ -414,6 +414,7 @@ pub enum Condition {
         amount: u32,
     },
     CompletedPloughUpgrade,
+    CompletedSourcePlough,
     ActualFieldsPlowedAtLeast {
         amount: u32,
     },
@@ -3578,6 +3579,12 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
         CardId::BakersKitchen => (CardKind::MinorImprovement, goods(&[(Stone, 2)]), 0, 4),
         CardId::VillageWell => (CardKind::MinorImprovement, Inventory::new(), 0, 5),
         CardId::RidingPlough => (CardKind::MinorImprovement, goods(&[(Wood, 4)]), 3, 0),
+        CardId::IronPlow => (
+            CardKind::MinorImprovement,
+            goods(&[(Stone, 1), (Wood, 1)]),
+            0,
+            0,
+        ),
         CardId::TurnwrestPlow => (CardKind::MinorImprovement, goods(&[(Wood, 3)]), 2, 0),
         CardId::MoldboardPlough => (CardKind::MinorImprovement, goods(&[(Wood, 2)]), 1, 0),
         CardId::Clapper => (CardKind::MinorImprovement, goods(&[(Wood, 1)]), 0, 0),
@@ -6678,6 +6685,26 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
             ScheduleRounds::AllFuture,
             ScheduleRepeat::PerTrigger,
         )),
+        CardId::IronPlow => {
+            d.modifiers.push(Modifier::PlowUpgrade {
+                rule: crate::ploughs::PlowUpgradeRule {
+                    allowed_spaces: crate::ploughs::PlowSpaces::PlowField,
+                    other_player_food_fee: None,
+                    maximum_fields: 2,
+                    maximum_uses: 1,
+                },
+            });
+            d.abilities.push(granted_action_ability(
+                Target::FieldPlow,
+                Boundary::After,
+                Selector::Owner,
+                Condition::CompletedSourcePlough,
+                GrantedAction::Sow {
+                    maximum_plantings: None,
+                    crop: None,
+                },
+            ));
+        }
         CardId::Punner => d.abilities.push(granted_action_ability(
             Target::FieldPlow,
             Boundary::After,
@@ -14443,6 +14470,11 @@ pub fn trigger_effect(
         {
             return Ok(None);
         }
+        Condition::CompletedSourcePlough
+            if ctx.farm_change.plough_card != Some(id) || ctx.farm_change.fields_plowed == 0 =>
+        {
+            return Ok(None);
+        }
         Condition::CompletedPloughUpgrade
             if ctx.farm_change.plough_card.is_none() || ctx.farm_change.fields_plowed < 2 =>
         {
@@ -14782,6 +14814,7 @@ pub fn trigger_effect(
         | Condition::ActualConvertedAtLeastAny { .. }
         | Condition::ActualFencesBuiltAtLeast { .. }
         | Condition::CompletedPloughUpgrade
+        | Condition::CompletedSourcePlough
         | Condition::ActualFieldsPlowedAtLeast { .. }
         | Condition::ActualStablesBuiltAtLeast { .. }
         | Condition::OwnerHasNoEmptyField

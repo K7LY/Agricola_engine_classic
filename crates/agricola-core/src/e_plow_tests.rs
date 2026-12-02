@@ -41,7 +41,7 @@ fn fixture_with_improvements(player: usize, improvements: [CardId; 2]) -> Game {
             .prepare_play(
                 player,
                 card,
-                &goods(&[(Good::Food, 100), (Good::Wood, 100)]),
+                &goods(&[(Good::Food, 100), (Good::Wood, 100), (Good::Stone, 100)]),
                 CostChoice::Resources,
                 Some(0),
                 1,
@@ -95,6 +95,82 @@ fn command(card: Option<CardId>, cells: &[u8]) -> Command {
         },
     }
 }
+#[test]
+fn iron_plow_grants_optional_sowing_only_after_its_one_ordinary_plow_upgrade() {
+    let card = CardId::IronPlow;
+    let mut game = fixture_with_improvements(0, [card, CardId::RidingPlough]);
+    let mut other_space = game.clone();
+    start(&mut other_space, "plow_and_sow");
+    assert!(
+        !other_space
+            .legal_actions()
+            .contains(&command(Some(card), &[2, 3]))
+    );
+    start(&mut game, "plow_field");
+    let mut ordinary = game.clone();
+    apply(&mut ordinary, command(None, &[2]));
+    drive(&mut ordinary, |game| game.state.pending.is_none());
+    assert!(ordinary.upgraded_plow_plans(0, "plow_field").iter().any(|plan| matches!(plan, FarmPlan::Plow { source: PlowSource::Card { card: source }, .. } if *source == card)));
+    let plow = command(Some(card), &[2, 3]);
+    assert!(game.legal_actions().contains(&plow));
+    apply(&mut game, plow);
+    drive(&mut game, |game| {
+        game.timing_observation().is_some_and(|timing| {
+            timing
+                .choices
+                .iter()
+                .any(|choice| choice.source_card == card)
+        })
+    });
+    let timing = game.timing_observation().unwrap();
+    assert_eq!(timing.operation.target, "field-plow");
+    let key = timing
+        .choices
+        .iter()
+        .find(|choice| choice.source_card == card)
+        .unwrap()
+        .key;
+    let mut decline = game.clone();
+    apply(&mut decline, Command::FinishTiming { player: 0 });
+    drive(&mut decline, |game| game.state.pending.is_none());
+    assert_eq!(decline.state.players[0].farm.empty_fields().len(), 2);
+    apply(&mut game, Command::ChooseEffect { player: 0, key });
+    drive(&mut game, |game| {
+        game.state.pending.as_ref().is_some_and(|pending| {
+            pending.space == "farm_grant" && pending.stage == Stage::ActionChoice
+        })
+    });
+    let sow = Command::ChooseFarm {
+        player: 0,
+        room_costs: vec![],
+        construction_payment: None,
+        decline_hedge_keeper: false,
+        wood_substitution: None,
+        wood_carver: None,
+        renovation_cost: None,
+        plan: FarmPlan::Sow {
+            plantings: [2, 3]
+                .into_iter()
+                .map(|index| farm::Planting {
+                    site: CellId::try_from(index).unwrap().into(),
+                    crop: farm::Crop::Grain,
+                })
+                .collect(),
+        },
+    };
+    assert!(game.legal_actions().contains(&sow));
+    apply(&mut game, sow);
+    drive(&mut game, |game| game.state.pending.is_none());
+    assert_eq!(game.state.players[0].inventory[&Good::Grain], 2);
+    assert_eq!(
+        game.state.players[0]
+            .farm
+            .planted_field_count(farm::Crop::Grain),
+        2
+    );
+    assert!(!game.upgraded_plow_plans(0, "plow_field").iter().any(|plan| matches!(plan, FarmPlan::Plow { source: PlowSource::Card { card: source }, .. } if *source == card)));
+}
+
 #[test]
 fn e_action_ploughs_candidates_expose_one_selected_card_and_three_connected_fields() {
     let mut game = fixture();
