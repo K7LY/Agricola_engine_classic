@@ -362,6 +362,10 @@ pub enum FarmPlan {
         #[serde(default)]
         source: crate::PlowSource,
     },
+    ReplaceStablesWithFields {
+        stables: Vec<CellId>,
+        cells: Vec<CellId>,
+    },
     Sow {
         plantings: Vec<Planting>,
     },
@@ -871,22 +875,34 @@ impl Farm {
         next.validate()?;
         Ok(next)
     }
-    pub fn remodel_stable_to_room(&self, stable: CellId, room: CellId) -> Result<Self, FarmError> {
-        if self.material() != HouseMaterial::Wood
-            || !self.stables().contains(&stable)
-            || self.stable_family_room() == Some(stable)
+    pub(crate) fn without_returned_stables(&self, stables: &[CellId]) -> Result<Self, FarmError> {
+        unique(stables)?;
+        let removable = self.stables();
+        if stables
+            .iter()
+            .any(|cell| !removable.contains(cell) || self.stable_family_room() == Some(*cell))
         {
+            return Err(invalid("requires existing stables available for return"));
+        }
+        let mut next = self.clone();
+        for cell in stables {
+            next.0.stables.remove(cell);
+            next.0.purpose_markers.remove(cell);
+        }
+        Ok(next)
+    }
+    pub fn remodel_stable_to_room(&self, stable: CellId, room: CellId) -> Result<Self, FarmError> {
+        if self.material() != HouseMaterial::Wood {
             return Err(invalid(
                 "remodeling requires a removable stable and wooden house",
             ));
         }
-        let mut next = self.clone();
-        next.0.stables.remove(&stable);
-        next.plan(FarmPlan::Build {
-            rooms: vec![room],
-            stables: vec![],
-        })
-        .map(|(farm, _)| farm)
+        self.without_returned_stables(&[stable])?
+            .plan(FarmPlan::Build {
+                rooms: vec![room],
+                stables: vec![],
+            })
+            .map(|(farm, _)| farm)
     }
     pub fn fields(&self) -> Vec<CellId> {
         CellId::all()
@@ -1683,6 +1699,19 @@ impl Farm {
                 if !connected(&next.fields().into_iter().collect()) {
                     return Err(invalid("all fields must be orthogonally connected"));
                 }
+            }
+            FarmPlan::ReplaceStablesWithFields { stables, cells } => {
+                if !(1..=2).contains(&stables.len()) || stables.len() != cells.len() {
+                    return Err(invalid(
+                        "return one or two stables and plow the same number of fields",
+                    ));
+                }
+                return self
+                    .without_returned_stables(&stables)?
+                    .plan(FarmPlan::Plow {
+                        cells,
+                        source: crate::PlowSource::Ordinary,
+                    });
             }
             FarmPlan::Sow { plantings } | FarmPlan::SowWithSmallholder { plantings } => {
                 return self.plan_sow(

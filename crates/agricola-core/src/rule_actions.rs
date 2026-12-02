@@ -647,8 +647,11 @@ impl TimingContext {
                 cards::FarmChangeFacts {
                     plough_card: fact.plow_source.map(|source| source.card),
                     fields_plowed: match &fact.plan {
-                        crate::farm::FarmPlan::Plow { cells, .. } => u32::try_from(cells.len())
-                            .expect("a farm cannot contain more fields than u32"),
+                        crate::farm::FarmPlan::Plow { cells, .. }
+                        | crate::farm::FarmPlan::ReplaceStablesWithFields { cells, .. } => {
+                            u32::try_from(cells.len())
+                                .expect("a farm cannot contain more fields than u32")
+                        }
                         _ => 0,
                     },
                     new_large_pastures: if operation.target == "fence-build" {

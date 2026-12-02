@@ -302,6 +302,10 @@ impl Game {
                     route: crate::farm::RenovationRoute::NextMaterial,
                 },
             ) => self.state.players[player].farm.material() == *from,
+            (
+                cards::GrantedAction::ReclaimStableSites,
+                FarmPlan::ReplaceStablesWithFields { .. },
+            ) => true,
             (cards::GrantedAction::BuildStable { .. }, FarmPlan::Build { rooms, stables }) => {
                 rooms.is_empty() && stables.len() == 1
             }
@@ -450,6 +454,40 @@ impl Game {
                     stables: vec![],
                 })
                 .collect(),
+            cards::GrantedAction::ReclaimStableSites => {
+                let farm = &actor.farm;
+                let stables: Vec<_> = farm
+                    .stables()
+                    .into_iter()
+                    .filter(|&cell| farm.stable_family_room() != Some(cell))
+                    .collect();
+                let mut choices = Vec::new();
+                for (index, &stable) in stables.iter().enumerate() {
+                    for selected in std::iter::once(vec![stable])
+                        .chain(stables[index + 1..].iter().map(|&next| vec![stable, next]))
+                    {
+                        let after_return = farm
+                            .without_returned_stables(&selected)
+                            .expect("validated stable selection");
+                        for plan in crate::ploughs::card_plow_plans(
+                            &after_return,
+                            crate::PlowSource::Ordinary,
+                            selected.len(),
+                        ) {
+                            let FarmPlan::Plow { cells, .. } = plan else {
+                                unreachable!("plow candidate must be a plow plan");
+                            };
+                            if cells.len() == selected.len() {
+                                choices.push(FarmPlan::ReplaceStablesWithFields {
+                                    stables: selected.clone(),
+                                    cells,
+                                });
+                            }
+                        }
+                    }
+                }
+                choices
+            }
             cards::GrantedAction::PlowThenSowGrain => {
                 crate::ploughs::card_plow_plans(&actor.farm, crate::PlowSource::Ordinary, 1)
             }
@@ -2281,6 +2319,7 @@ impl Game {
         {
             match action.base_action() {
                 cards::GrantedAction::Plow { .. }
+                | cards::GrantedAction::ReclaimStableSites
                 | cards::GrantedAction::PlowThenSowGrain
                 | cards::GrantedAction::SowGrainInNewField { .. } => {
                     plans =
@@ -2734,7 +2773,9 @@ impl Game {
             }
             other => {
                 let target = match &other {
-                    FarmPlan::Plow { .. } => "field-plow",
+                    FarmPlan::Plow { .. } | FarmPlan::ReplaceStablesWithFields { .. } => {
+                        "field-plow"
+                    }
                     FarmPlan::Sow { .. }
                     | FarmPlan::SowWithSmallholder { .. }
                     | FarmPlan::SowWithScarecrow { .. } => "crop-sow",

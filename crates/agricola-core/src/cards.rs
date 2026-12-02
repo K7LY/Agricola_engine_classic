@@ -1217,6 +1217,7 @@ impl FamilyGrowthRoomRule {
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum GrantedAction {
     RepeatWorkerAction,
+    ReclaimStableSites,
     PlowThenSowGrain,
     SowGrainInNewField {
         cell: crate::farm::CellId,
@@ -3648,6 +3649,7 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
         CardId::TenantFarmer => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::FiveYearPlan => (CardKind::MinorImprovement, Inventory::new(), 0, 0),
         CardId::WineCellar => (CardKind::MinorImprovement, goods(&[(Stone, 2)]), 0, 1),
+        CardId::ChangingPlans => (CardKind::MinorImprovement, Inventory::new(), 0, 0),
         CardId::WagonFort => (CardKind::MinorImprovement, Inventory::new(), 0, 0),
         CardId::HopsField => (CardKind::MinorImprovement, Inventory::new(), 0, 0),
         CardId::Maypole => (CardKind::MinorImprovement, goods(&[(Wood, 1)]), 0, 0),
@@ -4204,6 +4206,7 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
         },
         prerequisite: match id {
             CardId::Remodeling => Prerequisite::WoodenHouseAndRemovableStable,
+            CardId::ChangingPlans => Prerequisite::BuiltStables { minimum: 1 },
             CardId::BakingField => Prerequisite::OccupationsAndBakingImprovement { occupations: 2 },
             CardId::FishFarm => Prerequisite::OccupationsAndPlantedFields {
                 occupations: 1,
@@ -4348,6 +4351,7 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
                 | CardId::Paddocks
                 | CardId::Almanac
                 | CardId::Remodeling
+                | CardId::ChangingPlans
                 | CardId::BarteringHut
                 | CardId::ExtraEffort
                 | CardId::ItinerantLaborers
@@ -9294,6 +9298,7 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
         | CardId::WoodDeliveryman
         | CardId::Greenhouse
         | CardId::AnimalHandler
+        | CardId::ChangingPlans
         | CardId::Hayrick
         | CardId::Haystack
         | CardId::StarMeal
@@ -12548,6 +12553,7 @@ pub fn on_play_with_facts(
         )),
         CardId::HedgeMaster => Some((GrantedAction::Fence, true)),
         CardId::MiniPasture => Some((GrantedAction::FenceSingleSpace, false)),
+        CardId::ChangingPlans => Some((GrantedAction::ReclaimStableSites, false)),
         CardId::Field => Some((
             GrantedAction::Plow {
                 maximum_fields: 1,

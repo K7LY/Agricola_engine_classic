@@ -5423,6 +5423,7 @@ mod tests {
             CardId::Field => goods(&[(Good::Food, 1)]),
             CardId::Stable => goods(&[(Good::Wood, 1)]),
             CardId::StoneHouseExtension => goods(&[(Good::Stone, 3), (Good::Reed, 1)]),
+            CardId::ChangingPlans => Inventory::new(),
             _ => unreachable!(),
         };
         if card == CardId::StoneHouseExtension {
@@ -5470,6 +5471,124 @@ mod tests {
                 pending.space == "farm_grant" && pending.stage == Stage::ActionChoice
             })
         });
+    }
+
+    #[test]
+    fn changing_plans_returns_stables_plows_under_normal_rules_and_passes() {
+        let card = CardId::ChangingPlans;
+        let mut game = immediate_farm_fixture(card);
+        game.state.card_table = crate::card_table::CardTable::new([
+            vec![card, CardId::HillFarmer],
+            vec![],
+            vec![],
+            vec![],
+            vec![],
+        ])
+        .unwrap();
+        let occupation = game
+            .state
+            .card_table
+            .prepare_play(
+                0,
+                CardId::HillFarmer,
+                &Inventory::new(),
+                CostChoice::Resources,
+                Some(0),
+                1,
+            )
+            .unwrap();
+        let activation = game.allocate_id().unwrap();
+        game.state
+            .card_table
+            .commit_play(occupation, activation)
+            .unwrap();
+        assert!(
+            game.state
+                .card_table
+                .prepare_play_with_conditions(
+                    0,
+                    card,
+                    &Inventory::new(),
+                    CostChoice::Resources,
+                    game.card_play_conditions(0, None),
+                    1,
+                )
+                .is_err()
+        );
+        let vacated = CellId::new(2, 0).unwrap();
+        let field = CellId::new(3, 0).unwrap();
+        let pasture = CellId::new(4, 2).unwrap();
+        game.state.players[0].farm = Farm::new()
+            .plan(FarmPlan::Build {
+                rooms: vec![],
+                stables: vec![vacated, pasture],
+            })
+            .unwrap()
+            .0
+            .plan(FarmPlan::Fence {
+                edges: pasture.edges().to_vec(),
+            })
+            .unwrap()
+            .0;
+        begin_immediate_farm_play(&mut game, card);
+        await_immediate_farm_choice(&mut game);
+        let choose = |cells| Command::ChooseFarm {
+            decline_hedge_keeper: false,
+            construction_payment: None,
+            wood_substitution: None,
+            wood_carver: None,
+            renovation_cost: None,
+            room_costs: vec![],
+            player: 0,
+            plan: FarmPlan::ReplaceStablesWithFields {
+                stables: vec![vacated, pasture],
+                cells,
+            },
+        };
+        assert!(
+            !game
+                .legal_actions()
+                .contains(&Command::FinishAction { player: 0 })
+        );
+        for (id, cells) in [
+            ("fenced", vec![vacated, pasture]),
+            ("unpaired", vec![vacated]),
+        ] {
+            let snapshot = game.clone();
+            assert!(game.apply(id, choose(cells)).is_err());
+            assert!(game == snapshot);
+        }
+        let valid = choose(vec![vacated, field]);
+        assert!(game.legal_actions().contains(&valid));
+        apply(&mut game, valid);
+        run_until(&mut game, |g| {
+            g.state.pending.is_none() && g.state.lifecycle.is_empty()
+        });
+        let player = &game.state.players[0];
+        assert_eq!(player.farm.fields(), vec![vacated, field]);
+        assert!(player.farm.stables().is_empty());
+        assert!(player.farm.is_pasture_cell(pasture));
+        assert_eq!(player.inventory, goods(&[(Good::Food, 2)]));
+        assert!(game.state.card_table.hand(1).unwrap().contains(&card));
+        let plow = game
+            .state
+            .trace
+            .iter()
+            .position(|event| {
+                event.stage == Stage::FarmAfter
+                    && event
+                        .operation
+                        .as_ref()
+                        .is_some_and(|operation| operation.target == "field-plow")
+            })
+            .unwrap();
+        let pass = game
+            .state
+            .trace
+            .iter()
+            .position(|event| event.stage == Stage::CardDisposition)
+            .unwrap();
+        assert!(plow < pass);
     }
 
     #[test]
