@@ -26,6 +26,10 @@ pub enum StoredGoodChange {
     SupplyDeposit {
         round_event_id: u64,
     },
+    TriggeredSupplyDeposit {
+        receipt_key: BoundaryKey,
+        trigger_event_id: u64,
+    },
     RoundFuel {
         round_event_id: u64,
     },
@@ -42,6 +46,17 @@ pub enum PlacementPermission {
         payment_event_id: Option<u64>,
     },
 }
+pub(crate) fn ledger_card_stock_good(card: CardId) -> Option<Good> {
+    match card {
+        CardId::Bureaucrat | CardId::BountifulHarvest | CardId::FreeRangeChickens => {
+            Some(Good::Food)
+        }
+        CardId::Golem => Some(Good::Clay),
+        CardId::PineForest => Some(Good::Wood),
+        _ => None,
+    }
+}
+
 impl Game {
     pub(crate) fn stored_good_source(&self, owner: usize, card: CardId) -> Option<CardPlayHistory> {
         if !self.state.card_table.owned(owner).ok()?.contains(&card) {
@@ -53,10 +68,8 @@ impl Game {
         })
     }
     fn require_active_stored_good_source(&self, source: CardPlayHistory) -> Result<(), RuleError> {
-        if !matches!(
-            source.card,
-            CardId::Bureaucrat | CardId::Golem | CardId::PineForest | CardId::BountifulHarvest
-        ) || self.stored_good_source(source.owner, source.card) != Some(source)
+        if ledger_card_stock_good(source.card).is_none()
+            || self.stored_good_source(source.owner, source.card) != Some(source)
             || !self.state.card_table.effect_is_active(source.card)
         {
             return Err(RuleError::InvalidDecision(
@@ -86,6 +99,7 @@ impl Game {
                 }) if *actual == source && *actual_good == good => match change {
                     StoredGoodChange::Deposit
                     | StoredGoodChange::SupplyDeposit { .. }
+                    | StoredGoodChange::TriggeredSupplyDeposit { .. }
                     | StoredGoodChange::HarvestDeposit { .. } => {
                         balance = balance.checked_add(*amount).expect("stored quantity fits")
                     }
@@ -145,20 +159,29 @@ impl Game {
             .checked_sub(u32::from(unpaid_placement))
             .expect("accepted placement reserves one stored Food")
     }
+    fn auction_food_stores(
+        &self,
+        player: usize,
+    ) -> impl Iterator<Item = (CardPlayHistory, u32)> + '_ {
+        // Spending from the chicken stock first cannot cost more points than
+        // the one point per Food awarded by Bountiful Harvest.
+        [CardId::FreeRangeChickens, CardId::BountifulHarvest]
+            .into_iter()
+            .filter_map(move |card| self.stored_good_source(player, card))
+            .filter(|&source| self.require_active_stored_good_source(source).is_ok())
+            .map(|source| (source, self.withdrawable_stored_good(source, Good::Food)))
+    }
+
     pub(crate) fn auction_available_food(&self, player: usize) -> u32 {
         let stock = self.state.players[player]
             .inventory
             .get(&Good::Food)
             .copied()
             .unwrap_or(0);
-        let stored = self
-            .stored_good_source(player, CardId::BountifulHarvest)
-            .filter(|source| self.require_active_stored_good_source(*source).is_ok())
-            .map_or(0, |source| {
-                self.withdrawable_stored_good(source, Good::Food)
-            });
-        stock.saturating_add(stored)
+        self.auction_food_stores(player)
+            .fold(stock, |total, (_, stored)| total.saturating_add(stored))
     }
+
     pub(crate) fn pay_auction_from_personal_supply(
         &mut self,
         player: usize,
@@ -173,25 +196,24 @@ impl Game {
             .copied()
             .unwrap_or(0);
         let from_stock = held.min(food);
-        let from_card = food - from_stock;
-        let debit = if from_card == 0 {
-            None
-        } else {
-            let source = self
-                .stored_good_source(player, CardId::BountifulHarvest)
-                .filter(|source| self.require_active_stored_good_source(*source).is_ok())
-                .filter(|&source| self.withdrawable_stored_good(source, Good::Food) >= from_card)
-                .ok_or(RuleError::InsufficientGoods)?;
-            Some((
-                source,
-                self.operation("card-stock-payment", Some(operation.event_id))?,
-            ))
-        };
+        let mut remaining = food - from_stock;
+        let debits: Vec<_> = self
+            .auction_food_stores(player)
+            .filter_map(|(source, balance)| {
+                let amount = balance.min(remaining);
+                remaining -= amount;
+                (amount > 0).then_some((source, amount))
+            })
+            .collect();
+        if remaining != 0 {
+            return Err(RuleError::InsufficientGoods);
+        }
         crate::farm_actions::pay_inventory(
             &mut self.state.players[player].inventory,
             &crate::goods(&[(Good::Food, from_stock)]),
         )?;
-        if let Some((source, debit_operation)) = debit {
+        for (source, amount) in debits {
+            let debit_operation = self.operation("card-stock-payment", Some(operation.event_id))?;
             self.state
                 .lifecycle_trace
                 .push(crate::rounds::LifecycleEvent {
@@ -204,7 +226,7 @@ impl Game {
                     result: Some(LifecycleResult::StoredGoodChange {
                         source,
                         good: Good::Food,
-                        amount: from_card,
+                        amount,
                         change: StoredGoodChange::AuctionPayment { reservation_id },
                     }),
                 });
@@ -274,20 +296,24 @@ impl Game {
         {
             return vec![];
         }
-        [CardId::Bureaucrat, CardId::BountifulHarvest]
-            .into_iter()
-            .filter_map(|card| self.stored_good_source(player, card))
-            .filter(|&source| self.require_active_stored_good_source(source).is_ok())
-            .flat_map(|source| {
-                (1..=self.withdrawable_stored_good(source, Good::Food)).map(move |amount| {
-                    Command::UseStoredGood {
-                        player,
-                        source,
-                        action: StoredGoodAction::Withdraw { amount },
-                    }
-                })
+        [
+            CardId::Bureaucrat,
+            CardId::BountifulHarvest,
+            CardId::FreeRangeChickens,
+        ]
+        .into_iter()
+        .filter_map(|card| self.stored_good_source(player, card))
+        .filter(|&source| self.require_active_stored_good_source(source).is_ok())
+        .flat_map(|source| {
+            (1..=self.withdrawable_stored_good(source, Good::Food)).map(move |amount| {
+                Command::UseStoredGood {
+                    player,
+                    source,
+                    action: StoredGoodAction::Withdraw { amount },
+                }
             })
-            .collect()
+        })
+        .collect()
     }
     pub(crate) fn use_stored_good(
         &mut self,
@@ -514,11 +540,7 @@ impl Game {
         change: StoredGoodChange,
     ) -> Result<(), RuleError> {
         self.require_active_stored_good_source(source)?;
-        if (matches!(source.card, CardId::Bureaucrat | CardId::BountifulHarvest)
-            && good != Good::Food)
-            || (source.card == CardId::Golem && good != Good::Clay)
-            || (source.card == CardId::PineForest && good != Good::Wood)
-        {
+        if ledger_card_stock_good(source.card) != Some(good) {
             return Err(RuleError::InvalidDecision("wrong stored good".into()));
         }
         match change {
@@ -541,6 +563,31 @@ impl Game {
                 {
                     return Err(RuleError::InvalidDecision("Pine Forest deposit lost its live round or zero-wood condition".into()));
                 }
+            }
+            StoredGoodChange::TriggeredSupplyDeposit { receipt_key, trigger_event_id } => {
+                if !self.supply_card_stock_deposit_active(
+                    source,
+                    receipt_key,
+                    trigger_event_id,
+                    good,
+                    amount,
+                ) || self.state.lifecycle_trace.iter().any(|event| {
+                    event.boundary.is_none() && matches!(
+                        event.result,
+                        Some(LifecycleResult::StoredGoodChange {
+                            source: actual,
+                            change: actual_change,
+                            ..
+                        }) if actual == source && actual_change == change
+                    )
+                }) {
+                    return Err(RuleError::InvalidDecision(
+                        "supply deposit lost its live card stock opportunity".into(),
+                    ));
+                }
+                self.stored_good_remaining(source, good)
+                    .checked_add(amount)
+                    .ok_or_else(|| RuleError::InvalidDecision("card stock deposit overflow".into()))?;
             }
             StoredGoodChange::RoundFuel { round_event_id } => {
                 if source.card != CardId::Golem
@@ -670,8 +717,10 @@ impl Game {
     ) -> Result<(), RuleError> {
         self.require_active_stored_good_source(source)?;
         let balance = self.stored_good_remaining(source, good);
-        let permitted = (matches!(source.card, CardId::Bureaucrat | CardId::BountifulHarvest)
-            && good == Good::Food
+        let permitted = (matches!(
+            source.card,
+            CardId::Bureaucrat | CardId::BountifulHarvest | CardId::FreeRangeChickens
+        ) && good == Good::Food
             && amount > 0
             && amount <= balance)
             || (source.card == CardId::PineForest

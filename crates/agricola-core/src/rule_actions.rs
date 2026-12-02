@@ -143,6 +143,10 @@ pub enum TimingEffect {
         major: CardId,
     },
     DepositPineForest,
+    DepositSupplyToCardStock {
+        good: Good,
+        amount: std::num::NonZeroU32,
+    },
     DepositBountifulHarvest {
         harvest: crate::bountiful_harvest::HarvestScope,
     },
@@ -1081,6 +1085,10 @@ enum TimingChildEffect {
         bonus_points: u32,
     },
     DepositPineForest,
+    DepositSupplyToCardStock {
+        good: Good,
+        amount: std::num::NonZeroU32,
+    },
     ArchiveHandCard {
         position: usize,
     },
@@ -1863,31 +1871,20 @@ impl Game {
                     .card_table
                     .rule_cards(owner)
                     .expect("known player");
-                for card in [
-                    CardId::Bureaucrat,
-                    CardId::Golem,
-                    CardId::PineForest,
-                    CardId::BountifulHarvest,
-                ] {
-                    if let Some(source) = self.stored_good_source(owner, card) {
-                        visible.insert(source.card);
-                    }
-                }
+                visible.extend(
+                    self.state
+                        .card_table
+                        .owned(owner)
+                        .expect("known player")
+                        .iter()
+                        .copied()
+                        .filter(|&card| {
+                            crate::stored_goods::ledger_card_stock_good(card).is_some()
+                        }),
+                );
                 visible.into_iter().filter_map(move |card| {
-                    if matches!(
-                        card,
-                        CardId::Bureaucrat
-                            | CardId::Golem
-                            | CardId::PineForest
-                            | CardId::BountifulHarvest
-                    ) {
+                    if let Some(good) = crate::stored_goods::ledger_card_stock_good(card) {
                         let source = self.stored_good_source(owner, card)?;
-                        let good = match card {
-                            CardId::Bureaucrat | CardId::BountifulHarvest => Good::Food,
-                            CardId::Golem => Good::Clay,
-                            CardId::PineForest => Good::Wood,
-                            _ => unreachable!(),
-                        };
                         return Some(CardStockObservation {
                             owner,
                             card,
@@ -3106,6 +3103,38 @@ impl Game {
                 })
         })
     }
+    pub(crate) fn supply_card_stock_deposit_active(
+        &self,
+        source: crate::card_table::CardPlayHistory,
+        key: BoundaryKey,
+        trigger_event_id: u64,
+        good: Good,
+        amount: u32,
+    ) -> bool {
+        let Some(rule_source) = self
+            .state
+            .card_table
+            .physical_rule_source(source.owner, source.card)
+        else {
+            return false;
+        };
+        let receipt = AbilityReceiptSource {
+            key,
+            source: crate::occupation_sources::RuleSource::Physical {
+                source: rule_source,
+            },
+            trigger_event_id,
+        };
+        self.ability_payment_active(source.owner, &receipt)
+            && self.state.timing_frames.last().is_some_and(|frame| {
+                matches!(
+                    self.timing_effect(frame, key),
+                    Ok(Some(Effect::DepositSupplyToCardStock { good: offered, amount: quantity, .. }))
+                        if offered == good && quantity.get() == amount
+                )
+            })
+    }
+
     pub(crate) fn bountiful_deposit_trigger_active(
         &self,
         source: crate::card_table::CardPlayHistory,
@@ -6170,6 +6199,9 @@ impl Game {
                     }
                     Effect::WithdrawPlantedCrops { .. } => TimingEffect::WithdrawPlantedCrops,
                     Effect::DepositPineForest { .. } => TimingEffect::DepositPineForest,
+                    Effect::DepositSupplyToCardStock { good, amount, .. } => {
+                        TimingEffect::DepositSupplyToCardStock { good, amount }
+                    }
                     Effect::StoreBountifulHarvestFood { harvest, .. } => {
                         TimingEffect::DepositBountifulHarvest { harvest }
                     }
@@ -8459,6 +8491,13 @@ impl Game {
                 Some(TimingChildEffect::DepositBountifulHarvest { harvest }),
                 None,
             ),
+            (Effect::DepositSupplyToCardStock { good, amount, .. }, None) => (
+                vec![],
+                None,
+                None,
+                Some(TimingChildEffect::DepositSupplyToCardStock { good, amount }),
+                None,
+            ),
             (Effect::DepositPineForest { .. }, None) => (
                 vec![],
                 None,
@@ -9508,6 +9547,7 @@ impl Game {
                     TimingChildEffect::PlaceRoomMarker { .. } => "room-marker-place",
                     TimingChildEffect::AwardPoints { .. } => "bonus-points",
                     TimingChildEffect::DepositPineForest
+                    | TimingChildEffect::DepositSupplyToCardStock { .. }
                     | TimingChildEffect::DepositBountifulHarvest { .. } => "card-stock",
                     TimingChildEffect::BorrowOccupation { .. } => "goods-pay",
                     TimingChildEffect::FarmCardMovement { movement } => movement.target(),
@@ -9604,6 +9644,21 @@ impl Game {
                         amount: 1,
                         change: crate::stored_goods::StoredGoodChange::HarvestDeposit {
                             harvest: *harvest,
+                            receipt_key: key,
+                            trigger_event_id: trigger.event_id,
+                        },
+                    }
+                }
+                TimingChildEffect::DepositSupplyToCardStock { good, amount } => {
+                    let source = self
+                        .stored_good_source(player, binding.card())
+                        .filter(|source| source.event_id == binding.activation_event_id())
+                        .ok_or_else(|| invalid("supply deposit lost its actual play source"))?;
+                    LifecycleEffect::ChangeStoredGood {
+                        source,
+                        good: *good,
+                        amount: amount.get(),
+                        change: crate::stored_goods::StoredGoodChange::TriggeredSupplyDeposit {
                             receipt_key: key,
                             trigger_event_id: trigger.event_id,
                         },
@@ -9985,6 +10040,16 @@ impl Game {
                         LifecycleSubject::MoochChoice {
                             source: binding.source,
                             other_player: *other_player,
+                        }
+                    }
+                    TimingChildEffect::DepositSupplyToCardStock { good, amount } => {
+                        LifecycleSubject::StoredGoodDeposit {
+                            source: self
+                                .stored_good_source(player, binding.card())
+                                .expect("live source"),
+                            good: *good,
+                            amount: amount.get(),
+                            from: GoodsSource::GeneralStock,
                         }
                     }
                     TimingChildEffect::DepositPineForest => LifecycleSubject::StoredGoodDeposit {
@@ -10659,6 +10724,7 @@ impl Game {
                 }
                 TimingEffect::ClaimMajorFoodMarker { .. }
                 | TimingEffect::DepositPineForest
+                | TimingEffect::DepositSupplyToCardStock { .. }
                 | TimingEffect::DepositBountifulHarvest { .. }
                 | TimingEffect::WithdrawPlantedCrops
                 | TimingEffect::BakeOpportunity => actions.push(Command::ChooseEffect {

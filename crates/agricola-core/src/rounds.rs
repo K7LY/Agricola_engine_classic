@@ -8194,6 +8194,106 @@ mod tests {
         assert_eq!(game.state.players[1].inventory[&Good::Grain], 1);
     }
     #[test]
+    fn delta_free_range_chickens_scores_only_food_remaining_in_card_stock() {
+        let card = CardId::FreeRangeChickens;
+        let mut game = Game::new(0, 0).unwrap();
+        game.state.card_table =
+            CardTable::new([vec![card], vec![], vec![], vec![], vec![]]).unwrap();
+        let grain_farm = crop_farm(Crop::Grain);
+        game.state.players[0].farm = grain_farm.clone();
+        let conditions = game.card_play_conditions(0, None);
+        let prepared = game
+            .state
+            .card_table
+            .prepare_play_with_conditions(
+                0,
+                card,
+                &goods(&[(Good::Wood, 1), (Good::Food, 1)]),
+                CostChoice::Resources,
+                conditions,
+                1,
+            )
+            .unwrap();
+        let activation = game.allocate_id().unwrap();
+        game.state
+            .card_table
+            .commit_play_with_farm(
+                prepared,
+                activation,
+                conditions.farm,
+                cards::CardPlayTiming::Ordinary,
+            )
+            .unwrap();
+        game.state.players[0].inventory.clear();
+
+        let source = game.stored_good_source(0, card).unwrap();
+        for round in 2..=9 {
+            game.state.round = round;
+            game.state.phase = Phase::RoundStart;
+            game.state.players[0].farm = if round == 4 {
+                Farm::new()
+            } else {
+                grain_farm.clone()
+            };
+            let operation = game.operation("round", None).unwrap();
+            game.state.round_context.round_id = operation.event_id;
+            Game::queue_boundary(
+                &mut game.state.lifecycle,
+                Phase::RoundStart,
+                round,
+                &operation,
+                Boundary::Start,
+            );
+            game.apply(&format!("chickens-round-{round}"), Command::Advance)
+                .unwrap();
+
+            let timing = game.timing_observation();
+            assert_eq!(timing.is_some(), round != 4);
+            if let Some(timing) = timing {
+                let [choice] = timing.choices.as_slice() else {
+                    panic!("expected one supply deposit");
+                };
+                assert_eq!(choice.source_card, card);
+                game.apply(
+                    &format!("chickens-deposit-{round}"),
+                    Command::ChooseEffect {
+                        player: 0,
+                        key: choice.key,
+                    },
+                )
+                .unwrap();
+                run_until(&mut game, &format!("chickens-store-{round}"), |g| {
+                    g.state.lifecycle.is_empty()
+                });
+            }
+            let stock = u32::from(round - 1) - u32::from(round >= 4);
+            assert_eq!(game.stored_good_remaining(source, Good::Food), stock);
+            assert!(!game.state.players[0].inventory.contains_key(&Good::Food));
+            assert_eq!(
+                game.calculate_outcome().scores[0].cards,
+                i64::from((stock / 3).min(2))
+            );
+        }
+
+        assert_eq!(game.auction_available_food(0), 7);
+        game.apply(
+            "chickens-withdraw",
+            Command::UseStoredGood {
+                player: 0,
+                source,
+                action: crate::stored_goods::StoredGoodAction::Withdraw { amount: 2 },
+            },
+        )
+        .unwrap();
+        run_until(&mut game, "chickens-receive", |g| {
+            g.state.lifecycle.is_empty()
+        });
+        assert_eq!(game.state.players[0].inventory[&Good::Food], 2);
+        assert_eq!(game.stored_good_remaining(source, Good::Food), 5);
+        assert_eq!(game.calculate_outcome().scores[0].cards, 1);
+    }
+
+    #[test]
     fn delta_farm_school_counts_its_own_harvest_and_grants_a_paid_occupation() {
         fn planted(crops: &[Crop]) -> Farm {
             let cells: Vec<_> = (0..crops.len())

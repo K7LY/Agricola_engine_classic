@@ -524,6 +524,7 @@ pub enum FarmCountFact {
     VegetableFields,
     Pastures,
     GrainFields,
+    GrainPlantings,
     PlantedGrain,
 }
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -1004,6 +1005,10 @@ pub enum AbilityEffect {
     WithdrawPlantedCrops,
     ClaimMajorFoodMarker,
     DepositPineForest,
+    DepositSupplyToCardStock {
+        good: Good,
+        amount: std::num::NonZeroU32,
+    },
     PayForPointsWithGoods {
         costs: Vec<Inventory>,
         points: u32,
@@ -1711,6 +1716,8 @@ pub enum Modifier {
     StoredResourceEndBonus {
         good: Good,
         resources_per_point: u32,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        maximum: Option<u32>,
     },
     SameBoardPersonPair,
     CardWorkerPlacement {
@@ -3288,6 +3295,12 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
         CardId::PearlSeeker => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::ResourceCollector => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::Birthstone => (CardKind::MinorImprovement, Inventory::new(), 0, 0),
+        CardId::FreeRangeChickens => (
+            CardKind::MinorImprovement,
+            goods(&[(Wood, 1), (Food, 1)]),
+            0,
+            0,
+        ),
         CardId::GrainMarket => (CardKind::MinorImprovement, Inventory::new(), 0, 1),
         CardId::FarmSchool => (
             CardKind::MinorImprovement,
@@ -4323,6 +4336,7 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
                 minimum: 1,
             },
             CardId::GrainMarket => Prerequisite::GrainFields { minimum: 3 },
+            CardId::FreeRangeChickens => Prerequisite::GrainFields { minimum: 1 },
             _ if prerequisite == 0 => Prerequisite::None,
             _ => Prerequisite::Occupations {
                 minimum: prerequisite,
@@ -4461,6 +4475,24 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
                 };
                 d.abilities.push(a);
             }
+        }
+        CardId::FreeRangeChickens => {
+            let mut deposit = ability(Target::Round, Selector::Owner, vec![]);
+            deposit.trigger.boundary = Boundary::Start;
+            deposit.condition = Condition::OwnerFarmCountAtLeast {
+                fact: FarmCountFact::GrainPlantings,
+                minimum: 1,
+            };
+            deposit.effect = AbilityEffect::DepositSupplyToCardStock {
+                good: Food,
+                amount: std::num::NonZeroU32::MIN,
+            };
+            d.abilities.push(deposit);
+            d.modifiers.push(Modifier::StoredResourceEndBonus {
+                good: Food,
+                resources_per_point: 3,
+                maximum: Some(2),
+            });
         }
         CardId::GrainMarket => {
             let mut a = ability(
@@ -5837,6 +5869,7 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
         CardId::HungerWall => d.modifiers.push(Modifier::StoredResourceEndBonus {
             good: Clay,
             resources_per_point: 2,
+            maximum: None,
         }),
         CardId::Chapel => {
             d.modifiers.push(Modifier::AdditionalActionSpace {
@@ -5850,6 +5883,7 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
             d.modifiers.push(Modifier::StoredResourceEndBonus {
                 good: Stone,
                 resources_per_point: 1,
+                maximum: None,
             });
         }
         CardId::ClayDigger => d.modifiers.push(Modifier::AdditionalActionSpace {
@@ -10023,6 +10057,7 @@ impl FarmFacts {
             FarmCountFact::VegetableFields => self.vegetable_fields,
             FarmCountFact::Pastures => self.pastures,
             FarmCountFact::GrainFields => self.grain_fields,
+            FarmCountFact::GrainPlantings => self.grain_plantings,
             FarmCountFact::PlantedGrain => self.planted_grain,
         }
     }
@@ -11873,6 +11908,11 @@ pub enum Effect {
     },
     DepositPineForest {
         source: CardId,
+    },
+    DepositSupplyToCardStock {
+        source: CardId,
+        good: Good,
+        amount: std::num::NonZeroU32,
     },
     PayFencedOpponents {
         source: CardId,
@@ -15053,6 +15093,13 @@ pub fn trigger_effect(
         }
         AbilityEffect::WithdrawPlantedCrops => Effect::WithdrawPlantedCrops { source: id },
         AbilityEffect::DepositPineForest => Effect::DepositPineForest { source: id },
+        AbilityEffect::DepositSupplyToCardStock { good, amount } => {
+            Effect::DepositSupplyToCardStock {
+                source: id,
+                good,
+                amount,
+            }
+        }
         AbilityEffect::ChooseCropBonus { rule } => Effect::ChooseCropBonus { source: id, rule },
         AbilityEffect::AddSownCropBonus => Effect::AddSownCropBonus { source: id },
         AbilityEffect::AddPlantedCropBonus { crops, amount } => Effect::AddPlantedCropBonus {
