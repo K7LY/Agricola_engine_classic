@@ -2,7 +2,7 @@
 //!
 //! This is deliberately not a complete Agricola engine. Unsupported action
 //! branches remain visible and reject execution. The trace exposes extension
-//! points. Ten majors and 617 handcards execute through explicit effects;
+//! points. Ten majors and 618 handcards execute through explicit effects;
 //! the remaining physical cards are dealt but reject unsupported play.
 
 use serde::{Deserialize, Serialize};
@@ -2843,7 +2843,7 @@ impl Game {
     pub(crate) fn begin_action_resolution(
         &mut self,
         person: WorkerPlacement,
-        space: ActionSpace,
+        mut space: ActionSpace,
         placement_permission: Option<stored_goods::PlacementPermission>,
         action_space_fee: Option<action_spaces::ActionSpaceFee>,
         completion: PendingCompletion,
@@ -2880,6 +2880,13 @@ impl Game {
             }
             repeat
         });
+        if let Some(stored_goods::PlacementPermission::SourceAccess(source)) = placement_permission
+            && source.card() == CardId::Cowboy
+            && let Some(animal) = Self::cowboy_animal(&space_id)
+        {
+            space.accumulation.clear();
+            space.immediate = goods(&[(animal, 1)]);
+        }
         let defer_goods = space_id == "p5_build_room_or_traveling_players"
             || self.card_space_owner_bonus(player, &space_id).is_some()
             || self.chapel_source(&space_id).is_some();

@@ -68,6 +68,106 @@ fn fixture(card: CardId) -> Game {
     game
 }
 #[test]
+fn cowboy_takes_one_animal_from_supply_and_keeps_one_single_species_unused_cell() {
+    use crate::farm::{Animal, AnimalPen, AnimalPlacement, CellId};
+    let mut game = fixture(CardId::Cowboy);
+    crate::set_current_round_space_for_test(&mut game, "sheep");
+    game.state
+        .spaces
+        .iter_mut()
+        .find(|space| space.id == "sheep")
+        .unwrap()
+        .accumulation = goods(&[(Good::Sheep, 3)]);
+    game.state.players[1].workers[0] = Some("sheep".into());
+    let place = Command::Place {
+        player: 0,
+        worker: 0,
+        space: "sheep".into(),
+    };
+    assert!(game.legal_actions().contains(&place));
+    apply(&mut game, place);
+    until(&mut game, settled);
+    assert_eq!(game.state.players[0].inventory.get(&Good::Sheep), Some(&1));
+    assert_eq!(
+        game.state
+            .spaces
+            .iter()
+            .find(|space| space.id == "sheep")
+            .unwrap()
+            .accumulation,
+        goods(&[(Good::Sheep, 3)])
+    );
+    assert!(game.state.trace.iter().any(|event| {
+        event.stage == Stage::GoodsReceiveAfter
+            && event.goods.iter().any(|receipt| {
+                receipt.from == GoodsSource::GeneralStock
+                    && receipt.goods == goods(&[(Good::Sheep, 1)])
+            })
+    }));
+
+    let farm = &game.state.players[0].farm;
+    let stock = goods(&[(Good::Sheep, 2), (Good::Cattle, 3)]);
+    let capacities = cards::animal_capacities(farm, &[CardId::Cowboy, CardId::CowBell]).unwrap();
+    let layout = crate::livestock::recommend_housing(&capacities, &stock).unwrap();
+    assert!(layout.released.is_empty());
+    let pens: Vec<_> = layout
+        .placements
+        .iter()
+        .filter(|placement| matches!(placement.pen, AnimalPen::CowboyCell { .. }))
+        .collect();
+    assert_eq!(pens.len(), 1);
+    let AnimalPen::CowboyCell { cell } = pens[0].pen else {
+        unreachable!()
+    };
+    assert!(farm.unused_cells().contains(&cell));
+    let other = farm
+        .unused_cells()
+        .into_iter()
+        .find(|&other| other != cell)
+        .unwrap();
+    let sheep = |pen| AnimalPlacement {
+        pen,
+        animal: Animal::Sheep,
+        count: 1,
+    };
+    let cattle = |pen| AnimalPlacement {
+        pen,
+        animal: Animal::Cattle,
+        count: 1,
+    };
+    for conflicting in [
+        vec![
+            sheep(AnimalPen::CowboyCell { cell }),
+            sheep(AnimalPen::CowboyCell { cell: other }),
+        ],
+        vec![
+            sheep(AnimalPen::CowboyCell { cell }),
+            cattle(AnimalPen::CowboyCell { cell }),
+        ],
+        vec![
+            sheep(AnimalPen::CowboyCell { cell }),
+            cattle(AnimalPen::FarmCell { cell }),
+        ],
+    ] {
+        assert!(crate::livestock::validate_animal_layout(&capacities, &conflicting).is_err());
+    }
+    let stale_site = CellId::new(4, 2).unwrap();
+    let farm = farm
+        .plan(farm::FarmPlan::Plow {
+            cells: vec![stale_site],
+            source: PlowSource::Ordinary,
+        })
+        .unwrap()
+        .0;
+    let capacities = cards::animal_capacities(&farm, &[CardId::Cowboy]).unwrap();
+    assert!(
+        capacities
+            .iter()
+            .all(|capacity| capacity.pen != AnimalPen::CowboyCell { cell: stale_site })
+    );
+}
+
+#[test]
 fn g_helper_uses_printed_compound_spaces_only_and_never_own_occupants() {
     let mut game = fixture(id(108031));
     game.state.round = 14;

@@ -108,6 +108,17 @@ pub fn validate_animal_layout(
             "only one unfenced stable may use the exclusive capacity".into(),
         ));
     }
+    let mut cowboy_cell = None;
+    for pen in occupied.keys() {
+        if let AnimalPen::CowboyCell { cell } = pen
+            && (cowboy_cell.replace(*cell).is_some()
+                || occupied.contains_key(&AnimalPen::FarmCell { cell: *cell }))
+        {
+            return Err(HousingError::InvalidLayout(
+                "Cowboy requires one separately occupied unused cell".into(),
+            ));
+        }
+    }
     if !shared_species_capacities_fit(capacities, placements) {
         return Err(HousingError::InvalidLayout(
             "animals exceed their source's shared species capacity".into(),
@@ -387,7 +398,49 @@ pub(crate) fn recommend_housing_with_receipt(
     )
 }
 
+pub(crate) fn cowboy_cells(capacities: &[AnimalCapacity]) -> impl Iterator<Item = CellId> + '_ {
+    capacities.iter().filter_map(|capacity| match capacity.pen {
+        AnimalPen::CowboyCell { cell } => Some(cell),
+        _ => None,
+    })
+}
+
+pub(crate) fn project_cowboy_cell(
+    capacities: &[AnimalCapacity],
+    selected: Option<CellId>,
+) -> Vec<AnimalCapacity> {
+    capacities
+        .iter()
+        .filter(|capacity| match capacity.pen {
+            AnimalPen::CowboyCell { cell } => selected == Some(cell),
+            AnimalPen::FarmCell { cell } => selected != Some(cell),
+            _ => true,
+        })
+        .cloned()
+        .collect()
+}
+
 fn recommend_housing_internal(
+    capacities: &[AnimalCapacity],
+    owned: &Inventory,
+    receipt: Option<ReceiptConstraint<'_>>,
+) -> Result<HousingPlan, HousingError> {
+    if cowboy_cells(capacities).next().is_none() {
+        return recommend_projected_housing(capacities, owned, receipt);
+    }
+    let mut best = None;
+    for cell in std::iter::once(None).chain(cowboy_cells(capacities).map(Some)) {
+        let projected = project_cowboy_cell(capacities, cell);
+        let plan = recommend_projected_housing(&projected, owned, receipt)?;
+        let released = plan.released.values().copied().map(u64::from).sum::<u64>();
+        if best.as_ref().is_none_or(|(fewest, _)| released < *fewest) {
+            best = Some((released, plan));
+        }
+    }
+    Ok(best.expect("includes selection without Cowboy").1)
+}
+
+fn recommend_projected_housing(
     capacities: &[AnimalCapacity],
     owned: &Inventory,
     receipt: Option<ReceiptConstraint<'_>>,

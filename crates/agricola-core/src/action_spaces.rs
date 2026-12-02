@@ -548,6 +548,15 @@ impl crate::Game {
                 && matches!(event.result, Some(LifecycleResult::CardWorkerPlacement { source, .. }) if source.user() == player)
         })
     }
+    pub(crate) fn cowboy_animal(space: &str) -> Option<Good> {
+        match space {
+            "sheep" => Some(Good::Sheep),
+            "wild_boar" => Some(Good::Boar),
+            "cattle" => Some(Good::Cattle),
+            _ => None,
+        }
+    }
+
     pub(crate) fn placement_permission(
         &self,
         player: usize,
@@ -689,6 +698,15 @@ impl crate::Game {
                     payment_event_id: None,
                 },
             );
+        if !occupants.is_empty()
+            && family_member(worker)
+            && Self::cowboy_animal(space).is_some()
+            && let Some(source) = self.state.card_table.rule_source(player, CardId::Cowboy)
+        {
+            return Ok(Some(
+                crate::stored_goods::PlacementPermission::SourceAccess(source),
+            ));
+        }
         if occupants.iter().any(|occupant| occupant.player == player) {
             return second_family_source
                 .map(crate::stored_goods::PlacementPermission::SourceAccess)

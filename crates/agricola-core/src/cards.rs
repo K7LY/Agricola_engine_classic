@@ -2209,6 +2209,14 @@ pub fn animal_capacities(
             }
         }
     }
+    if owned_cards.contains(&CardId::Cowboy) {
+        capacities.extend(farm.empty_cells().into_iter().map(|cell| AnimalCapacity {
+            pen: AnimalPen::CowboyCell { cell },
+            capacities: [2; 3],
+            constraint: None,
+            sharing: AnimalSharing::SingleSpecies,
+        }));
+    }
     Ok(capacities)
 }
 
@@ -3461,7 +3469,9 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
         CardId::BreadCarrier => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::ClearCutting => (CardKind::MinorImprovement, goods(&[(Wood, 1)]), 1, 0),
         CardId::DebrisDealer => (CardKind::Occupation, Inventory::new(), 0, 0),
-        CardId::HillFarmer | CardId::BeeKeeper => (CardKind::Occupation, Inventory::new(), 0, 0),
+        CardId::HillFarmer | CardId::BeeKeeper | CardId::Cowboy => {
+            (CardKind::Occupation, Inventory::new(), 0, 0)
+        }
         CardId::JunkRoom => (
             CardKind::MinorImprovement,
             goods(&[(Wood, 1), (Clay, 1)]),
@@ -9460,6 +9470,7 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
         | CardId::AnimalHandler
         | CardId::Apprenticeship
         | CardId::ChangingPlans
+        | CardId::Cowboy
         | CardId::Hayrick
         | CardId::Haystack
         | CardId::StarMeal

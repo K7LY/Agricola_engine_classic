@@ -291,7 +291,7 @@ impl Game {
         {
             if capacities
                 .iter()
-                .any(|capacity| matches!(capacity.pen, crate::farm::AnimalPen::FarmCell { .. }))
+                .any(|capacity| capacity.pen.is_farm_cell())
             {
                 crate::livestock::recommend_housing_with_receipt(
                     &capacities,
@@ -333,7 +333,7 @@ impl Game {
         let capacities = self.effective_animal_capacities(player);
         if !capacities
             .iter()
-            .any(|capacity| matches!(capacity.pen, crate::farm::AnimalPen::FarmCell { .. }))
+            .any(|capacity| capacity.pen.is_farm_cell())
         {
             return None;
         }
@@ -397,7 +397,7 @@ impl Game {
         let capacities = self.effective_animal_capacities(player);
         let plans = if capacities
             .iter()
-            .any(|capacity| matches!(capacity.pen, crate::farm::AnimalPen::FarmCell { .. }))
+            .any(|capacity| capacity.pen.is_farm_cell())
         {
             vec![
                 recommend_housing(&capacities, &actor.inventory)
@@ -424,7 +424,7 @@ impl Game {
         let plans = if early_birth
             || capacities
                 .iter()
-                .any(|capacity| matches!(capacity.pen, crate::farm::AnimalPen::FarmCell { .. }))
+                .any(|capacity| capacity.pen.is_farm_cell())
         {
             vec![self.receipt_housing_recommendation(player)]
         } else {
@@ -687,7 +687,7 @@ impl Game {
                 }
             } else if capacities
                 .iter()
-                .any(|capacity| matches!(capacity.pen, crate::farm::AnimalPen::FarmCell { .. }))
+                .any(|capacity| capacity.pen.is_farm_cell())
             {
                 let plan = recommend_housing(&capacities, &owned)
                     .expect("valid farm has a release-all layout");
@@ -2261,7 +2261,7 @@ mod tests {
             domain
                 .capacities
                 .iter()
-                .filter(|capacity| matches!(capacity.pen, AnimalPen::FarmCell { .. }))
+                .filter(|capacity| capacity.pen.is_farm_cell())
                 .count(),
             13
         );
@@ -2382,7 +2382,7 @@ mod tests {
                 .unwrap()
                 .capacities
                 .iter()
-                .filter(|capacity| matches!(capacity.pen, AnimalPen::FarmCell { .. }))
+                .filter(|capacity| capacity.pen.is_farm_cell())
                 .count(),
             13
         );

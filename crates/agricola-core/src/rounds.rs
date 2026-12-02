@@ -6760,7 +6760,7 @@ impl Game {
             let capacities = self.effective_animal_capacities(player);
             if capacities
                 .iter()
-                .any(|capacity| matches!(capacity.pen, crate::farm::AnimalPen::FarmCell { .. }))
+                .any(|capacity| capacity.pen.is_farm_cell())
             {
                 let inventory = self.state.players[player].inventory.clone();
                 let farm = self.state.players[player].farm.clone();

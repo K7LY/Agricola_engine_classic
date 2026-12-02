@@ -14,6 +14,36 @@ pub(crate) fn best_final_housing<C, S>(
     capacities: &[AnimalCapacity],
     inventory: &Inventory,
     cell_class: C,
+    mut score: S,
+) -> Option<Vec<AnimalPlacement>>
+where
+    C: Fn(AnimalPen) -> u8,
+    S: FnMut(&[AnimalPlacement]) -> i64,
+{
+    if crate::livestock::cowboy_cells(capacities).next().is_some() {
+        let mut best = None;
+        for cell in
+            std::iter::once(None).chain(crate::livestock::cowboy_cells(capacities).map(Some))
+        {
+            let projected = crate::livestock::project_cowboy_cell(capacities, cell);
+            if let Some(layout) =
+                best_projected_housing(&projected, inventory, &cell_class, &mut score)
+            {
+                let value = score(&layout);
+                if best.as_ref().is_none_or(|(highest, _)| value > *highest) {
+                    best = Some((value, layout));
+                }
+            }
+        }
+        return best.map(|(_, layout)| layout);
+    }
+    best_projected_housing(capacities, inventory, cell_class, score)
+}
+
+fn best_projected_housing<C, S>(
+    capacities: &[AnimalCapacity],
+    inventory: &Inventory,
+    cell_class: C,
     score: S,
 ) -> Option<Vec<AnimalPlacement>>
 where

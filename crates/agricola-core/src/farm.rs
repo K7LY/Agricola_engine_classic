@@ -453,6 +453,12 @@ pub enum AnimalPen {
     Pasture { anchor: CellId },
     Card { card: crate::cards::CardId },
     FarmCell { cell: CellId },
+    CowboyCell { cell: CellId },
+}
+impl AnimalPen {
+    pub(crate) fn is_farm_cell(self) -> bool {
+        matches!(self, Self::FarmCell { .. } | Self::CowboyCell { .. })
+    }
 }
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
