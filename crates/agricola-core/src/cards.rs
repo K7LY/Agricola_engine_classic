@@ -1571,7 +1571,7 @@ pub enum EndScoreRule {
     },
     FieldMinimum {
         ordinary_minimum: u32,
-        conflicting_cards: [CardId; 8],
+        conflicting_cards: [CardId; 9],
         conflicting_minimum: u32,
         points: u32,
     },
@@ -1778,6 +1778,8 @@ pub enum Modifier {
         additional: u32,
     },
     NextFamilyGrowthWithoutRoom,
+    /// A plough that grants its own action and counts for Yoke.
+    PloughIdentity,
     PlowUpgrade {
         rule: crate::ploughs::PlowUpgradeRule,
     },
@@ -3786,6 +3788,7 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
         CardId::ClayWorker => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::Millstone => (CardKind::MinorImprovement, goods(&[(Stone, 1)]), 0, 0),
         CardId::Rake => (CardKind::MinorImprovement, goods(&[(Wood, 1)]), 0, 0),
+        CardId::StumpJumpPlow => (CardKind::MinorImprovement, goods(&[(Wood, 2)]), 0, 0),
         CardId::WoodenPath => (CardKind::MinorImprovement, goods(&[(Wood, 1)]), 0, 0),
         CardId::ClayPath => (CardKind::MinorImprovement, goods(&[(Clay, 3)]), 0, 1),
         CardId::PavedRoad => (CardKind::MinorImprovement, goods(&[(Stone, 5)]), 0, 2),
@@ -5364,9 +5367,16 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
             rule: EndScoreRule::FieldMinimum {
                 ordinary_minimum: 5,
                 conflicting_cards: [
-                    101061, 101062, 101063, 101068, 101070, 101115, 101119, 101124,
-                ]
-                .map(|id| CardId::try_from(id).expect("saved E/I/K card ID")),
+                    CardId::RidingPlough,
+                    CardId::TurnwrestPlow,
+                    CardId::MoldboardPlough,
+                    CardId::Harrow,
+                    CardId::Punner,
+                    CardId::SwingPlough,
+                    CardId::CrookedPlough,
+                    CardId::Yoke,
+                    CardId::StumpJumpPlow,
+                ],
                 conflicting_minimum: 6,
                 points: 2,
             },
@@ -6493,6 +6503,21 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
                 cost: Inventory::new(),
             },
         )),
+        CardId::StumpJumpPlow => {
+            d.modifiers.push(Modifier::PloughIdentity);
+            for material in [HouseMaterial::Clay, HouseMaterial::Stone] {
+                d.abilities.push(granted_action_ability(
+                    Target::GoodsTake,
+                    Boundary::After,
+                    Selector::OwnerTakeOrRetainedFromAction { good: Wood },
+                    Condition::OwnerHouseMaterial { material },
+                    GrantedAction::Plow {
+                        maximum_fields: 1,
+                        cost: goods(&[(Food, 1)]),
+                    },
+                ));
+            }
+        }
         CardId::PloughDriver => d.abilities.push(granted_action_ability(
             Target::Round,
             Boundary::Start,
@@ -11399,6 +11424,7 @@ pub fn evaluate_end_score(
                 | Modifier::ChooseResourceReduction { .. }
                 | Modifier::FreeImprovement { .. }
                 | Modifier::EarlyRoundActions { .. }
+                | Modifier::PloughIdentity
                 | Modifier::PlowUpgrade { .. }
                 | Modifier::ChooseRoundLatePlacement
                 | Modifier::AdultFamilyGrowthBelowAllOthers

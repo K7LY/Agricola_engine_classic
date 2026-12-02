@@ -13,13 +13,16 @@ fn fixture() -> Game {
     fixture_for(0)
 }
 fn fixture_for(player: usize) -> Game {
+    fixture_with_improvements(player, [CardId::RidingPlough, CardId::TurnwrestPlow])
+}
+fn fixture_with_improvements(player: usize, improvements: [CardId; 2]) -> Game {
     let mut game = Game::new(7, player).unwrap();
     let owned = [
         CardId::Woodcutter,
         CardId::Greengrocer,
         CardId::Undergardener,
-        CardId::RidingPlough,
-        CardId::TurnwrestPlow,
+        improvements[0],
+        improvements[1],
         CardId::Rake,
         CardId::FieldWatchman,
     ];
@@ -375,31 +378,36 @@ fn e_action_ploughs_granted_plow_retains_exactly_one_ordinary_field() {
 }
 #[test]
 fn e_action_ploughs_rake_counts_current_owned_ploughs_after_madonna_return() {
-    let mut game = fixture();
-    let fields = [2, 3, 4, 7, 8]
-        .into_iter()
-        .map(|c| CellId::try_from(c).unwrap())
-        .collect();
-    game.state.players[0].farm = game.state.players[0]
-        .farm
-        .plan(FarmPlan::Plow {
-            source: PlowSource::Ordinary,
-            cells: fields,
-        })
-        .unwrap()
-        .0;
-    assert_eq!(
-        game.calculate_outcome().scores[0].cards,
-        0,
-        "owned ploughs require six fields for Rake"
-    );
-    return_ploughs(&mut game, vec![CardId::RidingPlough, CardId::TurnwrestPlow]);
-    assert_eq!(
-        game.calculate_outcome().scores[0].cards,
-        4,
-        "Madonna two printed points plus Rake two bonus points"
-    );
-    assert_eq!(game.state.players[0].farm.fields().len(), 5);
+    for improvements in [
+        [CardId::RidingPlough, CardId::TurnwrestPlow],
+        [CardId::StumpJumpPlow, CardId::Ladder],
+    ] {
+        let mut game = fixture_with_improvements(0, improvements);
+        let fields = [2, 3, 4, 7, 8]
+            .into_iter()
+            .map(|c| CellId::try_from(c).unwrap())
+            .collect();
+        game.state.players[0].farm = game.state.players[0]
+            .farm
+            .plan(FarmPlan::Plow {
+                source: PlowSource::Ordinary,
+                cells: fields,
+            })
+            .unwrap()
+            .0;
+        assert_eq!(
+            game.calculate_outcome().scores[0].cards,
+            0,
+            "owned ploughs require six fields for Rake"
+        );
+        return_ploughs(&mut game, improvements.into());
+        assert_eq!(
+            game.calculate_outcome().scores[0].cards,
+            4,
+            "Madonna two printed points plus Rake two bonus points"
+        );
+        assert_eq!(game.state.players[0].farm.fields().len(), 5);
+    }
 }
 
 #[test]

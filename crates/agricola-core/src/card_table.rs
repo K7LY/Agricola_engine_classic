@@ -471,10 +471,13 @@ impl CardTable {
             .filter(|&&card| {
                 self.effect_is_active(card)
                     && cards::card(card).is_ok_and(|definition| {
-                        definition
-                            .modifiers
-                            .iter()
-                            .any(|m| matches!(m, cards::Modifier::PlowUpgrade { .. }))
+                        definition.modifiers.iter().any(|modifier| {
+                            matches!(
+                                modifier,
+                                cards::Modifier::PloughIdentity
+                                    | cards::Modifier::PlowUpgrade { .. }
+                            )
+                        })
                     })
             })
             .count() as u32
@@ -1919,6 +1922,7 @@ mod tests {
             0 => vec![
                 CardId::Harrow,
                 CardId::Punner,
+                CardId::StumpJumpPlow,
                 CardId::MadonnaStatue,
                 CardId::Yoke,
             ],
@@ -1936,22 +1940,23 @@ mod tests {
             (0, CardId::Punner, 2),
             (1, CardId::OrganicFarmer, 3),
             (1, CardId::CrookedPlough, 4),
+            (0, CardId::StumpJumpPlow, 5),
         ] {
             let prepared = table
                 .prepare_play(player, card, &stock, CostChoice::Resources, Some(0), 1)
                 .unwrap();
             table.commit_play(prepared, event).unwrap();
         }
-        assert_eq!(table.active_plough_count(), 2);
+        assert_eq!(table.active_plough_count(), 3);
         let prepared = table
             .prepare_play(0, CardId::Yoke, &stock, CostChoice::Resources, None, 1)
             .unwrap();
-        let outcome = table.commit_play(prepared, 5).unwrap();
+        let outcome = table.commit_play(prepared, 6).unwrap();
         assert!(matches!(
             &outcome.immediate_effects[..],
             [Effect::ImmediateAction {
                 action: cards::GrantedAction::Plow {
-                    maximum_fields: 2,
+                    maximum_fields: 3,
                     ..
                 },
                 ..
@@ -1963,13 +1968,13 @@ mod tests {
                 CardId::MadonnaStatue,
                 &stock,
                 CostChoice::ReturnImprovements {
-                    cards: vec![CardId::Harrow, CardId::Punner],
+                    cards: vec![CardId::Harrow, CardId::StumpJumpPlow],
                 },
                 None,
                 1,
             )
             .unwrap();
-        table.commit_play(prepared, 6).unwrap();
+        table.commit_play(prepared, 7).unwrap();
         assert_eq!(table.active_plough_count(), 1);
         assert!(table.has_been_played(CardId::Harrow));
     }

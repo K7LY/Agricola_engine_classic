@@ -689,6 +689,7 @@ impl CardId {
     pub const Maypole: Self = Self(103320);
     pub const DozingBull: Self = Self(103322);
     pub const Barbecue: Self = Self(103318);
+    pub const StumpJumpPlow: Self = Self(103313);
     pub const Taxidermist: Self = Self(103330);
     pub const PumpkinOil: Self = Self(103319);
     pub const SeedTrader: Self = Self(103332);
@@ -759,7 +760,7 @@ impl CardId {
     pub const IrrigationCanal: Self = Self(108085);
     pub const Mooch: Self = Self(108041);
     pub const SharedWall: Self = Self(108106);
-    pub const IMPLEMENTED: [Self; 600] = [
+    pub const IMPLEMENTED: [Self; 601] = [
         Self::Opportunist,
         Self::SharedWall,
         Self::LateSleeper,
@@ -891,6 +892,7 @@ impl CardId {
         Self::Lederhosen,
         Self::Spielefest,
         Self::LovableVagabond,
+        Self::StumpJumpPlow,
         Self::MailCoachDriver,
         Self::DanceInstructor,
         Self::Sower,
@@ -1458,7 +1460,7 @@ mod tests {
         assert_eq!(counts, [(53, 73), (43, 48), (43, 48)]);
         assert_eq!(Deck::ALL_ACTIVE.len(), 18);
         assert_eq!(all_metadata().len(), 1033);
-        assert_eq!(CardId::IMPLEMENTED.len(), 600);
+        assert_eq!(CardId::IMPLEMENTED.len(), 601);
         assert_eq!(CardId::MAJORS.len(), 10);
         assert_eq!(
             CardId::IMPLEMENTED
@@ -1485,13 +1487,6 @@ mod tests {
         assert_eq!(
             CardId::IMPLEMENTED
                 .iter()
-                .filter(|&&id| metadata(id).deck == Some(Deck::Z))
-                .count(),
-            23
-        );
-        assert_eq!(
-            CardId::IMPLEMENTED
-                .iter()
                 .filter(|&&id| metadata(id).deck == Some(Deck::O))
                 .count(),
             24
@@ -1503,7 +1498,7 @@ mod tests {
                 .count(),
             24
         );
-        for deck in [Deck::O, Deck::Cz] {
+        for deck in [Deck::O, Deck::Cz, Deck::Z] {
             let expected: std::collections::BTreeSet<_> = all_metadata()
                 .iter()
                 .filter(|entry| entry.deck == Some(deck))
@@ -1544,9 +1539,9 @@ mod tests {
                 .iter()
                 .filter(|&&id| metadata(id).kind == CardKind::MinorImprovement)
                 .count(),
-            277
+            278
         );
-        assert_eq!(CardId::IMPLEMENTED.len() - CardId::MAJORS.len(), 590);
+        assert_eq!(CardId::IMPLEMENTED.len() - CardId::MAJORS.len(), 591);
         for id in CardId::MAJORS {
             assert_eq!(metadata(id).kind, CardKind::MajorImprovement);
         }

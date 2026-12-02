@@ -16944,6 +16944,119 @@ mod tests {
         panic!("retained take did not finish");
     }
 
+    #[test]
+    fn stump_jump_plow_spends_food_for_one_field_after_a_wood_action() {
+        for (space, wood, retain) in [("p5_reed_stone_wood", 0, false), ("forest", 2, true)] {
+            let mut cards = vec![CardId::StumpJumpPlow];
+            if retain {
+                cards.push(CardId::Basket);
+            }
+            let mut game = take_retention_fixture(&cards, space, goods(&[(Good::Wood, wood)]));
+            if retain {
+                renovate_fixture_to_stone(&mut game, 0);
+            } else {
+                game.state.players[0].farm = game.state.players[0]
+                    .farm
+                    .plan(farm::FarmPlan::Renovate {
+                        route: farm::RenovationRoute::NextMaterial,
+                    })
+                    .unwrap()
+                    .0;
+            }
+            game.state.players[0].inventory.insert(Good::Food, 1);
+            begin_retention_take(&mut game, space);
+            if retain {
+                select_take_retention(&mut game, CardId::Basket);
+            }
+            until(&mut game, |game| game.timing_observation().is_some());
+            let timing = game.timing_observation().unwrap();
+            assert_eq!(timing.operation.target, "goods-take");
+            assert_eq!(timing.boundary, Boundary::After);
+            assert_eq!(timing.choices.len(), 1);
+            let choice = &timing.choices[0];
+            assert_eq!(choice.source_card, CardId::StumpJumpPlow);
+            let expected_take = if retain { None } else { Some(&1) };
+            assert_eq!(
+                game.state.players[0].inventory.get(&Good::Wood),
+                expected_take
+            );
+            assert_eq!(game.state.players[0].inventory.get(&Good::Food), Some(&1));
+            apply(
+                &mut game,
+                Command::ChooseEffect {
+                    player: 0,
+                    key: choice.key,
+                },
+            );
+            let plow = game
+                .legal_actions()
+                .into_iter()
+                .find(|command| {
+                    matches!(command, Command::ChooseFarm {
+                    plan: crate::farm::FarmPlan::Plow { cells, .. }, ..
+                } if cells.len() == 1)
+                })
+                .expect("the paid grant must expose a one-field farm plan");
+            apply(&mut game, plow);
+            finish_retention_take(&mut game);
+
+            assert_eq!(game.state.players[0].farm.fields().len(), 1);
+            let expected_food = if retain { Some(&3) } else { None };
+            assert_eq!(
+                game.state.players[0].inventory.get(&Good::Food),
+                expected_food
+            );
+        }
+    }
+
+    #[test]
+    fn stump_jump_plow_checks_house_wood_source_and_funds_at_the_take_boundary() {
+        for (space, wood, stone_house, other_card, food, final_wood, final_food) in [
+            ("forest", 2, false, None, 1, Some(&2), Some(&1)),
+            ("forest", 0, true, None, 1, None, Some(&1)),
+            (
+                "day_laborer",
+                0,
+                true,
+                Some(CardId::LeftWinger),
+                1,
+                Some(&1),
+                Some(&3),
+            ),
+            ("forest", 2, true, Some(CardId::Basket), 0, None, Some(&3)),
+        ] {
+            let mut cards = vec![CardId::StumpJumpPlow];
+            cards.extend(other_card);
+            let mut game = take_retention_fixture(&cards, space, goods(&[(Good::Wood, wood)]));
+            if stone_house {
+                renovate_fixture_to_stone(&mut game, 0);
+            }
+            if food > 0 {
+                game.state.players[0].inventory.insert(Good::Food, food);
+            }
+            begin_retention_take(&mut game, space);
+            if other_card == Some(CardId::Basket) {
+                select_take_retention(&mut game, CardId::Basket);
+            }
+            until(&mut game, |game| {
+                (game.state.pending.is_none() && game.state.lifecycle.is_empty())
+                    || game.timing_observation().is_some()
+            });
+            let choice = game.timing_observation().and_then(|timing| {
+                timing
+                    .choices
+                    .into_iter()
+                    .find(|choice| choice.source_card == CardId::StumpJumpPlow)
+            });
+            assert!(choice.is_none(), "unexpected farm grant on {space}");
+            finish_retention_take(&mut game);
+
+            assert!(game.state.players[0].farm.fields().is_empty());
+            assert_eq!(game.state.players[0].inventory.get(&Good::Wood), final_wood);
+            assert_eq!(game.state.players[0].inventory.get(&Good::Food), final_food);
+        }
+    }
+
     fn spinney_fixture(actor_cards: &[CardId], owner: usize, space: &str, amount: u32) -> Game {
         let mut hands = std::array::from_fn(|_| vec![]);
         hands[0] = actor_cards.to_vec();
