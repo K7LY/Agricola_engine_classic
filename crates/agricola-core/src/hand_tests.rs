@@ -21320,6 +21320,7 @@ fn k_yoke_ox_free_grant_is_bounded_atomic_ordinary_ploughing() {
     ] {
         let facts = cards::OnPlayFacts {
             active_ploughs: count,
+            uniquely_fewest_occupations: false,
             timing: cards::CardPlayTiming::Ordinary,
             farm: cards::FarmFacts::default(),
         };

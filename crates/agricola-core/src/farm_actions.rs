@@ -2208,6 +2208,7 @@ impl Game {
                 cards::OnPlayFacts {
                     farm: self.card_farm_facts(pending.player),
                     active_ploughs: 0,
+                    uniquely_fewest_occupations: false,
                     timing: cards::CardPlayTiming::Ordinary,
                 },
             )

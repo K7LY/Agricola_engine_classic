@@ -3649,6 +3649,7 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
         CardId::TenantFarmer => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::FiveYearPlan => (CardKind::MinorImprovement, Inventory::new(), 0, 0),
         CardId::WineCellar => (CardKind::MinorImprovement, goods(&[(Stone, 2)]), 0, 1),
+        CardId::Apprenticeship => (CardKind::MinorImprovement, goods(&[(Food, 1)]), 0, 0),
         CardId::ChangingPlans => (CardKind::MinorImprovement, Inventory::new(), 0, 0),
         CardId::WagonFort => (CardKind::MinorImprovement, Inventory::new(), 0, 0),
         CardId::HopsField => (CardKind::MinorImprovement, Inventory::new(), 0, 0),
@@ -4351,6 +4352,7 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
                 | CardId::Paddocks
                 | CardId::Almanac
                 | CardId::Remodeling
+                | CardId::Apprenticeship
                 | CardId::ChangingPlans
                 | CardId::BarteringHut
                 | CardId::ExtraEffort
@@ -9298,6 +9300,7 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
         | CardId::WoodDeliveryman
         | CardId::Greenhouse
         | CardId::AnimalHandler
+        | CardId::Apprenticeship
         | CardId::ChangingPlans
         | CardId::Hayrick
         | CardId::Haystack
@@ -10621,6 +10624,7 @@ pub(crate) fn required_play_stock(
         OnPlayFacts {
             farm,
             active_ploughs: 0,
+            uniquely_fewest_occupations: false,
             timing: CardPlayTiming::Ordinary,
         },
     )? {
@@ -12220,6 +12224,7 @@ impl CardPlayTiming {
 pub struct OnPlayFacts {
     pub farm: FarmFacts,
     pub active_ploughs: u32,
+    pub uniquely_fewest_occupations: bool,
     pub timing: CardPlayTiming,
 }
 
@@ -12260,6 +12265,7 @@ pub fn on_play(id: CardId, round: u8) -> Result<Vec<Effect>, CardError> {
         OnPlayFacts {
             farm: FarmFacts::default(),
             active_ploughs: 0,
+            uniquely_fewest_occupations: false,
             timing: CardPlayTiming::Ordinary,
         },
     )
@@ -12553,6 +12559,14 @@ pub fn on_play_with_facts(
         )),
         CardId::HedgeMaster => Some((GrantedAction::Fence, true)),
         CardId::MiniPasture => Some((GrantedAction::FenceSingleSpace, false)),
+        CardId::Apprenticeship if facts.uniquely_fewest_occupations => Some((
+            GrantedAction::PlayCard {
+                occupation_food_cost: 0,
+                allow_occupation: true,
+                allow_minor: false,
+            },
+            true,
+        )),
         CardId::ChangingPlans => Some((GrantedAction::ReclaimStableSites, false)),
         CardId::Field => Some((
             GrantedAction::Plow {
@@ -17398,6 +17412,7 @@ mod fence_deliveryman_tests {
                         ..FarmFacts::default()
                     },
                     active_ploughs: 0,
+                    uniquely_fewest_occupations: false,
                     timing: CardPlayTiming::Ordinary,
                 },
             )
@@ -17443,6 +17458,7 @@ mod fence_deliveryman_tests {
                         ..FarmFacts::default()
                     },
                     active_ploughs: 0,
+                    uniquely_fewest_occupations: false,
                     timing: CardPlayTiming::Ordinary,
                 }
             )

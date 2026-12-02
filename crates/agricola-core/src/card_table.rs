@@ -1187,6 +1187,13 @@ impl CardTable {
             cards::OnPlayFacts {
                 farm,
                 active_ploughs: self.active_plough_count(),
+                uniquely_fewest_occupations: id == CardId::Apprenticeship && {
+                    let owner_count = self.occupation_count(player)?
+                        + u32::from(owned_cards.contains(&CardId::Academic));
+                    other_player_occupations
+                        .iter()
+                        .all(|&count| owner_count < count)
+                },
                 timing,
             },
         )?;
@@ -1929,6 +1936,64 @@ mod tests {
                 .is_err()
         );
         assert_eq!(table, before);
+    }
+
+    #[test]
+    fn beta_apprenticeship_passes_even_if_a_tie_prevents_the_free_occupation() {
+        let loan = CardId::Apprenticeship;
+        let opponents = [
+            CardId::Woodcutter,
+            CardId::Fieldsman,
+            CardId::Tutor,
+            CardId::Bricklayer,
+        ];
+        let mut table = CardTable::new([
+            vec![loan],
+            vec![opponents[0]],
+            vec![opponents[1]],
+            vec![opponents[2]],
+            vec![opponents[3]],
+        ])
+        .unwrap();
+        let stock = crate::goods(&[(Good::Food, 1)]);
+        let play = |table: &mut CardTable| {
+            let plan = table
+                .prepare_play(0, loan, &stock, CostChoice::Resources, None, 1)
+                .unwrap();
+            let result = table.commit_play(plan, 9).unwrap();
+            assert_eq!(result.quote.pay, stock);
+            table.pass_left(0, loan, 9).unwrap();
+            assert!(table.hand(1).unwrap().contains(&loan));
+            result.immediate_effects
+        };
+        for (index, &occupation) in opponents.iter().enumerate() {
+            if index == 3 {
+                assert!(play(&mut table.clone()).is_empty());
+            }
+            let plan = table
+                .prepare_play(
+                    index + 1,
+                    occupation,
+                    &stock,
+                    CostChoice::Resources,
+                    Some(0),
+                    1,
+                )
+                .unwrap();
+            table.commit_play(plan, index as u64 + 1).unwrap();
+        }
+        assert_eq!(
+            play(&mut table),
+            vec![Effect::ImmediateAction {
+                source: loan,
+                action: cards::GrantedAction::PlayCard {
+                    occupation_food_cost: 0,
+                    allow_occupation: true,
+                    allow_minor: false
+                },
+                optional: true,
+            }]
+        );
     }
 
     #[test]

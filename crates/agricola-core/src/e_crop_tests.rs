@@ -845,6 +845,7 @@ fn e_card_crop_fields_score_and_confirmed_prerequisites_keep_physical_counts() {
             cards::OnPlayFacts {
                 farm: facts,
                 active_ploughs: 0,
+                uniquely_fewest_occupations: false,
                 timing: cards::CardPlayTiming::Ordinary,
             }
         )
