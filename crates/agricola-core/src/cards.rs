@@ -3688,6 +3688,7 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
         CardId::AnimalBreeder => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::TenantFarmer => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::FiveYearPlan => (CardKind::MinorImprovement, Inventory::new(), 0, 0),
+        CardId::StorageShed => (CardKind::MinorImprovement, Inventory::new(), 0, 1),
         CardId::WineCellar => (CardKind::MinorImprovement, goods(&[(Stone, 2)]), 0, 1),
         CardId::AppleTree => (CardKind::MinorImprovement, goods(&[(Wood, 1)]), 0, 1),
         CardId::Downsizing => (CardKind::MinorImprovement, Inventory::new(), 1, 0),
@@ -8394,6 +8395,24 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
             income.trigger.boundary = Boundary::During;
             d.abilities.push(income);
         }
+        CardId::StorageShed => {
+            d.prerequisite = Prerequisite::BuiltStables { minimum: 1 };
+            let mut store = ability(Target::CardPlay, Selector::OwnerSourcePlay, vec![]);
+            store.effect = AbilityEffect::FarmCardAction {
+                action: crate::z_animal_fences::FarmCardAction::MoveStableToShed,
+            };
+            d.abilities.push(store);
+            let mut income = receive_choice_ability(
+                Target::CardPlay,
+                Selector::OwnerMinorImprovementPlay,
+                [Wood, Clay, Reed, Stone]
+                    .into_iter()
+                    .map(|good| gain_option(good, GainOptionCondition::Always))
+                    .collect(),
+            );
+            income.trigger.boundary = Boundary::Before;
+            d.abilities.push(income);
+        }
         CardId::WineCellar => {
             d.prerequisite = Prerequisite::UnfencedStables { minimum: 1 };
             let mut convert = ability(Target::CardPlay, Selector::OwnerSourcePlay, vec![]);
@@ -11497,7 +11516,7 @@ fn end_score_points(
             threshold_points(owner.farm.room_count() as u32, thresholds)
         }
         EndScoreRule::StableCountThresholds { thresholds } => {
-            threshold_points(owner.farm.stables().len() as u32, thresholds)
+            threshold_points(owner.farm.built_stable_count() as u32, thresholds)
         }
         EndScoreRule::MostOfEveryAnimal {
             points_by_player_count,

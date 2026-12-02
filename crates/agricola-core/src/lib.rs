@@ -2,7 +2,7 @@
 //!
 //! This is deliberately not a complete Agricola engine. Unsupported action
 //! branches remain visible and reject execution. The trace exposes extension
-//! points. Ten majors and 623 handcards execute through explicit effects;
+//! points. Ten majors and 624 handcards execute through explicit effects;
 //! the remaining physical cards are dealt but reject unsupported play.
 
 use serde::{Deserialize, Serialize};
@@ -3986,16 +3986,21 @@ impl Game {
                     "temporary grain field differs from its active source".into(),
                 ));
             }
-            if actor.farm.detached_pasture_sources().any(|source| {
-                source.owner != player
-                    || !self.state.card_table.successful_plays().any(|played| {
-                        played.card == source.card
-                            && played.owner == source.owner
-                            && played.event_id == source.activation_event_id
-                    })
-            }) {
+            if actor
+                .farm
+                .detached_pasture_sources()
+                .chain(actor.farm.stored_stable_sources())
+                .any(|source| {
+                    source.owner != player
+                        || !self.state.card_table.successful_plays().any(|played| {
+                            played.card == source.card
+                                && played.owner == source.owner
+                                && played.event_id == source.activation_event_id
+                        })
+                })
+            {
                 return Err(RuleError::InvalidSnapshot(
-                    "retained pasture source is absent from card history".into(),
+                    "farm piece source is absent from card history".into(),
                 ));
             }
             if actor.farm.shared_wall_source()

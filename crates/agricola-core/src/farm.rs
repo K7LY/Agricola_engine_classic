@@ -263,6 +263,8 @@ struct FarmState {
     material: HouseMaterial,
     cells: [Cell; 15],
     stables: BTreeSet<CellId>,
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    storage_shed_stables: BTreeSet<crate::occupation_sources::PhysicalRuleSource>,
     stable_family_room: Option<CellId>,
     #[serde(deserialize_with = "deserialize_purpose_markers")]
     purpose_markers: BTreeMap<CellId, FarmPurposeMarker>,
@@ -637,6 +639,7 @@ impl Farm {
             material: HouseMaterial::Wood,
             cells,
             stables: BTreeSet::new(),
+            storage_shed_stables: BTreeSet::new(),
             stable_family_room: None,
             purpose_markers: BTreeMap::new(),
             room_markers: BTreeSet::new(),
@@ -767,7 +770,37 @@ impl Farm {
         Ok(next)
     }
     pub fn used_stable_pieces(&self) -> usize {
-        self.0.stables.len()
+        self.0.stables.len() + self.0.storage_shed_stables.len()
+    }
+    pub(crate) fn stored_stable_sources(
+        &self,
+    ) -> impl Iterator<Item = crate::occupation_sources::PhysicalRuleSource> + '_ {
+        self.0.storage_shed_stables.iter().copied()
+    }
+    pub fn built_stable_count(&self) -> usize {
+        self.stables().len() + self.0.storage_shed_stables.len()
+    }
+    pub(crate) fn removable_stables(&self) -> impl Iterator<Item = CellId> + '_ {
+        self.stables()
+            .into_iter()
+            .filter(|&cell| Some(cell) != self.stable_family_room())
+    }
+    pub(crate) fn move_stable_to_shed(
+        &self,
+        cell: CellId,
+        source: crate::occupation_sources::PhysicalRuleSource,
+    ) -> Result<Self, FarmError> {
+        if source.card != crate::CardId::StorageShed
+            || !self.removable_stables().any(|stable| cell == stable)
+            || self.0.storage_shed_stables.contains(&source)
+        {
+            return Err(invalid("Storage Shed requires a removable farmyard stable"));
+        }
+        let mut next = self.clone();
+        next.0.stables.remove(&cell);
+        next.0.storage_shed_stables.insert(source);
+        next.validate()?;
+        Ok(next)
     }
     pub fn wine_cellar(&self) -> Option<CellId> {
         self.0.purpose_markers.iter().find_map(|(&cell, marker)| {
@@ -1208,7 +1241,7 @@ impl Farm {
             .collect()
     }
     pub fn legal_stable_cells(&self) -> Vec<CellId> {
-        if self.0.stables.len() == 4 {
+        if self.used_stable_pieces() == 4 {
             return vec![];
         }
         CellId::all()
@@ -1780,7 +1813,7 @@ impl Farm {
                 }
                 unique(&rooms)?;
                 unique(&stables)?;
-                if self.0.stables.len() + stables.len() > 4 {
+                if self.used_stable_pieces() + stables.len() > 4 {
                     return Err(invalid("at most four stables"));
                 }
                 let empty = self.empty_cells();
@@ -2362,7 +2395,10 @@ impl Farm {
                 "fields must remain connected".into(),
             ));
         }
-        if self.0.stables.len() > 4
+        if self.used_stable_pieces() > 4
+            || self.0.storage_shed_stables.iter().any(|source| {
+                source.card != crate::CardId::StorageShed || source.validate().is_err()
+            })
             || self
                 .0
                 .stables

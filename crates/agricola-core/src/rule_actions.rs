@@ -4930,8 +4930,20 @@ impl Game {
                 },
             )
             .ok_or_else(|| invalid("unsupported trigger context"))?;
-        let effect =
+        let mut effect =
             cards::trigger_effect(card, usize::from(ability_index), &context).map_err(invalid)?;
+        if card == CardId::StorageShed
+            && let Some(Effect::ChooseReceive { options, .. }) = &mut effect
+        {
+            options.retain(|goods| {
+                goods
+                    .keys()
+                    .any(|&good| self.can_take_shed_resource(owner, operation_event_id, good))
+            });
+            if options.is_empty() {
+                return Ok(None);
+            }
+        }
         Ok(effect.filter(|effect| {
             !(source.is_some_and(|source| {
                 matches!(

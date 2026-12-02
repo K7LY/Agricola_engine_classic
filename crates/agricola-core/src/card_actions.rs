@@ -388,7 +388,7 @@ impl Game {
         });
         cards::FarmFacts {
             remodeling_possible: None,
-            built_stables: player.farm.stables().len() as u32,
+            built_stables: player.farm.built_stable_count() as u32,
             unfenced_stables: player
                 .farm
                 .stables()
@@ -458,12 +458,18 @@ impl Game {
     }
     fn card_farm_facts_for_play(&self, player: usize, card: CardId) -> cards::FarmFacts {
         let mut farm = self.card_farm_facts(player);
+        self.set_card_farm_requirements(&mut farm, player, card);
+        farm
+    }
+    fn set_card_farm_requirements(&self, farm: &mut cards::FarmFacts, player: usize, card: CardId) {
+        if matches!(card, CardId::StorageShed | CardId::EmergencyHousing) {
+            farm.built_stables = self.state.players[player].farm.removable_stables().count() as u32;
+        }
         if card == CardId::Remodeling {
             farm.remodeling_possible = Some(crate::remodeling::has_remodel_choice(
                 &self.state.players[player].farm,
             ));
         }
-        farm
     }
     fn card_play_conditions_for(
         &self,
@@ -472,11 +478,7 @@ impl Game {
         occupation_food_cost: Option<u32>,
     ) -> CardPlayConditions {
         let mut conditions = self.card_play_conditions(player, occupation_food_cost);
-        if card == CardId::Remodeling {
-            conditions.farm.remodeling_possible = Some(crate::remodeling::has_remodel_choice(
-                &self.state.players[player].farm,
-            ));
-        }
+        self.set_card_farm_requirements(&mut conditions.farm, player, card);
         conditions
     }
     pub(crate) fn queue_card_receipts(
@@ -1396,6 +1398,32 @@ impl Game {
         inventory
     }
 
+    fn shed_resource_funds_payment(stock: &Inventory, cost: &Inventory, resource: Good) -> bool {
+        [Good::Wood, Good::Clay, Good::Reed, Good::Stone]
+            .into_iter()
+            .all(|good| {
+                let current = stock.get(&good).copied().unwrap_or(0);
+                current
+                    .checked_add(u32::from(good == resource))
+                    .is_some_and(|amount| amount >= cost.get(&good).copied().unwrap_or(0))
+            })
+    }
+    pub(crate) fn can_take_shed_resource(&self, player: usize, event: u64, resource: Good) -> bool {
+        let Some(plan) = std::iter::successors(self.state.pending.as_ref(), |p| {
+            p.suspended_pending.as_deref()
+        })
+        .find(|p| p.player == player && p.card_event_id == Some(event))
+        .and_then(|p| p.card_play.as_ref()) else {
+            return false;
+        };
+        let cost = &plan.quote().pay;
+        let stock = self.project_branch_collector(
+            player,
+            &self.state.players[player].inventory,
+            crate::branch_collector::for_improvement(plan.card(), cost),
+        );
+        Self::shed_resource_funds_payment(&stock, cost, resource)
+    }
     fn validate_card_before_payment_stock(
         &self,
         plan: &PreparedPlay,
@@ -1408,12 +1436,33 @@ impl Game {
             before_card_play,
             crate::branch_collector::for_improvement(plan.card(), payment),
         );
-        cards::validate_play_stock(plan.card(), &stock, farm, plan.round(), plan.quote())
-            .map_err(card_error)?;
-        if !self.immediate_player_fees_affordable(plan.player(), plan.card(), &stock, payment) {
+        let validate = |stock: &Inventory| {
+            cards::validate_play_stock(plan.card(), stock, farm, plan.round(), plan.quote())
+                .map_err(card_error)?;
+            if !self.immediate_player_fees_affordable(plan.player(), plan.card(), stock, payment) {
+                return Err(RuleError::InsufficientGoods);
+            }
+            Ok(())
+        };
+        if self
+            .state
+            .card_table
+            .rule_source(plan.player(), CardId::StorageShed)
+            .is_some()
+            && self.minor_improvement_for_player(plan.player(), plan.card())
+        {
+            for resource in [Good::Wood, Good::Clay, Good::Reed, Good::Stone] {
+                if Self::shed_resource_funds_payment(&stock, payment, resource) {
+                    let mut funded = stock.clone().into_owned();
+                    *funded.entry(resource).or_default() += 1;
+                    if validate(&funded).is_ok() {
+                        return Ok(());
+                    }
+                }
+            }
             return Err(RuleError::InsufficientGoods);
         }
-        Ok(())
+        validate(&stock)
     }
     pub(crate) fn card_choices(&self, player: usize) -> Vec<Command> {
         if let Some(pending) = self
@@ -7450,6 +7499,96 @@ mod tests {
         );
         run_until(game, |game| game.state.lifecycle.is_empty());
         assert_eq!(game.state.players[0].inventory[&Good::Wood], wood + 1);
+    }
+
+    #[test]
+    fn delta_storage_shed_funds_one_missing_resource_for_a_minor_improvement() {
+        let mut game = fixture();
+        game.state.card_table = CardTable::new([
+            vec![CardId::StorageShed, CardId::Flagon, CardId::Crib],
+            vec![],
+            vec![],
+            vec![],
+            vec![],
+        ])
+        .unwrap();
+        game.state.players[0].farm = Farm::new()
+            .plan(FarmPlan::Build {
+                rooms: vec![],
+                stables: vec![farm::CellId::new(4, 2).unwrap()],
+            })
+            .unwrap()
+            .0;
+        let prepared = game
+            .state
+            .card_table
+            .prepare_play_with_conditions(
+                0,
+                CardId::StorageShed,
+                &Inventory::new(),
+                CostChoice::Resources,
+                game.card_play_conditions_for(0, CardId::StorageShed, None),
+                1,
+            )
+            .unwrap();
+        let event = game.allocate_id().unwrap();
+        let farm = game.card_farm_facts_for_play(0, CardId::StorageShed);
+        game.state
+            .card_table
+            .commit_play_with_farm(prepared, event, farm, cards::CardPlayTiming::Ordinary)
+            .unwrap();
+        game.state.players[0].inventory.clear();
+        apply(
+            &mut game,
+            Command::Place {
+                player: 0,
+                worker: 0,
+                space: "starting_player".into(),
+            },
+        );
+        run_until(&mut game, |game| {
+            game.legal_actions().iter().any(|cmd| {
+                matches!(
+                    cmd,
+                    Command::ChooseCard {
+                        card: CardId::Flagon,
+                        ..
+                    }
+                )
+            })
+        });
+        let play = |card| Command::ChooseCard {
+            player: 0,
+            card,
+            cost: CostChoice::Resources,
+        };
+        assert!(!game.legal_actions().contains(&play(CardId::Crib)));
+        apply(&mut game, play(CardId::Flagon));
+        run_until(&mut game, |game| game.timing_observation().is_some());
+        let timing = game.timing_observation().unwrap();
+        let choice = timing
+            .choices
+            .iter()
+            .find(|item| item.source_card == CardId::StorageShed)
+            .unwrap();
+        let options = |good| Command::ChooseEffectOption {
+            player: 0,
+            key: choice.key,
+            option: crate::rule_actions::EffectOption::Receive {
+                goods: goods(&[(good, 1)]),
+            },
+        };
+        assert!(game.apply("unfunded-minor", options(Good::Stone)).is_err());
+        apply(&mut game, options(Good::Clay));
+        run_until(&mut game, |game| game.state.pending.is_none());
+        assert!(
+            game.state
+                .card_table
+                .active_owned(0)
+                .unwrap()
+                .contains(&CardId::Flagon)
+        );
+        assert!(!game.state.players[0].inventory.contains_key(&Good::Clay));
     }
 
     #[test]

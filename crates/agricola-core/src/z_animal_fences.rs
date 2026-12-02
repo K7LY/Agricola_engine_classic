@@ -11,6 +11,7 @@ pub enum FarmCardAction {
     DownsizeWoodenRoom,
     DiscardTemporaryGrain,
     ConvertStableToWineCellar,
+    MoveStableToShed,
     PlaceWagonFort,
     ReturnWagonFort,
     PlaceHopsField,
@@ -34,6 +35,9 @@ pub enum FarmCardMovement {
         fences: Vec<EdgeId>,
     },
     ClaimField {
+        cell: CellId,
+    },
+    MoveStableToShed {
         cell: CellId,
     },
     ConvertStableToWineCellar {
@@ -81,6 +85,7 @@ impl FarmCardMovement {
             Self::PlaceAppleTree { .. } => FarmCardAction::PlaceAppleTree,
             Self::DownsizeWoodenRoom { .. } => FarmCardAction::DownsizeWoodenRoom,
             Self::DiscardTemporaryGrain { .. } => FarmCardAction::DiscardTemporaryGrain,
+            Self::MoveStableToShed { .. } => FarmCardAction::MoveStableToShed,
             Self::ConvertStableToWineCellar { .. } => FarmCardAction::ConvertStableToWineCellar,
             Self::PlaceWagonFort { .. } => FarmCardAction::PlaceWagonFort,
             Self::ReturnWagonFort { .. } => FarmCardAction::ReturnWagonFort,
@@ -97,6 +102,7 @@ impl FarmCardMovement {
             Self::PlaceAppleTree { .. } => "apple-tree-place",
             Self::DownsizeWoodenRoom { .. } => "room-remove",
             Self::DiscardTemporaryGrain { .. } => "crop-discard",
+            Self::MoveStableToShed { .. } => "stable-store",
             Self::ConvertStableToWineCellar { .. } => "wine-cellar-convert",
             Self::PlaceWagonFort { .. } => "wagon-fort-place",
             Self::ReturnWagonFort { .. } => "wagon-fort-return",
@@ -200,6 +206,11 @@ impl Game {
                 .into_iter()
                 .flat_map(|maximum| actor.farm.downsizing_choices(maximum))
                 .map(|(room, fences)| FarmCardMovement::DownsizeWoodenRoom { room, fences })
+                .collect(),
+            FarmCardAction::MoveStableToShed => actor
+                .farm
+                .removable_stables()
+                .map(|cell| FarmCardMovement::MoveStableToShed { cell })
                 .collect(),
             FarmCardAction::ConvertStableToWineCellar => actor
                 .farm
@@ -359,6 +370,16 @@ impl Game {
                     .downsize_wooden_room(*room, fences)
                     .map_err(|_| invalid())?
             }
+            FarmCardMovement::MoveStableToShed { cell } => {
+                let source = self
+                    .state
+                    .card_table
+                    .rule_source(player, CardId::StorageShed)
+                    .ok_or_else(invalid)?;
+                before
+                    .move_stable_to_shed(*cell, source.physical())
+                    .map_err(|_| invalid())?
+            }
             FarmCardMovement::ConvertStableToWineCellar { cell } => before
                 .convert_stable_to_wine_cellar(*cell)
                 .map_err(|_| invalid())?,
@@ -433,6 +454,7 @@ impl Game {
             FarmCardMovement::PlaceAppleTree { .. } => CardId::AppleTree,
             FarmCardMovement::DownsizeWoodenRoom { .. } => CardId::Downsizing,
             FarmCardMovement::DiscardTemporaryGrain { .. } => CardId::Permaculturist,
+            FarmCardMovement::MoveStableToShed { .. } => CardId::StorageShed,
             FarmCardMovement::ConvertStableToWineCellar { .. } => CardId::WineCellar,
             FarmCardMovement::PlaceWagonFort { .. } | FarmCardMovement::ReturnWagonFort { .. } => {
                 CardId::WagonFort
