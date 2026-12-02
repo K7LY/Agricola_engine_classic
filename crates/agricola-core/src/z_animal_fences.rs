@@ -47,10 +47,12 @@ pub enum FarmCardMovement {
     },
 }
 impl FarmCardMovement {
-    pub(crate) fn payment(&self) -> Inventory {
+    pub(crate) fn payment(&self, paired_fences: bool) -> Inventory {
         let amount = match self {
             Self::PlaceWagonFort { cells } => cells.len() as u32,
-            Self::PlaceHopsField { fences, .. } => u32::from(*fences),
+            Self::PlaceHopsField { fences, .. } => {
+                u32::from(*fences).div_ceil(if paired_fences { 2 } else { 1 })
+            }
             _ => 0,
         };
         if amount == 0 {
@@ -136,9 +138,15 @@ impl Game {
                     .collect()
             }
             FarmCardAction::PlaceHopsField => {
+                let wood = actor.inventory.get(&Good::Wood).copied().unwrap_or(0);
+                let affordable = wood.saturating_mul(if self.fence_dealer_active(player) {
+                    2
+                } else {
+                    1
+                });
                 let maximum = self
-                    .available_fence_pieces(player, None)
-                    .min(actor.inventory.get(&Good::Wood).copied().unwrap_or(0))
+                    .available_fence_builds(player, None)
+                    .min(affordable)
                     .min(4) as u8;
                 actor
                     .farm
@@ -248,7 +256,7 @@ impl Game {
                 before.return_wagon_fort(cells).map_err(|_| invalid())?
             }
             FarmCardMovement::PlaceHopsField { cell, fences } => {
-                if u32::from(*fences) > self.available_fence_pieces(player, None) {
+                if u32::from(*fences) > self.available_fence_builds(player, None) {
                     return Err(invalid());
                 }
                 before

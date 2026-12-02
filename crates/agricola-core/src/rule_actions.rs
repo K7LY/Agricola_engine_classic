@@ -8540,7 +8540,7 @@ impl Game {
                 {
                     return Err(invalid("illegal card farm movement"));
                 }
-                let payment = movement.payment();
+                let payment = movement.payment(self.fence_dealer_active(player));
                 if !farm_actions::affordable(&self.state.players[player].inventory, &payment) {
                     return Err(RuleError::InsufficientGoods);
                 }

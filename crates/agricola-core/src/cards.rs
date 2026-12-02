@@ -2283,6 +2283,7 @@ pub fn fence_payment(
     free_base: u32,
     free_additional: u32,
     sawhorse_existing: Option<u32>,
+    paired_fences: bool,
 ) -> FencePayment {
     let base = free_base.min(new_fences);
     let maximum_additional = free_additional.min(new_fences.saturating_sub(base.max(1)));
@@ -2295,7 +2296,10 @@ pub fn fence_payment(
                 sawhorse_fence_discount(existing, prefix, base)
             });
             (
-                prefix.saturating_sub(base).saturating_sub(ordinal),
+                prefix
+                    .saturating_sub(base)
+                    .saturating_sub(ordinal)
+                    .div_ceil(if paired_fences { 2 } else { 1 }),
                 additional,
             )
         })
@@ -3484,7 +3488,7 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
         CardId::Politician => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::ClearCutting => (CardKind::MinorImprovement, goods(&[(Wood, 1)]), 1, 0),
         CardId::DebrisDealer => (CardKind::Occupation, Inventory::new(), 0, 0),
-        CardId::HillFarmer | CardId::BeeKeeper | CardId::Cowboy => {
+        CardId::HillFarmer | CardId::BeeKeeper | CardId::Cowboy | CardId::FenceDealer => {
             (CardKind::Occupation, Inventory::new(), 0, 0)
         }
         CardId::JunkRoom => (
@@ -9566,6 +9570,7 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
         | CardId::Apprenticeship
         | CardId::ChangingPlans
         | CardId::Cowboy
+        | CardId::FenceDealer
         | CardId::Hayrick
         | CardId::Haystack
         | CardId::StarMeal
@@ -16324,7 +16329,7 @@ mod tests {
             (0, 8, 4, 1, 2),
             (0, 5, 0, 2, 2),
         ] {
-            let payment = fence_payment(new, base, 3, Some(existing));
+            let payment = fence_payment(new, base, 3, Some(existing), false);
             assert_eq!(
                 payment.cost.get(&Good::Wood).copied().unwrap_or(0),
                 wood,
@@ -16336,7 +16341,7 @@ mod tests {
             );
         }
         assert_eq!(
-            fence_payment(5, 3, 3, None),
+            fence_payment(5, 3, 3, None, false),
             FencePayment {
                 cost: Inventory::new(),
                 free_additional_used: 2,

@@ -6134,7 +6134,7 @@ mod tests {
         ])
         .unwrap();
         activate_from_hand(&mut game, CardId::HedgeKeeper);
-        assert!(cards::fence_payment(5, 3, 3, None).cost.is_empty());
+        assert!(cards::fence_payment(5, 3, 3, None, false).cost.is_empty());
         let existing: BTreeSet<_> = [(2, 1), (3, 1), (2, 2), (3, 2)]
             .into_iter()
             .flat_map(|(x, y)| CellId::new(x, y).unwrap().edges())

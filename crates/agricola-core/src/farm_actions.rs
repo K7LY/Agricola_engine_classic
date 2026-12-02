@@ -1462,6 +1462,27 @@ impl Game {
             ))
     }
 
+    pub(crate) fn fence_dealer_active(&self, player: usize) -> bool {
+        self.state
+            .card_table
+            .rule_source(player, CardId::FenceDealer)
+            .is_some()
+    }
+    pub(crate) fn available_fence_builds(
+        &self,
+        player: usize,
+        grant: Option<&cards::GrantedAction>,
+    ) -> u32 {
+        let pieces = self.available_fence_pieces(player, grant);
+        if self.fence_dealer_active(player) {
+            let farm = &self.state.players[player].farm;
+            let built = farm.fences().len() as u32 + farm.hops_fence_count();
+            pieces.min(12_u32.saturating_sub(built))
+        } else {
+            pieces
+        }
+    }
+
     pub(crate) fn fence_piece_budget(
         &self,
         player: usize,
@@ -1523,11 +1544,17 @@ impl Game {
             .rule_cards(player)
             .is_ok_and(|cards| cards.contains(&CardId::Sawhorse));
         let existing = self.state.players[player].farm.fences().len() as u32;
-        (0..=self.available_fence_pieces(player, grant))
+        (0..=self.available_fence_builds(player, grant))
             .rev()
             .find(|&new| {
                 let base = delivery.unwrap_or(if mini { 4 } else { 0 }).min(new);
-                let payment = cards::fence_payment(new, base, bonus, sawhorse.then_some(existing));
+                let payment = cards::fence_payment(
+                    new,
+                    base,
+                    bonus,
+                    sawhorse.then_some(existing),
+                    self.fence_dealer_active(player),
+                );
                 let cost = payment.cost.get(&Good::Wood).copied().unwrap_or(0);
                 if mini || delivery.is_some() {
                     cost == 0
@@ -1665,9 +1692,10 @@ impl Game {
         let FarmPlan::Fence { edges } = plan else {
             unreachable!("fence payment is only for fences")
         };
-        if edges.len() as u32 > self.available_fence_pieces(player, grant) {
+        if edges.len() as u32 > self.available_fence_builds(player, grant) {
             return Err(RuleError::InvalidFarmPlan(
-                "reserved fence pieces are unavailable".into(),
+                "fence construction exceeds available pieces or the active construction limit"
+                    .into(),
             ));
         }
         let delivery = grant.and_then(|action| match action.base_action() {
@@ -1732,6 +1760,7 @@ impl Game {
             free_base,
             bonus.map_or(0, |(_, amount)| amount),
             sawhorse_existing,
+            self.fence_dealer_active(player),
         );
         if (mini || delivery.is_some()) && !payment.cost.is_empty() {
             return Err(RuleError::InvalidFarmPlan(
@@ -3967,6 +3996,92 @@ mod tests {
 
     fn mini_pasture_grant() -> cards::GrantedAction {
         serde_json::from_value(serde_json::json!({"kind":"fence_single_space"})).unwrap()
+    }
+
+    #[test]
+    fn fence_dealer_pairs_the_paid_prefix_after_concessions_and_caps_construction() {
+        let active = [CardId::FenceDealer, CardId::Sawhorse, CardId::HedgeKeeper];
+        let mut game = fixture("fences", goods(&[(Good::Wood, 5)]));
+        game.state.card_table =
+            CardTable::new([active.to_vec(), vec![], vec![], vec![], vec![]]).unwrap();
+        for card in active {
+            activate(&mut game, card);
+        }
+        game.state.players[0].inventory = goods(&[(Good::Wood, 1)]);
+        let cell = CellId::new(2, 1).unwrap();
+        let plan = FarmPlan::Fence {
+            edges: cell.edges().to_vec(),
+        };
+        let (quotation, bonus) = game
+            .fence_payment(0, &game.state.players[0].farm, &plan, None, None, false)
+            .unwrap();
+        assert_eq!(quotation.cost, goods(&[(Good::Wood, 1)]));
+        assert_eq!(quotation.free_additional_used, 1);
+        assert_eq!(bonus, Some(CardId::HedgeKeeper));
+        start(&mut game, "fences");
+        let build = Command::ChooseFarm {
+            player: 0,
+            plan,
+            room_costs: vec![],
+            construction_payment: None,
+            renovation_cost: None,
+            wood_carver: None,
+            wood_substitution: None,
+            decline_hedge_keeper: false,
+        };
+        assert!(game.legal_actions().iter().any(|command| {
+            matches!(command, Command::ChooseFarm { plan: FarmPlan::Fence { edges }, .. } if edges.len() == 4)
+        }));
+        game.apply("paired-fences", build).unwrap();
+        let events = finish(&mut game);
+        assert_eq!(game.state.players[0].farm.fences().len(), 4);
+        assert!(game.state.players[0].inventory.is_empty());
+        assert!(events.iter().any(|event| {
+            event.stage == Stage::PaymentBody
+                && event
+                    .farm
+                    .as_ref()
+                    .is_some_and(|fact| fact.cost == goods(&[(Good::Wood, 1)]))
+        }));
+
+        let grid = [(2, 1), (3, 1), (2, 2), (3, 2)];
+        let edges = grid
+            .into_iter()
+            .flat_map(|(x, y)| CellId::new(x, y).unwrap().edges())
+            .collect::<BTreeSet<_>>();
+        assert_eq!(edges.len(), 12);
+        let farm = Farm::new()
+            .plan(FarmPlan::Fence {
+                edges: edges.iter().copied().collect(),
+            })
+            .unwrap()
+            .0;
+        game.state.players[0].farm = farm;
+        let extra = CellId::new(4, 2)
+            .unwrap()
+            .edges()
+            .into_iter()
+            .filter(|edge| !edges.contains(edge))
+            .collect();
+        let candidate = FarmPlan::Fence { edges: extra };
+        assert!(game.state.players[0].farm.plan(candidate.clone()).is_ok());
+        assert_eq!(game.available_fence_pieces(0, None), 3);
+        assert_eq!(game.available_fence_builds(0, None), 0);
+        assert!(
+            game.fence_payment(
+                0,
+                &game.state.players[0].farm,
+                &candidate,
+                None,
+                None,
+                false
+            )
+            .is_err()
+        );
+        assert_eq!(
+            z_animal_fences::FarmCardMovement::PlaceHopsField { cell, fences: 3 }.payment(true),
+            goods(&[(Good::Wood, 2)])
+        );
     }
 
     #[test]
