@@ -7111,6 +7111,95 @@ mod tests {
     }
 
     #[test]
+    fn gamma_festival_hall_converts_fresh_grain_once_at_the_end_of_the_field_phase() {
+        let mut game = work_end_fixture(4, 0);
+        let card = CardId::FestivalHall;
+        let cells = [CellId::new(3, 0).unwrap(), CellId::new(4, 0).unwrap()];
+        let fields = Farm::new()
+            .plan(FarmPlan::Plow {
+                cells: cells.to_vec(),
+                source: crate::PlowSource::Ordinary,
+            })
+            .unwrap()
+            .0;
+        game.state.players[0].farm = fields
+            .plan(FarmPlan::Sow {
+                plantings: cells
+                    .map(|cell| Planting {
+                        site: cell.into(),
+                        crop: Crop::Grain,
+                    })
+                    .to_vec(),
+            })
+            .unwrap()
+            .0;
+        let costs = goods(&[(Good::Wood, 1), (Good::Clay, 1)]);
+        game.state.players[0].inventory.clear();
+        game.state.card_table =
+            crate::card_table::CardTable::new([vec![card], vec![], vec![], vec![], vec![]])
+                .unwrap();
+        let conditions = game.card_play_conditions(0, None);
+        let facts = conditions.farm;
+        let plan = game
+            .state
+            .card_table
+            .prepare_play_with_conditions(
+                0,
+                card,
+                &costs,
+                cards::CostChoice::Resources,
+                conditions,
+                4,
+            )
+            .unwrap();
+        let event = game.allocate_id().unwrap();
+        game.state
+            .card_table
+            .commit_play_with_farm(plan, event, facts, cards::CardPlayTiming::Ordinary)
+            .unwrap();
+        run_until(&mut game, "festival-window", |game| {
+            game.timing_observation().is_some()
+        });
+        let timing = game.timing_observation().unwrap();
+        assert_eq!(timing.operation.target, "harvest-field");
+        assert_eq!(timing.boundary, Boundary::End);
+        let key = timing
+            .choices
+            .iter()
+            .find(|c| c.source_card == card)
+            .unwrap()
+            .key;
+        let choose = |goods| Command::ChooseEffectOption {
+            player: 0,
+            key,
+            option: crate::rule_actions::EffectOption::ConversionOutput { goods },
+        };
+        assert!(
+            game.apply(
+                "invalid-bonus",
+                choose(goods(&[(Good::Stone, 2), (Good::Food, 2)]))
+            )
+            .is_err()
+        );
+        game.apply(
+            "festival-convert",
+            choose(goods(&[(Good::Stone, 1), (Good::Food, 2)])),
+        )
+        .unwrap();
+        crate::e_crop_tests::drive(&mut game, |g| g.feeding_observation().is_some());
+        assert_eq!(
+            game.state.players[0].inventory,
+            goods(&[(Good::Grain, 1), (Good::Stone, 1), (Good::Food, 2)])
+        );
+        assert!(
+            game.state
+                .lifecycle_trace
+                .iter()
+                .any(|event| event.operation.target == "goods-convert" && event.boundary.is_none())
+        );
+    }
+
+    #[test]
     fn edible_roots_rewards_empty_fields_on_actual_harvest_receipts() {
         let mut game = work_end_fixture(4, 0);
         game.state.players[0].inventory.clear();

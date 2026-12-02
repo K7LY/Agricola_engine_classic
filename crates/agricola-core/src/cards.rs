@@ -1002,6 +1002,10 @@ pub enum AbilityEffect {
     ClaimMinerStone,
     SeekOccupation,
     ChooseNewActionResource,
+    ChooseConversionOutput {
+        input: Inventory,
+        outputs: Vec<Inventory>,
+    },
     ScheduleAlternatingCrops,
     WithdrawPlantedCrops,
     ClaimMajorFoodMarker,
@@ -3715,6 +3719,12 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
         CardId::DuckPond => (CardKind::MinorImprovement, Inventory::new(), 2, 1),
         CardId::Beehive => (CardKind::MinorImprovement, Inventory::new(), 0, 1),
         CardId::Granary => (CardKind::MinorImprovement, Inventory::new(), 0, 1),
+        CardId::FestivalHall => (
+            CardKind::MinorImprovement,
+            goods(&[(Wood, 1), (Clay, 1)]),
+            0,
+            1,
+        ),
         CardId::GlassblowersShop | CardId::Sawmill => {
             (CardKind::MinorImprovement, Inventory::new(), 0, 3)
         }
@@ -4296,7 +4306,9 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
                 vegetable: 0,
             },
             CardId::StrawberryPatch => Prerequisite::VegetableFields { minimum: 2 },
-            CardId::SleepingCorner => Prerequisite::GrainFields { minimum: 2 },
+            CardId::FestivalHall | CardId::SleepingCorner => {
+                Prerequisite::GrainFields { minimum: 2 }
+            }
             CardId::HerbGarden => Prerequisite::VegetableFields { minimum: 1 },
             CardId::WritingDesk => Prerequisite::Occupations { minimum: 2 },
             CardId::Bookshelf => Prerequisite::Occupations { minimum: 3 },
@@ -6650,6 +6662,18 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
             ScheduleRounds::Next { count: 5 },
             ScheduleRepeat::OncePerSource,
         )),
+        CardId::FestivalHall => {
+            let mut exchange = ability(Target::HarvestField, Selector::Owner, vec![]);
+            exchange.trigger.boundary = Boundary::End;
+            exchange.execution = Execution::Optional;
+            exchange.effect = AbilityEffect::ChooseConversionOutput {
+                input: goods(&[(Grain, 1)]),
+                outputs: [Wood, Clay, Reed, Stone]
+                    .map(|material| goods(&[(material, 1), (Food, 2)]))
+                    .to_vec(),
+            };
+            d.abilities.push(exchange);
+        }
         CardId::SiloGirl => {
             let mut a = ability(Target::HouseRenovate, Selector::Owner, vec![]);
             a.condition = Condition::HouseMaterialReached {
@@ -12136,6 +12160,11 @@ pub enum Effect {
         source: CardId,
         goods: Inventory,
     },
+    ChooseConversionOutput {
+        source: CardId,
+        input: Inventory,
+        outputs: Vec<Inventory>,
+    },
     ChooseReceive {
         source: CardId,
         options: Vec<Inventory>,
@@ -15904,6 +15933,26 @@ pub fn trigger_effect(
             }
         }
         AbilityEffect::GrantAction { action } => Effect::GrantAction { source: id, action },
+        AbilityEffect::ChooseConversionOutput { input, outputs } => {
+            if affordable(ctx.owner_inventory, &input).is_err() {
+                return Ok(None);
+            }
+            let vegetarian = ctx.card_facts.owner_cards.contains(&CardId::Vegetarian);
+            let outputs: Vec<_> = outputs
+                .into_iter()
+                .filter(|output| {
+                    conversion_is_permitted(vegetarian, &input, output, &Inventory::new())
+                })
+                .collect();
+            if outputs.is_empty() {
+                return Ok(None);
+            }
+            Effect::ChooseConversionOutput {
+                source: id,
+                input,
+                outputs,
+            }
+        }
         AbilityEffect::ScheduleAlternatingCrops => {
             let receipts = alternating_crop_receipts(ctx.round);
             if receipts.is_empty() {

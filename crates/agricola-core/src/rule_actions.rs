@@ -29,6 +29,9 @@ fn same_crop_bonus_target(a: CropStackRef, b: CropStackRef) -> bool {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum EffectOption {
+    ConversionOutput {
+        goods: Inventory,
+    },
     PlaceRoomMarker {
         room: crate::farm::CellId,
     },
@@ -121,6 +124,10 @@ pub enum EffectOption {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum TimingEffect {
+    ChooseConversionOutput {
+        input: Inventory,
+        outputs: Vec<Inventory>,
+    },
     PlaceRoomMarker {
         material: Good,
         rooms: Vec<crate::farm::CellId>,
@@ -6227,6 +6234,9 @@ impl Game {
                     Effect::Auction { .. } => TimingEffect::Auction,
                     Effect::OfferGrainSale { .. } => TimingEffect::OfferGrainSale,
                     Effect::Receive { goods, .. } => TimingEffect::Receive { goods },
+                    Effect::ChooseConversionOutput { input, outputs, .. } => {
+                        TimingEffect::ChooseConversionOutput { input, outputs }
+                    }
                     Effect::ChooseReceive { options, .. } => {
                         TimingEffect::ChooseReceive { options }
                     }
@@ -8460,6 +8470,25 @@ impl Game {
             (Effect::BakeOpportunity { .. }, None) => (vec![], None, None, None, None),
             (Effect::Receive { goods, .. }, None) => {
                 (vec![(player, goods)], None, None, None, None)
+            }
+            (
+                Effect::ChooseConversionOutput { input, outputs, .. },
+                Some(EffectOption::ConversionOutput { goods }),
+            ) => {
+                if !outputs.contains(goods) {
+                    return Err(invalid("unavailable conversion output"));
+                }
+                (
+                    vec![],
+                    None,
+                    None,
+                    Some(TimingChildEffect::Convert {
+                        bonus_points: 0,
+                        input,
+                        output: goods.clone(),
+                    }),
+                    None,
+                )
             }
             (Effect::ChooseReceive { options, .. }, Some(EffectOption::Receive { goods })) => {
                 if options
@@ -10700,6 +10729,15 @@ impl Game {
                         player: timing.player,
                         key: choice.key,
                         option: EffectOption::DiscardBegging { amount },
+                    }));
+                }
+                TimingEffect::ChooseConversionOutput { outputs, .. } => {
+                    actions.extend(outputs.iter().cloned().map(|goods| {
+                        Command::ChooseEffectOption {
+                            player: timing.player,
+                            key: choice.key,
+                            option: EffectOption::ConversionOutput { goods },
+                        }
                     }));
                 }
                 TimingEffect::ChooseReceive { options } => {
