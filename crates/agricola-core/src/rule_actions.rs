@@ -4188,10 +4188,27 @@ impl Game {
         let Some(material) = crate::farm::room_marker_material(card) else {
             return vec![];
         };
+        let actor = &self.state.players[player];
+        let unmarked_rooms = || {
+            crate::farm::CellId::all()
+                .filter(|&room| actor.farm.can_mark_room(room, card))
+                .collect()
+        };
+        if card == CardId::TapestryWeaver {
+            return if context.target() == Some(Target::HarvestField)
+                && context.boundary == Boundary::During
+                && context.actor.is_none_or(|owner| owner == player)
+                && self.harvest_participates(player, &context.operation)
+                && actor.inventory.get(&Good::Sheep).copied().unwrap_or(0) >= 3
+            {
+                unmarked_rooms()
+            } else {
+                vec![]
+            };
+        }
         if context.actor != Some(player) || context.boundary != Boundary::After {
             return vec![];
         }
-        let actor = &self.state.players[player];
         let stock = actor.inventory.get(&material).copied().unwrap_or(0);
         if stock == 0 {
             return vec![];
@@ -4211,9 +4228,7 @@ impl Game {
                                 && source.trigger_event_id == context.operation.event_id)
                 }).count();
                 return if marks < baked as usize {
-                    crate::farm::CellId::all()
-                        .filter(|&room| actor.farm.can_mark_room(room, card))
-                        .collect()
+                    unmarked_rooms()
                 } else {
                     vec![]
                 };
@@ -4313,7 +4328,9 @@ impl Game {
                 source: source.source.physical(),
             })
             .map_err(invalid)?;
-        crate::farm_actions::pay_inventory(&mut actor.inventory, &goods(&[(material, 1)]))?;
+        if source.card() != CardId::TapestryWeaver {
+            crate::farm_actions::pay_inventory(&mut actor.inventory, &goods(&[(material, 1)]))?;
+        }
         actor.farm = farm;
         Ok(())
     }

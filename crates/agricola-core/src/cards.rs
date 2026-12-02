@@ -3469,7 +3469,7 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
         CardId::Opportunist => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::LateSleeper => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::LateBloomer => (CardKind::Occupation, Inventory::new(), 0, 0),
-        CardId::PondWatchman | CardId::ForestFarmer => {
+        CardId::PondWatchman | CardId::ForestFarmer | CardId::TapestryWeaver => {
             (CardKind::Occupation, Inventory::new(), 0, 0)
         }
         CardId::Pilgrim => (CardKind::Occupation, Inventory::new(), 0, 0),
@@ -8655,14 +8655,22 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
             a.effect = AbilityEffect::EducateOccupation;
             d.abilities.push(a);
         }
-        CardId::Attic | CardId::Cookies => {
-            let (target, material) = if id == CardId::Attic {
-                (Target::HouseExtend, Wood)
-            } else {
-                (Target::BreadBake, Food)
+        CardId::Attic | CardId::Cookies | CardId::TapestryWeaver => {
+            let (target, material) = match id {
+                CardId::Attic => (Target::HouseExtend, Wood),
+                CardId::Cookies => (Target::BreadBake, Food),
+                _ => (Target::HarvestField, Food),
             };
             let mut placement = ability(target, Selector::Owner, vec![]);
-            placement.execution = Execution::Optional;
+            if id == CardId::TapestryWeaver {
+                placement.trigger.boundary = Boundary::During;
+                placement.condition = Condition::OwnerHasAtLeast {
+                    good: Sheep,
+                    amount: 3,
+                };
+            } else {
+                placement.execution = Execution::Optional;
+            }
             placement.effect = AbilityEffect::PlaceRoomMarker { material };
             d.abilities.push(placement);
             d.modifiers.push(Modifier::EndScore {

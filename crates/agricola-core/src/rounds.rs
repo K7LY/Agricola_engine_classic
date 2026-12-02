@@ -7119,6 +7119,48 @@ mod tests {
     }
 
     #[test]
+    fn delta_tapestry_weaver_places_only_one_supply_food_per_field_phase() {
+        for sheep in [2, 3] {
+            let mut game = harvest_card_fixture(CardId::TapestryWeaver);
+            game.state.players[0].inventory = goods(&[(Good::Sheep, sheep)]);
+            let points = game.calculate_outcome().scores[0].cards;
+            for step in 0..400 {
+                if game.feeding_observation().is_some() {
+                    break;
+                }
+                let actions = game.legal_actions();
+                let command = actions
+                    .iter()
+                    .find(|action| {
+                        matches!(
+                            action,
+                            Command::ChooseEffectOption {
+                                option: crate::rule_actions::EffectOption::PlaceRoomMarker { .. },
+                                ..
+                            }
+                        )
+                    })
+                    .or_else(|| {
+                        actions
+                            .iter()
+                            .find(|action| matches!(action, Command::FinishTiming { .. }))
+                    })
+                    .cloned()
+                    .unwrap_or(Command::Advance);
+                game.apply(&format!("weaver-{step}"), command).unwrap();
+            }
+            assert!(game.feeding_observation().is_some());
+            let actor = &game.state.players[0];
+            assert_eq!(actor.farm.room_markers().len(), usize::from(sheep == 3));
+            assert!(!actor.inventory.contains_key(&Good::Food));
+            assert_eq!(
+                game.calculate_outcome().scores[0].cards,
+                points + i64::from(sheep == 3)
+            );
+        }
+    }
+
+    #[test]
     fn edible_roots_rewards_empty_fields_on_actual_harvest_receipts() {
         let mut game = work_end_fixture(4, 0);
         game.state.players[0].inventory.clear();
