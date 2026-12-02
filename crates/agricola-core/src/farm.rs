@@ -876,6 +876,64 @@ impl Farm {
             .filter(|c| matches!(c, Cell::Room))
             .count()
     }
+    fn without_added_wooden_room(&self, room: CellId) -> Result<Self, FarmError> {
+        if self.material() != HouseMaterial::Wood
+            || matches!(room, CellId(0) | CellId(1))
+            || !matches!(self.cell(room), Cell::Room)
+        {
+            return Err(invalid("requires an added wooden room"));
+        }
+        let mut next = self.clone();
+        next.0.cells[room.index()] = Cell::Empty;
+        next.0.room_markers.retain(|marker| marker.room != room);
+        if !connected(
+            &CellId::all()
+                .filter(|&cell| matches!(next.cell(cell), Cell::Room))
+                .collect(),
+        ) {
+            return Err(invalid("the house must remain connected"));
+        }
+        Ok(next)
+    }
+    pub(crate) fn downsize_wooden_room(
+        &self,
+        room: CellId,
+        fences: &[EdgeId],
+    ) -> Result<Self, FarmError> {
+        let next = self.without_added_wooden_room(room)?;
+        if fences.is_empty() {
+            next.validate()?;
+            return Ok(next);
+        }
+        next.plan(FarmPlan::Fence {
+            edges: fences.to_vec(),
+        })
+        .map(|(farm, _)| farm)
+    }
+    pub(crate) fn downsizing_choices(&self, maximum_fences: u32) -> Vec<(CellId, Vec<EdgeId>)> {
+        let mut choices = Vec::new();
+        for room in CellId::all() {
+            let Ok(next) = self.without_added_wooden_room(room) else {
+                continue;
+            };
+            if next.validate().is_ok() {
+                choices.push((room, vec![]));
+            }
+            if maximum_fences > 0 {
+                choices.extend(
+                    next.legal_fence_plans(maximum_fences)
+                        .into_iter()
+                        .map(|plan| {
+                            let FarmPlan::Fence { edges } = plan else {
+                                unreachable!("fence enumerator only produces fence plans");
+                            };
+                            (room, edges)
+                        }),
+                );
+            }
+        }
+        choices
+    }
     pub fn family_room_count(&self) -> usize {
         self.room_count() + usize::from(self.0.stable_family_room.is_some())
     }

@@ -611,7 +611,9 @@ impl TimingContext {
         current_round_action_space: Option<&str>,
     ) -> Option<Self> {
         let boundary = event.boundary?;
-        if boundary == Boundary::During && event.stage != Stage::GoodsTakeDuring {
+        if boundary == Boundary::During
+            && !matches!(event.stage, Stage::GoodsTakeDuring | Stage::FarmDuring)
+        {
             return None;
         }
         let operation = event.operation.clone()?;
@@ -643,7 +645,10 @@ impl TimingContext {
         let farm_change = event
             .farm
             .as_ref()
-            .filter(|_| boundary == Boundary::After)
+            .filter(|_| {
+                boundary == Boundary::After
+                    || (event.stage == Stage::FarmDuring && operation.target == "fence-build")
+            })
             .map_or_else(cards::FarmChangeFacts::default, |fact| {
                 let Some(result) = fact.result.as_ref() else {
                     return cards::FarmChangeFacts::default();

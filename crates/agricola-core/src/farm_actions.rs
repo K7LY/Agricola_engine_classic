@@ -112,6 +112,7 @@ impl Pending {
             self.stage,
             Stage::FarmBefore
                 | Stage::FarmBody
+                | Stage::FarmDuring
                 | Stage::FarmAfter
                 | Stage::FarmBoundary
                 | Stage::PaymentBefore
@@ -2839,6 +2840,7 @@ impl Game {
                 Ok(Stage::PaymentAfter)
             }
             Stage::PaymentAfter => Ok(Stage::FarmBody),
+            Stage::FarmDuring => Ok(Stage::FarmAfter),
             Stage::FarmBody => {
                 if let FarmStep::Operation {
                     fact, operation, ..
@@ -3014,6 +3016,9 @@ impl Game {
                     }
                     if completes_five_player_room {
                         pending.action_use.complete(ActionBranch::BuildRoom);
+                    }
+                    if is_fence && self.downsizing_source_available(pending.player) {
+                        return Ok(Stage::FarmDuring);
                     }
                 }
                 Ok(Stage::FarmAfter)

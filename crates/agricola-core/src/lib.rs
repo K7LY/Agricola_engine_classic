@@ -2,7 +2,7 @@
 //!
 //! This is deliberately not a complete Agricola engine. Unsupported action
 //! branches remain visible and reject execution. The trace exposes extension
-//! points. Ten majors and 614 handcards execute through explicit effects;
+//! points. Ten majors and 615 handcards execute through explicit effects;
 //! the remaining physical cards are dealt but reject unsupported play.
 
 use serde::{Deserialize, Serialize};
@@ -1272,6 +1272,7 @@ pub enum Stage {
     FarmBoundary,
     FarmBefore,
     FarmBody,
+    FarmDuring,
     FarmAfter,
     PaymentBefore,
     PaymentBody,
@@ -1311,7 +1312,7 @@ impl Stage {
             | Self::FamilyGrowAfter
             | Self::CardAfter
             | Self::CardPaymentAfter => Some(Boundary::After),
-            Self::GoodsTakeDuring => Some(Boundary::During),
+            Self::GoodsTakeDuring | Self::FarmDuring => Some(Boundary::During),
             Self::ActionUseEnd => Some(Boundary::End),
             _ => None,
         }
@@ -1644,6 +1645,7 @@ impl Pending {
             Stage::FarmBoundary
             | Stage::FarmBefore
             | Stage::FarmBody
+            | Stage::FarmDuring
             | Stage::FarmAfter
             | Stage::PaymentBefore
             | Stage::PaymentBody
@@ -3094,6 +3096,7 @@ impl Game {
             Stage::FarmBoundary
             | Stage::FarmBefore
             | Stage::FarmBody
+            | Stage::FarmDuring
             | Stage::FarmAfter
             | Stage::PaymentBefore
             | Stage::PaymentBody

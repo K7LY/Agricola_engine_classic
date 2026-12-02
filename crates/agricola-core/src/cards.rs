@@ -3668,6 +3668,7 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
         CardId::FiveYearPlan => (CardKind::MinorImprovement, Inventory::new(), 0, 0),
         CardId::WineCellar => (CardKind::MinorImprovement, goods(&[(Stone, 2)]), 0, 1),
         CardId::AppleTree => (CardKind::MinorImprovement, goods(&[(Wood, 1)]), 0, 1),
+        CardId::Downsizing => (CardKind::MinorImprovement, Inventory::new(), 1, 0),
         CardId::WagonFort => (CardKind::MinorImprovement, Inventory::new(), 0, 0),
         CardId::HopsField => (CardKind::MinorImprovement, Inventory::new(), 0, 0),
         CardId::Maypole => (CardKind::MinorImprovement, goods(&[(Wood, 1)]), 0, 0),
@@ -8272,6 +8273,17 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
                 Condition::Always,
                 GrantedAction::SowFiveYearPlan,
             ));
+        }
+        CardId::Downsizing => {
+            let mut downsize = ability(Target::FenceBuild, Selector::Owner, vec![]);
+            downsize.trigger.boundary = Boundary::During;
+            downsize.condition = Condition::ActualFencesBuiltAtLeast { amount: 1 };
+            downsize.execution = Execution::Optional;
+            downsize.limit = Limit::OncePerSource;
+            downsize.effect = AbilityEffect::FarmCardAction {
+                action: crate::z_animal_fences::FarmCardAction::DownsizeWoodenRoom,
+            };
+            d.abilities.push(downsize);
         }
         CardId::AppleTree => {
             d.prerequisite = Prerequisite::EmptyPhysicalFields { minimum: 1 };

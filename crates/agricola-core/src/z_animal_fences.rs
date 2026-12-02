@@ -1,12 +1,14 @@
 //! Card farm changes conserve physical pieces and bypass construction rewards.
 use super::*;
-use crate::farm::{AnimalPlacement, CellId, EdgeId};
+use crate::farm::{AnimalPlacement, CellId, EdgeId, HouseMaterial};
+use crate::farm_actions::FarmStep;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum FarmCardAction {
     ClaimField,
     PlaceAppleTree,
+    DownsizeWoodenRoom,
     ConvertStableToWineCellar,
     PlaceWagonFort,
     ReturnWagonFort,
@@ -21,6 +23,10 @@ pub enum FarmCardAction {
 pub enum FarmCardMovement {
     PlaceAppleTree {
         cell: CellId,
+    },
+    DownsizeWoodenRoom {
+        room: CellId,
+        fences: Vec<EdgeId>,
     },
     ClaimField {
         cell: CellId,
@@ -68,6 +74,7 @@ impl FarmCardMovement {
         match self {
             Self::ClaimField { .. } => FarmCardAction::ClaimField,
             Self::PlaceAppleTree { .. } => FarmCardAction::PlaceAppleTree,
+            Self::DownsizeWoodenRoom { .. } => FarmCardAction::DownsizeWoodenRoom,
             Self::ConvertStableToWineCellar { .. } => FarmCardAction::ConvertStableToWineCellar,
             Self::PlaceWagonFort { .. } => FarmCardAction::PlaceWagonFort,
             Self::ReturnWagonFort { .. } => FarmCardAction::ReturnWagonFort,
@@ -82,6 +89,7 @@ impl FarmCardMovement {
         match self {
             Self::ClaimField { .. } => "field-claim",
             Self::PlaceAppleTree { .. } => "apple-tree-place",
+            Self::DownsizeWoodenRoom { .. } => "room-remove",
             Self::ConvertStableToWineCellar { .. } => "wine-cellar-convert",
             Self::PlaceWagonFort { .. } => "wagon-fort-place",
             Self::ReturnWagonFort { .. } => "wagon-fort-return",
@@ -94,6 +102,59 @@ impl FarmCardMovement {
     }
 }
 impl Game {
+    pub(crate) fn downsizing_source_available(&self, player: usize) -> bool {
+        let farm = &self.state.players[player].farm;
+        farm.material() == HouseMaterial::Wood
+            && farm.room_count() > 2
+            && self
+                .state
+                .card_table
+                .rule_source(player, CardId::Downsizing)
+                .is_some_and(|source| self.source_uses(source.use_key()) == 0)
+    }
+
+    fn downsizing_fence_budget(&self, player: usize) -> Option<u32> {
+        let pending = self.state.pending.as_ref()?;
+        if pending.player != player || pending.stage != Stage::FarmAfter {
+            return None;
+        }
+        let FarmStep::Operation {
+            operation, fact, ..
+        } = pending.farm_steps.get(pending.farm_step_index)?
+        else {
+            return None;
+        };
+        if operation.target != "fence-build"
+            || fact.result.as_ref()?.after != self.state.players[player].farm
+        {
+            return None;
+        }
+        Some(
+            self.available_fence_pieces(player, pending.granted_action.as_ref())
+                .min(7),
+        )
+    }
+
+    fn finish_downsizing(&mut self, trigger_event_id: u64, after: &Farm) -> Result<(), RuleError> {
+        let invalid = || RuleError::InvalidDecision("Downsizing lost its fencing operation".into());
+        let pending = self.state.pending.as_mut().ok_or_else(invalid)?;
+        let Some(FarmStep::Operation {
+            operation, fact, ..
+        }) = pending.farm_steps.get_mut(pending.farm_step_index)
+        else {
+            return Err(invalid());
+        };
+        if trigger_event_id != operation.event_id {
+            return Err(invalid());
+        }
+        let result = fact.result.as_mut().ok_or_else(invalid)?;
+        // Fence-build aftermath uses the combined farm change, including any
+        // added fences and the post-removal room count.
+        result.pasture_change = Some(result.before.pasture_change(after));
+        result.after = after.clone();
+        Ok(())
+    }
+
     pub(crate) fn farm_card_movements(
         &self,
         player: usize,
@@ -114,6 +175,12 @@ impl Game {
                 .into_iter()
                 .filter(|&cell| actor.farm.place_apple_tree(cell).is_ok())
                 .map(|cell| FarmCardMovement::PlaceAppleTree { cell })
+                .collect(),
+            FarmCardAction::DownsizeWoodenRoom => self
+                .downsizing_fence_budget(player)
+                .into_iter()
+                .flat_map(|maximum| actor.farm.downsizing_choices(maximum))
+                .map(|(room, fences)| FarmCardMovement::DownsizeWoodenRoom { room, fences })
                 .collect(),
             FarmCardAction::ConvertStableToWineCellar => actor
                 .farm
@@ -251,6 +318,17 @@ impl Game {
             FarmCardMovement::PlaceAppleTree { cell } => {
                 before.place_apple_tree(*cell).map_err(|_| invalid())?
             }
+            FarmCardMovement::DownsizeWoodenRoom { room, fences } => {
+                if self
+                    .downsizing_fence_budget(player)
+                    .is_none_or(|maximum| fences.len() > maximum as usize)
+                {
+                    return Err(invalid());
+                }
+                before
+                    .downsize_wooden_room(*room, fences)
+                    .map_err(|_| invalid())?
+            }
             FarmCardMovement::ConvertStableToWineCellar { cell } => before
                 .convert_stable_to_wine_cellar(*cell)
                 .map_err(|_| invalid())?,
@@ -323,6 +401,7 @@ impl Game {
         let card = match movement {
             FarmCardMovement::ClaimField { .. } => CardId::FiveYearPlan,
             FarmCardMovement::PlaceAppleTree { .. } => CardId::AppleTree,
+            FarmCardMovement::DownsizeWoodenRoom { .. } => CardId::Downsizing,
             FarmCardMovement::ConvertStableToWineCellar { .. } => CardId::WineCellar,
             FarmCardMovement::PlaceWagonFort { .. } | FarmCardMovement::ReturnWagonFort { .. } => {
                 CardId::WagonFort
@@ -344,6 +423,9 @@ impl Game {
         if cards::card(card).map_err(|_| invalid())?.abilities.get(usize::from(ability_index)).is_none_or(|ability| !matches!(ability.effect, cards::AbilityEffect::FarmCardAction { action } if action == movement.action())) { return Err(invalid()); }
         let before = self.state.players[player].farm.clone();
         let after = self.preview_card_farm_movement(player, movement)?;
+        if let FarmCardMovement::DownsizeWoodenRoom { .. } = movement {
+            self.finish_downsizing(source.trigger_event_id, &after)?;
+        }
         if let FarmCardMovement::RearrangeFences { placements, .. } = movement {
             self.state.players[player].housing = placements.clone();
         }
@@ -417,6 +499,199 @@ mod tests {
             },
         );
         game
+    }
+    #[test]
+    fn downsizing_frees_a_marked_room_and_finishes_the_same_fence_build() {
+        let mut game = (0..16)
+            .find_map(|seed| {
+                let game = Game::new(seed, 0).unwrap();
+                (game
+                    .round_order
+                    .first()
+                    .is_some_and(|space| space == "fences"))
+                .then_some(game)
+            })
+            .expect("round one with fencing");
+        let owned = [CardId::Attic, CardId::HillFarmer, CardId::Downsizing];
+        game.state.card_table = crate::card_table::CardTable::new(std::array::from_fn(|p| {
+            if p == 0 { owned.to_vec() } else { vec![] }
+        }))
+        .unwrap();
+        let inventory = goods(&[(Good::Wood, 4)]);
+        game.state.players[0].inventory = inventory.clone();
+        for card in owned {
+            let plan = game
+                .state
+                .card_table
+                .prepare_play_with_conditions(
+                    0,
+                    card,
+                    &inventory,
+                    cards::CostChoice::Resources,
+                    game.card_play_conditions(0, Some(0)),
+                    game.state.round,
+                )
+                .unwrap();
+            let event = game.allocate_id().unwrap();
+            game.state.card_table.commit_play(plan, event).unwrap();
+        }
+        let source = |game: &Game, card| game.state.card_table.rule_source(0, card).unwrap();
+        let room = CellId::new(2, 0).unwrap();
+        let pasture = CellId::new(2, 1).unwrap();
+        let (farm, _) = game.state.players[0]
+            .farm
+            .plan(FarmPlan::Build {
+                rooms: vec![room],
+                stables: vec![],
+            })
+            .unwrap();
+        game.state.players[0].farm = farm
+            .mark_room(crate::farm::RoomMarker {
+                room,
+                source: source(&game, CardId::Attic).physical(),
+            })
+            .unwrap();
+        assert!(
+            game.farm_card_movements(0, FarmCardAction::DownsizeWoodenRoom)
+                .is_empty()
+        );
+        let food = game.state.players[0]
+            .inventory
+            .get(&Good::Food)
+            .copied()
+            .unwrap_or(0);
+        apply(
+            &mut game,
+            Command::Place {
+                player: 0,
+                worker: 0,
+                space: "fences".into(),
+            },
+        );
+        until(&mut game, |game| {
+            game.state
+                .pending
+                .as_ref()
+                .is_some_and(|p| p.stage == Stage::ActionChoice)
+        });
+        apply(
+            &mut game,
+            Command::ChooseFarm {
+                wood_substitution: None,
+                construction_payment: None,
+                player: 0,
+                plan: FarmPlan::Fence {
+                    edges: pasture.edges().to_vec(),
+                },
+                room_costs: vec![],
+                wood_carver: None,
+                decline_hedge_keeper: false,
+                renovation_cost: None,
+            },
+        );
+        until(&mut game, |game| game.timing_observation().is_some());
+        let timing = game.timing_observation().unwrap();
+        assert_eq!(timing.boundary, Boundary::During);
+        let trigger = timing.operation;
+        assert_eq!(trigger.target, "fence-build");
+        let key = timing
+            .choices
+            .iter()
+            .find(|option| option.source_card == CardId::Downsizing)
+            .unwrap()
+            .key;
+        let after_paid = &game.state.players[0].farm;
+        assert_eq!(after_paid.room_count(), 3);
+        assert_eq!(after_paid.fences().len(), 4);
+        let mut added = room
+            .edges()
+            .into_iter()
+            .filter(|edge| !after_paid.fences().contains(edge))
+            .collect::<Vec<_>>();
+        added.sort_unstable();
+        assert_eq!(added.len(), 3);
+        let movement = FarmCardMovement::DownsizeWoodenRoom {
+            room,
+            fences: added,
+        };
+        let choose = Command::ChooseEffectOption {
+            player: 0,
+            key,
+            option: EffectOption::FarmCardMovement { movement },
+        };
+        assert!(game.legal_actions().contains(&choose));
+        assert!(
+            game.preview_card_farm_movement(
+                0,
+                &FarmCardMovement::DownsizeWoodenRoom {
+                    room: CellId::new(0, 0).unwrap(),
+                    fences: vec![],
+                }
+            )
+            .is_err()
+        );
+        assert!(
+            game.preview_card_farm_movement(
+                0,
+                &FarmCardMovement::DownsizeWoodenRoom {
+                    room,
+                    fences: after_paid
+                        .downsizing_choices(8)
+                        .into_iter()
+                        .find(|(_, edges)| edges.len() == 8)
+                        .expect("valid eight-edge extension")
+                        .1,
+                }
+            )
+            .is_err()
+        );
+        apply(&mut game, choose);
+        until(&mut game, |game| {
+            game.state.pending.is_none() && game.state.lifecycle.is_empty()
+        });
+        let player = &game.state.players[0];
+        assert_eq!(player.farm.room_count(), 2);
+        assert!(player.farm.room_markers().is_empty());
+        assert!(
+            player
+                .farm
+                .pastures()
+                .iter()
+                .any(|pasture| pasture.cells.contains(&room))
+        );
+        assert_eq!(player.farm.fences().len(), 7);
+        assert_eq!(player.inventory.get(&Good::Wood).copied().unwrap_or(0), 0);
+        assert_eq!(player.inventory[&Good::Food], food + 2);
+        assert!(!game.downsizing_source_available(0));
+        assert_eq!(
+            game.source_uses(source(&game, CardId::Downsizing).use_key()),
+            1
+        );
+        let after: Vec<_> = game
+            .state
+            .trace
+            .iter()
+            .filter(|event| {
+                event.stage == Stage::FarmAfter && event.operation.as_ref() == Some(&trigger)
+            })
+            .collect();
+        assert_eq!(after.len(), 1);
+        assert_eq!(
+            after[0]
+                .farm
+                .as_ref()
+                .unwrap()
+                .result
+                .as_ref()
+                .unwrap()
+                .after,
+            player.farm
+        );
+        assert!(game.state.lifecycle_trace.iter().any(|event| {
+            event.operation.target == "room-remove"
+                && event.operation.parent_event_id.is_some()
+                && event.boundary == Some(Boundary::After)
+        }));
     }
     #[test]
     fn apple_tree_marks_a_field_without_putting_wood_on_it() {
