@@ -449,6 +449,8 @@ pub(crate) struct TimingContext {
     action_space: Option<String>,
     current_round_action_space: Option<String>,
     played_card: Option<CardId>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    construction_pays_clay_or_stone: bool,
     occupation_fee_discount: Option<crate::occupation_sources::RuleSource>,
     conversion_source_card: Option<CardId>,
     #[serde(default)]
@@ -513,6 +515,7 @@ impl TimingContext {
             action_space: None,
             current_round_action_space: None,
             played_card: None,
+            construction_pays_clay_or_stone: false,
             occupation_fee_discount: None,
             conversion_source_card: None,
             baking_source_card: None,
@@ -548,6 +551,7 @@ impl TimingContext {
             "harvest-breeding" => Some(Target::HarvestBreeding),
             "bread-bake" => Some(Target::BreadBake),
             "card-play" => Some(Target::CardPlay),
+            "goods-pay" if self.construction_pays_clay_or_stone => Some(Target::GoodsPay),
             "goods-convert" => Some(Target::GoodsConvert),
             "goods-take" => Some(Target::GoodsTake),
             "goods-receive" => Some(Target::GoodsReceive),
@@ -589,6 +593,7 @@ impl TimingContext {
         card_facts.goods_receipt = self.goods_receipt.as_ref();
         card_facts.resource_seller_receipt = self.resource_seller_receipt.as_ref();
         card_facts.huntable_receipt = self.huntable_receipt.as_ref();
+        card_facts.construction_pays_clay_or_stone = self.construction_pays_clay_or_stone;
         card_facts.deferred_conversion_output = Some(&self.deferred_conversion_output);
         Some(TriggerContext {
             target: self.target()?,
@@ -652,6 +657,16 @@ impl TimingContext {
         }
         let requested = taken.keys().copied().collect();
         let played_card = event.card.as_ref().map(|fact| fact.card);
+        let construction_pays_clay_or_stone = match event.stage {
+            Stage::CardPaymentBefore => event.card.as_ref().is_some_and(|fact| {
+                crate::branch_collector::for_improvement(fact.card, &fact.payment)
+            }),
+            Stage::PaymentBefore => event
+                .farm
+                .as_ref()
+                .is_some_and(|fact| crate::branch_collector::for_farm_plan(&fact.plan, &fact.cost)),
+            _ => false,
+        };
         let actor_family_after = event
             .family
             .as_ref()
@@ -752,6 +767,7 @@ impl TimingContext {
             action_space,
             current_round_action_space: current_round_action_space.map(str::to_owned),
             played_card,
+            construction_pays_clay_or_stone,
             occupation_fee_discount: event
                 .card
                 .as_ref()
@@ -871,6 +887,7 @@ impl TimingContext {
             },
             current_round_action_space: None,
             played_card: None,
+            construction_pays_clay_or_stone: false,
             occupation_fee_discount: None,
             conversion_source_card,
             baking_source_card: match &event.result {
@@ -2385,6 +2402,7 @@ impl Game {
             action_space: None,
             current_round_action_space: None,
             played_card: None,
+            construction_pays_clay_or_stone: false,
             occupation_fee_discount: None,
             conversion_source_card: None,
             baking_source_card: None,
@@ -4725,6 +4743,7 @@ impl Game {
                 u32::try_from(self.state.players[owner].workers.len())
                     .expect("a player cannot have more family members than u32"),
                 cards::TriggerFacts {
+                    construction_pays_clay_or_stone: false,
                     owner_card_supply_food: if card == CardId::Pilgrim
                         && context.target() == Some(Target::Round)
                         && context.boundary == Boundary::Start
@@ -5816,6 +5835,13 @@ impl Game {
                     .collect(),
             );
         }
+        if context.target() == Some(Target::GoodsPay)
+            && context.actor.is_none_or(|owner| {
+                !self.branch_collector_payment_ready(owner, context.operation.event_id)
+            })
+        {
+            return Ok(());
+        }
         if context.target() == Some(Target::CropHarvest)
             && (context.boundary != Boundary::After
                 || context.actor.is_none_or(|owner| {
@@ -5983,6 +6009,7 @@ impl Game {
                 u32::try_from(self.state.players[owner].workers.len())
                     .expect("a player cannot have more family members than u32"),
                 cards::TriggerFacts {
+                    construction_pays_clay_or_stone: false,
                     owner_card_supply_food: 0,
                     bountiful_harvest: None,
                     occupation_fee_discount_used: self
@@ -7040,6 +7067,7 @@ impl Game {
                                     )
                                     .expect("a player cannot have more family members than u32"),
                                     cards::TriggerFacts {
+                                        construction_pays_clay_or_stone: false,
                                         owner_card_supply_food: 0,
                                         bountiful_harvest: None,
                                         occupation_fee_discount_used: frame
@@ -19329,6 +19357,7 @@ mod tests {
             action_space: None,
             current_round_action_space: None,
             played_card: None,
+            construction_pays_clay_or_stone: false,
             occupation_fee_discount: None,
             conversion_source_card: None,
             baking_source_card: None,
@@ -19415,6 +19444,7 @@ mod tests {
             action_space: None,
             current_round_action_space: None,
             played_card: None,
+            construction_pays_clay_or_stone: false,
             occupation_fee_discount: None,
             conversion_source_card: None,
             baking_source_card: None,
@@ -19917,6 +19947,7 @@ mod tests {
             action_space: Some(space.into()),
             current_round_action_space: None,
             played_card: None,
+            construction_pays_clay_or_stone: false,
             occupation_fee_discount: None,
             conversion_source_card: None,
             baking_source_card: None,
@@ -19957,6 +19988,7 @@ mod tests {
             action_space: Some("fishing".into()),
             current_round_action_space: None,
             played_card: None,
+            construction_pays_clay_or_stone: false,
             occupation_fee_discount: None,
             conversion_source_card: None,
             baking_source_card: None,
@@ -20399,6 +20431,7 @@ mod tests {
             action_space: None,
             current_round_action_space: None,
             played_card: None,
+            construction_pays_clay_or_stone: false,
             occupation_fee_discount: None,
             conversion_source_card: None,
             baking_source_card: None,
@@ -21001,6 +21034,7 @@ mod tests {
             action_space: Some("wild_boar".into()),
             current_round_action_space: None,
             played_card: None,
+            construction_pays_clay_or_stone: false,
             occupation_fee_discount: None,
             conversion_source_card: None,
             baking_source_card: None,
@@ -21151,6 +21185,7 @@ mod tests {
             action_space: None,
             current_round_action_space: None,
             played_card: Some(CardId::Woodcutter),
+            construction_pays_clay_or_stone: false,
             occupation_fee_discount: None,
             conversion_source_card: None,
             baking_source_card: None,
@@ -21312,6 +21347,7 @@ mod tests {
             action_space: None,
             current_round_action_space: None,
             played_card: None,
+            construction_pays_clay_or_stone: false,
             occupation_fee_discount: None,
             conversion_source_card: None,
             baking_source_card: None,
@@ -21689,6 +21725,7 @@ mod tests {
             action_space: None,
             current_round_action_space: None,
             played_card: None,
+            construction_pays_clay_or_stone: false,
             occupation_fee_discount: None,
             conversion_source_card: None,
             baking_source_card: None,
@@ -21795,6 +21832,7 @@ mod tests {
             action_space: Some("fishing".into()),
             current_round_action_space: None,
             played_card: None,
+            construction_pays_clay_or_stone: false,
             occupation_fee_discount: None,
             conversion_source_card: None,
             baking_source_card: None,
@@ -23577,6 +23615,7 @@ mod tests {
             action_space: None,
             current_round_action_space: None,
             played_card: None,
+            construction_pays_clay_or_stone: false,
             occupation_fee_discount: None,
             conversion_source_card: None,
             baking_source_card: None,
@@ -23770,6 +23809,7 @@ mod tests {
             action_space: None,
             current_round_action_space: None,
             played_card: None,
+            construction_pays_clay_or_stone: false,
             occupation_fee_discount: None,
             conversion_source_card: None,
             baking_source_card: None,
@@ -24049,6 +24089,7 @@ mod tests {
                 action_space: Some(round_four_space),
                 current_round_action_space: None,
                 played_card: None,
+                construction_pays_clay_or_stone: false,
                 occupation_fee_discount: None,
                 conversion_source_card: None,
                 baking_source_card: None,
@@ -24100,6 +24141,7 @@ mod tests {
             action_space: None,
             current_round_action_space: None,
             played_card: None,
+            construction_pays_clay_or_stone: false,
             occupation_fee_discount: None,
             conversion_source_card: None,
             baking_source_card: None,
@@ -26812,6 +26854,7 @@ mod record_regression_tests {
             action_space: Some("fishing".into()),
             current_round_action_space: None,
             played_card: None,
+            construction_pays_clay_or_stone: false,
             occupation_fee_discount: None,
             conversion_source_card: None,
             baking_source_card: None,

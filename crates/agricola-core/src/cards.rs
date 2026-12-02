@@ -202,6 +202,7 @@ pub enum Target {
     BreadBake,
     CardPlay,
     GoodsConvert,
+    GoodsPay,
     GoodsTake,
     GoodsReceive,
     WorkerPlace,
@@ -474,6 +475,7 @@ pub enum Condition {
     PlannedCardPrintedCostIncludes {
         good: Good,
     },
+    ConstructionPaysClayOrStone,
     PlannedCardPrintedCostExcludes {
         good: Good,
     },
@@ -3414,6 +3416,7 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
         CardId::Stablemaster => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::Shepherd => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::Engineer => (CardKind::Occupation, Inventory::new(), 0, 0),
+        CardId::BranchCollector => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::ClearCutting => (CardKind::MinorImprovement, goods(&[(Wood, 1)]), 1, 0),
         CardId::DebrisDealer => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::HillFarmer | CardId::Permaculturist => {
@@ -5072,6 +5075,12 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
                 vec![gain(Grain, 1)],
             );
             a.condition = Condition::OwnerFamilyExactly { count: 2 };
+            d.abilities.push(a);
+        }
+        CardId::BranchCollector => {
+            let mut a = ability(Target::GoodsPay, Selector::Owner, vec![gain(Wood, 1)]);
+            a.trigger.boundary = Boundary::Before;
+            a.condition = Condition::ConstructionPaysClayOrStone;
             d.abilities.push(a);
         }
         CardId::Engineer => {
@@ -10813,28 +10822,30 @@ pub fn quote_play(
         },
         choice,
     )?;
-    validate_play_stock(id, ctx, &quote)?;
+    validate_play_stock(id, ctx.inventory, ctx.farm, ctx.round, &quote)?;
     Ok(quote)
 }
 
 pub(crate) fn validate_play_stock(
     id: CardId,
-    ctx: &PlayContext<'_>,
+    inventory: &Inventory,
+    farm: FarmFacts,
+    round: u8,
     quote: &PlayQuote,
 ) -> Result<(), CardError> {
     affordable(
-        ctx.inventory,
-        &required_play_stock(id, ctx.round, ctx.farm, &quote.pay)?,
+        inventory,
+        &required_play_stock(id, round, farm, &quote.pay)?,
     )?;
     if let Prerequisite::InventoryGood { good, minimum } = card(id)?.prerequisite
-        && ctx.inventory.get(&good).copied().unwrap_or(0) < minimum
+        && inventory.get(&good).copied().unwrap_or(0) < minimum
     {
         return Err(CardError::PrerequisiteNotMet);
     }
     if let Prerequisite::OwnedGrain { minimum } = card(id)?.prerequisite
-        && u64::from(ctx.inventory.get(&Good::Grain).copied().unwrap_or(0))
-            + u64::from(ctx.farm.planted_grain)
-            + u64::from(ctx.farm.card_planted_grain)
+        && u64::from(inventory.get(&Good::Grain).copied().unwrap_or(0))
+            + u64::from(farm.planted_grain)
+            + u64::from(farm.card_planted_grain)
             < u64::from(minimum)
     {
         return Err(CardError::PrerequisiteNotMet);
@@ -13698,6 +13709,7 @@ pub enum WorkerActionRepeat {
 
 #[derive(Clone, Default)]
 pub struct TriggerFacts<'a> {
+    pub construction_pays_clay_or_stone: bool,
     pub actual_card_payment: Option<&'a Inventory>,
     pub first_paid_resource_claim: Option<Good>,
     /// Actual Food retained on cards whose stock is part of personal supply.
@@ -14809,6 +14821,11 @@ pub fn trigger_effect(
             return Ok(None);
         }
         Condition::RoundIn { rounds } if !rounds.contains(&ctx.round) => return Ok(None),
+        Condition::ConstructionPaysClayOrStone => {
+            if !ctx.card_facts.construction_pays_clay_or_stone {
+                return Ok(None);
+            }
+        }
         Condition::PlannedCardPrintedCostIncludes { good } => {
             let Some(card_id) = ctx.played_card else {
                 return Ok(None);

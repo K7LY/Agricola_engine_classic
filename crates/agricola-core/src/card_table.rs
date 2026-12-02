@@ -4,7 +4,7 @@
 //! Game adapters prepare the payment, debit it at pay.body, and commit card
 //! activation at card-play.body. Effect execution and event dispatch stay outside.
 use crate::cards::{
-    self, CardError, CardId, CardKind, CardPlayTiming, CostChoice, Effect, FarmFacts, PlayContext,
+    self, CardError, CardId, CardKind, CardPlayTiming, CostChoice, Effect, FarmFacts,
     PlayDisposition, PlayPlanContext, PlayQuote, ReservationResolution, ScheduleRepeat,
     ScheduledReceipt,
 };
@@ -1029,58 +1029,16 @@ impl CardTable {
         contextual_play_cost: Inventory,
         round: u8,
     ) -> Result<PreparedPlay, TableError> {
-        let CardPlayConditions {
-            occupation_food_cost,
-            farm,
-            owner_on_fishing,
-        } = conditions;
-        self.validate_play_source(player, id)?;
-        self.validate_occupation_fee_discount(&choice)?;
-        check_round(round)?;
-        if matches!(
-            cards::card(id)?.prerequisite,
-            cards::Prerequisite::OwnerFamilyOnFishing
-        ) && !owner_on_fishing
-        {
-            return Err(CardError::PrerequisiteNotMet.into());
-        }
-        let owned_cards: Vec<_> = self.rule_cards(player)?.into_iter().collect();
-        let other_player_occupations = self.other_player_minor_occupation_counts(player);
-        let context = PlayContext {
-            inventory,
-            owned_cards: &owned_cards,
-            occupations: self.occupation_count(player)?,
-            other_player_occupations: &other_player_occupations,
-            farm,
-            occupation_food_cost,
-            round,
-        };
-        let quote = Self::quote_with_context(
-            id,
-            &PlayPlanContext {
-                owned_cards: context.owned_cards,
-                occupations: context.occupations,
-                other_player_occupations: context.other_player_occupations,
-                farm: context.farm,
-                occupation_food_cost: context.occupation_food_cost,
-                round: context.round,
-            },
-            choice.clone(),
-            &contextual_play_cost,
-        )?;
-        cards::validate_play_stock(id, &context, &quote)?;
-        let resource_reduction_sources =
-            self.chosen_resource_reduction_sources(player, id, &choice, farm)?;
-        Ok(PreparedPlay {
-            resource_reduction_sources,
+        let prepared = self.plan_play_with_conditions_and_cost(
             player,
-            card: id,
-            round,
-            cost_choice: choice,
-            occupation_food_cost,
+            id,
+            choice,
+            conditions,
             contextual_play_cost,
-            quote,
-        })
+            round,
+        )?;
+        cards::validate_play_stock(id, inventory, conditions.farm, round, prepared.quote())?;
+        Ok(prepared)
     }
     fn chosen_resource_reduction_sources(
         &self,

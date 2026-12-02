@@ -1306,6 +1306,22 @@ impl Farm {
         usize,
         Option<crate::wood_carver::FarmDiscount>,
     )> {
+        self.legal_build_plans_with_room_wood(stock, room_costs, stable_costs, options, false)
+    }
+
+    pub(crate) fn legal_build_plans_with_room_wood(
+        &self,
+        stock: &Inventory,
+        room_costs: &[Inventory],
+        stable_costs: &[Vec<Inventory>],
+        options: BuildPlanOptions<'_>,
+        branch_collector: bool,
+    ) -> Vec<(
+        FarmPlan,
+        Vec<usize>,
+        usize,
+        Option<crate::wood_carver::FarmDiscount>,
+    )> {
         use crate::wood_carver::FarmDiscount;
         let BuildPlanOptions {
             wood_carver,
@@ -1317,6 +1333,9 @@ impl Farm {
         } = options;
         let stored_available = stored_reed.map_or(0, |budget| budget.available);
         let mut total_stock = stock.clone();
+        if branch_collector {
+            crate::branch_collector::supply_wood(&mut total_stock);
+        }
         if stored_available > 0 {
             *total_stock.entry(Good::Reed).or_default() = total_stock
                 .get(&Good::Reed)
@@ -1337,13 +1356,21 @@ impl Farm {
             stock.clone(),
             stored_available,
             None,
+            branch_collector,
         )]);
         let mut farms = BTreeMap::from([(Vec::new(), self.clone())]);
         let mut stable_geometry = BTreeMap::new();
         let mut seen = BTreeSet::new();
         let mut per_geometry = BTreeMap::new();
         let mut plans = BTreeSet::new();
-        while let Some((rooms, choices, remaining, stored_remaining, selected)) = states.pop_front()
+        while let Some((
+            rooms,
+            choices,
+            remaining,
+            stored_remaining,
+            selected,
+            wood_receipt_available,
+        )) = states.pop_front()
         {
             let farm = farms.get(&rooms).expect("planned farm").clone();
             let stable_plans = stable_geometry.entry(rooms.clone()).or_insert_with(|| {
@@ -1451,23 +1478,29 @@ impl Farm {
                         if card_reed > 0 {
                             *payment.get_mut(&Good::Reed).expect("positive room Reed") -= card_reed;
                         }
-                        if !affordable_inventory(&remaining, &payment) {
+                        let earns_wood = wood_receipt_available
+                            && crate::branch_collector::uses_clay_or_stone(&payment);
+                        let stock =
+                            crate::branch_collector::projected_stock(&remaining, earns_wood);
+                        if !affordable_inventory(&stock, &payment) {
                             continue;
                         }
                         let next_stored = stored_remaining - card_reed;
-                        let mut after_pay = remaining.clone();
+                        let mut after_pay = stock.into_owned();
                         for (&good, &amount) in &payment {
                             *after_pay.entry(good).or_default() -= amount;
                         }
                         after_pay.retain(|_, amount| *amount > 0);
                         let mut next_rooms = rooms.clone();
                         next_rooms.push(cell);
+                        let wood_receipt_available = wood_receipt_available && !earns_wood;
                         if compact
                             && !seen.insert((
                                 next_rooms.clone(),
                                 after_pay.clone(),
                                 next_stored,
                                 discount,
+                                wood_receipt_available,
                             ))
                         {
                             continue;
@@ -1489,6 +1522,7 @@ impl Farm {
                             after_pay,
                             next_stored,
                             discount,
+                            wood_receipt_available,
                         ));
                     }
                 }

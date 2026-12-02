@@ -2,7 +2,7 @@
 //!
 //! This is deliberately not a complete Agricola engine. Unsupported action
 //! branches remain visible and reject execution. The trace exposes extension
-//! points. Ten majors and 622 handcards execute through explicit effects;
+//! points. Ten majors and 623 handcards execute through explicit effects;
 //! the remaining physical cards are dealt but reject unsupported play.
 
 use serde::{Deserialize, Serialize};
@@ -17,6 +17,7 @@ pub mod auctions;
 mod baking;
 mod begging;
 pub mod bountiful_harvest;
+mod branch_collector;
 pub mod card_random;
 pub use begging::BeggingOrigin;
 mod card_resource_storage;
@@ -3099,7 +3100,10 @@ impl Game {
             | Stage::CardDisposition
             | Stage::CardAfter => {
                 let next = self.advance_card(&mut pending)?;
-                if matches!(pending.stage, Stage::CardBody | Stage::CardPaymentBody) {
+                if matches!(
+                    pending.stage,
+                    Stage::CardBody | Stage::CardPaymentBefore | Stage::CardPaymentBody
+                ) {
                     event = pending.trace();
                 }
                 next
@@ -3113,7 +3117,10 @@ impl Game {
             | Stage::PaymentBody
             | Stage::PaymentAfter => {
                 let next = self.advance_farm(&mut pending)?;
-                if matches!(pending.stage, Stage::FarmBody | Stage::PaymentBody) {
+                if matches!(
+                    pending.stage,
+                    Stage::FarmBody | Stage::PaymentBefore | Stage::PaymentBody
+                ) {
                     event = pending.trace();
                 }
                 if pending.stage == Stage::FarmBody {
