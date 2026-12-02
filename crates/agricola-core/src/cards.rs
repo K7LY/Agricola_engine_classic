@@ -3726,6 +3726,7 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
         CardId::Conservator => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::Fisherman => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::Ratcatcher => (CardKind::Occupation, Inventory::new(), 0, 0),
+        CardId::Keys => (CardKind::MinorImprovement, goods(&[(Stone, 1)]), 0, 1),
         CardId::FieldWarden => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::HeadOfTheFamily => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::ClayDigger => (CardKind::Occupation, Inventory::new(), 0, 0),
@@ -5608,6 +5609,10 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
                 "renovate_then_improvement",
                 "renovate_then_fences",
             ],
+            minimum_round: 1,
+        }),
+        CardId::Keys => d.modifiers.push(Modifier::OccupiedActionSpaces {
+            spaces: &["build_rooms_or_stables"],
             minimum_round: 1,
         }),
         CardId::HeadOfTheFamily => d.modifiers.push(Modifier::OccupiedActionSpaces {

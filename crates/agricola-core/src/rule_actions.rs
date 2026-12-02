@@ -26699,6 +26699,33 @@ mod record_regression_tests {
     }
 
     #[test]
+    fn alpha_keys_access_only_the_main_construction_space_used_by_another_player() {
+        let mut game = fixture(0, [vec![CardId::Keys], vec![], vec![], vec![], vec![]]);
+        activate(&mut game, 0, CardId::Keys);
+        let main = "build_rooms_or_stables";
+        let alternative = "p5_build_room_or_traveling_players";
+        game.state.players[1].workers[0] = Some(main.into());
+        game.state.players[2].workers[0] = Some(alternative.into());
+        let family = crate::WorkerRef::Family { index: 0 };
+
+        assert!(matches!(
+            game.placement_permission(0, family, main),
+            Ok(Some(stored_goods::PlacementPermission::SourceAccess(source)))
+                if source.card() == CardId::Keys
+        ));
+        assert_eq!(
+            game.placement_permission(0, family, alternative),
+            Err(RuleError::OccupiedSpace(alternative.into()))
+        );
+
+        game.state.players[0].workers[0] = Some(main.into());
+        assert_eq!(
+            game.placement_permission(0, crate::WorkerRef::Family { index: 1 }, main),
+            Err(RuleError::OccupiedSpace(main.into()))
+        );
+    }
+
+    #[test]
     fn k_sleeping_corner_occupied_growth_permission_checks_round_and_own_occupancy() {
         let card: CardId = "101139".parse().unwrap();
         let mut hands = std::array::from_fn(|_| vec![]);
