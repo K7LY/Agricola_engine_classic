@@ -6,6 +6,7 @@ use crate::farm::{AnimalPlacement, CellId, EdgeId};
 #[serde(rename_all = "snake_case")]
 pub enum FarmCardAction {
     ClaimField,
+    PlaceAppleTree,
     ConvertStableToWineCellar,
     PlaceWagonFort,
     ReturnWagonFort,
@@ -18,6 +19,9 @@ pub enum FarmCardAction {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum FarmCardMovement {
+    PlaceAppleTree {
+        cell: CellId,
+    },
     ClaimField {
         cell: CellId,
     },
@@ -63,6 +67,7 @@ impl FarmCardMovement {
     pub(crate) fn action(&self) -> FarmCardAction {
         match self {
             Self::ClaimField { .. } => FarmCardAction::ClaimField,
+            Self::PlaceAppleTree { .. } => FarmCardAction::PlaceAppleTree,
             Self::ConvertStableToWineCellar { .. } => FarmCardAction::ConvertStableToWineCellar,
             Self::PlaceWagonFort { .. } => FarmCardAction::PlaceWagonFort,
             Self::ReturnWagonFort { .. } => FarmCardAction::ReturnWagonFort,
@@ -76,6 +81,7 @@ impl FarmCardMovement {
     pub(crate) fn target(&self) -> &'static str {
         match self {
             Self::ClaimField { .. } => "field-claim",
+            Self::PlaceAppleTree { .. } => "apple-tree-place",
             Self::ConvertStableToWineCellar { .. } => "wine-cellar-convert",
             Self::PlaceWagonFort { .. } => "wagon-fort-place",
             Self::ReturnWagonFort { .. } => "wagon-fort-return",
@@ -101,6 +107,13 @@ impl Game {
                 .into_iter()
                 .filter(|&cell| actor.farm.claim_field(cell).is_ok())
                 .map(|cell| FarmCardMovement::ClaimField { cell })
+                .collect(),
+            FarmCardAction::PlaceAppleTree => actor
+                .farm
+                .empty_fields()
+                .into_iter()
+                .filter(|&cell| actor.farm.place_apple_tree(cell).is_ok())
+                .map(|cell| FarmCardMovement::PlaceAppleTree { cell })
                 .collect(),
             FarmCardAction::ConvertStableToWineCellar => actor
                 .farm
@@ -235,6 +248,9 @@ impl Game {
             FarmCardMovement::ClaimField { cell } => {
                 before.claim_field(*cell).map_err(|_| invalid())?
             }
+            FarmCardMovement::PlaceAppleTree { cell } => {
+                before.place_apple_tree(*cell).map_err(|_| invalid())?
+            }
             FarmCardMovement::ConvertStableToWineCellar { cell } => before
                 .convert_stable_to_wine_cellar(*cell)
                 .map_err(|_| invalid())?,
@@ -306,6 +322,7 @@ impl Game {
         }
         let card = match movement {
             FarmCardMovement::ClaimField { .. } => CardId::FiveYearPlan,
+            FarmCardMovement::PlaceAppleTree { .. } => CardId::AppleTree,
             FarmCardMovement::ConvertStableToWineCellar { .. } => CardId::WineCellar,
             FarmCardMovement::PlaceWagonFort { .. } | FarmCardMovement::ReturnWagonFort { .. } => {
                 CardId::WagonFort
@@ -370,12 +387,13 @@ mod tests {
         }
         panic!("short card operation did not settle");
     }
-    fn play_fixture(card: CardId) -> Game {
+    fn play_fixture(card: CardId, farm: Farm) -> Game {
         let mut game = Game::new(7, 0).unwrap();
         game.state.card_table =
             crate::card_table::CardTable::new([vec![card], vec![], vec![], vec![], vec![]])
                 .unwrap();
         game.state.players[0].inventory = goods(&[(Good::Wood, 1)]);
+        game.state.players[0].farm = farm;
         apply(
             &mut game,
             Command::Place {
@@ -401,8 +419,75 @@ mod tests {
         game
     }
     #[test]
+    fn apple_tree_marks_a_field_without_putting_wood_on_it() {
+        let [tree, empty] = [2, 3].map(|cell| CellId::try_from(cell).unwrap());
+        let (farm, _) = Farm::new()
+            .plan(FarmPlan::Plow {
+                source: PlowSource::Ordinary,
+                cells: vec![tree, empty],
+            })
+            .unwrap();
+        let mut game = play_fixture(CardId::AppleTree, farm);
+        until(&mut game, |game| game.timing_observation().is_some());
+        let timing = game.timing_observation().unwrap();
+        let choice = &timing.choices[0];
+        assert_eq!(choice.source_card, CardId::AppleTree);
+        assert_eq!(choice.execution, abilities::Execution::Mandatory);
+        apply(
+            &mut game,
+            Command::ChooseEffectOption {
+                player: 0,
+                key: choice.key,
+                option: EffectOption::FarmCardMovement {
+                    movement: FarmCardMovement::PlaceAppleTree { cell: tree },
+                },
+            },
+        );
+        until(&mut game, |game| {
+            game.state.pending.is_none() && game.state.lifecycle.is_empty()
+        });
+
+        let player = &game.state.players[0];
+        assert_eq!(
+            player.farm.purpose_markers().get(&tree),
+            Some(&farm::FarmPurposeMarker::AppleTree {})
+        );
+        assert_eq!(player.farm.empty_fields(), vec![empty]);
+        assert_eq!(player.farm.scoring_field_count(), 2);
+        assert!(player.farm.crops().is_empty() && player.inventory.is_empty());
+        assert_eq!(player.farm.used_fence_pieces(), 0);
+        assert_eq!(game.calculate_outcome().scores[0].cards, 1);
+        assert!(
+            player
+                .farm
+                .plan(FarmPlan::Sow {
+                    plantings: vec![farm::Planting {
+                        site: tree.into(),
+                        crop: farm::Crop::Grain
+                    }],
+                })
+                .is_err()
+        );
+
+        let operation = game.operation("harvest-field", None).unwrap();
+        let boundary = rounds::LifecycleStep::new(
+            Phase::Harvest,
+            game.state.round,
+            &operation,
+            Some(Boundary::During),
+            None,
+            rounds::LifecycleEffect::None,
+        )
+        .event;
+        game.enter_timing(crate::rule_actions::TimingContext::from_lifecycle(&boundary).unwrap())
+            .unwrap();
+        until(&mut game, |game| game.state.lifecycle.is_empty());
+        assert_eq!(game.state.players[0].inventory, goods(&[(Good::Food, 1)]));
+    }
+
+    #[test]
     fn z_maypole_printed_play_chooses_cell_and_owner_tip_keeps_piece() {
-        let mut game = play_fixture(CardId::Maypole);
+        let mut game = play_fixture(CardId::Maypole, Farm::new());
         until(&mut game, |g| {
             g.timing_observation()
                 .is_some_and(|t| t.choices.iter().any(|c| c.source_card == CardId::Maypole))
@@ -546,7 +631,7 @@ mod tests {
     }
     #[test]
     fn z_dozing_bull_conserves_fences_and_all_live_animals_without_build_rewards() {
-        let mut game = play_fixture(CardId::DozingBull);
+        let mut game = play_fixture(CardId::DozingBull, Farm::new());
         until(&mut game, |g| {
             g.state.pending.is_none() && g.state.lifecycle.is_empty()
         });

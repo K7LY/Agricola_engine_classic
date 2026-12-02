@@ -194,6 +194,7 @@ impl<'de> Deserialize<'de> for Cell {
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum FarmPurposeMarker {
     ClaimedField {},
+    AppleTree {},
     WineCellar {},
     WagonFort {},
     HopsField { fences: u8 },
@@ -201,7 +202,7 @@ pub enum FarmPurposeMarker {
 impl FarmPurposeMarker {
     fn fence_pieces(self) -> usize {
         match self {
-            Self::WineCellar {} | Self::ClaimedField {} => 0,
+            Self::WineCellar {} | Self::ClaimedField {} | Self::AppleTree {} => 0,
             Self::WagonFort {} => 1,
             Self::HopsField { fences } => usize::from(fences),
         }
@@ -726,6 +727,25 @@ impl Farm {
         self.0.purpose_markers.iter().find_map(|(&cell, marker)| {
             matches!(marker, FarmPurposeMarker::ClaimedField {}).then_some(cell)
         })
+    }
+    pub(crate) fn place_apple_tree(&self, cell: CellId) -> Result<Self, FarmError> {
+        if !self.empty_fields().contains(&cell)
+            || self
+                .0
+                .purpose_markers
+                .values()
+                .any(|marker| matches!(marker, FarmPurposeMarker::AppleTree {}))
+        {
+            return Err(invalid(
+                "Apple Tree requires an unmarked empty physical field",
+            ));
+        }
+        let mut next = self.clone();
+        next.0
+            .purpose_markers
+            .insert(cell, FarmPurposeMarker::AppleTree {});
+        next.validate()?;
+        Ok(next)
     }
     pub fn claim_field(&self, cell: CellId) -> Result<Self, FarmError> {
         if self.claimed_field().is_some() || !self.empty_fields().contains(&cell) {
@@ -2073,7 +2093,7 @@ impl Farm {
         }
         for (&cell, marker) in &self.0.purpose_markers {
             let valid = match marker {
-                FarmPurposeMarker::ClaimedField {} => {
+                FarmPurposeMarker::ClaimedField {} | FarmPurposeMarker::AppleTree {} => {
                     matches!(self.cell(cell), Cell::Field { stacks, .. } if stacks.is_empty())
                 }
                 FarmPurposeMarker::WineCellar {} => {
@@ -2122,6 +2142,18 @@ impl Farm {
             ));
         }
 
+        if self
+            .0
+            .purpose_markers
+            .values()
+            .filter(|m| matches!(m, FarmPurposeMarker::AppleTree {}))
+            .count()
+            > 1
+        {
+            return Err(FarmError::InvalidState(
+                "only one Apple Tree may occupy a farm".into(),
+            ));
+        }
         if self
             .0
             .purpose_markers

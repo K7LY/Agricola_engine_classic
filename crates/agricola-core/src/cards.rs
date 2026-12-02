@@ -3651,6 +3651,7 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
         CardId::TenantFarmer => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::FiveYearPlan => (CardKind::MinorImprovement, Inventory::new(), 0, 0),
         CardId::WineCellar => (CardKind::MinorImprovement, goods(&[(Stone, 2)]), 0, 1),
+        CardId::AppleTree => (CardKind::MinorImprovement, goods(&[(Wood, 1)]), 0, 1),
         CardId::WagonFort => (CardKind::MinorImprovement, Inventory::new(), 0, 0),
         CardId::HopsField => (CardKind::MinorImprovement, Inventory::new(), 0, 0),
         CardId::Maypole => (CardKind::MinorImprovement, goods(&[(Wood, 1)]), 0, 0),
@@ -8233,6 +8234,17 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
                 Condition::Always,
                 GrantedAction::SowFiveYearPlan,
             ));
+        }
+        CardId::AppleTree => {
+            d.prerequisite = Prerequisite::EmptyPhysicalFields { minimum: 1 };
+            let mut place = ability(Target::CardPlay, Selector::OwnerSourcePlay, vec![]);
+            place.effect = AbilityEffect::FarmCardAction {
+                action: crate::z_animal_fences::FarmCardAction::PlaceAppleTree,
+            };
+            d.abilities.push(place);
+            let mut income = ability(Target::HarvestField, Selector::Owner, vec![gain(Food, 1)]);
+            income.trigger.boundary = Boundary::During;
+            d.abilities.push(income);
         }
         CardId::WineCellar => {
             d.prerequisite = Prerequisite::UnfencedStables { minimum: 1 };
