@@ -4912,6 +4912,41 @@ mod tests {
     }
 
     #[test]
+    fn gamma_honeymoon_allows_any_family_member_to_act_until_two_are_left_at_home() {
+        let mut game = fixture();
+        let card = CardId::Honeymoon;
+        game.state.players[0].inventory.insert(Good::Food, 2);
+        game.state.card_table =
+            CardTable::new([vec![card], vec![], vec![], vec![], vec![]]).unwrap();
+        direct_play(&mut game, 0, card, CostChoice::Resources);
+        game.state.players[0].workers.push(None);
+        game.state.round = 14;
+        let can_place = |g: &Game, index| {
+            g.person_availability(0, WorkerRef::Family { index })
+                .unwrap()
+                .is_available()
+        };
+        assert!((0..3).all(|index| can_place(&game, index)));
+        apply(
+            &mut game,
+            Command::Place {
+                player: 0,
+                worker: 2,
+                space: "forest".into(),
+            },
+        );
+        run_until(&mut game, |g| g.state.pending.is_none());
+        assert!(game.state.players[0].workers[2].is_some());
+        assert!(!can_place(&game, 0) && !can_place(&game, 1));
+        assert!(
+            game.state.players[0].workers[..2]
+                .iter()
+                .all(Option::is_none)
+        );
+        assert_eq!(game.calculate_outcome().scores[0].cards, 5);
+    }
+
+    #[test]
     fn gamma_silo_girl_reserves_the_remaining_calendar_when_played_in_a_stone_house() {
         let mut game = fixture();
         let girl = CardId::SiloGirl;

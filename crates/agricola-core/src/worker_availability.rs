@@ -338,8 +338,28 @@ impl Game {
         {
             let definition = crate::cards::card(card)
                 .map_err(|error| RuleError::InvalidDecision(format!("card: {error}")))?;
-            let restricted = definition.modifiers.iter().any(|modifier| {
-                matches!(modifier, crate::cards::Modifier::OwnerPeopleRestriction { rounds } if rounds.contains(&self.state.round))
+            let restricted = definition.modifiers.iter().any(|modifier| match modifier {
+                crate::cards::Modifier::OwnerPeopleRestriction { rounds } => {
+                    rounds.contains(&self.state.round)
+                }
+                crate::cards::Modifier::KeepFamilyHome { round, minimum }
+                    if self.state.round == *round && matches!(worker, WorkerRef::Family { .. }) =>
+                {
+                    actor
+                        .workers
+                        .iter()
+                        .enumerate()
+                        .filter(|(index, location)| {
+                            location.is_none()
+                                && !actor.newborns.contains(index)
+                                && self
+                                    .person_on_card(player, WorkerRef::Family { index: *index })
+                                    .is_none()
+                        })
+                        .count()
+                        <= usize::from(*minimum)
+                }
+                _ => false,
             });
             if restricted {
                 let activation = self

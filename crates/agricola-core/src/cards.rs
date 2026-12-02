@@ -1755,6 +1755,10 @@ pub enum Modifier {
     SharedFieldConversion {
         rule: crate::shared_conversions::SharedFieldConversionRule,
     },
+    KeepFamilyHome {
+        round: u8,
+        minimum: u8,
+    },
     /// The owner does not place any people in these rounds, including guests.
     OwnerPeopleRestriction {
         rounds: &'static [u8],
@@ -3928,6 +3932,7 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
         CardId::MilkingHand => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::Greenhouse => (CardKind::MinorImprovement, goods(&[(Wood, 2)]), 1, 1),
         CardId::Maid => (CardKind::Occupation, Inventory::new(), 0, 0),
+        CardId::Honeymoon => (CardKind::MinorImprovement, goods(&[(Food, 2)]), 0, 5),
         CardId::SiloGirl | CardId::Manservant => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::ClayHutBuilder => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::WaterCarrier => (CardKind::Occupation, Inventory::new(), 0, 0),
@@ -4327,7 +4332,7 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
             },
             CardId::Brook => Prerequisite::OwnerFamilyOnFishing,
             CardId::Maypole => Prerequisite::RoundAtMost { maximum: 4 },
-            CardId::HolidayHouse => Prerequisite::RoundAtMost { maximum: 13 },
+            CardId::Honeymoon | CardId::HolidayHouse => Prerequisite::RoundAtMost { maximum: 13 },
             CardId::Ratcatcher => Prerequisite::RoundAtMost { maximum: 9 },
             CardId::CarrotMuseum => Prerequisite::RoundAtMost { maximum: 7 },
             CardId::PrizeWinningSheep => Prerequisite::InventoryGood {
@@ -6193,6 +6198,10 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
                 house_materials,
             });
         }
+        CardId::Honeymoon => d.modifiers.push(Modifier::KeepFamilyHome {
+            round: 14,
+            minimum: 2,
+        }),
         CardId::Kindling => {
             let hearths = &[
                 CardId::Fireplace2,
@@ -11777,6 +11786,7 @@ pub fn evaluate_end_score(
                 | Modifier::StoredCropEndBonus { .. }
                 | Modifier::EndWorkMovement { .. }
                 | Modifier::PersonPlacementPair { .. }
+                | Modifier::KeepFamilyHome { .. }
                 | Modifier::OwnerPeopleRestriction { .. }
                 | Modifier::PreserveHarvestedVegetables
                 | Modifier::PairedGrainSow
