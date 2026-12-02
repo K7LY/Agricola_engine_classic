@@ -30,6 +30,10 @@ pub enum StoredGoodChange {
         receipt_key: BoundaryKey,
         trigger_event_id: u64,
     },
+    TriggeredSupplyReturn {
+        receipt_key: BoundaryKey,
+        trigger_event_id: u64,
+    },
     RoundFuel {
         round_event_id: u64,
     },
@@ -37,6 +41,13 @@ pub enum StoredGoodChange {
         worker_event_id: u64,
     },
 }
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CardStockDestination {
+    Owner,
+    GeneralSupply,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
 pub enum PlacementPermission {
@@ -48,9 +59,10 @@ pub enum PlacementPermission {
 }
 pub(crate) fn ledger_card_stock_good(card: CardId) -> Option<Good> {
     match card {
-        CardId::Bureaucrat | CardId::BountifulHarvest | CardId::FreeRangeChickens => {
-            Some(Good::Food)
-        }
+        CardId::Bureaucrat
+        | CardId::BountifulHarvest
+        | CardId::FreeRangeChickens
+        | CardId::WormBait => Some(Good::Food),
         CardId::Golem => Some(Good::Clay),
         CardId::PineForest => Some(Good::Wood),
         _ => None,
@@ -105,7 +117,8 @@ impl Game {
                     }
                     StoredGoodChange::PlacementPayment { .. }
                     | StoredGoodChange::RoundFuel { .. }
-                    | StoredGoodChange::AuctionPayment { .. } => {
+                    | StoredGoodChange::AuctionPayment { .. }
+                    | StoredGoodChange::TriggeredSupplyReturn { .. } => {
                         balance = balance
                             .checked_sub(*amount)
                             .expect("payment cannot exceed stored quantity")
@@ -564,14 +577,30 @@ impl Game {
                     return Err(RuleError::InvalidDecision("Pine Forest deposit lost its live round or zero-wood condition".into()));
                 }
             }
-            StoredGoodChange::TriggeredSupplyDeposit { receipt_key, trigger_event_id } => {
-                if !self.supply_card_stock_deposit_active(
-                    source,
-                    receipt_key,
-                    trigger_event_id,
-                    good,
-                    amount,
-                ) || self.state.lifecycle_trace.iter().any(|event| {
+            StoredGoodChange::TriggeredSupplyDeposit { receipt_key, trigger_event_id }
+            | StoredGoodChange::TriggeredSupplyReturn { receipt_key, trigger_event_id } => {
+                let expected = self.live_card_stock_effect(source, receipt_key, trigger_event_id);
+                let valid = match (change, expected) {
+                    (
+                        StoredGoodChange::TriggeredSupplyDeposit { .. },
+                        Some(cards::Effect::DepositSupplyToCardStock {
+                            good: offered,
+                            amount: quantity,
+                            ..
+                        }),
+                    )
+                    | (
+                        StoredGoodChange::TriggeredSupplyReturn { .. },
+                        Some(cards::Effect::RemoveFromCardStock {
+                            good: offered,
+                            amount: quantity,
+                            destination: CardStockDestination::GeneralSupply,
+                            ..
+                        }),
+                    ) => offered == good && quantity.get() == amount,
+                    _ => false,
+                };
+                if !valid || self.state.lifecycle_trace.iter().any(|event| {
                     event.boundary.is_none() && matches!(
                         event.result,
                         Some(LifecycleResult::StoredGoodChange {
@@ -582,12 +611,14 @@ impl Game {
                     )
                 }) {
                     return Err(RuleError::InvalidDecision(
-                        "supply deposit lost its live card stock opportunity".into(),
+                        "supply movement lost its live card stock opportunity".into(),
                     ));
                 }
-                self.stored_good_remaining(source, good)
-                    .checked_add(amount)
-                    .ok_or_else(|| RuleError::InvalidDecision("card stock deposit overflow".into()))?;
+                if matches!(change, StoredGoodChange::TriggeredSupplyDeposit { .. }) {
+                    self.stored_good_remaining(source, good)
+                        .checked_add(amount)
+                        .ok_or_else(|| RuleError::InvalidDecision("card stock deposit overflow".into()))?;
+                }
             }
             StoredGoodChange::RoundFuel { round_event_id } => {
                 if source.card != CardId::Golem
@@ -726,7 +757,8 @@ impl Game {
             || (source.card == CardId::PineForest
                 && good == Good::Wood
                 && amount == 5
-                && balance == 5);
+                && balance == 5)
+            || self.active_card_stock_withdrawal(source, good, amount);
         if !permitted {
             return Err(RuleError::InvalidDecision(
                 "stored withdrawal source or balance changed".into(),

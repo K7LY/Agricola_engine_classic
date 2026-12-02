@@ -1010,6 +1010,11 @@ pub enum AbilityEffect {
         good: Good,
         amount: std::num::NonZeroU32,
     },
+    RemoveFromCardStock {
+        good: Good,
+        destination: crate::stored_goods::CardStockDestination,
+        maximum: Option<std::num::NonZeroU32>,
+    },
     PayForPointsWithGoods {
         costs: Vec<Inventory>,
         points: u32,
@@ -3296,6 +3301,7 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
         CardId::PearlSeeker => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::ResourceCollector => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::Birthstone => (CardKind::MinorImprovement, Inventory::new(), 0, 0),
+        CardId::WormBait => (CardKind::MinorImprovement, Inventory::new(), 0, 0),
         CardId::FreeRangeChickens => (
             CardKind::MinorImprovement,
             goods(&[(Wood, 1), (Food, 1)]),
@@ -4480,6 +4486,43 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
                 };
                 d.abilities.push(a);
             }
+        }
+        CardId::WormBait => {
+            use crate::stored_goods::CardStockDestination;
+
+            let mut deposit = ability(
+                Target::ActionUse,
+                Selector::OwnerActionSpace {
+                    space: "plow_field",
+                },
+                vec![],
+            );
+            deposit.effect = AbilityEffect::DepositSupplyToCardStock {
+                good: Food,
+                amount: std::num::NonZeroU32::new(2).unwrap(),
+            };
+            d.abilities.push(deposit);
+
+            let mut receive = ability(
+                Target::ActionUse,
+                Selector::OwnerActionSpace { space: "fishing" },
+                vec![],
+            );
+            receive.effect = AbilityEffect::RemoveFromCardStock {
+                good: Food,
+                destination: CardStockDestination::Owner,
+                maximum: None,
+            };
+            d.abilities.push(receive);
+
+            let mut decay = ability(Target::Harvest, Selector::Owner, vec![]);
+            decay.trigger.boundary = Boundary::End;
+            decay.effect = AbilityEffect::RemoveFromCardStock {
+                good: Food,
+                destination: CardStockDestination::GeneralSupply,
+                maximum: Some(std::num::NonZeroU32::MIN),
+            };
+            d.abilities.push(decay);
         }
         CardId::FreeRangeChickens => {
             let mut deposit = ability(Target::Round, Selector::Owner, vec![]);
@@ -11944,6 +11987,12 @@ pub enum Effect {
         good: Good,
         amount: std::num::NonZeroU32,
     },
+    RemoveFromCardStock {
+        source: CardId,
+        good: Good,
+        destination: crate::stored_goods::CardStockDestination,
+        amount: std::num::NonZeroU32,
+    },
     PayFencedOpponents {
         source: CardId,
     },
@@ -13600,6 +13649,7 @@ pub struct TriggerFacts<'a> {
     /// None for other boundaries or a repeated arrival by the same actor.
     pub renovation_rank: Option<u32>,
     pub source_uses: u32,
+    /// Available card stock, whether it started full or is refilled by effects.
     pub finite_stock_remaining: u32,
     pub price_markers: Option<crate::styrian_oak::PriceMarkerFacts>,
     pub source_used_this_turn: bool,
@@ -15134,6 +15184,23 @@ pub fn trigger_effect(
             Effect::DepositSupplyToCardStock {
                 source: id,
                 good,
+                amount,
+            }
+        }
+        AbilityEffect::RemoveFromCardStock {
+            good,
+            destination,
+            maximum,
+        } => {
+            let available = ctx.card_facts.finite_stock_remaining;
+            let amount = maximum.map_or(available, |limit| available.min(limit.get()));
+            let Some(amount) = std::num::NonZeroU32::new(amount) else {
+                return Ok(None);
+            };
+            Effect::RemoveFromCardStock {
+                source: id,
+                good,
+                destination,
                 amount,
             }
         }
