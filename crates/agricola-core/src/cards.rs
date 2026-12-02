@@ -487,6 +487,7 @@ pub enum Condition {
         minimum: u32,
         maximum: Option<u32>,
     },
+    FamilyTookOneAccumulatedBuildingResource,
     OwnerFamilyExactly {
         count: u32,
     },
@@ -3378,6 +3379,7 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
         CardId::PearlSeeker => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::ResourceCollector => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::Birthstone => (CardKind::MinorImprovement, Inventory::new(), 0, 0),
+        CardId::WheelbarrowPusher => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::GrainSilo => (CardKind::MinorImprovement, goods(&[(Wood, 2)]), 0, 0),
         CardId::OakCask => (CardKind::MinorImprovement, goods(&[(Wood, 1)]), 0, 0),
         CardId::WineCloset => (
@@ -4565,6 +4567,21 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
                 };
                 d.abilities.push(a);
             }
+        }
+        CardId::WheelbarrowPusher => {
+            let mut a = receive_choice_ability(
+                Target::ActionUse,
+                Selector::Owner,
+                [Wood, Clay, Reed, Stone]
+                    .into_iter()
+                    .map(|good| GainOption {
+                        condition: GainOptionCondition::Always,
+                        gains: vec![gain(good, 1), gain(Food, 1)],
+                    })
+                    .collect(),
+            );
+            a.condition = Condition::FamilyTookOneAccumulatedBuildingResource;
+            d.abilities.push(a);
         }
         CardId::WineCloset => {
             d.abilities.push(ability(
@@ -13686,6 +13703,7 @@ pub enum WorkerActionRepeat {
 #[derive(Clone, Default)]
 pub struct TriggerFacts<'a> {
     pub actual_card_payment: Option<&'a Inventory>,
+    pub family_took_one_accumulated_building_resource: bool,
     pub first_paid_resource_claim: Option<Good>,
     /// Actual Food retained on cards whose stock is part of personal supply.
     pub owner_card_supply_food: u32,
@@ -14848,6 +14866,11 @@ pub fn trigger_effect(
         {
             return Ok(None);
         }
+        Condition::FamilyTookOneAccumulatedBuildingResource
+            if !ctx.card_facts.family_took_one_accumulated_building_resource =>
+        {
+            return Ok(None);
+        }
         Condition::OwnerFamilyExactly { count } if ctx.family_counts.owner_current != *count => {
             return Ok(None);
         }
@@ -15054,6 +15077,7 @@ pub fn trigger_effect(
         | Condition::OwnerGoodExactly { .. }
         | Condition::OwnerGoodCountEqualsRound { .. }
         | Condition::CardStockCount { .. }
+        | Condition::FamilyTookOneAccumulatedBuildingResource
         | Condition::OwnerFamilyExactly { .. }
         | Condition::WorkFamilySameBoardCount { .. }
         | Condition::WorkFamilyOnAllBoards

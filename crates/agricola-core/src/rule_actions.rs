@@ -4613,6 +4613,52 @@ impl Game {
             self.owner_completed_movement_action(owner, context.action_cause),
         )
     }
+    fn family_took_one_accumulated_building_resource(
+        &self,
+        owner: usize,
+        context: &TimingContext,
+    ) -> bool {
+        if context.target() != Some(Target::ActionUse)
+            || context.boundary != Boundary::After
+            || context.actor != Some(owner)
+        {
+            return false;
+        }
+        let Some(pending) = self.state.pending.as_ref().filter(|pending| {
+            pending.player == owner
+                && pending.action_operation() == context.operation
+                && pending.taken
+                && matches!(pending.worker, WorkerRef::Family { .. })
+                && (pending.action_use.placement.is_some() || pending.action_use.movement.is_some())
+        }) else {
+            return false;
+        };
+        let Some(cause) = pending
+            .action_cause()
+            .filter(|&cause| Some(cause) == context.action_cause)
+        else {
+            return false;
+        };
+        if !self.state.spaces.iter().any(|space| {
+            space.id == pending.space
+                && space
+                    .refill
+                    .keys()
+                    .any(|&good| cards::is_building_resource(good))
+        }) {
+            return false;
+        }
+        let held = self.deferred_action_receipts();
+        pending.bundles.iter().chain(held.iter()
+            .filter(|receipt| receipt.cause == cause)
+            .flat_map(|receipt| &receipt.bundles))
+            .filter(|bundle| bundle.base && matches!(&bundle.from, GoodsSource::ActionSpace { space } if *space == pending.space))
+            .flat_map(|bundle| &bundle.goods)
+            .filter(|&(&good, _)| cards::is_building_resource(good))
+            .map(|(_, &amount)| u64::from(amount))
+            .sum::<u64>() == 1
+    }
+
     fn bound_card_effect(
         &self,
         card: CardId,
@@ -4836,6 +4882,9 @@ impl Game {
                         .then(|| self.worker_action_repeat(context))
                         .flatten(),
                     owner_births_before_play: self.owner_births_before_play(owner, context),
+                    family_took_one_accumulated_building_resource: card
+                        == CardId::WheelbarrowPusher
+                        && self.family_took_one_accumulated_building_resource(owner, context),
                     owner_grain_harvested_in_phase: self
                         .owner_grain_harvested_in_phase(owner, context),
                     owner_emptied_crop_fields: if card == CardId::EdibleRoots {
@@ -6902,6 +6951,7 @@ impl Game {
                                     .expect("a player cannot have more family members than u32"),
                                     cards::TriggerFacts {
                                         owner_card_supply_food: 0,
+                                        family_took_one_accumulated_building_resource: false,
                                         bountiful_harvest: None,
                                         occupation_fee_discount_used: frame
                                             .context
@@ -26036,6 +26086,84 @@ mod record_regression_tests {
         let mut corrupted = game.clone();
         corrupted.ledger[0].allocator_start = 0;
         assert!(corrupted.validate().is_err());
+    }
+
+    #[test]
+    fn beta_wheelbarrow_pusher_counts_the_actual_accumulation_after_mushroom_retention() {
+        let card = CardId::WheelbarrowPusher;
+        let mushroom = CardId::MushroomCollector;
+        let mut game = fixture(0, [vec![card, mushroom], vec![], vec![], vec![], vec![]]);
+        activate(&mut game, 0, card);
+        activate(&mut game, 0, mushroom);
+        game.state.players[0].inventory.clear();
+        let forest = game
+            .state
+            .spaces
+            .iter_mut()
+            .find(|space| space.id == "forest")
+            .unwrap();
+        forest.accumulation = goods(&[(Good::Wood, 2)]);
+        apply(
+            &mut game,
+            Command::Place {
+                player: 0,
+                worker: 0,
+                space: "forest".into(),
+            },
+        );
+        until(&mut game, |g| g.timing_observation().is_some());
+        let timing = game.timing_observation().unwrap();
+        let [choice] = timing.choices.as_slice() else {
+            panic!("expected Mushroom Collector before taking wood");
+        };
+        assert_eq!(choice.source_card, mushroom);
+
+        let mut take_both = game.clone();
+        apply(&mut take_both, Command::FinishTiming { player: 0 });
+        crate::e_crop_tests::drive(&mut take_both, |g| {
+            g.state.pending.is_none() && g.state.lifecycle.is_empty()
+        });
+        assert_eq!(
+            take_both.state.players[0].inventory,
+            goods(&[(Good::Wood, 2)])
+        );
+
+        apply(
+            &mut game,
+            Command::ChooseEffect {
+                player: 0,
+                key: choice.key,
+            },
+        );
+        until(&mut game, |g| {
+            g.timing_observation().is_some_and(|timing| {
+                timing
+                    .choices
+                    .iter()
+                    .any(|choice| choice.source_card == card)
+            })
+        });
+        let timing = game.timing_observation().unwrap();
+        let [choice] = timing.choices.as_slice() else {
+            panic!("expected Wheelbarrow Pusher after taking the remaining wood");
+        };
+        apply(
+            &mut game,
+            Command::ChooseEffectOption {
+                player: 0,
+                key: choice.key,
+                option: EffectOption::Receive {
+                    goods: goods(&[(Good::Food, 1), (Good::Stone, 1)]),
+                },
+            },
+        );
+        crate::e_crop_tests::drive(&mut game, |g| {
+            g.state.pending.is_none() && g.state.lifecycle.is_empty()
+        });
+        assert_eq!(
+            game.state.players[0].inventory,
+            goods(&[(Good::Wood, 1), (Good::Food, 3), (Good::Stone, 1)])
+        );
     }
 
     #[test]
