@@ -20,17 +20,17 @@ impl Game {
         card: CardId,
         stock: &Inventory,
         card_cost: &Inventory,
+        village_school: bool,
     ) -> bool {
         if card != CardId::Hammer {
             return true;
         }
         let mut remaining = stock.clone();
+        let fees = goods(&[(Good::Wood, self.fenced_opponents(player).len() as u32)]);
         farm_actions::pay_inventory(&mut remaining, card_cost).is_ok()
-            && farm_actions::pay_inventory(
-                &mut remaining,
-                &goods(&[(Good::Wood, self.fenced_opponents(player).len() as u32)]),
-            )
-            .is_ok()
+            && (farm_actions::affordable(&remaining, &fees)
+                || village_school
+                    && crate::village_school::fund_one_shortage(&remaining, &fees).is_some())
     }
     pub(crate) fn validate_immediate_player_transfer(
         &self,
@@ -60,7 +60,7 @@ impl Game {
     pub(crate) fn queue_fenced_opponent_payments(
         &mut self,
         source: CardPlayHistory,
-        action_cause: Option<ActionUseCause>,
+        pending: &Pending,
     ) -> Result<(), RuleError> {
         let recipients = self.fenced_opponents(source.owner);
         let amount = goods(&[(Good::Wood, 1)]);
@@ -69,6 +69,8 @@ impl Game {
             source.card,
             &self.state.players[source.owner].inventory,
             &Inventory::new(),
+            self.village_school_source(source.owner, Some(pending), None)
+                .is_some(),
         ) {
             return Err(RuleError::InsufficientGoods);
         }
@@ -90,7 +92,7 @@ impl Game {
                 },
             );
             for step in steps.iter_mut().skip(begin) {
-                step.event.action_cause = action_cause;
+                step.event.action_cause = pending.action_cause();
                 step.event.subject = Some(LifecycleSubject::ImmediateCardPlayerPayment {
                     source,
                     recipient,
@@ -114,7 +116,7 @@ impl Game {
                 },
             );
             for step in steps.iter_mut().skip(begin) {
-                step.event.action_cause = action_cause;
+                step.event.action_cause = pending.action_cause();
                 step.event.subject = Some(LifecycleSubject::ImmediateCardReceipt {
                     bundle_id,
                     card: source.card,

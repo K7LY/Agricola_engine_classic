@@ -191,35 +191,9 @@ impl Game {
             .filter(|plan| progress.allows_farm(plan))
             .any(|plan| {
                 self.farm_cost_choices(player, &actor.farm, plan, None)
-                    .into_iter()
+                    .iter()
                     .any(|choice| {
-                        self.quote_farm_payment(
-                            player,
-                            &actor.farm,
-                            &choice.plan,
-                            &choice.room_costs,
-                            choice.renovation_cost,
-                            crate::farm_actions::FarmCostContext {
-                                decline_hedge_keeper: choice.decline_hedge_keeper,
-                                wood_substitution: choice.wood_substitution,
-                                grant: None,
-                                work_turn: self.farm_work_turn(),
-                            },
-                            choice.wood_carver,
-                            choice.construction_payment,
-                        )
-                        .and_then(|cost| {
-                            self.personal_farm_payment(
-                                player,
-                                &choice.room_costs,
-                                choice.renovation_cost,
-                                cost,
-                            )
-                        })
-                        .ok()
-                        .is_some_and(|cost| {
-                            crate::farm_actions::affordable(&actor.inventory, &cost)
-                        })
+                        self.farm_choice_affordable(player, &actor.inventory, choice, None)
                     })
             });
         has_simple_plan

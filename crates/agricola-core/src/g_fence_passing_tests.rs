@@ -91,6 +91,100 @@ fn begin_card(game: &mut Game, card: CardId) {
     });
 }
 #[test]
+fn beta_village_school_waives_one_hammer_transfer_without_creating_wood() {
+    let mut game = Game::new(7, 0).unwrap();
+    game.state.card_table = CardTable::new([
+        vec![
+            CardId::Hammer,
+            CardId::VillageSchool,
+            CardId::Woodcutter,
+            CardId::Spices,
+        ],
+        vec![],
+        vec![],
+        vec![],
+        vec![],
+    ])
+    .unwrap();
+    for card in [CardId::Woodcutter, CardId::VillageSchool] {
+        let plan = game
+            .state
+            .card_table
+            .prepare_play(
+                0,
+                card,
+                &goods(&[(Good::Stone, 1), (Good::Reed, 1)]),
+                CostChoice::Resources,
+                (cards::metadata(card).kind == cards::CardKind::Occupation).then_some(0),
+                1,
+            )
+            .unwrap();
+        let activation = game.allocate_id().unwrap();
+        game.state.card_table.commit_play(plan, activation).unwrap();
+    }
+    game.state.players[1].farm = fenced(&[cell(6)]);
+    game.state.players[0].inventory.clear();
+    assert!(
+        !game
+            .card_choices_for_card_at(0, "starting_player", CardId::Hammer)
+            .is_empty()
+    );
+    apply(
+        &mut game,
+        Command::Place {
+            player: 0,
+            worker: 0,
+            space: "starting_player".into(),
+        },
+    );
+    drive(&mut game, |g| {
+        g.legal_actions().iter().any(|command| {
+            matches!(
+                command,
+                Command::ChooseCard {
+                    card: CardId::Hammer,
+                    ..
+                }
+            )
+        })
+    });
+    apply(
+        &mut game,
+        Command::ChooseCard {
+            player: 0,
+            card: CardId::Hammer,
+            cost: CostChoice::Resources,
+        },
+    );
+    drive(&mut game, |g| g.timing_observation().is_some());
+    let timing = game.timing_observation().unwrap();
+    assert_eq!(timing.choices[0].source_card, CardId::VillageSchool);
+    assert_eq!(timing.choices[0].execution, abilities::Execution::Mandatory);
+    apply(
+        &mut game,
+        Command::ChooseEffectOption {
+            player: 0,
+            key: timing.choices[0].key,
+            option: EffectOption::VillageSchoolDiscount {
+                position: 0,
+                resource: Good::Wood,
+            },
+        },
+    );
+    drive(&mut game, |g| {
+        g.state.pending.is_none() && g.state.lifecycle.is_empty()
+    });
+    assert!(!game.state.players[1].inventory.contains_key(&Good::Wood));
+    assert!(
+        game.state
+            .card_table
+            .hand(1)
+            .unwrap()
+            .contains(&CardId::Hammer)
+    );
+}
+
+#[test]
 fn g_hammer_pays_only_snapshotted_fenced_opponents_then_real_fences() {
     let mut game = Game::new(7, 0).unwrap();
     game.state.card_table =

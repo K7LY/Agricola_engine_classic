@@ -462,7 +462,7 @@ impl Game {
             }),
         }
     }
-    fn card_farm_facts_for_play(&self, player: usize, card: CardId) -> cards::FarmFacts {
+    pub(crate) fn card_farm_facts_for_play(&self, player: usize, card: CardId) -> cards::FarmFacts {
         let mut farm = self.card_farm_facts(player);
         if card == CardId::Remodeling {
             farm.remodeling_possible = Some(crate::remodeling::has_remodel_choice(
@@ -1435,6 +1435,66 @@ impl Game {
         );
         inventory
     }
+    fn village_school_card_quotes<'a>(
+        &self,
+        plan: &'a PreparedPlay,
+        pending: Option<&Pending>,
+    ) -> Vec<std::borrow::Cow<'a, PreparedPlay>> {
+        use std::borrow::Cow;
+        let mut quotes = vec![Cow::Borrowed(plan)];
+        if self
+            .village_school_source(plan.player(), pending, Some(plan.card()))
+            .is_some()
+        {
+            for resource in crate::village_school::MATERIALS {
+                let mut discounted = plan.clone();
+                if discounted.apply_village_school_discount(resource).is_ok() {
+                    quotes.push(Cow::Owned(discounted));
+                }
+            }
+        }
+        quotes
+    }
+
+    fn validate_card_before_payment_stock(
+        &self,
+        plan: &PreparedPlay,
+        stock: &Inventory,
+        farm: cards::FarmFacts,
+        pending: Option<&Pending>,
+    ) -> Result<(), RuleError> {
+        let player = plan.player();
+        let mut error = RuleError::InsufficientGoods;
+        for plan in self.village_school_card_quotes(plan, pending) {
+            let payment = &plan.quote().pay;
+            let village_school = plan.card() == CardId::Hammer
+                && !plan.uses_village_school()
+                && self
+                    .village_school_source(player, pending, Some(plan.card()))
+                    .is_some();
+            match self
+                .state
+                .card_table
+                .validate_prepared_play_stock(&plan, stock, farm)
+                .map_err(card_error)
+            {
+                Ok(())
+                    if self.immediate_player_fees_affordable(
+                        player,
+                        plan.card(),
+                        stock,
+                        payment,
+                        village_school,
+                    ) =>
+                {
+                    return Ok(());
+                }
+                Ok(()) => {}
+                Err(rejected) => error = rejected,
+            }
+        }
+        Err(error)
+    }
     pub(crate) fn card_choices(&self, player: usize) -> Vec<Command> {
         if let Some(pending) = self
             .state
@@ -1577,23 +1637,25 @@ impl Game {
         costs
             .into_iter()
             .filter(|cost| {
+                let conditions = self.card_play_conditions_for(player, card, occupation_food_cost);
                 self.state
                     .card_table
-                    .prepare_play_with_conditions(
+                    .plan_play_with_conditions_and_cost(
                         player,
                         card,
-                        &before_inventory,
                         cost.clone(),
-                        self.card_play_conditions_for(player, card, occupation_food_cost),
+                        conditions,
+                        Inventory::new(),
                         self.state.round,
                     )
-                    .is_ok_and(|prepared| {
-                        self.immediate_player_fees_affordable(
-                            player,
-                            card,
+                    .is_ok_and(|plan| {
+                        self.validate_card_before_payment_stock(
+                            &plan,
                             &before_inventory,
-                            &prepared.quote().pay,
+                            conditions.farm,
+                            self.state.pending.as_ref(),
                         )
+                        .is_ok()
                     })
             })
             .map(|cost| Command::ChooseCard { player, card, cost })
@@ -1677,25 +1739,26 @@ impl Game {
                 occupation_food_cost,
                 &contextual_play_cost,
             ) {
+                let conditions = self.card_play_conditions_for(player, card, occupation_food_cost);
                 if self
                     .state
                     .card_table
-                    .prepare_play_with_conditions_and_cost(
+                    .plan_play_with_conditions_and_cost(
                         player,
                         card,
-                        &before_inventory,
                         cost.clone(),
-                        self.card_play_conditions_for(player, card, occupation_food_cost),
+                        conditions,
                         contextual_play_cost.clone(),
                         self.state.round,
                     )
-                    .is_ok_and(|prepared| {
-                        self.immediate_player_fees_affordable(
-                            player,
-                            card,
+                    .is_ok_and(|plan| {
+                        self.validate_card_before_payment_stock(
+                            &plan,
                             &before_inventory,
-                            &prepared.quote().pay,
+                            conditions.farm,
+                            self.state.pending.as_ref(),
                         )
+                        .is_ok()
                     })
                 {
                     choices.push(Command::ChooseCard { player, card, cost });
@@ -1854,6 +1917,7 @@ impl Game {
             .uses_wood_carver()
             .then(|| self.wood_carver_available(player))
             .flatten();
+        let conditions = self.card_play_conditions_for(player, card, occupation_food_cost);
         let prepared = self
             .state
             .card_table
@@ -1861,7 +1925,7 @@ impl Game {
                 player,
                 card,
                 cost,
-                self.card_play_conditions_for(player, card, occupation_food_cost),
+                conditions,
                 contextual_play_cost,
                 self.state.round,
             )
@@ -1871,28 +1935,12 @@ impl Game {
         }
         let before_inventory =
             self.card_play_before_inventory(player, card, &self.state.players[player].inventory);
-        self.state
-            .card_table
-            .prepare_play_with_conditions_and_cost(
-                player,
-                card,
-                &before_inventory,
-                prepared.cost_choice().clone(),
-                self.card_play_conditions_for(player, card, occupation_food_cost),
-                prepared.contextual_play_cost().clone(),
-                self.state.round,
-            )
-            .map_err(card_error)?;
-        if card == CardId::Hammer
-            && !self.immediate_player_fees_affordable(
-                player,
-                card,
-                &before_inventory,
-                &prepared.quote().pay,
-            )
-        {
-            return Err(RuleError::InsufficientGoods);
-        }
+        self.validate_card_before_payment_stock(
+            &prepared,
+            &before_inventory,
+            conditions.farm,
+            Some(&pending),
+        )?;
         pending.card_event_id = Some(self.allocate_id()?);
         pending.card_payment_event_id =
             if prepared.quote().pay.is_empty() && prepared.quote().card_food.is_none() {
@@ -2081,22 +2129,42 @@ impl Game {
                     Self::return_to_card_choice(pending);
                     return Ok(Stage::ActionChoice);
                 };
-                // Recompute after before-effects, with current stock. This
-                // prepares payment only; activation still happens later.
-                let prepared = match self.state.card_table.prepare_play_with_conditions_and_cost(
+                let discount =
+                    self.village_school_discount(pending.player, pending.card_payment_event_id);
+                // Recompute after before-effects. The receipt discounts the
+                // finalized quote, before stock prerequisites are checked.
+                let conditions = self.card_play_conditions_for(
                     pending.player,
                     prior.card(),
-                    &self.state.players[pending.player].inventory,
-                    prior.cost_choice().clone(),
-                    self.card_play_conditions_for(
+                    prior.occupation_food_cost(),
+                );
+                let prepared = self
+                    .state
+                    .card_table
+                    .plan_play_with_conditions_and_cost(
                         pending.player,
                         prior.card(),
-                        prior.occupation_food_cost(),
-                    ),
-                    contextual_cost,
-                    self.state.round,
-                ) {
+                        prior.cost_choice().clone(),
+                        conditions,
+                        contextual_cost,
+                        self.state.round,
+                    )
+                    .and_then(|mut prepared| {
+                        if let Some(resource) = discount {
+                            prepared.apply_village_school_discount(resource)?;
+                        }
+                        self.state.card_table.validate_prepared_play_stock(
+                            &prepared,
+                            &self.state.players[pending.player].inventory,
+                            conditions.farm,
+                        )?;
+                        Ok(prepared)
+                    });
+                let prepared = match prepared {
                     Ok(prepared) => prepared,
+                    Err(error) if discount.is_some() => {
+                        return Err(card_error(error));
+                    }
                     Err(_) => {
                         Self::return_to_card_choice(pending);
                         return Ok(Stage::ActionChoice);
@@ -2333,7 +2401,7 @@ impl Game {
                                     event_id: source_activation_event_id,
                                     round: self.state.round,
                                 },
-                                pending.action_cause(),
+                                pending,
                             )?;
                         }
                         cards::Effect::ChooseStoreGood { source, maximum } => {

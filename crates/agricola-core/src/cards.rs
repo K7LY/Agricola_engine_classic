@@ -201,6 +201,7 @@ pub enum Target {
     BreadBake,
     CardPlay,
     GoodsConvert,
+    GoodsPay,
     GoodsTake,
     GoodsReceive,
     WorkerPlace,
@@ -1004,6 +1005,7 @@ pub enum CropBonusRule {
 pub enum AbilityEffect {
     ScheduleWine,
     BuyMail,
+    VillageSchoolDiscount,
     ChooseMoochPeer,
     ClaimMinerStone,
     SeekOccupation,
@@ -3385,6 +3387,12 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
         CardId::PearlSeeker => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::ResourceCollector => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::Birthstone => (CardKind::MinorImprovement, Inventory::new(), 0, 0),
+        CardId::VillageSchool => (
+            CardKind::MinorImprovement,
+            goods(&[(Stone, 1), (Reed, 1)]),
+            1,
+            1,
+        ),
         CardId::WheelbarrowPusher => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::GrainSilo => (CardKind::MinorImprovement, goods(&[(Wood, 2)]), 0, 0),
         CardId::OakCask => (CardKind::MinorImprovement, goods(&[(Wood, 1)]), 0, 0),
@@ -4577,6 +4585,14 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
                 };
                 d.abilities.push(a);
             }
+        }
+        CardId::VillageSchool => {
+            let mut discount = ability(Target::GoodsPay, Selector::Owner, vec![]);
+            discount.trigger.boundary = Boundary::Before;
+            discount.execution = Execution::Optional;
+            discount.limit = Limit::OncePerWorkTurn;
+            discount.effect = AbilityEffect::VillageSchoolDiscount;
+            d.abilities.push(discount);
         }
         CardId::WheelbarrowPusher => {
             let mut a = receive_choice_ability(
@@ -12080,6 +12096,11 @@ pub enum Effect {
         source: CardId,
         vegetables: u32,
     },
+    VillageSchoolDiscount {
+        source: CardId,
+        positions: Vec<usize>,
+        resources: Vec<Good>,
+    },
     ChooseMoochPeer {
         source: CardId,
     },
@@ -13770,6 +13791,8 @@ pub enum WorkerActionRepeat {
 
 #[derive(Clone, Default)]
 pub struct TriggerFacts<'a> {
+    pub village_school_offer: Option<(Vec<usize>, Vec<Good>, bool)>,
+    pub village_school_funds_ability: bool,
     pub actual_card_payment: Option<&'a Inventory>,
     pub family_took_one_accumulated_building_resource: bool,
     pub first_paid_resource_claim: Option<Good>,
@@ -15402,6 +15425,17 @@ pub fn trigger_effect(
             Effect::ClaimMajorFoodMarker { source: id, major }
         }
         AbilityEffect::WithdrawPlantedCrops => Effect::WithdrawPlantedCrops { source: id },
+        AbilityEffect::VillageSchoolDiscount => {
+            let Some((positions, resources, _)) = ctx.card_facts.village_school_offer.as_ref()
+            else {
+                return Ok(None);
+            };
+            Effect::VillageSchoolDiscount {
+                source: id,
+                positions: positions.clone(),
+                resources: resources.clone(),
+            }
+        }
         AbilityEffect::ScheduleWine => {
             if crate::wine_closet::future_wine_rounds(ctx.round).is_empty()
                 || ctx
@@ -15762,7 +15796,9 @@ pub fn trigger_effect(
             paid_gains,
         } => {
             let free_goods = resolve_gains(free_gains);
-            if affordable(ctx.owner_inventory, &cost).is_err() {
+            if affordable(ctx.owner_inventory, &cost).is_err()
+                && !ctx.card_facts.village_school_funds_ability
+            {
                 Effect::Receive {
                     source: id,
                     goods: free_goods,

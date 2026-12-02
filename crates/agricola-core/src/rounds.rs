@@ -258,6 +258,10 @@ pub enum LifecycleResult {
         source: AbilityReceiptSource,
         bonus_points: u32,
     },
+    VillageSchoolDiscount {
+        source: AbilityReceiptSource,
+        resource: Good,
+    },
     DeferredActionReceipt {
         receipt: crate::mail_coach::DeferredActionReceipt,
         bundle_id: u64,
@@ -1218,6 +1222,12 @@ pub(crate) enum LifecycleEffect {
     ArchiveHandCard {
         player: usize,
         source: AbilityReceiptSource,
+        position: usize,
+    },
+    VillageSchoolDiscount {
+        player: usize,
+        source: AbilityReceiptSource,
+        resource: Good,
         position: usize,
     },
     ReceiveBegging {
@@ -3762,6 +3772,20 @@ impl Game {
                     food_after,
                 });
             }
+            LifecycleEffect::VillageSchoolDiscount {
+                player,
+                source,
+                resource,
+                position,
+            } => {
+                step.event.result = Some(self.commit_village_school_discount(
+                    player,
+                    source,
+                    position,
+                    resource,
+                    &step.event.operation,
+                )?);
+            }
             LifecycleEffect::ArchiveHandCard {
                 player,
                 source,
@@ -3943,9 +3967,14 @@ impl Game {
             LifecycleEffect::PayImmediateCardPlayer {
                 source,
                 recipient,
-                goods,
+                mut goods,
             } => {
                 self.validate_immediate_player_transfer(source, recipient)?;
+                self.apply_village_school_discount(
+                    source.owner,
+                    Some(step.event.operation.event_id),
+                    &mut goods,
+                )?;
                 farm_actions::pay_inventory(
                     &mut self.state.players[source.owner].inventory,
                     &goods,
@@ -3955,10 +3984,28 @@ impl Game {
             LifecycleEffect::ReceiveImmediateCardPlayer {
                 source,
                 recipient,
-                goods,
+                mut goods,
                 bundle_id,
             } => {
                 self.validate_immediate_player_transfer(source, recipient)?;
+                self.apply_village_school_discount(
+                    source.owner,
+                    step.event.operation.parent_event_id,
+                    &mut goods,
+                )?;
+                let paid = self.state.lifecycle_trace.iter().any(|event| {
+                    event.boundary.is_none()
+                        && Some(event.operation.event_id) == step.event.operation.parent_event_id
+                        && matches!(&event.subject, Some(LifecycleSubject::ImmediateCardPlayerPayment {
+                            source: paid_source, recipient: paid_recipient, ..
+                        }) if paid_source == &source && *paid_recipient == recipient)
+                        && matches!(&event.result, Some(LifecycleResult::Payment { goods: actual }) if actual == &goods)
+                });
+                if !paid {
+                    return Err(RuleError::InvalidDecision(
+                        "immediate transfer lost its payment".into(),
+                    ));
+                }
                 for (&good, &amount) in &goods {
                     self.state.players[recipient]
                         .inventory
@@ -4826,12 +4873,18 @@ impl Game {
                         ));
                     }
                 }
-                if !self.action_food_ability_payment_available(player, &goods) {
+                let mut paid = goods.clone();
+                self.apply_village_school_discount(
+                    player,
+                    Some(step.event.operation.event_id),
+                    &mut paid,
+                )?;
+                if !self.action_food_ability_payment_available(player, &paid) {
                     return Err(RuleError::InsufficientGoods);
                 }
                 let oak = self.validate_oak_payment(player, &source, &goods)?;
                 let stored_crop = self.validate_crop_storage_payment(player, &source, &goods)?;
-                farm_actions::pay_inventory(&mut self.state.players[player].inventory, &goods)?;
+                farm_actions::pay_inventory(&mut self.state.players[player].inventory, &paid)?;
                 if stored_crop || oak {
                     self.record_source_use(source.use_key(), None)?;
                 }
@@ -4842,7 +4895,7 @@ impl Game {
                         .expect("qualified growth")
                         .growth_amendment = Some(source);
                 }
-                step.event.result = Some(LifecycleResult::Payment { goods });
+                step.event.result = Some(LifecycleResult::Payment { goods: paid });
             }
             LifecycleEffect::AwaitOccupationReplacement { .. }
             | LifecycleEffect::AwaitGovernorSelection { .. }

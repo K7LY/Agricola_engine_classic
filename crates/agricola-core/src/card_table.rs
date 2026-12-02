@@ -99,6 +99,8 @@ pub struct PreparedPlay {
     #[serde(default)]
     contextual_play_cost: Inventory,
     quote: PlayQuote,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    village_school_discount: Option<crate::Good>,
     resource_reduction_sources: Vec<crate::occupation_sources::RuleSource>,
 }
 impl PreparedPlay {
@@ -122,6 +124,21 @@ impl PreparedPlay {
     }
     pub fn quote(&self) -> &PlayQuote {
         &self.quote
+    }
+    pub(crate) fn uses_village_school(&self) -> bool {
+        self.village_school_discount.is_some()
+    }
+    pub(crate) fn apply_village_school_discount(
+        &mut self,
+        resource: crate::Good,
+    ) -> Result<(), TableError> {
+        if self.village_school_discount.is_some()
+            || !crate::village_school::reduce(&mut self.quote.pay, resource)
+        {
+            return Err(TableError::PreparedQuoteChanged);
+        }
+        self.village_school_discount = Some(resource);
+        Ok(())
     }
 }
 
@@ -976,6 +993,7 @@ impl CardTable {
             occupation_food_cost,
             contextual_play_cost,
             quote,
+            village_school_discount: None,
         })
     }
     /// Prepare against final stock after before-effects. This method leaves the
@@ -1034,59 +1052,39 @@ impl CardTable {
         contextual_play_cost: Inventory,
         round: u8,
     ) -> Result<PreparedPlay, TableError> {
-        let CardPlayConditions {
-            occupation_food_cost,
-            farm,
-            owner_on_fishing,
-        } = conditions;
-        self.validate_play_source(player, id)?;
-        self.validate_occupation_fee_discount(&choice)?;
-        check_round(round)?;
-        if matches!(
-            cards::card(id)?.prerequisite,
-            cards::Prerequisite::OwnerFamilyOnFishing
-        ) && !owner_on_fishing
-        {
-            return Err(CardError::PrerequisiteNotMet.into());
-        }
-        let owned_cards: Vec<_> = self.rule_cards(player)?.into_iter().collect();
-        let other_player_occupations = self.other_player_minor_occupation_counts(player);
+        let prepared = self.plan_play_with_conditions_and_cost(
+            player,
+            id,
+            choice,
+            conditions,
+            contextual_play_cost,
+            round,
+        )?;
+        self.validate_prepared_play_stock(&prepared, inventory, conditions.farm)?;
+        Ok(prepared)
+    }
+
+    pub(crate) fn validate_prepared_play_stock(
+        &self,
+        prepared: &PreparedPlay,
+        inventory: &Inventory,
+        farm: FarmFacts,
+    ) -> Result<(), TableError> {
+        let owned_cards: Vec<_> = self.rule_cards(prepared.player)?.into_iter().collect();
+        let other_player_occupations = self.other_player_minor_occupation_counts(prepared.player);
         let context = PlayContext {
             inventory,
             owned_cards: &owned_cards,
-            occupations: self.occupation_count(player)?,
+            occupations: self.occupation_count(prepared.player)?,
             other_player_occupations: &other_player_occupations,
             farm,
-            occupation_food_cost,
-            round,
+            occupation_food_cost: prepared.occupation_food_cost,
+            round: prepared.round,
         };
-        let quote = Self::quote_with_context(
-            id,
-            &PlayPlanContext {
-                owned_cards: context.owned_cards,
-                occupations: context.occupations,
-                other_player_occupations: context.other_player_occupations,
-                farm: context.farm,
-                occupation_food_cost: context.occupation_food_cost,
-                round: context.round,
-            },
-            choice.clone(),
-            &contextual_play_cost,
-        )?;
-        cards::validate_play_stock(id, &context, &quote)?;
-        let resource_reduction_sources =
-            self.chosen_resource_reduction_sources(player, id, &choice, farm)?;
-        Ok(PreparedPlay {
-            resource_reduction_sources,
-            player,
-            card: id,
-            round,
-            cost_choice: choice,
-            occupation_food_cost,
-            contextual_play_cost,
-            quote,
-        })
+        cards::validate_play_stock(prepared.card, &context, &prepared.quote)?;
+        Ok(())
     }
+
     fn chosen_resource_reduction_sources(
         &self,
         player: usize,
@@ -1158,6 +1156,7 @@ impl CardTable {
             occupation_food_cost,
             contextual_play_cost,
             quote,
+            village_school_discount,
         } = prepared;
         self.validate_play_source(player, id)?;
         self.validate_occupation_fee_discount(&cost_choice)?;
@@ -1182,7 +1181,7 @@ impl CardTable {
         }
         let owned_cards: Vec<_> = self.rule_cards(player)?.into_iter().collect();
         let other_player_occupations = self.other_player_minor_occupation_counts(player);
-        let current = Self::quote_with_context(
+        let mut current = Self::quote_with_context(
             id,
             &PlayPlanContext {
                 owned_cards: &owned_cards,
@@ -1195,6 +1194,11 @@ impl CardTable {
             cost_choice,
             &contextual_play_cost,
         )?;
+        if let Some(resource) = village_school_discount
+            && !crate::village_school::reduce(&mut current.pay, resource)
+        {
+            return Err(TableError::PreparedQuoteChanged);
+        }
         if current != quote {
             return Err(TableError::PreparedQuoteChanged);
         }

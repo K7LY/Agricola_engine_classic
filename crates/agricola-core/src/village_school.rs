@@ -1,0 +1,371 @@
+//! A private hand discard reduces one current payment within the acting family's turn.
+use crate::occupation_sources::RuleSource;
+use crate::rounds::LifecycleEffect;
+use crate::*;
+
+pub(crate) const MATERIALS: [Good; 4] = [Good::Wood, Good::Clay, Good::Reed, Good::Stone];
+
+pub(crate) fn reduce(cost: &mut Inventory, resource: Good) -> bool {
+    if !cards::is_building_resource(resource) || cost.get(&resource).copied().unwrap_or(0) == 0 {
+        return false;
+    }
+    farm_actions::pay_inventory(cost, &goods(&[(resource, 1)]))
+        .expect("a positive requested resource was checked");
+    true
+}
+
+pub(crate) fn fund_one_shortage(stock: &Inventory, cost: &Inventory) -> Option<Good> {
+    let mut deficit = None;
+    for (&good, &cost) in cost {
+        let missing = cost.saturating_sub(stock.get(&good).copied().unwrap_or(0));
+        if missing > 0 {
+            if missing != 1 || deficit.is_some() || !cards::is_building_resource(good) {
+                return None;
+            }
+            deficit = Some(good);
+        }
+    }
+    deficit
+}
+
+pub(crate) fn eligible_farm_payment(plan: &farm::FarmPlan) -> bool {
+    matches!(
+        plan,
+        farm::FarmPlan::Build { .. }
+            | farm::FarmPlan::Renovate { .. }
+            | farm::FarmPlan::Fence { .. }
+    )
+}
+
+fn invalid() -> RuleError {
+    RuleError::InvalidDecision("Village School discount is unavailable".into())
+}
+
+impl Game {
+    pub(crate) fn village_school_projected_farm_cost(
+        &self,
+        player: usize,
+        plan: &farm::FarmPlan,
+        stock: &Inventory,
+        cost: &Inventory,
+    ) -> bool {
+        eligible_farm_payment(plan)
+            && self
+                .village_school_source(player, self.state.pending.as_ref(), None)
+                .is_some()
+            && fund_one_shortage(stock, cost).is_some()
+    }
+
+    pub(crate) fn apply_village_school_discount(
+        &self,
+        player: usize,
+        payment: Option<u64>,
+        cost: &mut Inventory,
+    ) -> Result<(), RuleError> {
+        if let Some(resource) = self.village_school_discount(player, payment)
+            && !reduce(cost, resource)
+        {
+            return Err(invalid());
+        }
+        Ok(())
+    }
+
+    pub(crate) fn can_discount_ability_payment(
+        &self,
+        player: usize,
+        cause: Option<ActionUseCause>,
+        cost: &Inventory,
+    ) -> bool {
+        let Some(pending) = self.state.pending.as_ref() else {
+            return false;
+        };
+        pending.action_cause().is_some()
+            && (cause == pending.action_cause()
+                || cause.is_none() && self.state.phase == Phase::Work)
+            && self
+                .village_school_source(player, Some(pending), None)
+                .is_some()
+            && fund_one_shortage(&self.state.players[player].inventory, cost).is_some()
+    }
+
+    pub(crate) fn village_school_source(
+        &self,
+        player: usize,
+        pending: Option<&Pending>,
+        selected_card: Option<CardId>,
+    ) -> Option<RuleSource> {
+        let source = self
+            .state
+            .card_table
+            .rule_source(player, CardId::VillageSchool)?;
+        if !self
+            .state
+            .card_table
+            .hand(player)
+            .ok()?
+            .iter()
+            .any(|&card| Some(card) != selected_card)
+        {
+            return None;
+        }
+        if let Some(pending) = pending {
+            let action = pending.worker_action()?;
+            if pending.player != player
+                || action.player != player
+                || !matches!(action.worker, WorkerRef::Family { .. })
+                || (action.action_use.placement.is_none() && action.action_use.movement.is_none())
+                || self.source_used_in_turn(source.use_key(), Some(action.work_turn_event_id))
+            {
+                return None;
+            }
+        } else if self.state.phase != Phase::Work
+            || self.state.current_player != Some(player)
+            || !self.has_available_family(player)
+        {
+            return None;
+        }
+        Some(source)
+    }
+
+    pub(crate) fn village_school_discount(
+        &self,
+        player: usize,
+        payment: Option<u64>,
+    ) -> Option<Good> {
+        let payment = payment?;
+        self.state.lifecycle_trace.iter().rev().find_map(|event| {
+            if event.actor != Some(player)
+                || event.boundary.is_some()
+                || event.operation.parent_event_id != Some(payment)
+            {
+                return None;
+            }
+            match &event.result {
+                Some(LifecycleResult::VillageSchoolDiscount { resource, .. }) => Some(*resource),
+                _ => None,
+            }
+        })
+    }
+
+    pub(crate) fn village_school_offer(
+        &self,
+        player: usize,
+        event_id: u64,
+    ) -> Option<(Vec<usize>, Vec<Good>, bool)> {
+        let pending = self.state.pending.as_ref()?;
+        let (cost, selected_play) = match pending.stage {
+            Stage::CardPaymentBody if pending.card_payment_event_id == Some(event_id) => {
+                let plan = pending.card_play.as_ref()?;
+                (plan.quote().pay.clone(), Some(plan))
+            }
+            Stage::PaymentBody if pending.farm_trace_operation()?.event_id == event_id => {
+                let fact = pending.farm_fact()?;
+                let cost = self
+                    .personal_farm_payment(
+                        player,
+                        &fact.room_costs,
+                        fact.renovation_cost,
+                        fact.cost.clone(),
+                    )
+                    .ok()?;
+                if !eligible_farm_payment(&fact.plan) {
+                    return None;
+                }
+                (cost, None)
+            }
+            _ => {
+                let cost = self.lifecycle_material_fee(player, pending, event_id)?;
+                (cost, None)
+            }
+        };
+        let selected_card = selected_play.map(|play| play.card());
+        self.village_school_source(player, Some(pending), selected_card)?;
+        let positions = self
+            .state
+            .card_table
+            .hand(player)
+            .ok()?
+            .iter()
+            .enumerate()
+            .filter_map(|(position, &card)| (Some(card) != selected_card).then_some(position))
+            .collect();
+        let held = &self.state.players[player].inventory;
+        let validate_card_stock = |plan: &crate::card_table::PreparedPlay| {
+            self.state
+                .card_table
+                .validate_prepared_play_stock(
+                    plan,
+                    held,
+                    self.card_farm_facts_for_play(player, plan.card()),
+                )
+                .is_ok()
+        };
+        let required = selected_play.map_or_else(
+            || !farm_actions::affordable(held, &cost),
+            |plan| !validate_card_stock(plan),
+        );
+        let resources = MATERIALS
+            .into_iter()
+            .filter(|&material| {
+                if let Some(plan) = selected_play {
+                    let mut discounted = plan.clone();
+                    return discounted.apply_village_school_discount(material).is_ok()
+                        && validate_card_stock(&discounted)
+                        && self.immediate_player_fees_affordable(
+                            player,
+                            discounted.card(),
+                            held,
+                            &discounted.quote().pay,
+                            false,
+                        );
+                }
+                let mut reduced = cost.clone();
+                reduce(&mut reduced, material)
+                    && farm_actions::affordable(held, &reduced)
+                    && self.village_school_following_farm_payments_fit(pending, held, &reduced)
+            })
+            .collect::<Vec<_>>();
+        (!resources.is_empty()).then_some((positions, resources, required))
+    }
+
+    fn lifecycle_material_fee(
+        &self,
+        player: usize,
+        pending: &Pending,
+        event_id: u64,
+    ) -> Option<Inventory> {
+        self.state.lifecycle.iter().find_map(|step| {
+            if step.event.operation.event_id != event_id
+                || step.event.actor != Some(player)
+                || step.event.boundary.is_some()
+                || step.event.operation.target != "goods-pay"
+                || pending.action_cause().is_none()
+                || step
+                    .event
+                    .action_cause
+                    .is_some_and(|cause| Some(cause) != pending.action_cause())
+            {
+                return None;
+            }
+            match &step.effect {
+                LifecycleEffect::PayAbility {
+                    player: payer,
+                    source,
+                    goods,
+                } if *payer == player
+                    && school_ability_fee(source)
+                    && (step.event.action_cause.is_some() || self.state.phase == Phase::Work) =>
+                {
+                    Some(goods.clone())
+                }
+                LifecycleEffect::PayImmediateCardPlayer { source, goods, .. }
+                    if source.owner == player && source.card == CardId::Hammer =>
+                {
+                    Some(goods.clone())
+                }
+                _ => None,
+            }
+        })
+    }
+
+    fn village_school_following_farm_payments_fit(
+        &self,
+        pending: &Pending,
+        stock: &Inventory,
+        payment: &Inventory,
+    ) -> bool {
+        use crate::farm_actions::FarmStep;
+        if pending.stage != Stage::PaymentBody {
+            return true;
+        }
+        let mut stock = stock.clone();
+        if farm_actions::pay_inventory(&mut stock, payment).is_err() {
+            return false;
+        }
+        for step in pending.farm_steps.iter().skip(pending.farm_step_index + 1) {
+            let FarmStep::Operation {
+                fact,
+                payment: Some(_),
+                ..
+            } = step
+            else {
+                continue;
+            };
+            let Ok(cost) = self.personal_farm_payment(
+                pending.player,
+                &fact.room_costs,
+                fact.renovation_cost,
+                fact.cost.clone(),
+            ) else {
+                return false;
+            };
+            if farm_actions::pay_inventory(&mut stock, &cost).is_err() {
+                return false;
+            }
+        }
+        true
+    }
+
+    pub(crate) fn commit_village_school_discount(
+        &mut self,
+        player: usize,
+        source: AbilityReceiptSource,
+        position: usize,
+        resource: Good,
+        operation: &OperationRef,
+    ) -> Result<LifecycleResult, RuleError> {
+        if source.card() != CardId::VillageSchool
+            || operation.target != "discard-hand-card"
+            || operation.parent_event_id != Some(source.trigger_event_id)
+            || !self.ability_payment_active(player, &source)
+            || self
+                .village_school_discount(player, Some(source.trigger_event_id))
+                .is_some()
+        {
+            return Err(invalid());
+        }
+        let (positions, resources, _) = self
+            .village_school_offer(player, source.trigger_event_id)
+            .ok_or_else(invalid)?;
+        if !positions.contains(&position) || !resources.contains(&resource) {
+            return Err(invalid());
+        }
+        let work_turn = self
+            .state
+            .pending
+            .as_ref()
+            .and_then(Pending::worker_action)
+            .map(|action| action.work_turn_event_id)
+            .ok_or_else(invalid)?;
+        self.record_source_use(source.source.use_key(), Some(work_turn))?;
+        self.state
+            .card_table
+            .archive_hand_card(player, position)
+            .map_err(|error| RuleError::InvalidDecision(error.to_string()))?;
+        Ok(LifecycleResult::VillageSchoolDiscount { source, resource })
+    }
+}
+
+fn school_ability_fee(source: &AbilityReceiptSource) -> bool {
+    let Some(index) = source.key.ability_index() else {
+        return false;
+    };
+    cards::card(source.card()).is_ok_and(|definition| {
+        definition
+            .abilities
+            .get(usize::from(index))
+            .is_some_and(|ability| {
+                matches!(
+                    ability.effect,
+                    cards::AbilityEffect::ChoosePayOrReceive { .. }
+                        | cards::AbilityEffect::PayThenReceive { .. }
+                        | cards::AbilityEffect::PayForPointsWithGoods { .. }
+                        | cards::AbilityEffect::BuyCardStock { .. }
+                        | cards::AbilityEffect::FarmCardAction {
+                            action: crate::z_animal_fences::FarmCardAction::PlaceWagonFort
+                                | crate::z_animal_fences::FarmCardAction::PlaceHopsField,
+                        }
+                )
+            })
+    })
+}

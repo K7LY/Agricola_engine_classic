@@ -577,7 +577,7 @@ impl Game {
             .map(|choice| choice.stored_reed())
             .collect::<Vec<_>>();
         let stored_reed = self.pelt_roof_reed(player).map_or(0, |(_, amount)| amount);
-        farm.legal_build_plans(stock, &costs, &[vec![Inventory::new()]], crate::farm::BuildPlanOptions { wood_carver: self.wood_carver_available(player).is_some(), stable_stone_payment: false, stable_wood_costs: None, maximum_rooms: *maximum_rooms as usize, compact_designer: self.state.card_table.rule_source(player, CardId::AlternativeDesigner).is_some(), stored_reed: Some(crate::farm::StoredReedBudget { room_amounts: &room_reed, available: stored_reed }) },).into_iter().filter_map(|(plan, indices, _, wood_carver)| {
+        self.build_plans_with_payment_modifiers(player, farm, stock, &costs, &[vec![Inventory::new()]], crate::farm::BuildPlanOptions { wood_carver: self.wood_carver_available(player).is_some(), stable_stone_payment: false, stable_wood_costs: None, maximum_rooms: *maximum_rooms as usize, compact_designer: self.state.card_table.rule_source(player, CardId::AlternativeDesigner).is_some(), stored_reed: Some(crate::farm::StoredReedBudget { room_amounts: &room_reed, available: stored_reed }) },).into_iter().filter_map(|(plan, indices, _, wood_carver)| {
             if !matches!(&plan, FarmPlan::Build { rooms, stables } if !rooms.is_empty() && stables.is_empty())
                 || !self.granted_farm_plan_matches(player, action, &plan) {
                 return None;
@@ -591,14 +591,42 @@ impl Game {
                 decline_hedge_keeper: false,
                 construction_payment: None,
             };
-            let cost = self.quote_farm_payment(
-                player, farm, &choice.plan, &choice.room_costs, None,
-                FarmCostContext { grant: Some(action), work_turn: self.farm_work_turn(), ..FarmCostContext::default() },
-                choice.wood_carver, None,
-            ).ok()?;
-            let personal = self.personal_farm_payment(player, &choice.room_costs, None, cost).ok()?;
-            affordable(stock, &personal).then_some(choice)
+            self.farm_choice_affordable(player, stock, &choice, Some(action)).then_some(choice)
         }).collect()
+    }
+
+    pub(crate) fn farm_choice_affordable(
+        &self,
+        player: usize,
+        stock: &Inventory,
+        choice: &FarmChoice,
+        grant: Option<&cards::GrantedAction>,
+    ) -> bool {
+        let farm = &self.state.players[player].farm;
+        let Ok(cost) = self
+            .quote_farm_payment(
+                player,
+                farm,
+                &choice.plan,
+                &choice.room_costs,
+                choice.renovation_cost,
+                FarmCostContext {
+                    decline_hedge_keeper: choice.decline_hedge_keeper,
+                    wood_substitution: choice.wood_substitution,
+                    grant,
+                    work_turn: self.farm_work_turn(),
+                },
+                choice.wood_carver,
+                choice.construction_payment,
+            )
+            .and_then(|cost| {
+                self.personal_farm_payment(player, &choice.room_costs, choice.renovation_cost, cost)
+            })
+        else {
+            return false;
+        };
+        affordable(stock, &cost)
+            || self.village_school_projected_farm_cost(player, &choice.plan, stock, &cost)
     }
 
     pub(crate) fn granted_farm_choices_for_stock(
@@ -618,34 +646,7 @@ impl Game {
             .into_iter()
             .filter(|plan| self.granted_farm_plan_matches(player, action, plan))
             .flat_map(|plan| self.farm_cost_choices(player, &actor.farm, plan, Some(action)))
-            .filter(|choice| {
-                let cost = self
-                    .quote_farm_payment(
-                        player,
-                        &actor.farm,
-                        &choice.plan,
-                        &choice.room_costs,
-                        choice.renovation_cost,
-                        FarmCostContext {
-                            decline_hedge_keeper: choice.decline_hedge_keeper,
-                            wood_substitution: choice.wood_substitution,
-                            grant: Some(action),
-                            work_turn: self.farm_work_turn(),
-                        },
-                        choice.wood_carver,
-                        choice.construction_payment,
-                    )
-                    .and_then(|cost| {
-                        self.personal_farm_payment(
-                            player,
-                            &choice.room_costs,
-                            choice.renovation_cost,
-                            cost,
-                        )
-                    })
-                    .ok();
-                cost.is_some_and(|cost| affordable(stock, &cost))
-            })
+            .filter(|choice| self.farm_choice_affordable(player, stock, choice, Some(action)))
             .collect()
     }
 
@@ -1196,6 +1197,51 @@ impl Game {
         }
         choices
     }
+    fn build_plans_with_payment_modifiers(
+        &self,
+        player: usize,
+        farm: &Farm,
+        stock: &Inventory,
+        room_costs: &[Inventory],
+        stable_costs: &[Vec<Inventory>],
+        options: crate::farm::BuildPlanOptions<'_>,
+    ) -> Vec<(
+        FarmPlan,
+        Vec<usize>,
+        usize,
+        Option<wood_carver::FarmDiscount>,
+    )> {
+        let plan =
+            |stock: &Inventory| farm.legal_build_plans(stock, room_costs, stable_costs, options);
+        let mut plans = plan(stock);
+        if self
+            .village_school_source(player, self.state.pending.as_ref(), None)
+            .is_none()
+        {
+            return plans;
+        }
+        for material in crate::village_school::MATERIALS {
+            let mut funded = stock.clone();
+            let quantity = funded.entry(material).or_default();
+            *quantity = quantity.saturating_add(1);
+            plans.extend(plan(&funded));
+        }
+        let mut seen = std::collections::BTreeSet::new();
+        plans.retain(|(plan, costs, stable, discount)| {
+            let FarmPlan::Build { rooms, stables } = plan else {
+                return false;
+            };
+            seen.insert((
+                rooms.clone(),
+                stables.clone(),
+                costs.clone(),
+                *stable,
+                *discount,
+            ))
+        });
+        plans
+    }
+
     fn build_choices(&self, player: usize, stock: &Inventory) -> Vec<FarmChoice> {
         let farm = &self.state.players[player].farm;
         let owned: Vec<_> = self
@@ -1233,8 +1279,10 @@ impl Game {
             .map(|choice| choice.stored_reed())
             .collect::<Vec<_>>();
         let stored_reed = self.pelt_roof_reed(player).map_or(0, |(_, amount)| amount);
-        let choices = farm
-            .legal_build_plans(
+        let choices = self
+            .build_plans_with_payment_modifiers(
+                player,
+                farm,
                 stock,
                 &costs,
                 &stable_costs,
@@ -1538,6 +1586,20 @@ impl Game {
             } else {
                 0
             });
+        let wood = wood.saturating_add(
+            if self
+                .village_school_source(player, self.state.pending.as_ref(), None)
+                .is_some()
+            {
+                if self.construction_payment_source(player).is_some() {
+                    2
+                } else {
+                    1
+                }
+            } else {
+                0
+            },
+        );
         let sawhorse = self
             .state
             .card_table
@@ -2473,34 +2535,7 @@ impl Game {
                         |p| p.progress.allows_farm(plan),
                     )
             })
-            .filter(|choice| {
-                let cost = self
-                    .quote_farm_payment(
-                        player,
-                        &actor.farm,
-                        &choice.plan,
-                        &choice.room_costs,
-                        choice.renovation_cost,
-                        FarmCostContext {
-                            decline_hedge_keeper: choice.decline_hedge_keeper,
-                            wood_substitution: choice.wood_substitution,
-                            grant: granted,
-                            work_turn: self.farm_work_turn(),
-                        },
-                        choice.wood_carver,
-                        choice.construction_payment,
-                    )
-                    .and_then(|cost| {
-                        self.personal_farm_payment(
-                            player,
-                            &choice.room_costs,
-                            choice.renovation_cost,
-                            cost,
-                        )
-                    })
-                    .ok();
-                cost.is_some_and(|cost| affordable(&actor.inventory, &cost))
-            })
+            .filter(|choice| self.farm_choice_affordable(player, &actor.inventory, choice, granted))
             .collect();
         if self
             .state
@@ -2670,6 +2705,9 @@ impl Game {
         }
         let mut farm = self.state.players[player].farm.clone();
         let mut stock = self.state.players[player].inventory.clone();
+        let mut village_school_available = self
+            .village_school_source(player, Some(&pending), None)
+            .is_some();
         let mut steps = Vec::new();
         let granted_action = pending.granted_action.clone();
         let mut add_operation = |game: &mut Game,
@@ -2706,10 +2744,16 @@ impl Game {
             )?;
             let stored_reed =
                 game.stored_reed_payment(player, &room_costs, renovation_cost, &cost)?;
-            pay_inventory(
-                &mut stock,
-                &pelt_roof::personal_cost(cost.clone(), stored_reed)?,
-            )?;
+            let mut personal = pelt_roof::personal_cost(cost.clone(), stored_reed)?;
+            if !affordable(&stock, &personal)
+                && village_school_available
+                && crate::village_school::eligible_farm_payment(&plan)
+                && let Some(resource) = crate::village_school::fund_one_shortage(&stock, &personal)
+            {
+                crate::village_school::reduce(&mut personal, resource);
+                village_school_available = false;
+            }
+            pay_inventory(&mut stock, &personal)?;
             let operation = OperationRef {
                 event_id: game.allocate_id()?,
                 parent_event_id: Some(parent),
@@ -2888,7 +2932,7 @@ impl Game {
             },
             Stage::PaymentBefore => Ok(Stage::PaymentBody),
             Stage::PaymentBody => {
-                if let FarmStep::Operation { fact, .. } = step {
+                if let FarmStep::Operation { fact, payment, .. } = step {
                     self.validate_bound_farm_grant(pending, &fact.plan)?;
                     self.validate_borrowed_farm_modifier(pending, &fact)?;
                     if fact.wood_carver.is_some() != fact.wood_carver_activation.is_some() {
@@ -2900,7 +2944,7 @@ impl Game {
                         pending.player,
                         fact.wood_carver_activation,
                     )?;
-                    let cost = self.quote_farm_payment(
+                    let mut cost = self.quote_farm_payment(
                         pending.player,
                         &self.state.players[pending.player].farm,
                         &fact.plan,
@@ -2915,6 +2959,8 @@ impl Game {
                         fact.wood_carver,
                         fact.construction_payment,
                     )?;
+                    let payment_id = payment.as_ref().map(|payment| payment.event_id);
+                    self.apply_village_school_discount(pending.player, payment_id, &mut cost)?;
                     let stored_reed = self.stored_reed_payment(
                         pending.player,
                         &fact.room_costs,
@@ -2942,7 +2988,9 @@ impl Game {
             Stage::PaymentAfter => Ok(Stage::FarmBody),
             Stage::FarmBody => {
                 if let FarmStep::Operation {
-                    fact, operation, ..
+                    fact,
+                    operation,
+                    payment,
                 } = step
                 {
                     self.validate_stored_reed_source(pending.player, fact.stored_reed)?;
@@ -2962,7 +3010,7 @@ impl Game {
                         &fact.plan,
                         FarmPlan::Build { .. } | FarmPlan::Renovate { .. } | FarmPlan::Fence { .. }
                     ) {
-                        let current_cost = self.quote_farm_payment(
+                        let mut current_cost = self.quote_farm_payment(
                             pending.player,
                             &self.state.players[pending.player].farm,
                             &fact.plan,
@@ -2976,6 +3024,11 @@ impl Game {
                             },
                             fact.wood_carver,
                             fact.construction_payment,
+                        )?;
+                        self.apply_village_school_discount(
+                            pending.player,
+                            payment.as_ref().map(|payment| payment.event_id),
+                            &mut current_cost,
                         )?;
                         if current_cost != fact.cost {
                             return Err(RuleError::InvalidFarmPlan(

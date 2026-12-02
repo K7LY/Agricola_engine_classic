@@ -96,6 +96,18 @@ impl Game {
         action: FarmCardAction,
     ) -> Vec<FarmCardMovement> {
         let actor = &self.state.players[player];
+        let wood_budget = || {
+            let discount = self.state.pending.as_ref().is_some_and(|pending| {
+                self.village_school_source(player, Some(pending), None)
+                    .is_some()
+            });
+            actor
+                .inventory
+                .get(&Good::Wood)
+                .copied()
+                .unwrap_or(0)
+                .saturating_add(u32::from(discount))
+        };
         match action {
             FarmCardAction::ClaimField => actor
                 .farm
@@ -113,10 +125,7 @@ impl Game {
                 .collect(),
             FarmCardAction::PlaceWagonFort => {
                 let cells: Vec<_> = actor.farm.unused_cells().into_iter().collect();
-                let maximum = self
-                    .available_fence_pieces(player, None)
-                    .min(actor.inventory.get(&Good::Wood).copied().unwrap_or(0))
-                    as usize;
+                let maximum = self.available_fence_pieces(player, None).min(wood_budget()) as usize;
                 cell_candidates(&cells, maximum)
                     .into_iter()
                     .filter(|cells| actor.farm.place_wagon_fort(cells).is_ok())
@@ -138,12 +147,12 @@ impl Game {
                     .collect()
             }
             FarmCardAction::PlaceHopsField => {
-                let wood = actor.inventory.get(&Good::Wood).copied().unwrap_or(0);
-                let affordable = wood.saturating_mul(if self.fence_dealer_active(player) {
-                    2
-                } else {
-                    1
-                });
+                let affordable =
+                    wood_budget().saturating_mul(if self.fence_dealer_active(player) {
+                        2
+                    } else {
+                        1
+                    });
                 let maximum = self
                     .available_fence_builds(player, None)
                     .min(affordable)
