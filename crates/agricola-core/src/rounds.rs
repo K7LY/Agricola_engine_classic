@@ -50,6 +50,10 @@ impl FamilyGrowthFact {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum LifecycleResult {
+    ReservedAdultAdmission {
+        reservation_id: u64,
+        worker: usize,
+    },
     ArchivedHandCard {
         source: RuleSource,
     },
@@ -1306,6 +1310,10 @@ pub(crate) enum LifecycleEffect {
         reservation_id: u64,
         goods: Inventory,
     },
+    AdmitReservedAdult {
+        player: usize,
+        reservation_id: u64,
+    },
     BorrowOccupation {
         player: usize,
         source: AbilityReceiptSource,
@@ -1767,12 +1775,32 @@ impl Game {
     }
     pub(crate) fn family_growth_capacity(&self, player: usize, requires_room: bool) -> u32 {
         let actor = &self.state.players[player];
-        let supply = 5usize.saturating_sub(actor.workers.len()) as u32;
+        let supply =
+            5usize.saturating_sub(actor.workers.len() + self.reserved_family_pieces(player)) as u32;
         if !requires_room {
             return supply;
         }
         let rooms = self.vacant_family_rooms(player);
         supply.min(rooms + u32::from(self.next_growth_without_room_source(player).is_some()))
+    }
+    fn reserved_family_pieces(&self, player: usize) -> usize {
+        self.state
+            .card_table
+            .reservations()
+            .filter(|reservation| {
+                reservation.owner == player
+                    && reservation.status == card_table::ReservationStatus::Pending
+                    && reservation.reserves_family()
+            })
+            .count()
+    }
+    pub(crate) fn free_family_pieces(&self, player: usize) -> u32 {
+        let actor = &self.state.players[player];
+        5usize.saturating_sub(
+            actor.workers.len()
+                + usize::from(actor.reed_hut_resident.is_some())
+                + self.reserved_family_pieces(player),
+        ) as u32
     }
     fn growth_actor_for_pending(&self, player: usize, pending: &Pending) -> Option<WorkerRef> {
         let cause = pending
@@ -1826,7 +1854,8 @@ impl Game {
         count: u32,
     ) -> Vec<FamilyGrowthDestination> {
         let actor = &self.state.players[player];
-        let supply = 5usize.saturating_sub(actor.workers.len()) as u32;
+        let supply =
+            5usize.saturating_sub(actor.workers.len() + self.reserved_family_pieces(player)) as u32;
         let rooms = self.vacant_family_rooms(player);
         let room_capacity = match room_rule {
             cards::FamilyGrowthRoomRule::WithoutRoom => supply,
@@ -1838,9 +1867,7 @@ impl Game {
         if count == 0 || count > supply || room_quota > room_capacity {
             return vec![];
         }
-        let unused = 5usize
-            .saturating_sub(actor.workers.len() + usize::from(actor.reed_hut_resident.is_some()))
-            as u32;
+        let unused = self.free_family_pieces(player);
         let mut destinations = Vec::new();
         if count <= unused {
             destinations.push(FamilyGrowthDestination::Supply);
@@ -4401,6 +4428,54 @@ impl Game {
                 }
                 farm_actions::pay_inventory(&mut self.state.players[player].inventory, &goods)?;
                 step.event.result = Some(LifecycleResult::Payment { goods });
+            }
+            LifecycleEffect::AdmitReservedAdult {
+                player,
+                reservation_id,
+            } => {
+                let food = self
+                    .state
+                    .card_table
+                    .reservations()
+                    .find_map(|reservation| {
+                        if reservation.id != reservation_id
+                            || reservation.owner != player
+                            || reservation.round != self.state.round
+                            || reservation.status != card_table::ReservationStatus::Pending
+                        {
+                            return None;
+                        }
+                        match reservation.resolution {
+                            cards::ReservationResolution::AdmitAdult { food } => Some(food),
+                            _ => None,
+                        }
+                    })
+                    .ok_or_else(|| {
+                        RuleError::InvalidDecision("adult admission has no due reservation".into())
+                    })?;
+                let fee = goods(&[(Good::Food, food)]);
+                if !self.state.lifecycle_trace.iter().rev().any(|event| {
+                    event.operation.parent_event_id == step.event.operation.parent_event_id
+                        && event.actor == Some(player)
+                        && matches!(event.subject, Some(LifecycleSubject::ReservationPayment { reservation_id: id, .. }) if id == reservation_id)
+                        && matches!(&event.result, Some(LifecycleResult::Payment { goods }) if *goods == fee)
+                }) {
+                    return Err(RuleError::InvalidDecision("adult admission requires its completed Food payment".into()));
+                }
+                self.state
+                    .card_table
+                    .complete_reservation(reservation_id, self.state.round)
+                    .map_err(crate::card_actions::card_error)?
+                    .ok_or_else(|| {
+                        RuleError::InvalidDecision("adult admission already resolved".into())
+                    })?;
+                let actor = &mut self.state.players[player];
+                let worker = actor.workers.len();
+                actor.workers.push(None);
+                step.event.result = Some(LifecycleResult::ReservedAdultAdmission {
+                    reservation_id,
+                    worker,
+                });
             }
             LifecycleEffect::PayActionPurchase {
                 buyer,

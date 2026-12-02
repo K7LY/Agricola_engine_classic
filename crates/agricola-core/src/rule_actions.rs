@@ -132,6 +132,9 @@ pub enum TimingEffect {
         spaces: Vec<String>,
     },
     Auction,
+    AdmitReservedAdult {
+        food: u32,
+    },
     ArchiveHandCard {
         hand_size: usize,
     },
@@ -1066,6 +1069,9 @@ impl HandBinding {
 }
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum TimingChildEffect {
+    AdmitReservedAdult {
+        reservation_id: u64,
+    },
     PlaceRoomMarker {
         room: crate::farm::CellId,
     },
@@ -5097,6 +5103,12 @@ impl Game {
                     cards::ReservationResolution::Auction => {
                         Some(Effect::Auction { source: r.source })
                     }
+                    cards::ReservationResolution::AdmitAdult { food } => self.state.players
+                        [r.owner]
+                        .inventory
+                        .get(&Good::Food)
+                        .is_some_and(|available| available >= food)
+                        .then_some(Effect::AdmitReservedAdult { food: *food }),
                     cards::ReservationResolution::Receive => Some(Effect::Receive {
                         source: r.source,
                         goods: r.goods.clone(),
@@ -6228,6 +6240,9 @@ impl Game {
                     },
                     Effect::ReplaceOccupation { .. } => TimingEffect::ReplaceOccupation,
                     Effect::Auction { .. } => TimingEffect::Auction,
+                    Effect::AdmitReservedAdult { food } => {
+                        TimingEffect::AdmitReservedAdult { food }
+                    }
                     Effect::OfferGrainSale { .. } => TimingEffect::OfferGrainSale,
                     Effect::Receive { goods, .. } => TimingEffect::Receive { goods },
                     Effect::ChooseReceive { options, .. } => {
@@ -6608,7 +6623,8 @@ impl Game {
                             reservation.id == id
                                 && reservation.status == ReservationStatus::Pending
                                 && match &reservation.resolution {
-                                    cards::ReservationResolution::PayThenReceive { .. } => true,
+                                    cards::ReservationResolution::PayThenReceive { .. }
+                                    | cards::ReservationResolution::AdmitAdult { .. } => true,
                                     cards::ReservationResolution::GrantAction { action } => self
                                         .has_structural_granted_action_choice(
                                             owner,
@@ -8918,6 +8934,18 @@ impl Game {
                 }),
                 None,
             ),
+            (Effect::AdmitReservedAdult { food }, None) => (
+                vec![],
+                Some(goods(&[(Good::Food, food)])),
+                None,
+                Some(TimingChildEffect::AdmitReservedAdult {
+                    reservation_id: match key {
+                        BoundaryKey::Reservation { id } => id,
+                        _ => return Err(invalid("adult admission requires a reserved person")),
+                    },
+                }),
+                None,
+            ),
             (Effect::OfferGrainSale { .. }, None) => (
                 vec![],
                 None,
@@ -9525,6 +9553,7 @@ impl Game {
                     TimingChildEffect::Place { .. } => "action-space-goods-place",
                     TimingChildEffect::ReplaceOccupation => "occupation-replacement",
                     TimingChildEffect::Auction { .. } => "auction",
+                    TimingChildEffect::AdmitReservedAdult { .. } => "adult-admission",
                     TimingChildEffect::OfferGrainSale => "grain-sale",
                     TimingChildEffect::Convert { .. }
                     | TimingChildEffect::ConvertStoredCrop { .. } => "goods-convert",
@@ -9569,6 +9598,12 @@ impl Game {
                 TimingChildEffect::Auction { reservation_id } => LifecycleEffect::AwaitAuction {
                     auction: crate::auctions::Auction::new(*reservation_id),
                 },
+                TimingChildEffect::AdmitReservedAdult { reservation_id } => {
+                    LifecycleEffect::AdmitReservedAdult {
+                        player,
+                        reservation_id: *reservation_id,
+                    }
+                }
                 TimingChildEffect::PlaceRoomMarker { room } => LifecycleEffect::PlaceRoomMarker {
                     source: AbilityReceiptSource {
                         key,
@@ -9939,6 +9974,7 @@ impl Game {
                 if matches!(
                     child_effect,
                     TimingChildEffect::Auction { .. }
+                        | TimingChildEffect::AdmitReservedAdult { .. }
                         | TimingChildEffect::OfferGrainSale
                         | TimingChildEffect::ReplaceOccupation
                 ) {
@@ -10014,6 +10050,7 @@ impl Game {
                         },
                     },
                     TimingChildEffect::Auction { .. }
+                    | TimingChildEffect::AdmitReservedAdult { .. }
                     | TimingChildEffect::OfferGrainSale
                     | TimingChildEffect::ReplaceOccupation => {
                         unreachable!()
@@ -10599,6 +10636,7 @@ impl Game {
                 | TimingEffect::RevealFutureRoundActions
                 | TimingEffect::ReplaceOccupation
                 | TimingEffect::Auction
+                | TimingEffect::AdmitReservedAdult { .. }
                 | TimingEffect::OfferGrainSale
                 | TimingEffect::PlaceCrops { .. }
                 | TimingEffect::Receive { .. }
@@ -21628,6 +21666,78 @@ mod tests {
         until(game, |game| {
             game.state.pending.is_none() && game.state.lifecycle.is_empty()
         });
+    }
+
+    #[test]
+    fn lady_in_waiting_releases_or_admits_the_reserved_piece_as_an_adult() {
+        let card = CardId::LadyInWaiting;
+        let mut game = fixture(0, [vec![card], vec![], vec![], vec![], vec![]]);
+        game.state.players[0].workers.resize(4, None);
+        apply(
+            &mut game,
+            Command::Place {
+                player: 0,
+                worker: 0,
+                space: "occupation".into(),
+            },
+        );
+        until(&mut game, |game| {
+            game.state
+                .pending
+                .as_ref()
+                .is_some_and(|p| p.stage == Stage::ActionChoice)
+        });
+        apply(
+            &mut game,
+            Command::ChooseCard {
+                player: 0,
+                card,
+                cost: CostChoice::Resources,
+            },
+        );
+        until(&mut game, |game| game.state.pending.is_none());
+        assert!(cards::on_play(card, 5).unwrap().is_empty());
+        assert!(!game.can_grow_family(0, "family_growth_without_room"));
+        enter_round_start(&mut game, 11);
+        assert!(game.timing_observation().is_none());
+        game.state.players[0].inventory = goods(&[(Good::Food, 2)]);
+        enter_round_start(&mut game, 12);
+        let timing = game.timing_observation().unwrap();
+        assert_eq!(
+            timing.choices[0].effect,
+            TimingEffect::AdmitReservedAdult { food: 2 }
+        );
+
+        let mut declined = game.clone();
+        apply(&mut declined, Command::FinishTiming { player: 0 });
+        assert!(declined.can_grow_family(0, "family_growth_without_room"));
+        assert_eq!(
+            declined.state.players[0].inventory,
+            goods(&[(Good::Food, 2)])
+        );
+
+        apply(
+            &mut game,
+            Command::ChooseEffect {
+                player: 0,
+                key: timing.choices[0].key,
+            },
+        );
+        until(&mut game, |game| game.state.lifecycle.is_empty());
+        assert_eq!(game.state.players[0].workers.len(), 5);
+        assert!(game.state.players[0].inventory.is_empty());
+        assert!(
+            game.person_availability(0, WorkerRef::Family { index: 4 })
+                .unwrap()
+                .is_available()
+        );
+        assert!(game.state.trace.iter().all(|event| event.family.is_none()));
+        assert!(
+            game.state
+                .lifecycle_trace
+                .iter()
+                .all(|event| !matches!(event.result, Some(LifecycleResult::FamilyGrowth { .. })))
+        );
     }
 
     #[test]

@@ -1522,6 +1522,7 @@ pub enum ReservationResolution {
     Auction,
     Receive,
     PayThenReceive { cost: Inventory },
+    AdmitAdult { food: u32 },
     GrantAction { action: GrantedAction },
 }
 
@@ -1529,7 +1530,9 @@ impl ReservationResolution {
     pub fn execution(&self) -> Execution {
         match self {
             Self::Receive | Self::Auction => Execution::Mandatory,
-            Self::PayThenReceive { .. } | Self::GrantAction { .. } => Execution::Optional,
+            Self::PayThenReceive { .. } | Self::GrantAction { .. } | Self::AdmitAdult { .. } => {
+                Execution::Optional
+            }
         }
     }
 }
@@ -3668,7 +3671,9 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
         CardId::SpitRoast => (CardKind::MinorImprovement, goods(&[(Wood, 1)]), 0, 0),
         CardId::BrushMaker => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::HideFarmer => (CardKind::Occupation, Inventory::new(), 0, 0),
-        CardId::Mendicant | CardId::Borrower => (CardKind::Occupation, Inventory::new(), 0, 0),
+        CardId::Mendicant | CardId::Borrower | CardId::LadyInWaiting => {
+            (CardKind::Occupation, Inventory::new(), 0, 0)
+        }
         CardId::MasterBaker => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::Baker => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::BreadSeller => (CardKind::Occupation, Inventory::new(), 0, 0),
@@ -4420,7 +4425,7 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
             a.effect = AbilityEffect::ClaimMinerStone;
             d.abilities.push(a);
         }
-        CardId::ResourceCollector | CardId::Auctioneer => {}
+        CardId::ResourceCollector | CardId::Auctioneer | CardId::LadyInWaiting => {}
         CardId::JobSeeker => {
             let mut a = ability(Target::Round, Selector::Owner, vec![]);
             a.trigger.boundary = Boundary::Start;
@@ -11786,6 +11791,14 @@ pub fn evaluate_end_score(
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Effect {
+    ReserveAdult {
+        source: CardId,
+        round: u8,
+        food: u32,
+    },
+    AdmitReservedAdult {
+        food: u32,
+    },
     ChooseMoochPeer {
         source: CardId,
     },
@@ -12304,6 +12317,13 @@ pub fn on_play_with_facts(
     }
     card(id)?;
     check_round(round)?;
+    if id == CardId::LadyInWaiting && round <= 4 {
+        return Ok(vec![Effect::ReserveAdult {
+            source: id,
+            round: 12,
+            food: 2,
+        }]);
+    }
     if id == CardId::Bureaucrat {
         return Ok(vec![Effect::ChooseStoreGood {
             source: id,

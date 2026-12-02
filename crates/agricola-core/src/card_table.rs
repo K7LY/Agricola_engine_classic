@@ -43,6 +43,11 @@ pub struct Reservation {
     pub resolution: ReservationResolution,
     pub status: ReservationStatus,
 }
+impl Reservation {
+    pub(crate) fn reserves_family(&self) -> bool {
+        self.source == CardId::LadyInWaiting
+    }
+}
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
 pub enum OccupationEffectStatus {
@@ -1443,6 +1448,7 @@ impl CardTable {
                     !receipt.goods.is_empty() && !cost.is_empty()
                 }
                 ReservationResolution::GrantAction { .. } => receipt.goods.is_empty(),
+                ReservationResolution::AdmitAdult { food } => *food > 0 && receipt.goods.is_empty(),
             };
             let current_round = match timing {
                 CardPlayTiming::ScholarRoundStart { round_event_id } => {
@@ -1751,6 +1757,9 @@ impl CardTable {
                         reservation.goods.is_empty() || cost.is_empty()
                     }
                     ReservationResolution::GrantAction { .. } => !reservation.goods.is_empty(),
+                    ReservationResolution::AdmitAdult { food } => {
+                        *food == 0 || !reservation.goods.is_empty()
+                    }
                 }
             {
                 return Err(TableError::InvalidState(
@@ -1785,6 +1794,20 @@ impl CardTable {
                 return Err(TableError::InvalidState(
                     "reservation must follow its source play",
                 ));
+            }
+            let valid_family_reservation = match (reservation.source, &reservation.resolution) {
+                (CardId::LadyInWaiting, ReservationResolution::AdmitAdult { food: 2 }) => {
+                    reservation.source_played_round <= 4 && reservation.round == 12
+                }
+                (CardId::LadyInWaiting, _) | (_, ReservationResolution::AdmitAdult { .. }) => false,
+                _ => true,
+            };
+            if !valid_family_reservation
+                || reservation.reserves_family()
+                    && (reservation.source_schedule_ordinal != 1
+                        || reservation.cause_event_id != reservation.source_activation_event_id)
+            {
+                return Err(TableError::InvalidState("invalid reserved family member"));
             }
             let origin = (
                 reservation.source,

@@ -744,6 +744,42 @@ impl Game {
         self.refresh_lifecycle_state();
         Ok(())
     }
+
+    fn schedule_family_pieces(
+        &mut self,
+        player: usize,
+        source: CardId,
+        activation_event_id: u64,
+        rounds: impl IntoIterator<Item = u8>,
+        resolution: cards::ReservationResolution,
+    ) -> Result<(), RuleError> {
+        let receipts: Vec<_> = rounds
+            .into_iter()
+            .map(|round| cards::ScheduledReceipt {
+                round,
+                goods: Inventory::new(),
+                resolution: resolution.clone(),
+            })
+            .collect();
+        if receipts.len() > self.free_family_pieces(player) as usize {
+            return Err(RuleError::InvalidDecision(
+                "not enough unused family pieces".into(),
+            ));
+        }
+        self.state
+            .card_table
+            .create_reservations(ReservationBatch {
+                owner: player,
+                source,
+                source_activation_event_id: activation_event_id,
+                cause_event_id: activation_event_id,
+                created_round: self.state.round,
+                receipts,
+                repeat: cards::ScheduleRepeat::OncePerSource,
+            })
+            .map_err(card_error)?;
+        Ok(())
+    }
     pub(crate) fn card_only_space(&self, space: &str) -> bool {
         matches!(space, "major_or_minor" | "occupation" | "card_grant")
             || self.additional_space_occupation_fee(space).is_some()
@@ -2341,14 +2377,19 @@ impl Game {
                             self.queue_playing_family_return(source, pending)?;
                         }
                         cards::Effect::CreateReedHutResident { .. } => {
-                            let actor = &mut self.state.players[pending.player];
-                            if actor.workers.len() + usize::from(actor.reed_hut_resident.is_some())
-                                < 5
-                            {
-                                actor.reed_hut_resident = Some(ReedHutResident {
+                            if self.free_family_pieces(pending.player) > 0 {
+                                self.state.players[pending.player].reed_hut_resident = Some(ReedHutResident {
                                     activation_event_id: source_activation_event_id,
                                     space: None,
                                 });
+                            }
+                        }
+                        cards::Effect::ReserveAdult { source, round, food } => {
+                            if self.free_family_pieces(pending.player) > 0 {
+                                self.schedule_family_pieces(
+                                    pending.player, source, source_activation_event_id, [round],
+                                    cards::ReservationResolution::AdmitAdult { food },
+                                )?;
                             }
                         }
                         cards::Effect::CreateRoomResidentGuest { round, .. } => {
