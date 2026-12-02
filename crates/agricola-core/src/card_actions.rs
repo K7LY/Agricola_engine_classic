@@ -381,6 +381,10 @@ impl Game {
         let grain_plantings = self.planted_crop_stack_count(player, farm::Crop::Grain);
         let unbuilt_fences = self.available_fence_pieces(player, None);
         let planted_card_fields = self.planted_card_field_count(player, farm::Crop::Vegetable);
+        let bee_keeper = self
+            .state
+            .card_table
+            .physical_rule_source(player, CardId::BeeKeeper);
         let player = &self.state.players[player];
         let unused_cells = player.farm.unused_cells();
         let center_three_unused = (1..=3).all(|x| {
@@ -389,6 +393,7 @@ impl Game {
         cards::FarmFacts {
             remodeling_possible: None,
             built_stables: player.farm.stables().len() as u32,
+            has_bee_stable: bee_keeper.is_some_and(|source| player.farm.has_bee_stable(source)),
             unfenced_stables: player
                 .farm
                 .stables()
@@ -5512,6 +5517,84 @@ mod tests {
                 pending.space == "farm_grant" && pending.stage == Stage::ActionChoice
             })
         });
+    }
+
+    #[test]
+    fn bee_keeper_free_stable_scores_when_fenced_and_feeds_only_while_present() {
+        let mut game = fixture();
+        let card = CardId::BeeKeeper;
+        game.state.card_table =
+            crate::card_table::CardTable::new([vec![card], vec![], vec![], vec![], vec![]])
+                .unwrap();
+        game.state.players[0].inventory.clear();
+        apply(
+            &mut game,
+            Command::Place {
+                player: 0,
+                worker: 0,
+                space: "occupation".into(),
+            },
+        );
+        run_until(&mut game, |game| {
+            game.state
+                .pending
+                .as_ref()
+                .is_some_and(|p| p.stage == Stage::ActionChoice)
+        });
+        apply(
+            &mut game,
+            Command::ChooseCard {
+                player: 0,
+                card,
+                cost: CostChoice::Resources,
+            },
+        );
+        await_immediate_farm_choice(&mut game);
+        let cell = CellId::new(2, 0).unwrap();
+        let choice = Command::ChooseFarm {
+            player: 0,
+            plan: FarmPlan::Build {
+                rooms: vec![],
+                stables: vec![cell],
+            },
+            construction_payment: None,
+            wood_substitution: None,
+            wood_carver: None,
+            decline_hedge_keeper: false,
+            renovation_cost: None,
+            room_costs: vec![],
+        };
+        assert!(game.legal_actions().contains(&choice));
+        apply(&mut game, choice);
+        run_until(&mut game, |game| {
+            game.state.pending.is_none() && game.state.lifecycle.is_empty()
+        });
+        let farm = &game.state.players[0].farm;
+        let source = game.state.card_table.physical_rule_source(0, card).unwrap();
+        assert!(farm.has_bee_stable(source));
+        assert_eq!(farm.used_stable_pieces(), 1);
+        assert_eq!(farm.animal_capacities().len(), 1);
+        let (fenced, _) = farm
+            .plan(FarmPlan::Fence {
+                edges: cell.edges().to_vec(),
+            })
+            .unwrap();
+        assert_eq!(fenced.pastures()[0].capacity, 2);
+        assert_eq!(fenced.score(&Inventory::new()).fenced_stables, 1);
+        let (changed, _) = fenced
+            .plan(FarmPlan::ReplaceStablesWithFields {
+                stables: vec![cell],
+                cells: vec![CellId::new(3, 0).unwrap()],
+            })
+            .unwrap();
+        assert!(!changed.has_bee_stable(source));
+        let check = |mut game: Game, farm: Farm, expected: Inventory| {
+            game.state.players[0].farm = farm;
+            enter_harvest(&mut game, 4);
+            assert_eq!(game.state.players[0].inventory, expected);
+        };
+        check(game.clone(), fenced, goods(&[(Good::Food, 1)]));
+        check(game, changed, Inventory::new());
     }
 
     #[test]

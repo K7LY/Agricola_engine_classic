@@ -194,6 +194,9 @@ impl<'de> Deserialize<'de> for Cell {
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum FarmPurposeMarker {
     ClaimedField {},
+    BeeStable {
+        source: crate::occupation_sources::PhysicalRuleSource,
+    },
     WineCellar {},
     WagonFort {},
     HopsField { fences: u8 },
@@ -201,7 +204,7 @@ pub enum FarmPurposeMarker {
 impl FarmPurposeMarker {
     fn fence_pieces(self) -> usize {
         match self {
-            Self::WineCellar {} | Self::ClaimedField {} => 0,
+            Self::WineCellar {} | Self::ClaimedField {} | Self::BeeStable { .. } => 0,
             Self::WagonFort {} => 1,
             Self::HopsField { fences } => usize::from(fences),
         }
@@ -741,6 +744,43 @@ impl Farm {
             .insert(cell, FarmPurposeMarker::ClaimedField {});
         next.validate()?;
         Ok(next)
+    }
+    fn is_bee_stable(&self, cell: CellId) -> bool {
+        matches!(
+            self.0.purpose_markers.get(&cell),
+            Some(FarmPurposeMarker::BeeStable { .. })
+        )
+    }
+    pub(crate) fn has_bee_stable(
+        &self,
+        source: crate::occupation_sources::PhysicalRuleSource,
+    ) -> bool {
+        self.0
+            .purpose_markers
+            .values()
+            .any(|marker| *marker == FarmPurposeMarker::BeeStable { source })
+    }
+    pub(crate) fn mark_bee_stable(
+        &mut self,
+        cell: CellId,
+        source: crate::occupation_sources::PhysicalRuleSource,
+    ) -> Result<(), FarmError> {
+        if source.card != crate::CardId::BeeKeeper
+            || source.validate().is_err()
+            || !self.0.stables.contains(&cell)
+            || self.0.purpose_markers.contains_key(&cell)
+            || self
+                .0
+                .purpose_markers
+                .values()
+                .any(|marker| matches!(marker, FarmPurposeMarker::BeeStable { .. }))
+        {
+            return Err(invalid("Bee Keeper requires a new unmarked stable"));
+        }
+        self.0
+            .purpose_markers
+            .insert(cell, FarmPurposeMarker::BeeStable { source });
+        Ok(())
     }
     pub fn used_stable_pieces(&self) -> usize {
         self.0.stables.len()
@@ -1990,7 +2030,9 @@ impl Farm {
                 let stables = cells.intersection(&ordinary_stables).count();
                 let animal_stables = cells
                     .intersection(&ordinary_stables)
-                    .filter(|&&cell| Some(cell) != self.0.stable_family_room)
+                    .filter(|&&cell| {
+                        Some(cell) != self.0.stable_family_room && !self.is_bee_stable(cell)
+                    })
                     .count();
                 result.push(Pasture {
                     capacity: cells.len() as u32 * 2 * (1 << animal_stables),
@@ -2012,7 +2054,9 @@ impl Farm {
         result.extend(
             self.stables()
                 .iter()
-                .filter(|&&cell| Some(cell) != self.0.stable_family_room)
+                .filter(|&&cell| {
+                    Some(cell) != self.0.stable_family_room && !self.is_bee_stable(cell)
+                })
                 .filter(|cell| !pastures.iter().any(|p| p.cells.contains(cell)))
                 .map(|&cell| AnimalCapacity {
                     pen: AnimalPen::UnfencedStable { cell },
@@ -2105,6 +2149,11 @@ impl Farm {
                 FarmPurposeMarker::ClaimedField {} => {
                     matches!(self.cell(cell), Cell::Field { stacks, .. } if stacks.is_empty())
                 }
+                FarmPurposeMarker::BeeStable { source } => {
+                    source.card == crate::CardId::BeeKeeper
+                        && source.validate().is_ok()
+                        && self.0.stables.contains(&cell)
+                }
                 FarmPurposeMarker::WineCellar {} => {
                     matches!(self.cell(cell), Cell::Empty)
                         && self.0.stables.contains(&cell)
@@ -2161,6 +2210,18 @@ impl Farm {
         {
             return Err(FarmError::InvalidState(
                 "only one Five Year Plan claim may occupy a farm".into(),
+            ));
+        }
+        if self
+            .0
+            .purpose_markers
+            .values()
+            .filter(|marker| matches!(marker, FarmPurposeMarker::BeeStable { .. }))
+            .count()
+            > 1
+        {
+            return Err(FarmError::InvalidState(
+                "only one Bee Keeper stable may occupy a farm".into(),
             ));
         }
         let rooms: BTreeSet<_> = CellId::all()

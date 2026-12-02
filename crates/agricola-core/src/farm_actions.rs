@@ -306,9 +306,10 @@ impl Game {
                 cards::GrantedAction::ReclaimStableSites,
                 FarmPlan::ReplaceStablesWithFields { .. },
             ) => true,
-            (cards::GrantedAction::BuildStable { .. }, FarmPlan::Build { rooms, stables }) => {
-                rooms.is_empty() && stables.len() == 1
-            }
+            (
+                cards::GrantedAction::BuildStable { .. } | cards::GrantedAction::BuildBeeStable,
+                FarmPlan::Build { rooms, stables },
+            ) => rooms.is_empty() && stables.len() == 1,
             (
                 cards::GrantedAction::BuildRoom {
                     forbidden_material, ..
@@ -1291,6 +1292,7 @@ impl Game {
                     cards::GrantedAction::CopyExtension { .. }
                         | cards::GrantedAction::CopyRenovation { .. }
                         | cards::GrantedAction::BuildStable { .. }
+                        | cards::GrantedAction::BuildBeeStable
                         | cards::GrantedAction::BuildRoom { .. }
                         | cards::GrantedAction::BuildRoomAtOrdinaryCost { .. }
                         | cards::GrantedAction::BuildRoomAfterRenovation { .. }

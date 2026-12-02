@@ -1385,9 +1385,33 @@ impl crate::Game {
             .map_err(crate::RuleError::InvalidFarmPlan)?;
             Ok((outcome.farm.clone(), outcome.cost.clone(), Some(outcome)))
         } else {
-            let (farm, cost) = farm
+            let (mut farm, cost) = farm
                 .plan(plan.clone())
                 .map_err(|e| crate::RuleError::InvalidFarmPlan(e.to_string()))?;
+            if matches!(
+                grant.map(crate::cards::GrantedAction::base_action),
+                Some(crate::cards::GrantedAction::BuildBeeStable)
+            ) {
+                let FarmPlan::Build { stables, rooms } = plan else {
+                    return Err(crate::RuleError::InvalidFarmPlan(
+                        "Bee Keeper builds a stable".into(),
+                    ));
+                };
+                let ([], [cell]) = (rooms.as_slice(), stables.as_slice()) else {
+                    return Err(crate::RuleError::InvalidFarmPlan(
+                        "Bee Keeper builds exactly one stable".into(),
+                    ));
+                };
+                let source = self
+                    .state
+                    .card_table
+                    .physical_rule_source(player, CardId::BeeKeeper)
+                    .ok_or_else(|| {
+                        crate::RuleError::InvalidFarmPlan("Bee Keeper source is inactive".into())
+                    })?;
+                farm.mark_bee_stable(*cell, source)
+                    .map_err(|e| crate::RuleError::InvalidFarmPlan(e.to_string()))?;
+            }
             Ok((farm, cost, None))
         }
     }

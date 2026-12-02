@@ -352,6 +352,7 @@ pub enum Condition {
     OwnerActionStoneAdvanceAvailable,
     OwnerActionAdvanceFeeDue,
     OwnerOnlyTwoRoomHome,
+    OwnerHasBeeStable,
     OnActionSpace {
         spaces: Vec<&'static str>,
     },
@@ -1218,6 +1219,7 @@ impl FamilyGrowthRoomRule {
 pub enum GrantedAction {
     RepeatWorkerAction,
     ReclaimStableSites,
+    BuildBeeStable,
     PlowThenSowGrain,
     SowGrainInNewField {
         cell: crate::farm::CellId,
@@ -1447,7 +1449,9 @@ impl GrantedAction {
     }
 
     pub(crate) fn fixed_cost(&self) -> Option<&Inventory> {
+        static FREE: Inventory = Inventory::new();
         match self.base_action() {
+            Self::BuildBeeStable => Some(&FREE),
             Self::Plow { cost, .. }
             | Self::BuildStable { cost }
             | Self::BuildRoom { cost, .. }
@@ -3438,7 +3442,7 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
         CardId::Engineer => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::ClearCutting => (CardKind::MinorImprovement, goods(&[(Wood, 1)]), 1, 0),
         CardId::DebrisDealer => (CardKind::Occupation, Inventory::new(), 0, 0),
-        CardId::HillFarmer => (CardKind::Occupation, Inventory::new(), 0, 0),
+        CardId::HillFarmer | CardId::BeeKeeper => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::JunkRoom => (
             CardKind::MinorImprovement,
             goods(&[(Wood, 1), (Clay, 1)]),
@@ -8272,6 +8276,12 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
                 GrantedAction::SowFiveYearPlan,
             ));
         }
+        CardId::BeeKeeper => {
+            let mut food = ability(Target::HarvestFeeding, Selector::Owner, vec![gain(Food, 1)]);
+            food.trigger.boundary = Boundary::During;
+            food.condition = Condition::OwnerHasBeeStable;
+            d.abilities.push(food);
+        }
         CardId::WineCellar => {
             d.prerequisite = Prerequisite::UnfencedStables { minimum: 1 };
             let mut convert = ability(Target::CardPlay, Selector::OwnerSourcePlay, vec![]);
@@ -9954,6 +9964,8 @@ pub struct PlayPlanContext<'a> {
 pub struct FarmFacts {
     pub remodeling_possible: Option<bool>,
     pub built_stables: u32,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub has_bee_stable: bool,
     pub unfenced_stables: u32,
     pub family_members: u32,
     pub vacant_family_rooms: u32,
@@ -9987,6 +9999,7 @@ impl Default for FarmFacts {
         Self {
             remodeling_possible: None,
             built_stables: 0,
+            has_bee_stable: false,
             unfenced_stables: 0,
             family_members: 0,
             vacant_family_rooms: 0,
@@ -12647,6 +12660,7 @@ pub fn on_play_with_facts(
             true,
         )),
         CardId::ChangingPlans => Some((GrantedAction::ReclaimStableSites, false)),
+        CardId::BeeKeeper => Some((GrantedAction::BuildBeeStable, false)),
         CardId::Field => Some((
             GrantedAction::Plow {
                 maximum_fields: 1,
@@ -14338,6 +14352,7 @@ pub fn trigger_effect(
         {
             return Ok(None);
         }
+        Condition::OwnerHasBeeStable if !ctx.owner_farm.has_bee_stable => return Ok(None),
         Condition::OwnerOnlyTwoRoomHome
             if ctx.owner_farm.rooms != 2
                 || ctx.card_facts.players.get(ctx.card_facts.owner).is_none()
@@ -14824,6 +14839,7 @@ pub fn trigger_effect(
         | Condition::OwnerActionStoneAdvanceAvailable
         | Condition::OwnerActionAdvanceFeeDue
         | Condition::OwnerOnlyTwoRoomHome
+        | Condition::OwnerHasBeeStable
         | Condition::OwnerHasBreadIconImprovement
         | Condition::OwnerHasAtLeast { .. }
         | Condition::ActualTakenAtLeast { .. }
