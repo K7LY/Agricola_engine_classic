@@ -32,6 +32,12 @@ pub enum EffectOption {
     PlaceRoomMarker {
         room: crate::farm::CellId,
     },
+    ScheduleWine {
+        due: u8,
+    },
+    MatureWine {
+        bonus_points: u32,
+    },
     MoochPlayer {
         player: usize,
     },
@@ -124,6 +130,13 @@ pub enum TimingEffect {
     PlaceRoomMarker {
         material: Good,
         rooms: Vec<crate::farm::CellId>,
+    },
+    ScheduleWine {
+        first: u8,
+        last: u8,
+    },
+    MatureWine {
+        vegetables: u32,
     },
     ChooseMoochPeer {
         players: Vec<usize>,
@@ -821,8 +834,24 @@ impl TimingContext {
                     source,
                     input,
                     output,
+                    bonus_points,
                     ..
-                }) => (input.clone(), output.clone(), Some(source.card())),
+                }) => {
+                    let applied_input = if source.card() == CardId::WineCloset && !output.is_empty()
+                    {
+                        goods(&[(
+                            Good::Vegetable,
+                            input
+                                .get(&Good::Vegetable)
+                                .copied()
+                                .unwrap_or(0)
+                                .saturating_sub(*bonus_points),
+                        )])
+                    } else {
+                        input.clone()
+                    };
+                    (applied_input, output.clone(), Some(source.card()))
+                }
                 Some(LifecycleResult::Conversion { input, output, .. }) => {
                     (input.clone(), output.clone(), None)
                 }
@@ -1086,6 +1115,13 @@ enum TimingChildEffect {
     },
     PlaceRoomMarker {
         room: crate::farm::CellId,
+    },
+    ScheduleWine {
+        due: u8,
+    },
+    MatureWine {
+        vegetables: u32,
+        bonus_points: u32,
     },
     SelectMoochPeer {
         other_player: usize,
@@ -2797,6 +2833,15 @@ impl Game {
                 };
                 let definition = cards::card(card).expect("owned card has definition");
                 match &definition.abilities[usize::from(ability_index)].effect {
+                    cards::AbilityEffect::ScheduleWine => {
+                        crate::wine_closet::future_wine_rounds(self.state.round)
+                            .map(|due| Command::ChooseEffectOption {
+                                player,
+                                key,
+                                option: EffectOption::ScheduleWine { due },
+                            })
+                            .collect()
+                    }
                     cards::AbilityEffect::BorrowOccupation => self
                         .jack_borrow_options(
                             player,
@@ -5179,6 +5224,14 @@ impl Game {
                         && r.round == frame.context.round
                 })
                 .and_then(|r| match &r.resolution {
+                    cards::ReservationResolution::MatureWine => {
+                        r.goods.get(&Good::Vegetable).copied().map(|vegetables| {
+                            Effect::MatureWine {
+                                source: r.source,
+                                vegetables,
+                            }
+                        })
+                    }
                     cards::ReservationResolution::Auction => {
                         Some(Effect::Auction { source: r.source })
                     }
@@ -6253,6 +6306,16 @@ impl Game {
                     Effect::ClaimMajorFoodMarker { major, .. } => {
                         TimingEffect::ClaimMajorFoodMarker { major }
                     }
+                    Effect::ScheduleWine { .. } => {
+                        let rounds = crate::wine_closet::future_wine_rounds(frame.context.round);
+                        TimingEffect::ScheduleWine {
+                            first: *rounds.start(),
+                            last: *rounds.end(),
+                        }
+                    }
+                    Effect::MatureWine { vegetables, .. } => {
+                        TimingEffect::MatureWine { vegetables }
+                    }
                     Effect::WithdrawPlantedCrops { .. } => TimingEffect::WithdrawPlantedCrops,
                     Effect::DepositPineForest { .. } => TimingEffect::DepositPineForest,
                     Effect::DepositSupplyToCardStock { good, amount, .. } => {
@@ -6727,7 +6790,8 @@ impl Game {
                                             frame.context.ability_action_cause(reservation.source),
                                         ),
                                     cards::ReservationResolution::Receive
-                                    | cards::ReservationResolution::Auction => false,
+                                    | cards::ReservationResolution::Auction
+                                    | cards::ReservationResolution::MatureWine => false,
                                 }
                         })
                     }
@@ -8185,6 +8249,30 @@ impl Game {
                     None,
                 )
             }
+            (Effect::ScheduleWine { .. }, Some(EffectOption::ScheduleWine { due }))
+                if crate::wine_closet::future_wine_rounds(self.state.round).contains(due) =>
+            {
+                (
+                    vec![],
+                    None,
+                    None,
+                    Some(TimingChildEffect::ScheduleWine { due: *due }),
+                    None,
+                )
+            }
+            (
+                Effect::MatureWine { vegetables, .. },
+                Some(EffectOption::MatureWine { bonus_points }),
+            ) if *bonus_points <= vegetables => (
+                vec![],
+                None,
+                None,
+                Some(TimingChildEffect::MatureWine {
+                    vegetables,
+                    bonus_points: *bonus_points,
+                }),
+                None,
+            ),
             (Effect::RevealFutureRoundActions { .. }, None) => (
                 vec![],
                 None,
@@ -9653,6 +9741,8 @@ impl Game {
                 };
             let operation = self.operation(
                 match &child_effect {
+                    TimingChildEffect::ScheduleWine { .. } => "wine-reserve",
+                    TimingChildEffect::MatureWine { .. } => "goods-convert",
                     TimingChildEffect::SelectMoochPeer { .. } => "mooch-selection",
                     TimingChildEffect::PlaceRoomMarker { .. } => "room-marker-place",
                     TimingChildEffect::AwardPoints { .. } => "bonus-points",
@@ -9720,6 +9810,24 @@ impl Game {
                 Some(trigger.event_id),
             )?;
             let effect = match &child_effect {
+                TimingChildEffect::ScheduleWine { due } => LifecycleEffect::ScheduleWine {
+                    player,
+                    source: AbilityReceiptSource {
+                        key,
+                        source: binding.source,
+                        trigger_event_id: trigger.event_id,
+                    },
+                    due: *due,
+                },
+                TimingChildEffect::MatureWine { bonus_points, .. } => LifecycleEffect::MatureWine {
+                    player,
+                    source: AbilityReceiptSource {
+                        key,
+                        source: binding.source,
+                        trigger_event_id: trigger.event_id,
+                    },
+                    bonus_points: *bonus_points,
+                },
                 TimingChildEffect::SelectMoochPeer { other_player } => {
                     LifecycleEffect::SelectMoochPeer {
                         source: AbilityReceiptSource {
@@ -10264,6 +10372,30 @@ impl Game {
                             trigger_event_id: trigger.event_id,
                         },
                     },
+                    TimingChildEffect::ScheduleWine { .. } => LifecycleSubject::AbilityPayment {
+                        source: AbilityReceiptSource {
+                            key,
+                            source: binding.source,
+                            trigger_event_id: trigger.event_id,
+                        },
+                        goods: goods(&[(Good::Vegetable, 1)]),
+                    },
+                    TimingChildEffect::MatureWine {
+                        vegetables,
+                        bonus_points,
+                    } => {
+                        let (input, output) =
+                            crate::wine_closet::wine_conversion(*vegetables, *bonus_points);
+                        LifecycleSubject::AbilityConversion {
+                            source: AbilityReceiptSource {
+                                key,
+                                source: binding.source,
+                                trigger_event_id: trigger.event_id,
+                            },
+                            input,
+                            output,
+                        }
+                    }
                     TimingChildEffect::RevealFutureRounds => LifecycleSubject::FutureRoundCards {
                         source: crate::action_spaces::CardActionSpaceRef {
                             card: binding.card(),
@@ -10649,6 +10781,22 @@ impl Game {
                             );
                         }
                     }
+                }
+                TimingEffect::ScheduleWine { first, last } => {
+                    actions.extend((*first..=*last).map(|due| Command::ChooseEffectOption {
+                        player: timing.player,
+                        key: choice.key,
+                        option: EffectOption::ScheduleWine { due },
+                    }));
+                }
+                TimingEffect::MatureWine { vegetables } => {
+                    actions.extend((0..=*vegetables).map(|bonus_points| {
+                        Command::ChooseEffectOption {
+                            player: timing.player,
+                            key: choice.key,
+                            option: EffectOption::MatureWine { bonus_points },
+                        }
+                    }));
                 }
                 TimingEffect::StorePersonalBuildingResource { resources } => {
                     actions.extend(resources.iter().map(|&good| Command::ChooseEffectOption {
@@ -25888,6 +26036,141 @@ mod record_regression_tests {
         let mut corrupted = game.clone();
         corrupted.ledger[0].allocator_start = 0;
         assert!(corrupted.validate().is_err());
+    }
+
+    #[test]
+    fn beta_wine_closet_schedules_one_vegetable_and_converts_mature_batches_independently() {
+        let card = CardId::WineCloset;
+        let mut game = fixture(
+            0,
+            [
+                vec![
+                    card,
+                    CardId::MarketWoman,
+                    CardId::Vegetarian,
+                    CardId::MadonnaStatue,
+                    CardId::Spices,
+                ],
+                vec![],
+                vec![],
+                vec![],
+                vec![],
+            ],
+        );
+        activate(&mut game, 0, CardId::MarketWoman);
+        activate(&mut game, 0, CardId::Vegetarian);
+        activate(&mut game, 0, CardId::Spices);
+        game.state.players[0].inventory =
+            goods(&[(Good::Wood, 1), (Good::Clay, 2), (Good::Vegetable, 1)]);
+        apply(
+            &mut game,
+            Command::Place {
+                player: 0,
+                worker: 0,
+                space: "starting_player".into(),
+            },
+        );
+        let play = |g: &Game| {
+            g.legal_actions().into_iter().find(
+            |command| matches!(command, Command::ChooseCard { card: choice, .. } if *choice == card),
+        )
+        };
+        until(&mut game, |g| play(g).is_some());
+        let command = play(&game).unwrap();
+        apply(&mut game, command);
+        crate::e_crop_tests::drive(&mut game, |g| {
+            g.state.pending.is_none() && g.state.lifecycle.is_empty()
+        });
+        assert_eq!(
+            game.state.players[0].inventory,
+            goods(&[(Good::Vegetable, 2), (Good::Grain, 2)])
+        );
+
+        let reserve = |g: &Game, round| {
+            g.legal_actions_for(0).unwrap().into_iter().find(
+            |command| matches!(command, Command::ChooseEffectOption { option: EffectOption::ScheduleWine { due }, .. } if *due == round),
+        )
+        };
+        let schedule = reserve(&game, 6).unwrap();
+        apply(&mut game, schedule.clone());
+        crate::e_crop_tests::drive(&mut game, |g| g.state.lifecycle.is_empty());
+        assert!(reserve(&game, 6).is_none());
+        assert!(game.apply("second-wine-placement", schedule).is_err());
+        assert_eq!(game.state.players[0].inventory[&Good::Vegetable], 1);
+        game.state.round = 2;
+        let schedule = reserve(&game, 6).unwrap();
+        apply(&mut game, schedule);
+        crate::e_crop_tests::drive(&mut game, |g| g.state.lifecycle.is_empty());
+        assert!(
+            !game.state.players[0]
+                .inventory
+                .contains_key(&Good::Vegetable)
+        );
+        let [long, short] = game.state.card_table.due(6).unwrap().try_into().unwrap();
+        assert_eq!(long.goods, goods(&[(Good::Vegetable, 2)]));
+        assert_eq!(short.goods, goods(&[(Good::Vegetable, 1)]));
+
+        game.state.round = 6;
+        let round = game.operation("round", None).unwrap();
+        game.state.round_context.round_id = round.event_id;
+        Game::queue_boundary(
+            &mut game.state.lifecycle,
+            Phase::RoundStart,
+            6,
+            &round,
+            Boundary::Start,
+        );
+        let maturation = |g: &Game, id, points| {
+            g.legal_actions_for(0).unwrap().into_iter().find(|command| {
+                matches!(command, Command::ChooseEffectOption {
+                key: BoundaryKey::Reservation { id: candidate },
+                option: EffectOption::MatureWine { bonus_points }, ..
+            } if *candidate == id && *bonus_points == points)
+            })
+        };
+        until(&mut game, |g| maturation(g, long.id, 1).is_some());
+        assert!(
+            !game
+                .legal_actions()
+                .contains(&Command::FinishTiming { player: 0 })
+        );
+        let command = maturation(&game, long.id, 1).unwrap();
+        apply(&mut game, command);
+        crate::e_crop_tests::drive(&mut game, |g| maturation(g, short.id, 0).is_some());
+        assert_eq!(game.state.players[0].inventory[&Good::Food], 3);
+        let command = maturation(&game, short.id, 0).unwrap();
+        apply(&mut game, command);
+        crate::e_crop_tests::drive(&mut game, |g| g.state.lifecycle.is_empty());
+        assert!(game.state.card_table.due(6).unwrap().is_empty());
+        assert_eq!(
+            game.state.players[0].inventory,
+            goods(&[(Good::Food, 6), (Good::Grain, 2)])
+        );
+        let prepared = game
+            .state
+            .card_table
+            .prepare_play(
+                0,
+                CardId::MadonnaStatue,
+                &Inventory::new(),
+                CostChoice::ReturnImprovements {
+                    cards: vec![CardId::Spices, card],
+                },
+                None,
+                6,
+            )
+            .unwrap();
+        let event = game.allocate_id().unwrap();
+        game.state.card_table.commit_play(prepared, event).unwrap();
+        assert!(game.state.card_table.activation(card).is_none());
+        assert_eq!(
+            crate::earned_points::earned_card_points(
+                &game.state.trace,
+                &game.state.lifecycle_trace,
+                0
+            ),
+            1
+        );
     }
 
     #[test]

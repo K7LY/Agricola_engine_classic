@@ -375,6 +375,11 @@ pub enum LifecycleResult {
         output: Inventory,
         transfer_target: GoodsSource,
     },
+    WineScheduled {
+        reservation_id: u64,
+        due: u8,
+        vegetables: u32,
+    },
     Baking {
         source: BakingSource,
         grain: u32,
@@ -1458,6 +1463,16 @@ pub(crate) enum LifecycleEffect {
         source: AbilityReceiptSource,
         input: Inventory,
         output: Inventory,
+    },
+    ScheduleWine {
+        player: usize,
+        source: AbilityReceiptSource,
+        due: u8,
+    },
+    MatureWine {
+        player: usize,
+        source: AbilityReceiptSource,
+        bonus_points: u32,
     },
     DistributeActionSpaceGoods {
         good: Good,
@@ -5303,6 +5318,29 @@ impl Game {
             } => {
                 step.event.result =
                     Some(self.commit_grain_sale(seller, source, buyer, &step.event.operation)?);
+            }
+            LifecycleEffect::ScheduleWine {
+                player,
+                source,
+                due,
+            } => {
+                step.event.result =
+                    Some(self.schedule_wine(player, due, &source, &step.event.operation)?);
+            }
+            LifecycleEffect::MatureWine {
+                player,
+                source,
+                bonus_points,
+            } => {
+                let result =
+                    self.mature_wine(player, source, bonus_points, &step.event.operation)?;
+                if let Some(after) = self.state.lifecycle.iter_mut().find(|queued| {
+                    queued.event.operation == step.event.operation
+                        && queued.event.boundary == Some(Boundary::After)
+                }) {
+                    after.event.result = Some(result.clone());
+                }
+                step.event.result = Some(result);
             }
             LifecycleEffect::ConvertAbility {
                 bonus_points,

@@ -1444,6 +1444,9 @@ impl CardTable {
                 ReservationResolution::Receive | ReservationResolution::Auction => {
                     !receipt.goods.is_empty()
                 }
+                ReservationResolution::MatureWine => {
+                    crate::wine_closet::wine_payload_valid(source, &receipt.goods)
+                }
                 ReservationResolution::PayThenReceive { cost } => {
                     !receipt.goods.is_empty() && !cost.is_empty()
                 }
@@ -1753,6 +1756,10 @@ impl CardTable {
                     ReservationResolution::Receive | ReservationResolution::Auction => {
                         reservation.goods.is_empty()
                     }
+                    ReservationResolution::MatureWine => !crate::wine_closet::wine_payload_valid(
+                        reservation.source,
+                        &reservation.goods,
+                    ),
                     ReservationResolution::PayThenReceive { cost } => {
                         reservation.goods.is_empty() || cost.is_empty()
                     }

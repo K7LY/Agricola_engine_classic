@@ -1001,6 +1001,7 @@ pub enum CropBonusRule {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum AbilityEffect {
+    ScheduleWine,
     ChooseMoochPeer,
     ClaimMinerStone,
     SeekOccupation,
@@ -1551,6 +1552,7 @@ pub enum ScheduleRepeat {
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum ReservationResolution {
     Auction,
+    MatureWine,
     Receive,
     PayThenReceive { cost: Inventory },
     AdmitAdult { food: u32 },
@@ -1560,7 +1562,7 @@ pub enum ReservationResolution {
 impl ReservationResolution {
     pub fn execution(&self) -> Execution {
         match self {
-            Self::Receive | Self::Auction => Execution::Mandatory,
+            Self::Receive | Self::Auction | Self::MatureWine => Execution::Mandatory,
             Self::PayThenReceive { .. } | Self::GrantAction { .. } | Self::AdmitAdult { .. } => {
                 Execution::Optional
             }
@@ -3378,6 +3380,12 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
         CardId::Birthstone => (CardKind::MinorImprovement, Inventory::new(), 0, 0),
         CardId::GrainSilo => (CardKind::MinorImprovement, goods(&[(Wood, 2)]), 0, 0),
         CardId::OakCask => (CardKind::MinorImprovement, goods(&[(Wood, 1)]), 0, 0),
+        CardId::WineCloset => (
+            CardKind::MinorImprovement,
+            goods(&[(Wood, 1), (Clay, 2)]),
+            0,
+            0,
+        ),
         CardId::GrainMarket => (CardKind::MinorImprovement, Inventory::new(), 0, 1),
         CardId::HolidayPresent => (CardKind::MinorImprovement, Inventory::new(), 0, 0),
         CardId::TreeHouse => (
@@ -4557,6 +4565,19 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
                 };
                 d.abilities.push(a);
             }
+        }
+        CardId::WineCloset => {
+            d.abilities.push(ability(
+                Target::CardPlay,
+                Selector::OwnerSourcePlay,
+                vec![gain(Vegetable, 1)],
+            ));
+            let mut a = ability(Target::Game, Selector::Owner, vec![]);
+            a.trigger.boundary = Boundary::During;
+            a.execution = Execution::Optional;
+            a.limit = Limit::OncePerRound;
+            a.effect = AbilityEffect::ScheduleWine;
+            d.abilities.push(a);
         }
         CardId::GrainSilo => {
             use crate::stored_goods::CardStockDestination;
@@ -11976,6 +11997,13 @@ pub enum Effect {
     AdmitReservedAdult {
         food: u32,
     },
+    ScheduleWine {
+        source: CardId,
+    },
+    MatureWine {
+        source: CardId,
+        vegetables: u32,
+    },
     ChooseMoochPeer {
         source: CardId,
     },
@@ -15281,6 +15309,19 @@ pub fn trigger_effect(
             Effect::ClaimMajorFoodMarker { source: id, major }
         }
         AbilityEffect::WithdrawPlantedCrops => Effect::WithdrawPlantedCrops { source: id },
+        AbilityEffect::ScheduleWine => {
+            if crate::wine_closet::future_wine_rounds(ctx.round).is_empty()
+                || ctx
+                    .owner_inventory
+                    .get(&Good::Vegetable)
+                    .copied()
+                    .unwrap_or(0)
+                    == 0
+            {
+                return Ok(None);
+            }
+            Effect::ScheduleWine { source: id }
+        }
         AbilityEffect::DepositPineForest => Effect::DepositPineForest { source: id },
         AbilityEffect::DepositSupplyToCardStock { good, amount } => {
             Effect::DepositSupplyToCardStock {
