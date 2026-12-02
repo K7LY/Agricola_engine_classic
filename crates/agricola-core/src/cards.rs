@@ -1252,6 +1252,10 @@ pub enum GrantedAction {
         from: HouseMaterial,
         to: HouseMaterial,
     },
+    BuildRoomAtMaterialDiscount {
+        material: HouseMaterial,
+        discount: u32,
+    },
     BuildRoomAtOrdinaryCost {
         forbidden_material: Option<HouseMaterial>,
     },
@@ -1449,6 +1453,12 @@ impl GrantedAction {
             | Self::BuildRoom { cost, .. }
             | Self::RenovateAtFixedCost { cost, .. } => Some(cost),
             _ => None,
+        }
+    }
+    pub(crate) fn room_material_discount(&self) -> u32 {
+        match self.base_action() {
+            Self::BuildRoomAtMaterialDiscount { discount, .. } => *discount,
+            _ => 0,
         }
     }
     pub(crate) fn advance_improvement_sequence(&mut self) -> bool {
@@ -2611,6 +2621,7 @@ fn quote_house_cost(
     operation: CostOperation,
     plan: Option<HouseCostPlan>,
     owned: &[CardId],
+    room_discount: u32,
 ) -> Result<Inventory, CardError> {
     if plan.is_some_and(|plan| plan.is_ordinary() || plan.construction_discount.is_some()) {
         return Err(CardError::InvalidCostChoice);
@@ -2621,6 +2632,21 @@ fn quote_house_cost(
         owned,
     )?;
     let mut budgets = cost_reduction_budgets(operation, owned)?;
+    if let CostOperation::Room { material } = operation
+        && room_discount > 0
+    {
+        budgets.push(CostReductionBudget {
+            source: CardId::Heiress,
+            rule: CostReduction {
+                scope: CostReductionScope::Room {
+                    material: Some(material),
+                },
+                good: material.good(),
+                amount: room_discount,
+            },
+            remaining: room_discount,
+        });
+    }
     apply_cost_reductions(&mut cost, &mut budgets);
     let designer = plan.and_then(|p| p.designer);
     if let Some(designer) = designer {
@@ -2684,6 +2710,14 @@ pub fn house_cost_plans(
     operation: CostOperation,
     owned: &[CardId],
 ) -> Result<Vec<Option<HouseCostPlan>>, CardError> {
+    house_cost_plans_with_room_discount(base, operation, owned, 0)
+}
+fn house_cost_plans_with_room_discount(
+    base: &Inventory,
+    operation: CostOperation,
+    owned: &[CardId],
+    room_discount: u32,
+) -> Result<Vec<Option<HouseCostPlan>>, CardError> {
     if matches!(operation, CostOperation::Improvement { .. }) {
         return Err(CardError::InvalidCostChoice);
     }
@@ -2745,7 +2779,7 @@ pub fn house_cost_plans(
     }
     let mut plans = vec![None];
     let mut costs = std::collections::BTreeSet::from([(
-        quote_house_cost(base.clone(), operation, None, owned)?,
+        quote_house_cost(base.clone(), operation, None, owned, room_discount)?,
         0,
     )]);
     for reed in reeds {
@@ -2759,7 +2793,8 @@ pub fn house_cost_plans(
                     contractor_resource: None,
                 };
                 if !plan.is_ordinary()
-                    && let Ok(cost) = quote_house_cost(base.clone(), operation, Some(plan), owned)
+                    && let Ok(cost) =
+                        quote_house_cost(base.clone(), operation, Some(plan), owned, room_discount)
                     && costs.insert((cost, reed.stored_reed()))
                 {
                     plans.push(Some(plan));
@@ -2770,7 +2805,7 @@ pub fn house_cost_plans(
     if owned.contains(&CardId::Contractor) {
         let choices = plans.clone();
         for choice in choices {
-            let cost = quote_house_cost(base.clone(), operation, choice, owned)?;
+            let cost = quote_house_cost(base.clone(), operation, choice, owned, room_discount)?;
             let mut plan = choice.unwrap_or(HouseCostPlan {
                 reed: ReedCostPlan::Ordinary,
                 frame: None,
@@ -2784,7 +2819,8 @@ pub fn house_cost_plans(
                 .filter(|good| is_building_resource(*good))
             {
                 plan.contractor_resource = Some(resource);
-                if let Ok(cost) = quote_house_cost(base.clone(), operation, Some(plan), owned)
+                if let Ok(cost) =
+                    quote_house_cost(base.clone(), operation, Some(plan), owned, room_discount)
                     && costs.insert((cost, plan.reed.stored_reed()))
                 {
                     plans.push(Some(plan));
@@ -2799,6 +2835,13 @@ pub fn room_cost_choices(
     material: HouseMaterial,
     owned: &[CardId],
 ) -> Result<Vec<RoomCostChoice>, CardError> {
+    room_cost_choices_with_discount(material, owned, 0)
+}
+pub(crate) fn room_cost_choices_with_discount(
+    material: HouseMaterial,
+    owned: &[CardId],
+    room_discount: u32,
+) -> Result<Vec<RoomCostChoice>, CardError> {
     let mut bases = vec![None];
     for &id in owned {
         if card(id)?.modifiers.iter().any(|modifier| matches!(modifier, Modifier::RoomBaseCost { rule } if rule.matches(material))) { bases.push(Some(id)); }
@@ -2806,7 +2849,12 @@ pub fn room_cost_choices(
     let mut choices = vec![];
     for base_card in bases {
         let base = room_base_cost(material, base_card, owned)?;
-        for substitutions in house_cost_plans(&base, CostOperation::Room { material }, owned)? {
+        for substitutions in house_cost_plans_with_room_discount(
+            &base,
+            CostOperation::Room { material },
+            owned,
+            room_discount,
+        )? {
             choices.push(match substitutions {
                 Some(substitutions) => RoomCostChoice::Modified {
                     base_card,
@@ -2863,12 +2911,20 @@ pub(crate) fn quote_room_cost_with_base(
         } => Some(substitutions),
         _ => return Err(CardError::InvalidCostChoice),
     };
-    quote_house_cost(base, CostOperation::Room { material }, plan, owned)
+    quote_house_cost(base, CostOperation::Room { material }, plan, owned, 0)
 }
 pub fn quote_room_cost(
     material: HouseMaterial,
     choice: RoomCostChoice,
     owned: &[CardId],
+) -> Result<Inventory, CardError> {
+    quote_room_cost_with_discount(material, choice, owned, 0)
+}
+pub(crate) fn quote_room_cost_with_discount(
+    material: HouseMaterial,
+    choice: RoomCostChoice,
+    owned: &[CardId],
+    room_discount: u32,
 ) -> Result<Inventory, CardError> {
     let (base_card, plan) = match choice {
         RoomCostChoice::Ordinary => (None, None),
@@ -2883,6 +2939,7 @@ pub fn quote_room_cost(
         CostOperation::Room { material },
         plan,
         owned,
+        room_discount,
     )
 }
 pub fn quote_renovation_cost(
@@ -2896,6 +2953,7 @@ pub fn quote_renovation_cost(
         CostOperation::Renovation { to },
         plan,
         owned,
+        0,
     )
 }
 
@@ -3928,6 +3986,7 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
         CardId::AnimalDealer => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::SheepFarmer => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::HutBuilder => (CardKind::Occupation, Inventory::new(), 0, 0),
+        CardId::Heiress => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::PloughDriver => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::FieldWatchman => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::Groom => (CardKind::Occupation, Inventory::new(), 0, 0),
@@ -4425,7 +4484,7 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
             a.effect = AbilityEffect::ClaimMinerStone;
             d.abilities.push(a);
         }
-        CardId::ResourceCollector | CardId::Auctioneer | CardId::LadyInWaiting => {}
+        CardId::ResourceCollector | CardId::Auctioneer | CardId::LadyInWaiting | CardId::Heiress => {}
         CardId::JobSeeker => {
             let mut a = ability(Target::Round, Selector::Owner, vec![]);
             a.trigger.boundary = Boundary::Start;
@@ -12821,6 +12880,24 @@ pub fn on_play_with_facts(
             })
             .into_iter()
             .collect());
+    }
+    if id == CardId::Heiress {
+        return Ok([
+            (6, HouseMaterial::Wood, 0),
+            (10, HouseMaterial::Clay, 1),
+            (13, HouseMaterial::Stone, 2),
+        ]
+        .into_iter()
+        .filter(|(due, _, _)| facts.timing.includes_absolute_round(*due, round))
+        .map(|(round, material, discount)| Effect::ScheduleReceive {
+            source: id,
+            round,
+            goods: Inventory::new(),
+            resolution: ReservationResolution::GrantAction {
+                action: GrantedAction::BuildRoomAtMaterialDiscount { material, discount },
+            },
+        })
+        .collect());
     }
     if id == CardId::MasterBakersApprentice {
         return Ok(vec![

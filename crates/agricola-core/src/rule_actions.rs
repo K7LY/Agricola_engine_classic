@@ -21669,6 +21669,60 @@ mod tests {
     }
 
     #[test]
+    fn heiress_room_grant_applies_its_material_and_discount_to_the_actual_payment() {
+        let card = CardId::Heiress;
+        let mut game = fixture(
+            0,
+            [
+                vec![card, CardId::Bricklayer],
+                vec![],
+                vec![],
+                vec![],
+                vec![],
+            ],
+        );
+        activate(&mut game, 0, card);
+        activate(&mut game, 0, CardId::Bricklayer);
+        assert_eq!(
+            game.state
+                .card_table
+                .reservations()
+                .map(|r| r.round)
+                .collect::<Vec<_>>(),
+            [6, 10, 13]
+        );
+        let mut wrong_material = game.clone();
+        enter_round_start(&mut wrong_material, 10);
+        assert!(wrong_material.timing_observation().is_none());
+
+        game.state.players[0].farm = game.state.players[0]
+            .farm
+            .plan(farm::FarmPlan::Renovate {
+                route: farm::RenovationRoute::NextMaterial,
+            })
+            .unwrap()
+            .0;
+        game.state.players[0].inventory = goods(&[(Good::Clay, 2), (Good::Reed, 2)]);
+        enter_round_start(&mut game, 10);
+        let key = game.timing_observation().unwrap().choices[0].key;
+        apply(&mut game, Command::ChooseEffect { player: 0, key });
+        let build = game
+            .legal_actions()
+            .into_iter()
+            .find(|command| {
+                matches!(command,
+                    Command::ChooseFarm { plan: farm::FarmPlan::Build { rooms, stables }, .. }
+                        if rooms.len() == 1 && stables.is_empty()
+                )
+            })
+            .expect("the scheduled Clay reduction stacks with Bricklayer");
+        apply(&mut game, build);
+        finish_granted_action(&mut game, 0);
+        assert_eq!(game.state.players[0].farm.room_count(), 3);
+        assert!(game.state.players[0].inventory.is_empty());
+    }
+
+    #[test]
     fn lady_in_waiting_releases_or_admits_the_reserved_piece_as_an_adult() {
         let card = CardId::LadyInWaiting;
         let mut game = fixture(0, [vec![card], vec![], vec![], vec![], vec![]]);

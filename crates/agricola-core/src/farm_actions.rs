@@ -332,6 +332,14 @@ impl Game {
                     && cards::weekend_room_base(*from, *to).is_ok()
             }
             (
+                cards::GrantedAction::BuildRoomAtMaterialDiscount { material, .. },
+                FarmPlan::Build { rooms, stables },
+            ) => {
+                rooms.len() == 1
+                    && stables.is_empty()
+                    && self.state.players[player].farm.material() == *material
+            }
+            (
                 cards::GrantedAction::Sow {
                     maximum_plantings,
                     crop,
@@ -818,7 +826,12 @@ impl Game {
                 .and_then(|base| cards::room_cost_choices_with_base(*to, &base, &owned))
                 .unwrap_or_default()
         } else {
-            cards::room_cost_choices(farm.material(), &owned).expect("supported house costs")
+            cards::room_cost_choices_with_discount(
+                farm.material(),
+                &owned,
+                grant.map_or(0, cards::GrantedAction::room_material_discount),
+            )
+            .expect("supported house costs")
         };
         if !matches!(
             grant.map(cards::GrantedAction::base_action),
@@ -921,7 +934,12 @@ impl Game {
             cards::weekend_room_base(*from, *to)
                 .and_then(|base| cards::quote_room_cost_with_base(*to, base, choice, &owned))
         } else {
-            cards::quote_room_cost(farm.material(), choice, &owned)
+            cards::quote_room_cost_with_discount(
+                farm.material(),
+                choice,
+                &owned,
+                grant.map_or(0, cards::GrantedAction::room_material_discount),
+            )
         };
         self.construction_discount_cost(
             player,
@@ -1276,6 +1294,7 @@ impl Game {
                         | cards::GrantedAction::BuildRoom { .. }
                         | cards::GrantedAction::BuildRoomAtOrdinaryCost { .. }
                         | cards::GrantedAction::BuildRoomAfterRenovation { .. }
+                        | cards::GrantedAction::BuildRoomAtMaterialDiscount { .. }
                         | cards::GrantedAction::RenovateAtOrdinaryCost { .. }
                         | cards::GrantedAction::RenovateAtFixedCost { .. }
                         | cards::GrantedAction::Fence
@@ -1942,7 +1961,15 @@ impl Game {
                             })
                             .ok()
                     } else {
-                        cards::quote_room_cost(farm.material(), choice, owned).ok()
+                        cards::quote_room_cost_with_discount(
+                            farm.material(),
+                            choice,
+                            owned,
+                            context
+                                .grant
+                                .map_or(0, cards::GrantedAction::room_material_discount),
+                        )
+                        .ok()
                     }
                 };
                 quote(&owned) != quote(&without)
@@ -2106,6 +2133,7 @@ impl Game {
                     | cards::GrantedAction::CopyRenovation { .. }
                     | cards::GrantedAction::SowReducedGrain
                     | cards::GrantedAction::BuildRoomAfterRenovation { .. }
+                    | cards::GrantedAction::BuildRoomAtMaterialDiscount { .. }
             )
         ) {
             return Ok(());
