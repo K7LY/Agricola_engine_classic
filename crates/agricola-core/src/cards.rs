@@ -53,6 +53,7 @@ pub enum ImprovementGroup {
     Fireplace,
     Oven,
     Well,
+    Pottery,
     Joinery,
     CookingHearth,
     OvenOrCookingHearth,
@@ -71,6 +72,7 @@ impl ImprovementGroup {
                     | CardId::ErrantOven
             ),
             Self::Well => card == CardId::Well,
+            Self::Pottery => card == CardId::Pottery,
             Self::Joinery => card == CardId::Joinery,
             Self::OvenOrCookingHearth => {
                 Self::Oven.contains(card) || Self::CookingHearth.contains(card)
@@ -874,7 +876,8 @@ impl Quantity {
                 .owner_cards
                 .iter()
                 .filter(|&&owned_card| {
-                    metadata(owned_card).kind == CardKind::MajorImprovement
+                    (metadata(owned_card).kind == CardKind::MajorImprovement
+                        || owned_card == CardId::GlassblowersShop)
                         && card(owned_card)
                             .is_ok_and(|definition| definition.printed_points >= minimum)
                 })
@@ -3702,7 +3705,9 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
         CardId::DuckPond => (CardKind::MinorImprovement, Inventory::new(), 2, 1),
         CardId::Beehive => (CardKind::MinorImprovement, Inventory::new(), 0, 1),
         CardId::Granary => (CardKind::MinorImprovement, Inventory::new(), 0, 1),
-        CardId::Sawmill => (CardKind::MinorImprovement, Inventory::new(), 0, 3),
+        CardId::GlassblowersShop | CardId::Sawmill => {
+            (CardKind::MinorImprovement, Inventory::new(), 0, 3)
+        }
         CardId::SwanLake => (CardKind::MinorImprovement, Inventory::new(), 4, 2),
         CardId::BoarBreeding => (CardKind::MinorImprovement, goods(&[(Food, 1)]), 0, 0),
         CardId::StoneCart => (CardKind::MinorImprovement, goods(&[(Wood, 2)]), 2, 0),
@@ -4266,6 +4271,9 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
             | CardId::BigBangTheorist => Prerequisite::None,
             CardId::VillageWell => Prerequisite::ReturnOwnedImprovement {
                 one_of: ImprovementGroup::Well,
+            },
+            CardId::GlassblowersShop => Prerequisite::ReturnOwnedImprovement {
+                one_of: ImprovementGroup::Pottery,
             },
             CardId::Sawmill => Prerequisite::ReturnOwnedImprovement {
                 one_of: ImprovementGroup::Joinery,
@@ -7271,11 +7279,16 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
                 thresholds: thresholds.to_vec(),
             });
         }
-        CardId::Sawmill => {
+        CardId::Sawmill | CardId::GlassblowersShop => {
+            let good = if id == CardId::GlassblowersShop {
+                Clay
+            } else {
+                Wood
+            };
             d.conversions
-                .push(recipe(Wood, 3, Target::Harvest, Some(1)));
+                .push(recipe(good, 3, Target::Harvest, Some(1)));
             d.bonus_points = Some(BonusPoints {
-                good: Wood,
+                good,
                 thresholds: vec![2, 4, 5],
             });
         }
@@ -11635,7 +11648,11 @@ pub fn evaluate_end_score(
                     .checked_add(planted)
                     .ok_or(CardError::QuantityOverflow)?;
             }
-            score(id, &bonus_stock)?
+            if id == CardId::Pottery && owner.owned_cards.contains(&CardId::GlassblowersShop) {
+                definition.printed_points
+            } else {
+                score(id, &bonus_stock)?
+            }
         })
         .map_err(|_| CardError::QuantityOverflow)?;
         definition.modifiers.iter().try_fold(

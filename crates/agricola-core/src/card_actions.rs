@@ -4854,6 +4854,45 @@ mod tests {
         assert_eq!(game.state, before);
     }
     #[test]
+    fn gamma_glassblowers_shop_returns_pottery_and_scores_the_clay_bonus_once() {
+        let mut game = fixture();
+        let shop = CardId::GlassblowersShop;
+        game.state.card_table =
+            CardTable::new([vec![shop], vec![], vec![], vec![], vec![]]).unwrap();
+        assert!(
+            game.card_choices_for_card_at(0, "starting_player", shop)
+                .is_empty()
+        );
+        direct_play(&mut game, 0, CardId::Pottery, CostChoice::Resources);
+        direct_play(
+            &mut game,
+            0,
+            shop,
+            CostChoice::ReturnImprovement {
+                card: CardId::Pottery,
+            },
+        );
+        assert!(
+            game.state
+                .card_table
+                .major_supply()
+                .contains(&CardId::Pottery)
+        );
+        direct_play(&mut game, 0, CardId::Pottery, CostChoice::Resources);
+        for (clay, points) in [(1, 5), (2, 6), (4, 7), (5, 8), (7, 8)] {
+            game.state.players[0].inventory.insert(Good::Clay, clay);
+            assert_eq!(game.calculate_outcome().scores[0].cards, points);
+        }
+        for (source, food) in [(shop, 3), (CardId::Pottery, 2)] {
+            let definition = cards::card(source).unwrap();
+            let [recipe] = definition.conversions.as_slice() else {
+                panic!("one workshop recipe");
+            };
+            assert_eq!(recipe.output_per_unit, goods(&[(Good::Food, food)]));
+        }
+    }
+
+    #[test]
     fn gamma_kindling_opens_only_major_fireplaces_and_hearths_at_the_discounted_price() {
         let mut game = fixture();
         game.state.card_table = CardTable::new([
