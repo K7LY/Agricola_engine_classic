@@ -1120,6 +1120,7 @@ pub enum AbilityEffect {
         good: Good,
     },
     StorePersonalBuildingResource,
+    StorePaidBuildingResource,
     StoreConvertedAnimals {
         animal: Good,
     },
@@ -2309,6 +2310,11 @@ pub struct HouseCostPlan {
     pub construction_discount: Option<Good>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub contractor_resource: Option<Good>,
+    #[serde(
+        default,
+        skip_serializing_if = "crate::ExpertBuilderMaterials::is_empty"
+    )]
+    pub expert_builder: crate::ExpertBuilderMaterials,
     pub designer: Option<DesignerRoomPlan>,
 }
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
@@ -2421,6 +2427,40 @@ impl ReedCostPlan {
     }
 }
 impl RoomCostChoice {
+    pub(crate) fn expert_builder(self) -> crate::ExpertBuilderMaterials {
+        match self {
+            Self::Modified { substitutions, .. } => substitutions.expert_builder,
+            _ => Default::default(),
+        }
+    }
+
+    pub(crate) fn with_expert_builder(self, materials: crate::ExpertBuilderMaterials) -> Self {
+        let (base_card, mut substitutions) = match self {
+            Self::Ordinary => (None, HouseCostPlan::ordinary()),
+            Self::Card { card } => (Some(card), HouseCostPlan::ordinary()),
+            Self::Modified {
+                base_card,
+                substitutions,
+            } => (base_card, substitutions),
+        };
+        substitutions.expert_builder = materials;
+        Self::Modified {
+            base_card,
+            substitutions,
+        }
+    }
+
+    pub(crate) fn ordinary_except_expert_builder(self) -> bool {
+        match self {
+            Self::Ordinary => true,
+            Self::Modified {
+                base_card: None,
+                substitutions,
+            } => substitutions.ordinary_except_expert_builder(),
+            _ => false,
+        }
+    }
+
     pub(crate) fn stored_reed(self) -> u32 {
         match self {
             Self::Modified { substitutions, .. } => substitutions.reed.stored_reed(),
@@ -2429,7 +2469,22 @@ impl RoomCostChoice {
     }
 }
 impl HouseCostPlan {
+    pub(crate) fn ordinary() -> Self {
+        Self {
+            reed: ReedCostPlan::Ordinary,
+            frame: None,
+            construction_discount: None,
+            contractor_resource: None,
+            expert_builder: Default::default(),
+            designer: None,
+        }
+    }
+
     pub(crate) fn is_ordinary(self) -> bool {
+        self.ordinary_except_expert_builder() && self.expert_builder.is_empty()
+    }
+
+    pub(crate) fn ordinary_except_expert_builder(self) -> bool {
         self.reed == ReedCostPlan::Ordinary
             && self.frame.is_none()
             && self.construction_discount.is_none()
@@ -2776,6 +2831,7 @@ pub fn house_cost_plans(
                     designer,
                     construction_discount: None,
                     contractor_resource: None,
+                    expert_builder: Default::default(),
                 };
                 if !plan.is_ordinary()
                     && let Ok(cost) = quote_house_cost(base.clone(), operation, Some(plan), owned)
@@ -2795,6 +2851,7 @@ pub fn house_cost_plans(
                 frame: None,
                 construction_discount: None,
                 contractor_resource: None,
+                expert_builder: Default::default(),
                 designer: None,
             });
             for resource in cost
@@ -3308,6 +3365,7 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
         CardId::PearlSeeker => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::ResourceCollector => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::Birthstone => (CardKind::MinorImprovement, Inventory::new(), 0, 0),
+        CardId::ExpertBuilder => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::SlapdashRenovation => (
             CardKind::MinorImprovement,
             goods(&[(Clay, 1), (Stone, 1)]),
@@ -4506,6 +4564,11 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
                 };
                 d.abilities.push(a);
             }
+        }
+        CardId::ExpertBuilder => {
+            let mut a = ability(Target::HouseExtend, Selector::AnyPlayer, vec![]);
+            a.effect = AbilityEffect::StorePaidBuildingResource;
+            d.abilities.push(a);
         }
         CardId::SlapdashRenovation => {
             let mut a = ability(
@@ -12108,6 +12171,10 @@ pub enum Effect {
         source: CardId,
         good: Good,
     },
+    StorePaidBuildingResource {
+        source: CardId,
+        resources: Vec<Good>,
+    },
     StorePersonalBuildingResource {
         source: CardId,
         resources: Vec<Good>,
@@ -13730,6 +13797,7 @@ pub enum WorkerActionRepeat {
 pub struct TriggerFacts<'a> {
     pub construction_pays_clay_or_stone: bool,
     pub actual_card_payment: Option<&'a Inventory>,
+    pub paid_extension_materials: Vec<Good>,
     pub first_paid_resource_claim: Option<Good>,
     /// Actual Food retained on cards whose stock is part of personal supply.
     pub owner_card_supply_food: u32,
@@ -15843,6 +15911,15 @@ pub fn trigger_effect(
                 food,
             }
         }
+        AbilityEffect::StorePaidBuildingResource => {
+            if ctx.card_facts.paid_extension_materials.is_empty() {
+                return Ok(None);
+            }
+            Effect::StorePaidBuildingResource {
+                source: id,
+                resources: ctx.card_facts.paid_extension_materials.clone(),
+            }
+        }
         AbilityEffect::StorePersonalBuildingResource => {
             let resources: Vec<_> = ctx
                 .owner_inventory
@@ -16922,6 +16999,7 @@ mod tests {
             frame,
             construction_discount: None,
             contractor_resource: None,
+            expert_builder: Default::default(),
             designer: None,
         };
         let room = |material, substitutions, owned: &[CardId]| {
@@ -17109,6 +17187,7 @@ mod tests {
             frame: None,
             construction_discount: None,
             contractor_resource: Some(base),
+            expert_builder: Default::default(),
             designer: None,
         };
         let room = RoomCostChoice::Modified {

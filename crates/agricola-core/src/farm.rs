@@ -346,6 +346,12 @@ pub struct StoredReedBudget<'a> {
 }
 
 #[derive(Debug, Clone, Copy)]
+pub struct ExpertBuilderBudget<'a> {
+    pub room_amounts: &'a [crate::ExpertBuilderMaterials],
+    pub available: crate::ExpertBuilderMaterials,
+}
+
+#[derive(Debug, Clone, Copy)]
 pub struct BuildPlanOptions<'a> {
     pub wood_carver: bool,
     pub stable_stone_payment: bool,
@@ -353,6 +359,7 @@ pub struct BuildPlanOptions<'a> {
     pub maximum_rooms: usize,
     pub compact_designer: bool,
     pub stored_reed: Option<StoredReedBudget<'a>>,
+    pub expert_builder: Option<ExpertBuilderBudget<'a>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -1363,11 +1370,18 @@ impl Farm {
             maximum_rooms,
             compact_designer,
             stored_reed,
+            expert_builder,
         } = options;
         let stored_available = stored_reed.map_or(0, |budget| budget.available);
+        let builder_available =
+            expert_builder.map_or_else(Default::default, |budget| budget.available);
         let mut total_stock = stock.clone();
         if branch_collector {
             crate::branch_collector::supply_wood(&mut total_stock);
+        }
+        for (good, amount) in builder_available.goods() {
+            let quantity = total_stock.entry(good).or_default();
+            *quantity = quantity.saturating_add(amount);
         }
         if stored_available > 0 {
             *total_stock.entry(Good::Reed).or_default() = total_stock
@@ -1388,6 +1402,7 @@ impl Farm {
             Vec::new(),
             stock.clone(),
             stored_available,
+            builder_available,
             None,
             branch_collector,
         )]);
@@ -1401,6 +1416,7 @@ impl Farm {
             choices,
             remaining,
             stored_remaining,
+            builder_remaining,
             selected,
             wood_receipt_available,
         )) = states.pop_front()
@@ -1515,6 +1531,18 @@ impl Farm {
                             && crate::branch_collector::uses_clay_or_stone(&payment);
                         let stock =
                             crate::branch_collector::projected_stock(&remaining, earns_wood);
+                        let materials = expert_builder
+                            .and_then(|budget| budget.room_amounts.get(index).copied())
+                            .unwrap_or_default();
+                        let Some(next_builder) = builder_remaining.checked_sub(materials) else {
+                            continue;
+                        };
+                        if !materials.is_empty()
+                            && crate::farm_actions::pay_inventory(&mut payment, &materials.goods())
+                                .is_err()
+                        {
+                            continue;
+                        }
                         if !affordable_inventory(&stock, &payment) {
                             continue;
                         }
@@ -1532,6 +1560,7 @@ impl Farm {
                                 next_rooms.clone(),
                                 after_pay.clone(),
                                 next_stored,
+                                next_builder,
                                 discount,
                                 wood_receipt_available,
                             ))
@@ -1554,6 +1583,7 @@ impl Farm {
                             next_choices,
                             after_pay,
                             next_stored,
+                            next_builder,
                             discount,
                             wood_receipt_available,
                         ));
@@ -3150,6 +3180,7 @@ mod tests {
                 maximum_rooms: 13,
                 compact_designer: false,
                 stored_reed: None,
+                expert_builder: None,
             },
         );
         assert!(plans.contains(&(
@@ -3183,6 +3214,7 @@ mod tests {
                 maximum_rooms: 13,
                 compact_designer: false,
                 stored_reed: None,
+                expert_builder: None,
             },
         );
         assert!(plans.iter().any(|(plan, _, _, discount)| {

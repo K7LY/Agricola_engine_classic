@@ -308,6 +308,7 @@ fn k_wood_carver_only_one_room_in_combined_build_gets_discount() {
             maximum_rooms: 13,
             compact_designer: false,
             stored_reed: None,
+            expert_builder: None,
         },
     );
     assert!(plans.iter().any(
@@ -329,6 +330,7 @@ fn k_wood_carver_only_one_room_in_combined_build_gets_discount() {
                     maximum_rooms: 13,
                     compact_designer: false,
                     stored_reed: None,
+                    expert_builder: None,
                 },
             )
             .iter()
@@ -358,6 +360,7 @@ fn k_wood_carver_rejects_substituted_wood_in_clay_and_stone_room_quotes() {
             substitutions: cards::HouseCostPlan {
                 construction_discount: None,
                 contractor_resource: None,
+                expert_builder: Default::default(),
                 designer: None,
                 reed: cards::ReedCostPlan::Ordinary,
                 frame: Some(if material == HouseMaterial::Clay {

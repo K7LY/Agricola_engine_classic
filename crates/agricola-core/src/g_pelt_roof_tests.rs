@@ -122,6 +122,7 @@ fn house_plan(amount: u32, clay: u32, wood: u32) -> cards::HouseCostPlan {
     cards::HouseCostPlan {
         construction_discount: None,
         contractor_resource: None,
+        expert_builder: Default::default(),
         reed: cards::ReedCostPlan::PeltRoof {
             clay,
             wood,

@@ -41,6 +41,9 @@ pub enum EffectOption {
     StoreSupplyGood {
         amount: std::num::NonZeroU32,
     },
+    StorePaidBuildingResource {
+        good: Good,
+    },
     StorePersonalBuildingResource {
         good: Good,
     },
@@ -175,6 +178,9 @@ pub enum TimingEffect {
     },
     StoreDistinctMarker {
         good: Good,
+    },
+    StorePaidBuildingResource {
+        resources: Vec<Good>,
     },
     StorePersonalBuildingResource {
         resources: Vec<Good>,
@@ -1954,6 +1960,21 @@ impl Game {
                         }),
                 );
                 visible.into_iter().filter_map(move |card| {
+                    if card == CardId::ExpertBuilder {
+                        return Some(CardStockObservation {
+                            owner,
+                            card,
+                            selection: CardStockSelection::Any,
+                            goods: self
+                                .expert_builder_balance(owner)
+                                .goods()
+                                .into_iter()
+                                .flat_map(|(good, amount)| {
+                                    std::iter::repeat_n(good, amount as usize)
+                                })
+                                .collect(),
+                        });
+                    }
                     if let Some(good) = crate::stored_goods::ledger_card_stock_good(card) {
                         let source = self.stored_good_source(owner, card)?;
                         return Some(CardStockObservation {
@@ -4893,6 +4914,17 @@ impl Game {
                     owner_completed_family_growth_in_work_phase: self
                         .owner_completed_family_growth_in_work_phase(owner, context),
                     owner_births_before_play: self.owner_births_before_play(owner, context),
+                    paid_extension_materials: if card == CardId::ExpertBuilder
+                        && context.boundary == Boundary::After
+                    {
+                        context.actor.map_or_else(Vec::new, |actor| {
+                            self.extension_materials(actor, &context.operation)
+                                .into_keys()
+                                .collect()
+                        })
+                    } else {
+                        Vec::new()
+                    },
                     owner_grain_harvested_in_phase,
                     owner_goods_harvested_in_phase,
                     owner_emptied_crop_fields: if card == CardId::EdibleRoots {
@@ -6193,10 +6225,11 @@ impl Game {
                         let decision_player = if matches!(
                             ability.effect,
                             cards::AbilityEffect::GrantFamilyGrowthToActor
+                                | cards::AbilityEffect::StorePaidBuildingResource
                         ) {
-                            context.actor.ok_or_else(|| {
-                                invalid("family growth offer lost its action actor")
-                            })?
+                            context
+                                .actor
+                                .ok_or_else(|| invalid("ability lost its action actor"))?
                         } else {
                             owner
                         };
@@ -6728,6 +6761,9 @@ impl Game {
                     Effect::StoreConversionGoods { good, maximum, .. } => {
                         TimingEffect::StoreConversionGoods { good, maximum }
                     }
+                    Effect::StorePaidBuildingResource { resources, .. } => {
+                        TimingEffect::StorePaidBuildingResource { resources }
+                    }
                     Effect::StorePersonalBuildingResource { resources, .. } => {
                         TimingEffect::StorePersonalBuildingResource { resources }
                     }
@@ -7081,6 +7117,7 @@ impl Game {
                                     cards::TriggerFacts {
                                         construction_pays_clay_or_stone: false,
                                         owner_card_supply_food: 0,
+                                        paid_extension_materials: Vec::new(),
                                         bountiful_harvest: None,
                                         occupation_fee_discount_used: frame
                                             .context
@@ -8654,6 +8691,18 @@ impl Game {
                 )
             }
             (
+                Effect::StorePaidBuildingResource { resources, .. },
+                Some(EffectOption::StorePaidBuildingResource { good }),
+            ) if resources.contains(good) => (
+                vec![],
+                None,
+                None,
+                Some(TimingChildEffect::CardAnimals {
+                    movement: CardAnimalMovement::StorePaidBuildingResource { good: *good },
+                }),
+                None,
+            ),
+            (
                 Effect::StorePersonalBuildingResource { resources, .. },
                 Some(EffectOption::StorePersonalBuildingResource { good }),
             ) if resources.contains(good) => (
@@ -9982,7 +10031,9 @@ impl Game {
                     TimingChildEffect::Convert { .. }
                     | TimingChildEffect::ConvertStoredCrop { .. } => "goods-convert",
                     TimingChildEffect::CardAnimals {
-                        movement: CardAnimalMovement::StorePersonalBuildingResource { .. },
+                        movement:
+                            CardAnimalMovement::StorePersonalBuildingResource { .. }
+                            | CardAnimalMovement::StorePaidBuildingResource { .. },
                     } => "card-resource-store",
                     TimingChildEffect::CardAnimals {
                         movement: CardAnimalMovement::StoreDistinctMarker { .. },
@@ -10930,6 +10981,13 @@ impl Game {
                             );
                         }
                     }
+                }
+                TimingEffect::StorePaidBuildingResource { resources } => {
+                    actions.extend(resources.iter().map(|&good| Command::ChooseEffectOption {
+                        player: timing.player,
+                        key: choice.key,
+                        option: EffectOption::StorePaidBuildingResource { good },
+                    }));
                 }
                 TimingEffect::StorePersonalBuildingResource { resources } => {
                     actions.extend(resources.iter().map(|&good| Command::ChooseEffectOption {
@@ -15312,6 +15370,7 @@ mod tests {
         let sub = cards::HouseCostPlan {
             construction_discount: None,
             contractor_resource: None,
+            expert_builder: Default::default(),
             designer: None,
             reed: cards::ReedCostPlan::Roofs { clay: 1, wood: 0 },
             frame: None,
@@ -15805,6 +15864,7 @@ mod tests {
                 designer: None,
                 construction_discount: None,
                 contractor_resource: None,
+                expert_builder: Default::default(),
                 reed: cards::ReedCostPlan::Roofs { clay: 1, wood: 0 },
                 frame: None,
             })),
@@ -26168,6 +26228,166 @@ mod record_regression_tests {
         let mut corrupted = game.clone();
         corrupted.ledger[0].allocator_start = 0;
         assert!(corrupted.validate().is_err());
+    }
+
+    #[test]
+    fn delta_expert_builder_routes_one_paid_item_after_the_complete_extension() {
+        let card = CardId::ExpertBuilder;
+        let mut game = fixture(
+            4,
+            [vec![card, CardId::Helper], vec![], vec![], vec![], vec![]],
+        );
+        activate(&mut game, 0, card);
+        activate(&mut game, 0, CardId::Helper);
+        let renovation_space = "renovate_then_improvement";
+        crate::set_current_round_space_for_test(&mut game, renovation_space);
+        for player in [0, 4] {
+            game.state.players[player].farm = Farm::new()
+                .plan(FarmPlan::Plow {
+                    cells: CellId::all().skip(4).collect(),
+                    source: crate::ploughs::PlowSource::Ordinary,
+                })
+                .unwrap()
+                .0;
+        }
+        let build = |game: &mut Game, player: usize, wood| {
+            game.state.players[player].inventory = goods(&[(Good::Wood, wood), (Good::Reed, 4)]);
+            apply(
+                game,
+                Command::Place {
+                    player,
+                    worker: 0,
+                    space: "build_rooms_or_stables".into(),
+                },
+            );
+            until(game, |g| {
+                g.state
+                    .pending
+                    .as_ref()
+                    .is_some_and(|pending| pending.stage == Stage::ActionChoice)
+            });
+        };
+        let two_rooms = |g: &Game| {
+            g.legal_actions().into_iter().find(|command| {
+                matches!(command, Command::ChooseFarm {
+                    plan: FarmPlan::Build { rooms, stables }, ..
+                } if rooms.len() == 2 && stables.is_empty())
+            })
+        };
+        let deposit = |g: &mut Game, builder, good| {
+            let timing = g.timing_observation().expect("completed paid extension");
+            assert_eq!(timing.player, builder);
+            assert_eq!(timing.operation.target, "house-extend");
+            let [choice] = timing.choices.as_slice() else {
+                panic!("expected one deposit per extension");
+            };
+            assert_eq!(choice.source_card, card);
+            assert_eq!(
+                choice.effect,
+                TimingEffect::StorePaidBuildingResource {
+                    resources: vec![Good::Wood, Good::Reed]
+                }
+            );
+            assert!(
+                !g.legal_actions()
+                    .contains(&Command::FinishTiming { player: builder })
+            );
+            apply(
+                g,
+                Command::ChooseEffectOption {
+                    player: builder,
+                    key: choice.key,
+                    option: EffectOption::StorePaidBuildingResource { good },
+                },
+            );
+            crate::e_crop_tests::drive(g, |g| {
+                g.state.pending.is_none() && g.state.lifecycle.is_empty()
+            });
+        };
+
+        build(&mut game, 4, 9);
+        assert!(two_rooms(&game).is_none());
+        assert!(game.expert_builder_balance(0).is_empty());
+
+        game.state.players[4].inventory.insert(Good::Wood, 10);
+        let extension = two_rooms(&game).expect("personal stock pays both rooms");
+        let mut short = game.clone();
+        short.state.players[4].inventory.insert(Good::Wood, 9);
+        let before_rejected_extension = short.state.clone();
+        assert_eq!(
+            short.apply("unfunded-extension", extension.clone()),
+            Err(RuleError::InsufficientGoods)
+        );
+        assert_eq!(short.state, before_rejected_extension);
+        apply(&mut game, extension);
+        until(&mut game, |g| g.state.players[4].farm.room_count() == 3);
+        assert!(game.timing_observation().is_none());
+        assert!(game.expert_builder_balance(0).is_empty());
+        until(&mut game, |g| g.timing_observation().is_some());
+        assert_eq!(game.state.players[4].farm.room_count(), 4);
+        let owner_stock = game.state.players[0].inventory.clone();
+        deposit(&mut game, 4, Good::Wood);
+        assert_eq!(game.state.players[0].inventory, owner_stock);
+        assert_eq!(
+            game.expert_builder_balance(0).goods(),
+            goods(&[(Good::Wood, 1)])
+        );
+
+        build(&mut game, 0, 9);
+        let extension = two_rooms(&game).expect("stock earned earlier covers the shortage");
+        assert!(matches!(&extension, Command::ChooseFarm { room_costs, .. }
+            if crate::expert_builder::selected_materials(room_costs, None).wood == 1));
+        apply(&mut game, extension);
+        until(&mut game, |g| g.timing_observation().is_some());
+        assert!(game.expert_builder_balance(0).is_empty());
+        assert!(game.state.players[0].inventory.is_empty());
+        deposit(&mut game, 0, Good::Reed);
+        assert_eq!(
+            game.expert_builder_balance(0).goods(),
+            goods(&[(Good::Reed, 1)])
+        );
+        assert!(game.state.players[0].inventory.is_empty());
+
+        for (index, space) in ["forest", "reed_bank", "day_laborer", "grain_seeds"]
+            .into_iter()
+            .enumerate()
+        {
+            apply(
+                &mut game,
+                Command::Place {
+                    player: index + 1,
+                    worker: usize::from(index == 3),
+                    space: space.into(),
+                },
+            );
+            settle(&mut game);
+        }
+        game.state.players[0].inventory = goods(&[(Good::Clay, 4)]);
+        apply(
+            &mut game,
+            Command::Place {
+                player: 0,
+                worker: 1,
+                space: renovation_space.into(),
+            },
+        );
+        until(&mut game, |g| {
+            g.state
+                .pending
+                .as_ref()
+                .is_some_and(|pending| pending.stage == Stage::ActionChoice)
+        });
+        let renovate = game.legal_actions().into_iter().find(|command| {
+            matches!(command, Command::ChooseFarm { plan: FarmPlan::Renovate { .. }, renovation_cost: Some(plan), .. }
+                if plan.expert_builder.reed == 1)
+        }).expect("card Reed pays the renovation");
+        apply(&mut game, renovate);
+        crate::e_crop_tests::drive(&mut game, |g| {
+            g.state.pending.is_none() && g.state.lifecycle.is_empty()
+        });
+        assert_eq!(game.state.players[0].farm.material(), HouseMaterial::Clay);
+        assert!(game.expert_builder_balance(0).is_empty());
+        assert!(game.state.players[0].inventory.is_empty());
     }
 
     #[test]

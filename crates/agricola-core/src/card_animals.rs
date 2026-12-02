@@ -35,6 +35,7 @@ pub struct CardAnimalState {
 pub enum CardAnimalMovement {
     StoreDistinctMarker { good: Good },
     StorePersonalBuildingResource { good: Good },
+    StorePaidBuildingResource { good: Good },
     ReturnLoan { animals: Inventory },
     StoreConverted { animal: Good, amount: u32 },
     StoreGoods { good: Good, amount: u32 },
@@ -196,7 +197,11 @@ impl Game {
         let invalid =
             || RuleError::InvalidDecision("card animal movement is no longer valid".into());
         if !self.ability_payment_active(player, source)
-            || source.source.user() != player
+            || (source.source.user() != player
+                && !matches!(
+                    movement,
+                    CardAnimalMovement::StorePaidBuildingResource { .. }
+                ))
             || !self.state.card_table.rule_source_live(source.source)
         {
             return Err(invalid());
@@ -212,6 +217,10 @@ impl Game {
             .get(usize::from(ability_index))
             .ok_or_else(invalid)?;
         let holding = match (movement, &ability.effect) {
+            (
+                CardAnimalMovement::StorePaidBuildingResource { good },
+                cards::AbilityEffect::StorePaidBuildingResource,
+            ) => self.store_expert_builder_resource(player, source, *good)?,
             (
                 CardAnimalMovement::StorePersonalBuildingResource { good },
                 cards::AbilityEffect::StorePersonalBuildingResource,

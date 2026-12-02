@@ -3294,6 +3294,7 @@ mod tests {
         assert_eq!(
             serde_json::from_str::<agricola_core::cards::HouseCostPlan>(&parsed).unwrap(),
             agricola_core::cards::HouseCostPlan {
+                expert_builder: Default::default(),
                 construction_discount: None,
                 contractor_resource: None,
                 designer: None,
