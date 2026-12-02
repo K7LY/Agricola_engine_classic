@@ -1663,6 +1663,9 @@ pub enum EndScoreProviderRule {
         category: EndScoreComparison,
         points: u32,
     },
+    FewestPlayedCards {
+        points: u32,
+    },
     FewestFamily {
         points: u32,
     },
@@ -3448,7 +3451,7 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
         CardId::Helper => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::Understudy => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::Hermit => (CardKind::Occupation, Inventory::new(), 0, 0),
-        CardId::TileMaker => (CardKind::Occupation, Inventory::new(), 0, 0),
+        CardId::HumbleFarmboy | CardId::TileMaker => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::SeedMaster => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::VillageFarmer => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::Apprentice => (CardKind::Occupation, Inventory::new(), 0, 0),
@@ -6509,6 +6512,9 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
                 category: EndScoreComparison::PhysicalFields,
                 points: 3,
             },
+        }),
+        CardId::HumbleFarmboy => d.modifiers.push(Modifier::EndScoreProvider {
+            rule: EndScoreProviderRule::FewestPlayedCards { points: 3 },
         }),
         CardId::Grump => d.modifiers.push(Modifier::EndScoreProvider {
             rule: EndScoreProviderRule::FewestFamily { points: 2 },
@@ -11527,6 +11533,10 @@ fn end_score_provider_points(
                 .iter()
                 .all(|candidate| value(candidate) <= owner_value)
         }
+        EndScoreProviderRule::FewestPlayedCards { .. } => ctx
+            .players
+            .iter()
+            .all(|candidate| candidate.played_cards.len() >= owner.played_cards.len()),
         EndScoreProviderRule::FewestFamily { .. } => ctx
             .players
             .iter()
@@ -11551,6 +11561,7 @@ fn end_score_provider_points(
     let points = match rule {
         EndScoreProviderRule::Most { points, .. }
         | EndScoreProviderRule::FewestFamily { points }
+        | EndScoreProviderRule::FewestPlayedCards { points }
         | EndScoreProviderRule::NoNegativeCategories { points }
         | EndScoreProviderRule::HouseMaterial { points, .. }
         | EndScoreProviderRule::WorkedPeople { points, .. } => points,
@@ -12843,7 +12854,11 @@ pub fn on_play_with_facts(
     }
     if matches!(
         id,
-        CardId::AnimalHolder | CardId::TileMaker | CardId::VillageFarmer | CardId::Grump
+        CardId::HumbleFarmboy
+            | CardId::AnimalHolder
+            | CardId::TileMaker
+            | CardId::VillageFarmer
+            | CardId::Grump
     ) {
         let amount = goods_for_remaining_rounds(round);
         let good = if id == CardId::TileMaker {
@@ -17031,6 +17046,47 @@ mod tests {
         assert_eq!(cards, vec![6, 10, 6]);
     }
 
+    #[test]
+    fn beta_humble_farmboy_rewards_every_tied_player_by_physical_card_count() {
+        let farm = Farm::new();
+        let inventory = Inventory::new();
+        let cards: [&[_]; 3] = [
+            &[CardId::HumbleFarmboy, CardId::Woodcutter],
+            &[CardId::Academic],
+            &[CardId::Well],
+        ];
+        let played = cards.map(|hand| {
+            hand.iter()
+                .enumerate()
+                .map(|(index, &card)| (card, index as u64 + 1))
+                .collect::<Vec<_>>()
+        });
+        let players = (0..3)
+            .map(|index| ScorePlayerContext {
+                family_members: 2,
+                worked_people_in_round14: 0,
+                external_crops: Inventory::new(),
+                farm: &farm,
+                inventory: &inventory,
+                housing: &[],
+                owned_cards: cards[index],
+                played_cards: &played[index],
+            })
+            .collect::<Vec<_>>();
+        let ctx = ScoreContext {
+            players: &players,
+            card_animal_states: &[],
+        };
+        let points = [0, 1, 2].map(|player| {
+            let score = evaluate_end_score(&ctx, player, base_score(&farm, &inventory)).unwrap();
+            score.cards
+                - cards[player]
+                    .iter()
+                    .map(|&id| i32::try_from(card(id).unwrap().printed_points).unwrap())
+                    .sum::<i32>()
+        });
+        assert_eq!(points, [0, 3, 3]);
+    }
     #[test]
     fn academic_counts_as_two_occupations_for_reeve_and_tutor_scoring() {
         let farm = Farm::new();
