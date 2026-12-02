@@ -7200,6 +7200,88 @@ mod tests {
         );
     }
 
+    #[test]
+    fn alpha_hoarder_stores_one_resource_per_harvest_and_scores_distinct_types() {
+        let mut game = harvest_card_fixture(CardId::Hoarder);
+        game.state.players[0].inventory = goods(&[
+            (Good::Wood, 2),
+            (Good::Clay, 1),
+            (Good::Reed, 1),
+            (Good::Stone, 1),
+            (Good::Food, 1),
+        ]);
+        for (round, good, points) in [
+            (4, Good::Wood, 1),
+            (7, Good::Wood, 1),
+            (9, Good::Reed, 2),
+            (11, Good::Clay, 3),
+            (13, Good::Stone, 5),
+        ] {
+            game.state.round = round;
+            let harvest = game
+                .operation("harvest", Some(game.state.round_context.round_id))
+                .unwrap();
+            game.state.round_context.harvest_id = Some(harvest.event_id);
+            Game::queue_boundary(
+                &mut game.state.lifecycle,
+                Phase::Harvest,
+                round,
+                &harvest,
+                Boundary::End,
+            );
+            game.apply(&format!("hoarder-end-{round}"), Command::Advance)
+                .unwrap();
+
+            let timing = game.timing_observation().unwrap();
+            assert_eq!(timing.operation, harvest);
+            assert_eq!(timing.boundary, Boundary::End);
+            assert_eq!(timing.choices.len(), 1);
+            let choice = &timing.choices[0];
+            assert_eq!(choice.source_card, CardId::Hoarder);
+            let TimingEffect::StorePersonalBuildingResource { resources } = &choice.effect else {
+                panic!("expected building resources to store");
+            };
+            assert!(resources.contains(&good));
+            assert!(!resources.contains(&Good::Food));
+            let deposit = Command::ChooseEffectOption {
+                player: 0,
+                key: choice.key,
+                option: EffectOption::StorePersonalBuildingResource { good },
+            };
+            let before = game.state.players[0].inventory[&good];
+            game.apply(&format!("hoarder-select-{round}"), deposit.clone())
+                .unwrap();
+            let prefix = format!("hoarder-store-{round}");
+            run_until(&mut game, &prefix, |g| g.state.lifecycle.is_empty());
+            assert_eq!(
+                game.state.players[0]
+                    .inventory
+                    .get(&good)
+                    .copied()
+                    .unwrap_or(0),
+                before - 1
+            );
+            assert!(
+                game.apply(&format!("hoarder-again-{round}"), deposit)
+                    .is_err()
+            );
+            assert_eq!(game.calculate_outcome().scores[0].cards, points);
+        }
+        assert_eq!(game.state.players[0].inventory, goods(&[(Good::Food, 1)]));
+        let storage = game.stored_card_goods_observations();
+        assert_eq!(storage.len(), 1);
+        assert_eq!(storage[0].source.card, CardId::Hoarder);
+        assert_eq!(
+            storage[0].goods,
+            goods(&[
+                (Good::Wood, 2),
+                (Good::Reed, 1),
+                (Good::Clay, 1),
+                (Good::Stone, 1),
+            ])
+        );
+    }
+
     fn cube_cutter_owned_fixture(cards: &[CardId], inventory: Inventory) -> Game {
         let mut game = work_end_fixture(4, 0);
         for player in &mut game.state.players {

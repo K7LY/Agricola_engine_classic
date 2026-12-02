@@ -31,6 +31,7 @@ pub struct CardAnimalState {
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum CardAnimalMovement {
     StoreDistinctMarker { good: Good },
+    StorePersonalBuildingResource { good: Good },
     ReturnLoan { animals: Inventory },
     StoreConverted { animal: Good, amount: u32 },
     StoreGoods { good: Good, amount: u32 },
@@ -142,6 +143,34 @@ impl Game {
             .get(usize::from(ability_index))
             .ok_or_else(invalid)?;
         let holding = match (movement, &ability.effect) {
+            (
+                CardAnimalMovement::StorePersonalBuildingResource { good },
+                cards::AbilityEffect::StorePersonalBuildingResource,
+            ) if cards::is_building_resource(*good) => {
+                let mut goods = self
+                    .state
+                    .card_animal_states
+                    .iter()
+                    .find(|state| state.source == source.source)
+                    .map(|state| match &state.holding {
+                        CardAnimalHolding::StoredGoods { goods } => Ok(goods.clone()),
+                        _ => Err(invalid()),
+                    })
+                    .transpose()?
+                    .unwrap_or_default();
+                let total = goods
+                    .get(good)
+                    .copied()
+                    .unwrap_or(0)
+                    .checked_add(1)
+                    .ok_or_else(invalid)?;
+                crate::farm_actions::pay_inventory(
+                    &mut self.state.players[player].inventory,
+                    &crate::goods(&[(*good, 1)]),
+                )?;
+                goods.insert(*good, total);
+                CardAnimalHolding::StoredGoods { goods }
+            }
             (
                 CardAnimalMovement::StoreDistinctMarker { good },
                 cards::AbilityEffect::StoreDistinctMarker { good: allowed },

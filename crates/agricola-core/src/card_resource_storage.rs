@@ -156,6 +156,23 @@ impl Game {
                 );
             }
         }
+        for state in &self.state.card_animal_states {
+            let (
+                crate::occupation_sources::RuleSource::Physical { source },
+                crate::card_animals::CardAnimalHolding::StoredGoods { goods },
+            ) = (state.source, &state.holding)
+            else {
+                continue;
+            };
+            if source.card == CardId::Hoarder
+                && self.state.card_table.rule_source_live(state.source)
+            {
+                stored.insert(
+                    (source.owner, source.card, source.activation_event_id),
+                    goods.clone(),
+                );
+            }
+        }
         stored
             .into_iter()
             .map(

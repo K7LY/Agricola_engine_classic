@@ -38,6 +38,9 @@ pub enum EffectOption {
     StoreSupplyGood {
         amount: std::num::NonZeroU32,
     },
+    StorePersonalBuildingResource {
+        good: Good,
+    },
     Irrigate {
         choice: crate::irrigation::IrrigationChoice,
     },
@@ -152,6 +155,9 @@ pub enum TimingEffect {
     },
     StoreDistinctMarker {
         good: Good,
+    },
+    StorePersonalBuildingResource {
+        resources: Vec<Good>,
     },
     AwardPoints {
         bonus_points: u32,
@@ -6212,6 +6218,9 @@ impl Game {
                     Effect::StoreConversionGoods { good, maximum, .. } => {
                         TimingEffect::StoreConversionGoods { good, maximum }
                     }
+                    Effect::StorePersonalBuildingResource { resources, .. } => {
+                        TimingEffect::StorePersonalBuildingResource { resources }
+                    }
                     Effect::StoreDistinctMarker { good, .. } => {
                         TimingEffect::StoreDistinctMarker { good }
                     }
@@ -8084,6 +8093,18 @@ impl Game {
                     None,
                 )
             }
+            (
+                Effect::StorePersonalBuildingResource { resources, .. },
+                Some(EffectOption::StorePersonalBuildingResource { good }),
+            ) if resources.contains(good) => (
+                vec![],
+                None,
+                None,
+                Some(TimingChildEffect::CardAnimals {
+                    movement: CardAnimalMovement::StorePersonalBuildingResource { good: *good },
+                }),
+                None,
+            ),
             (Effect::StoreDistinctMarker { good, .. }, None) => (
                 vec![],
                 None,
@@ -9336,6 +9357,9 @@ impl Game {
                     TimingChildEffect::Convert { .. }
                     | TimingChildEffect::ConvertStoredCrop { .. } => "goods-convert",
                     TimingChildEffect::CardAnimals {
+                        movement: CardAnimalMovement::StorePersonalBuildingResource { .. },
+                    } => "card-resource-store",
+                    TimingChildEffect::CardAnimals {
                         movement: CardAnimalMovement::StoreDistinctMarker { .. },
                     } => "card-marker-store",
                     TimingChildEffect::CardAnimals {
@@ -10171,6 +10195,13 @@ impl Game {
                             );
                         }
                     }
+                }
+                TimingEffect::StorePersonalBuildingResource { resources } => {
+                    actions.extend(resources.iter().map(|&good| Command::ChooseEffectOption {
+                        player: timing.player,
+                        key: choice.key,
+                        option: EffectOption::StorePersonalBuildingResource { good },
+                    }));
                 }
                 TimingEffect::StoreSupplyGood { amount, .. } => {
                     actions.push(Command::ChooseEffect {

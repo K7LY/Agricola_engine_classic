@@ -1094,6 +1094,7 @@ pub enum AbilityEffect {
     StoreDistinctMarker {
         good: Good,
     },
+    StorePersonalBuildingResource,
     StoreConvertedAnimals {
         animal: Good,
     },
@@ -1559,6 +1560,9 @@ pub enum EndScoreRule {
         five: std::num::NonZeroU32,
     },
     DistinctCardMarkers,
+    StoredBuildingResourceTypes {
+        points_by_count: [u32; 5],
+    },
     FamilyMembersExactly {
         count: u32,
         points: u32,
@@ -3788,7 +3792,7 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
         | CardId::FoodConnoisseur
         | CardId::HedgeMaster => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::Ruins => (CardKind::MinorImprovement, goods(&[(Stone, 4)]), 0, 3),
-        CardId::Contractor | CardId::VillageFool | CardId::SundayWorker => {
+        CardId::Contractor | CardId::VillageFool | CardId::SundayWorker | CardId::Hoarder => {
             (CardKind::Occupation, Inventory::new(), 0, 0)
         }
         CardId::EdibleRoots => (CardKind::MinorImprovement, Inventory::new(), 0, 0),
@@ -8982,6 +8986,19 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
             };
             d.abilities.push(a);
         }
+        CardId::Hoarder => {
+            d.modifiers.push(Modifier::EndScore {
+                rule: EndScoreRule::StoredBuildingResourceTypes {
+                    points_by_count: [0, 1, 2, 3, 5],
+                },
+            });
+            let mut deposit = ability(Target::Harvest, Selector::Owner, vec![]);
+            deposit.trigger.boundary = Boundary::End;
+            deposit.execution = Execution::Optional;
+            deposit.limit = Limit::OncePerFullHarvest;
+            deposit.effect = AbilityEffect::StorePersonalBuildingResource;
+            d.abilities.push(deposit);
+        }
         CardId::Winterer => {
             let mut a = ability(Target::Harvest, Selector::Owner, vec![]);
             a.trigger.boundary = Boundary::End;
@@ -9610,7 +9627,7 @@ fn is_free_improvement(id: CardId, owned_cards: &[CardId]) -> Result<bool, CardE
     }
     Ok(false)
 }
-fn is_building_resource(good: Good) -> bool {
+pub(crate) fn is_building_resource(good: Good) -> bool {
     matches!(good, Good::Wood | Good::Clay | Good::Reed | Good::Stone)
 }
 /// Enumerate bounded allocations; each chosen unit reduces one printed resource.
@@ -11001,6 +11018,19 @@ fn end_score_points(
                 _ => return Err(CardError::InvalidScoreContext),
             }
         }
+        EndScoreRule::StoredBuildingResourceTypes { points_by_count } => {
+            let count = state.map_or(0, |state| {
+                let crate::card_animals::CardAnimalHolding::StoredGoods { goods } = &state.holding
+                else {
+                    return 0;
+                };
+                goods
+                    .iter()
+                    .filter(|&(&good, &amount)| is_building_resource(good) && amount > 0)
+                    .count()
+            });
+            points_by_count[count]
+        }
         EndScoreRule::DistinctCardMarkers => {
             let count = state
                 .and_then(|state| match &state.holding {
@@ -11733,6 +11763,10 @@ pub enum Effect {
     StoreDistinctMarker {
         source: CardId,
         good: Good,
+    },
+    StorePersonalBuildingResource {
+        source: CardId,
+        resources: Vec<Good>,
     },
     AwardPoints {
         source: CardId,
@@ -15347,6 +15381,22 @@ pub fn trigger_effect(
                 source: id,
                 crop,
                 food,
+            }
+        }
+        AbilityEffect::StorePersonalBuildingResource => {
+            let resources: Vec<_> = ctx
+                .owner_inventory
+                .iter()
+                .filter_map(|(&good, &amount)| {
+                    (is_building_resource(good) && amount > 0).then_some(good)
+                })
+                .collect();
+            if resources.is_empty() {
+                return Ok(None);
+            }
+            Effect::StorePersonalBuildingResource {
+                source: id,
+                resources,
             }
         }
         AbilityEffect::StoreDistinctMarker { good } => {
