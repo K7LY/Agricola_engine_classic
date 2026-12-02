@@ -3295,6 +3295,7 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
         CardId::HiredHelpers => (CardKind::MinorImprovement, goods(&[(Food, 1)]), 0, 0),
         CardId::AnimalFarm => (CardKind::MinorImprovement, goods(&[(Wood, 1)]), 0, 0),
         CardId::PearlSeeker => (CardKind::Occupation, Inventory::new(), 0, 0),
+        CardId::Raspberries => (CardKind::MinorImprovement, Inventory::new(), 2, 1),
         CardId::GoldMedal => (CardKind::MinorImprovement, Inventory::new(), 0, 0),
         CardId::ResourceCollector => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::Birthstone => (CardKind::MinorImprovement, Inventory::new(), 0, 0),
@@ -4445,7 +4446,10 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
             a.effect = AbilityEffect::ClaimMinerStone;
             d.abilities.push(a);
         }
-        CardId::GoldMedal | CardId::ResourceCollector | CardId::Auctioneer => {}
+        CardId::Raspberries
+        | CardId::GoldMedal
+        | CardId::ResourceCollector
+        | CardId::Auctioneer => {}
         CardId::JobSeeker => {
             let mut a = ability(Target::Round, Selector::Owner, vec![]);
             a.trigger.boundary = Boundary::Start;
@@ -12220,6 +12224,9 @@ pub enum Effect {
         cost: Inventory,
         options: Vec<Inventory>,
     },
+    PlaceRaspberries {
+        source: CardId,
+    },
     ChooseImmediate {
         source: CardId,
         options: Vec<crate::ImmediateCardOption>,
@@ -12454,6 +12461,9 @@ pub fn on_play_with_facts(
     }
     if id == CardId::Nicholas {
         return Ok(vec![Effect::OffspringGifts { source: id }]);
+    }
+    if id == CardId::Raspberries {
+        return Ok(vec![Effect::PlaceRaspberries { source: id }]);
     }
     if id == CardId::GoldMedal {
         return Ok(vec![Effect::ChooseImmediate {

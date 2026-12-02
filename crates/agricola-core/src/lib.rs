@@ -2,7 +2,7 @@
 //!
 //! This is deliberately not a complete Agricola engine. Unsupported action
 //! branches remain visible and reject execution. The trace exposes extension
-//! points. Ten majors and 616 handcards execute through explicit effects;
+//! points. Ten majors and 617 handcards execute through explicit effects;
 //! the remaining physical cards are dealt but reject unsupported play.
 
 use serde::{Deserialize, Serialize};
@@ -12,7 +12,9 @@ use std::fmt;
 pub mod abilities;
 mod adult_family_growth;
 mod gold_medal;
+mod raspberries;
 pub use gold_medal::MedalCategory;
+pub use raspberries::RaspberryPatch;
 mod animal_actions;
 mod animal_purchases;
 pub mod auctions;
@@ -214,6 +216,7 @@ pub const WORKERS_PER_PLAYER: usize = 2;
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum ImmediateCardOption {
+    RaspberrySites { cells: Vec<farm::CellId> },
     MedalCategory { category: MedalCategory },
     Receive { goods: Inventory },
     DiscardBegging { amount: u32 },
@@ -1332,6 +1335,8 @@ pub struct Player {
     pub id: usize,
     pub inventory: Inventory,
     pub farm: Farm,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub raspberries: Option<RaspberryPatch>,
     #[serde(default)]
     pub card_crops: CardCropState,
     /// Board locations; successful card-placement bodies separately qualify placed families.
@@ -2056,6 +2061,7 @@ impl Game {
                 inventory: goods(&[(Good::Food, if id == starting_player { 2 } else { 3 })]),
                 workers: vec![None; WORKERS_PER_PLAYER],
                 farm: Farm::new(),
+                raspberries: None,
                 card_crops: CardCropState::default(),
                 newborns: BTreeSet::new(),
                 guest_workers: Vec::new(),
@@ -2646,6 +2652,9 @@ impl Game {
                 Vec::new()
             }
         };
+        if !matches!(command, Command::Undo { .. }) {
+            self.collect_used_raspberries(&events, lifecycle_start)?;
+        }
         let current_round_action_space = self
             .state
             .round
@@ -3961,6 +3970,9 @@ impl Game {
     pub fn validate(&self) -> Result<(), RuleError> {
         let legacy = rules_revision::is_legacy_revision(self.rules_revision.as_deref())?;
         for (player, actor) in self.state.players.iter().enumerate() {
+            if let Some(patch) = &actor.raspberries {
+                patch.validate(self, player)?;
+            }
             if actor.farm.detached_pasture_sources().any(|source| {
                 source.owner != player
                     || !self.state.card_table.successful_plays().any(|played| {

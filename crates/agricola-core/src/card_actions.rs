@@ -538,7 +538,8 @@ impl Game {
         let options = options
             .into_iter()
             .filter(|option| match option {
-                ImmediateCardOption::MedalCategory { .. }
+                ImmediateCardOption::RaspberrySites { .. }
+                | ImmediateCardOption::MedalCategory { .. }
                 | ImmediateCardOption::Receive { .. }
                 | ImmediateCardOption::ScheduleGoods { .. } => true,
                 ImmediateCardOption::DiscardBegging { amount } => {
@@ -692,6 +693,23 @@ impl Game {
         let action_cause = marker.event.action_cause;
         self.state.lifecycle_trace.push(marker.event);
         match option {
+            ImmediateCardOption::RaspberrySites { cells } => {
+                let unused = self.state.players[player].farm.unused_cells();
+                if cells.len() > 3
+                    || cells.windows(2).any(|s| s[0] >= s[1])
+                    || cells.iter().any(|cell| !unused.contains(cell))
+                {
+                    return Err(RuleError::InvalidDecision(
+                        "invalid raspberry food sites".into(),
+                    ));
+                }
+                if !cells.is_empty() {
+                    self.state.players[player].raspberries = Some(RaspberryPatch {
+                        activation_event_id,
+                        cells,
+                    });
+                }
+            }
             ImmediateCardOption::MedalCategory { .. } => {}
             ImmediateCardOption::Receive { goods } => self.queue_card_receipts(
                 source_card,
@@ -2503,6 +2521,11 @@ impl Game {
                                 .collect(),
                             pending.action_event_id,
                             pending.action_cause(),
+                        ),
+                        cards::Effect::PlaceRaspberries { source } => self.queue_immediate_card_choice(
+                            pending.player, source, pending.card_event_id.expect("card activation ID"),
+                            crate::raspberries::site_choices(&self.state.players[pending.player].farm),
+                            pending.action_event_id, pending.action_cause(),
                         ),
                         cards::Effect::ChooseImmediate {
                             source,
@@ -4910,6 +4933,79 @@ mod tests {
                 (14, goods(&[(Good::Food, 1)]))
             ]
         );
+    }
+
+    #[test]
+    fn gamma_raspberries_pay_only_for_marked_cells_as_they_are_used() {
+        let mut game = fixture();
+        let berries = CardId::Raspberries;
+        game.state.card_table = CardTable::new([
+            vec![berries, CardId::Woodcutter, CardId::Bricklayer],
+            vec![],
+            vec![],
+            vec![],
+            vec![],
+        ])
+        .unwrap();
+        for card in [CardId::Woodcutter, CardId::Bricklayer] {
+            direct_play(&mut game, 0, card, CostChoice::Resources);
+        }
+        apply(
+            &mut game,
+            Command::Place {
+                player: 0,
+                worker: 0,
+                space: "starting_player".into(),
+            },
+        );
+        let play = Command::ChooseCard {
+            player: 0,
+            card: berries,
+            cost: CostChoice::Resources,
+        };
+        run_until(&mut game, |g| g.legal_actions().contains(&play));
+        apply(&mut game, play);
+        run_until(&mut game, |g| {
+            g.immediate_card_choice_observation().is_some()
+        });
+        let used = CellId::new(2, 0).unwrap();
+        let spare = CellId::new(3, 0).unwrap();
+        let choose = |cells| Command::ChooseImmediateCardEffect {
+            player: 0,
+            source_card: berries,
+            option: ImmediateCardOption::RaspberrySites { cells },
+        };
+        assert!(game.legal_actions().contains(&choose(vec![])));
+        apply(&mut game, choose(vec![used, spare]));
+        run_until(&mut game, |g| {
+            g.state.pending.is_none() && g.state.lifecycle.is_empty()
+        });
+        let before = game.state.players[0]
+            .inventory
+            .get(&Good::Food)
+            .copied()
+            .unwrap_or(0);
+        assert!(game.state.players[0].farm.empty_cells().contains(&used));
+        game.state.current_player = Some(0);
+        apply(
+            &mut game,
+            Command::Place {
+                player: 0,
+                worker: 1,
+                space: "plow_field".into(),
+            },
+        );
+        let target = |cmd: &Command| matches!(cmd, Command::ChooseFarm {plan:FarmPlan::Plow {cells,..},..} if cells.as_slice()==[used]);
+        run_until(&mut game, |g| g.legal_actions().iter().any(target));
+        let plow = game.legal_actions().into_iter().find(target).unwrap();
+        let transition = game.apply("berry-field", plow.clone()).unwrap();
+        assert_eq!(game.apply("berry-field", plow).unwrap(), transition);
+        run_until(&mut game, |g| {
+            g.state.pending.is_none() && g.state.lifecycle.is_empty()
+        });
+        let actor = &game.state.players[0];
+        assert_eq!(actor.inventory.get(&Good::Food), Some(&(before + 1)));
+        assert_eq!(actor.raspberries.as_ref().unwrap().cells, [spare]);
     }
 
     #[test]
