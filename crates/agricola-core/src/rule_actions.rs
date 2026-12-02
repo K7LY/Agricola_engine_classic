@@ -32,6 +32,9 @@ pub enum EffectOption {
     MoochPlayer {
         player: usize,
     },
+    ArchiveHandCard {
+        position: usize,
+    },
     StoreSupplyGood {
         amount: std::num::NonZeroU32,
     },
@@ -119,6 +122,9 @@ pub enum TimingEffect {
         spaces: Vec<String>,
     },
     Auction,
+    ArchiveHandCard {
+        hand_size: usize,
+    },
     Irrigate {
         choices: Vec<crate::irrigation::IrrigationChoice>,
     },
@@ -1056,6 +1062,9 @@ enum TimingChildEffect {
         bonus_points: u32,
     },
     DepositPineForest,
+    ArchiveHandCard {
+        position: usize,
+    },
     DepositBountifulHarvest {
         harvest: crate::bountiful_harvest::HarvestScope,
     },
@@ -4467,6 +4476,12 @@ impl Game {
                     school_replacement: context.school_replacement,
                     family_growth: None,
                     owner_begging: self.state.players[owner].begging,
+                    owner_hand_size: self
+                        .state
+                        .card_table
+                        .hand(owner)
+                        .expect("known owner")
+                        .len(),
                     normal_family_feed_completed: self.normal_family_feed_completed(context, owner),
                     glutton_points_used: source
                         .map_or(0, |source| self.glutton_points_used(source, context)),
@@ -5503,6 +5518,12 @@ impl Game {
                     improvement_opportunities: self.improvement_opportunities(&context),
                     family_growth: None,
                     owner_begging: self.state.players[owner].begging,
+                    owner_hand_size: self
+                        .state
+                        .card_table
+                        .hand(owner)
+                        .expect("known owner")
+                        .len(),
                     round_starting_player: Some(self.state.round_starting_player),
                     owner_has_available_family: self.has_available_family(owner),
                     normal_family_feed_completed: self
@@ -6150,6 +6171,9 @@ impl Game {
                             .min(workers.len()),
                         workers,
                     },
+                    Effect::ArchiveHandCard { hand_size, .. } => {
+                        TimingEffect::ArchiveHandCard { hand_size }
+                    }
                     Effect::DiscardBegging { maximum, .. } => {
                         TimingEffect::DiscardBegging { maximum }
                     }
@@ -6178,7 +6202,11 @@ impl Game {
         if timing.player != viewer {
             timing.choices.retain(|choice| {
                 !matches!(choice.key, BoundaryKey::HandAbility { .. })
-                    && !matches!(choice.effect, TimingEffect::ChooseGrantAction { .. })
+                    && !matches!(
+                        choice.effect,
+                        TimingEffect::ChooseGrantAction { .. }
+                            | TimingEffect::ArchiveHandCard { .. }
+                    )
                     && !(matches!(
                         choice.source_card,
                         CardId::StoneTrader | CardId::Hobbyist | CardId::Ringmaster
@@ -6554,6 +6582,7 @@ impl Game {
                                             .improvement_opportunities(&frame.context),
                                         family_growth: None,
                                         owner_begging: self.state.players[binding.owner()].begging,
+                                        owner_hand_size: self.state.card_table.hand(binding.owner()).expect("known owner").len(),
                                         owner_births_before_play: self.owner_births_before_play(
                                             binding.owner(),
                                             &frame.context,
@@ -8043,6 +8072,18 @@ impl Game {
                 )
             }
             (
+                Effect::ArchiveHandCard { hand_size, .. },
+                Some(EffectOption::ArchiveHandCard { position }),
+            ) if *position < hand_size => (
+                vec![],
+                None,
+                None,
+                Some(TimingChildEffect::ArchiveHandCard {
+                    position: *position,
+                }),
+                None,
+            ),
+            (
                 Effect::DiscardBegging { maximum, .. },
                 Some(EffectOption::DiscardBegging { amount }),
             ) if *amount > 0 && *amount <= maximum => (
@@ -9181,6 +9222,7 @@ impl Game {
                             "conversion-goods-store"
                         }
                     }
+                    TimingChildEffect::ArchiveHandCard { .. } => "hand-archive",
                     TimingChildEffect::DiscardBegging { .. } => "begging-discard",
                 },
                 Some(trigger.event_id),
@@ -9437,6 +9479,17 @@ impl Game {
                     },
                     workers: workers.clone(),
                 },
+                TimingChildEffect::ArchiveHandCard { position } => {
+                    LifecycleEffect::ArchiveHandCard {
+                        player,
+                        position: *position,
+                        source: AbilityReceiptSource {
+                            key,
+                            source: binding.source,
+                            trigger_event_id: trigger.event_id,
+                        },
+                    }
+                }
                 TimingChildEffect::DiscardBegging { amount } => LifecycleEffect::DiscardBegging {
                     player,
                     source: AbilityReceiptSource {
@@ -9744,6 +9797,9 @@ impl Game {
                             goods: goods(&[(Good::Food, workers.len() as u32)]),
                         }
                     }
+                    TimingChildEffect::ArchiveHandCard { .. } => LifecycleSubject::HandArchive {
+                        source: binding.source,
+                    },
                     TimingChildEffect::DiscardBegging { amount } => {
                         LifecycleSubject::BeggingDiscard {
                             source: AbilityReceiptSource {
@@ -10269,6 +10325,13 @@ impl Game {
                             });
                         }
                     }
+                }
+                TimingEffect::ArchiveHandCard { hand_size } => {
+                    actions.extend((0..*hand_size).map(|position| Command::ChooseEffectOption {
+                        player: timing.player,
+                        key: choice.key,
+                        option: EffectOption::ArchiveHandCard { position },
+                    }))
                 }
                 TimingEffect::DiscardBegging { maximum } => {
                     actions.extend((1..=*maximum).map(|amount| Command::ChooseEffectOption {
@@ -17146,6 +17209,54 @@ mod tests {
             apply(game, command);
         }
         panic!("retained take did not finish");
+    }
+
+    #[test]
+    fn alpha_village_fool_archives_private_hand_positions_and_scores_completed_archives() {
+        let card = CardId::VillageFool;
+        let mut game = fixture(
+            0,
+            [
+                vec![
+                    card,
+                    CardId::BuildingMaterial,
+                    CardId::PottersWheel,
+                    CardId::SheepMarket,
+                    CardId::TurnipField,
+                ],
+                vec![],
+                vec![],
+                vec![],
+                vec![],
+            ],
+        );
+        activate(&mut game, 0, card);
+        for (round, points) in [(2, 1), (3, 2), (4, 2), (5, 3)] {
+            game.state.round = round;
+            let operation = game.operation("round", None).unwrap();
+            game.enter_timing(TimingContext::round_start(operation, round))
+                .unwrap();
+            let observation = game.timing_observation_for(0).unwrap();
+            assert!(matches!(
+                observation.choices[0].effect,
+                TimingEffect::ArchiveHandCard { .. }
+            ));
+            assert!(game.timing_observation_for(1).unwrap().choices.is_empty());
+            let archived = *game.state.card_table.hand(0).unwrap().first().unwrap();
+            apply(
+                &mut game,
+                Command::ChooseEffectOption {
+                    player: 0,
+                    key: observation.choices[0].key,
+                    option: EffectOption::ArchiveHandCard { position: 0 },
+                },
+            );
+            game = serde_json::from_value(serde_json::to_value(&game).unwrap()).unwrap();
+            finish_retention_take(&mut game);
+            assert!(!game.state.card_table.hand(0).unwrap().contains(&archived));
+            assert_eq!(game.calculate_outcome().scores[0].cards, points);
+        }
+        assert!(game.state.card_table.hand(0).unwrap().is_empty());
     }
 
     #[test]

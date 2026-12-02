@@ -1113,6 +1113,7 @@ pub enum AbilityEffect {
         maximum: u32,
     },
     PayUnusedCells,
+    ArchiveHandCard,
     AdvanceActionStone,
     SettleActionAdvance,
     LeaveGoodsOnActionSpace {
@@ -3782,7 +3783,7 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
         | CardId::FoodConnoisseur
         | CardId::HedgeMaster => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::Ruins => (CardKind::MinorImprovement, goods(&[(Stone, 4)]), 0, 3),
-        CardId::Contractor => (CardKind::Occupation, Inventory::new(), 0, 0),
+        CardId::Contractor | CardId::VillageFool => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::EdibleRoots => (CardKind::MinorImprovement, Inventory::new(), 0, 0),
         CardId::Keys | CardId::OpenGate => (CardKind::MinorImprovement, goods(&[(Stone, 1)]), 0, 1),
         CardId::FieldWarden => (CardKind::Occupation, Inventory::new(), 0, 0),
@@ -6645,6 +6646,14 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
                 cost: goods(&[(Food, 1)]),
             },
         )),
+        CardId::VillageFool => {
+            let mut archive = ability(Target::Round, Selector::Owner, vec![]);
+            archive.trigger.boundary = Boundary::Start;
+            archive.execution = Execution::Optional;
+            archive.limit = Limit::OncePerRound;
+            archive.effect = AbilityEffect::ArchiveHandCard;
+            d.abilities.push(archive);
+        }
         CardId::Godfather => {
             let mut reward = ability(
                 Target::ActionUse,
@@ -11909,6 +11918,10 @@ pub enum Effect {
         source: CardId,
         maximum: u32,
     },
+    ArchiveHandCard {
+        source: CardId,
+        hand_size: usize,
+    },
     PayUnusedCells {
         source: CardId,
         maximum: u32,
@@ -13252,6 +13265,7 @@ pub struct TriggerFacts<'a> {
     pub owner_fence_marker: Option<&'a str>,
     pub owner: usize,
     pub owner_begging: u32,
+    pub owner_hand_size: usize,
     /// Successful body of this exact family-feed operation, after payment.
     pub normal_family_feed_completed: bool,
     pub glutton_points_used: u32,
@@ -15367,6 +15381,16 @@ pub fn trigger_effect(
             Effect::AdoptNewborns {
                 source: id,
                 workers: fact.newborn_workers.clone(),
+            }
+        }
+        AbilityEffect::ArchiveHandCard => {
+            let hand_size = ctx.card_facts.owner_hand_size;
+            if hand_size == 0 {
+                return Ok(None);
+            }
+            Effect::ArchiveHandCard {
+                source: id,
+                hand_size,
             }
         }
         AbilityEffect::DiscardBegging { maximum } => {

@@ -50,6 +50,9 @@ impl FamilyGrowthFact {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum LifecycleResult {
+    ArchivedHandCard {
+        source: RuleSource,
+    },
     LateSleepDecision {
         source: RuleSource,
         sleep: bool,
@@ -475,6 +478,9 @@ pub enum LifecycleResult {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum LifecycleSubject {
+    HandArchive {
+        source: RuleSource,
+    },
     MoochChoice {
         source: RuleSource,
         other_player: usize,
@@ -1165,6 +1171,11 @@ pub(crate) enum LifecycleEffect {
         player: usize,
         source: AbilityReceiptSource,
         amount: u32,
+    },
+    ArchiveHandCard {
+        player: usize,
+        source: AbilityReceiptSource,
+        position: usize,
     },
     ReceiveActionAdvance {
         player: usize,
@@ -3631,6 +3642,26 @@ impl Game {
                     workers,
                     food_before,
                     food_after,
+                });
+            }
+            LifecycleEffect::ArchiveHandCard {
+                player,
+                source,
+                position,
+            } => {
+                if source.card() != CardId::VillageFool
+                    || !self.ability_payment_active(player, &source)
+                {
+                    return Err(RuleError::InvalidDecision(
+                        "hand archive lost its active ability".into(),
+                    ));
+                }
+                self.state
+                    .card_table
+                    .archive_hand_card(player, position)
+                    .map_err(|error| RuleError::InvalidDecision(error.to_string()))?;
+                step.event.result = Some(LifecycleResult::ArchivedHandCard {
+                    source: source.source,
                 });
             }
             LifecycleEffect::DiscardBegging {
@@ -6705,6 +6736,31 @@ impl Game {
             .sum()
     }
 
+    fn archived_hand_points(&self, player: usize) -> i32 {
+        let Some(source @ RuleSource::Physical { .. }) = self
+            .state
+            .card_table
+            .rule_source(player, CardId::VillageFool)
+        else {
+            return 0;
+        };
+        let count = self
+            .state
+            .lifecycle_trace
+            .iter()
+            .filter(|event| {
+                event.boundary.is_none()
+                    && matches!(event.result,
+                Some(LifecycleResult::ArchivedHandCard { source: actual }) if actual == source)
+            })
+            .count();
+        (count
+            - [3, 5, 7, 9]
+                .into_iter()
+                .filter(|&ordinal| ordinal <= count)
+                .count()) as i32
+    }
+
     pub(crate) fn calculate_outcome(&self) -> GameOutcome {
         let final_work_has_ended = self.state.round == 14
             && self.state.lifecycle_trace.iter().any(|event| {
@@ -6819,7 +6875,8 @@ impl Game {
                         crate::crop_storage::stored_crop_bonus(stored.card, &stored.crops)
                     })
                     .sum::<i32>()
-                    + self.stored_card_resource_points(player_index);
+                    + self.stored_card_resource_points(player_index)
+                    + self.archived_hand_points(player_index);
                 let earned_points =
                     i64::from(crate::action_spaces::earned_card_action_space_points(
                         &self.state.trace,

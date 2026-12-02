@@ -915,74 +915,7 @@ mod tests {
                 assert_eq!(choice.source_card, CardId::Stockman);
                 match &choice.effect {
                     TimingEffect::Receive { goods } => goods.clone(),
-                    TimingEffect::ChooseMoochPeer { .. }
-                    | TimingEffect::ClaimMinerStone { .. }
-                    | TimingEffect::TakeMatchedAccumulation { .. }
-                    | TimingEffect::ChooseGrantAction { .. }
-                    | TimingEffect::DrawAnimals
-                    | TimingEffect::BuyActionAnimals { .. }
-                    | TimingEffect::BuyReceivedAnimal { .. }
-                    | TimingEffect::DepositBountifulHarvest { .. }
-                    | TimingEffect::DepositPineForest
-                    | TimingEffect::ClaimMajorFoodMarker { .. }
-                    | TimingEffect::WithdrawPlantedCrops
-                    | TimingEffect::BorrowOccupation { .. }
-                    | TimingEffect::DeactivateOccupation { .. }
-                    | TimingEffect::ReturnPriceMarker { .. }
-                    | TimingEffect::ReceiveResourceStock { .. }
-                    | TimingEffect::BuyActionGoods { .. }
-                    | TimingEffect::RevealFutureRoundActions
-                    | TimingEffect::BuyActionGood { .. }
-                    | TimingEffect::DivertActionSpaceGoods { .. }
-                    | TimingEffect::ClaimActionSpace { .. }
-                    | TimingEffect::ClaimFishingFood { .. }
-                    | TimingEffect::Irrigate { .. }
-                    | TimingEffect::HarvestWinterRoom
-                    | TimingEffect::ExtraFieldHarvest
-                    | TimingEffect::HarvestOtherGrainField { .. }
-                    | TimingEffect::ExtraBreeding { .. }
-                    | TimingEffect::CollectGrowthFood { .. }
-                    | TimingEffect::TakeFirstWorkTurn { .. }
-                    | TimingEffect::PlaceCrops { .. }
-                    | TimingEffect::BuyActionResource { .. }
-                    | TimingEffect::ChooseCropBonus { .. }
-                    | TimingEffect::BuyFishingItems { .. }
-                    | TimingEffect::AdvanceActionStone
-                    | TimingEffect::SettleActionAdvance { .. }
-                    | TimingEffect::DoubleActionFood { .. }
-                    | TimingEffect::ChooseReceive { .. }
-                    | TimingEffect::ChoosePayThenReceive { .. }
-                    | TimingEffect::DiscardBegging { .. }
-                    | TimingEffect::PayUnusedCells { .. }
-                    | TimingEffect::ReturnAnimals { .. }
-                    | TimingEffect::GrowFamily { .. }
-                    | TimingEffect::AdoptNewborns { .. }
-                    | TimingEffect::StoreConvertedAnimals { .. }
-                    | TimingEffect::StoreDistinctMarker { .. }
-                    | TimingEffect::StoreSupplyGood { .. }
-                    | TimingEffect::StoreSupplyConversionGoods { .. }
-                    | TimingEffect::StoreConversionGoods { .. }
-                    | TimingEffect::BakeOpportunity
-                    | TimingEffect::ReceiveOwnerAndOthers { .. }
-                    | TimingEffect::ReplaceOccupation
-                    | TimingEffect::Auction
-                    | TimingEffect::OfferGrainSale
-                    | TimingEffect::PayForTwins { .. }
-                    | TimingEffect::PayForPoints { .. }
-                    | TimingEffect::WithdrawStoredCrop { .. }
-                    | TimingEffect::StoreStockCrop { .. }
-                    | TimingEffect::PayForPointsWithGoods { .. }
-                    | TimingEffect::PayThenReceive { .. }
-                    | TimingEffect::AwardPoints { .. }
-                    | TimingEffect::Convert { .. }
-                    | TimingEffect::SharedConversion { .. }
-                    | TimingEffect::ChoosePayOrReceive { .. }
-                    | TimingEffect::ScheduleReceive { .. }
-                    | TimingEffect::DistributeActionSpaceGoods { .. }
-                    | TimingEffect::PlaceGoodsOnActionSpace { .. }
-                    | TimingEffect::FarmCardMovements { .. }
-                    | TimingEffect::GrantAction { .. }
-                    | TimingEffect::LeaveGoodsOnActionSpace { .. } => {
+                    _ => {
                         panic!("stockman receipt is fixed")
                     }
                 }

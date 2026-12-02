@@ -699,6 +699,21 @@ impl CardTable {
         check_player(player)?;
         Ok(&self.hands[player])
     }
+    pub(crate) fn archive_hand_card(
+        &mut self,
+        player: usize,
+        position: usize,
+    ) -> Result<(), TableError> {
+        let card = *self
+            .hand(player)?
+            .iter()
+            .nth(position)
+            .ok_or(TableError::InvalidState("hand position is out of range"))?;
+        self.hands[player].remove(&card);
+        self.discarded.insert(card);
+        Ok(())
+    }
+
     pub(crate) fn undealt_minors(&self, decks: &[cards::Deck]) -> Vec<CardId> {
         cards::all_metadata()
             .iter()
