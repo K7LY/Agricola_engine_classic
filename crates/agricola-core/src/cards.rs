@@ -3416,7 +3416,9 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
         CardId::Engineer => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::ClearCutting => (CardKind::MinorImprovement, goods(&[(Wood, 1)]), 1, 0),
         CardId::DebrisDealer => (CardKind::Occupation, Inventory::new(), 0, 0),
-        CardId::HillFarmer => (CardKind::Occupation, Inventory::new(), 0, 0),
+        CardId::HillFarmer | CardId::Permaculturist => {
+            (CardKind::Occupation, Inventory::new(), 0, 0)
+        }
         CardId::JunkRoom => (
             CardKind::MinorImprovement,
             goods(&[(Wood, 1), (Clay, 1)]),
@@ -8351,6 +8353,15 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
                 GrantedAction::SowFiveYearPlan,
             ));
         }
+        CardId::Permaculturist => {
+            let mut discard = ability(Target::Game, Selector::Owner, vec![]);
+            discard.trigger.boundary = Boundary::During;
+            discard.execution = Execution::Optional;
+            discard.effect = AbilityEffect::FarmCardAction {
+                action: crate::z_animal_fences::FarmCardAction::DiscardTemporaryGrain,
+            };
+            d.abilities.push(discard);
+        }
         CardId::Downsizing => {
             let mut downsize = ability(Target::FenceBuild, Selector::Owner, vec![]);
             downsize.trigger.boundary = Boundary::During;
@@ -10116,6 +10127,8 @@ pub struct FarmFacts {
     pub grain_fields: u32,
     /// Positive grain stacks across physical fields and card cultivation sites.
     pub grain_plantings: u32,
+    #[serde(default, skip_serializing_if = "u32_is_zero")]
+    pub temporary_grain_fields: u32,
     pub planted_grain: u32,
     pub card_planted_grain: u32,
     pub center_three_unused: bool,
@@ -10145,6 +10158,7 @@ impl Default for FarmFacts {
             planted_fields: 0,
             grain_fields: 0,
             grain_plantings: 0,
+            temporary_grain_fields: 0,
             planted_grain: 0,
             card_planted_grain: 0,
             center_three_unused: false,
@@ -10152,7 +10166,15 @@ impl Default for FarmFacts {
         }
     }
 }
+fn u32_is_zero(value: &u32) -> bool {
+    *value == 0
+}
 impl FarmFacts {
+    fn prerequisite_grain_fields(self) -> u32 {
+        self.grain_plantings
+            .saturating_sub(self.temporary_grain_fields)
+    }
+
     fn crop_plantings(self) -> u32 {
         self.grain_plantings
             .saturating_add(self.vegetable_fields)
@@ -10426,7 +10448,7 @@ pub fn plan_play(
         Prerequisite::EmptyCropFields { minimum } if ctx.farm.empty_crop_fields < minimum => {
             return Err(CardError::PrerequisiteNotMet);
         }
-        Prerequisite::GrainFields { minimum } if ctx.farm.grain_plantings < minimum => {
+        Prerequisite::GrainFields { minimum } if ctx.farm.prerequisite_grain_fields() < minimum => {
             return Err(CardError::PrerequisiteNotMet);
         }
         Prerequisite::Fields { minimum }
@@ -10482,7 +10504,7 @@ pub fn plan_play(
             return Err(CardError::PrerequisiteNotMet);
         }
         Prerequisite::PlantedCropFields { grain, vegetable }
-            if ctx.farm.grain_plantings < grain
+            if ctx.farm.prerequisite_grain_fields() < grain
                 || ctx
                     .farm
                     .vegetable_fields

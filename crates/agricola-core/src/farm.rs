@@ -195,14 +195,22 @@ impl<'de> Deserialize<'de> for Cell {
 pub enum FarmPurposeMarker {
     ClaimedField {},
     AppleTree {},
+    TemporaryGrain {
+        source: crate::occupation_sources::RuleSource,
+    },
     WineCellar {},
     WagonFort {},
-    HopsField { fences: u8 },
+    HopsField {
+        fences: u8,
+    },
 }
 impl FarmPurposeMarker {
     fn fence_pieces(self) -> usize {
         match self {
-            Self::WineCellar {} | Self::ClaimedField {} | Self::AppleTree {} => 0,
+            Self::WineCellar {}
+            | Self::ClaimedField {}
+            | Self::AppleTree {}
+            | Self::TemporaryGrain { .. } => 0,
             Self::WagonFort {} => 1,
             Self::HopsField { fences } => usize::from(fences),
         }
@@ -971,6 +979,42 @@ impl Farm {
             .filter(|c| matches!(self.cell(*c), Cell::Field { .. }))
             .collect()
     }
+    pub(crate) fn temporary_grain_source(
+        &self,
+        cell: CellId,
+    ) -> Option<crate::occupation_sources::RuleSource> {
+        match self.0.purpose_markers.get(&cell) {
+            Some(FarmPurposeMarker::TemporaryGrain { source }) => Some(*source),
+            _ => None,
+        }
+    }
+    pub(crate) fn temporary_grain_fields(
+        &self,
+    ) -> impl Iterator<Item = (CellId, crate::occupation_sources::RuleSource)> + '_ {
+        self.0.purpose_markers.keys().filter_map(|&cell| {
+            self.temporary_grain_source(cell)
+                .map(|source| (cell, source))
+        })
+    }
+    pub(crate) fn discard_temporary_grain(
+        &mut self,
+        mut remove: impl FnMut(crate::occupation_sources::RuleSource) -> bool,
+    ) {
+        let cells: Vec<_> = self
+            .temporary_grain_fields()
+            .filter_map(|(cell, source)| remove(source).then_some(cell))
+            .collect();
+        for cell in cells {
+            self.0.purpose_markers.remove(&cell);
+            self.0.cells[cell.index()] = Cell::Empty;
+        }
+    }
+    fn permanent_fields(&self) -> BTreeSet<CellId> {
+        self.fields()
+            .into_iter()
+            .filter(|&cell| self.temporary_grain_source(cell).is_none())
+            .collect()
+    }
     pub fn field_stacks(&self, cell: CellId) -> &[CropStack] {
         match self.cell(cell) {
             Cell::Field { stacks, .. } => stacks,
@@ -1157,7 +1201,7 @@ impl Farm {
             .collect()
     }
     pub fn legal_field_cells(&self) -> Vec<CellId> {
-        let fields = self.fields();
+        let fields = self.permanent_fields();
         self.empty_cells()
             .into_iter()
             .filter(|c| fields.is_empty() || c.neighbors().iter().any(|n| fields.contains(n)))
@@ -1758,7 +1802,7 @@ impl Farm {
                         .ok_or_else(|| invalid("field IDs exhausted"))?;
                     next.0.cells[cell.index()] = Cell::Field { id, stacks: vec![] };
                 }
-                if !connected(&next.fields().into_iter().collect()) {
+                if !connected(&next.permanent_fields()) {
                     return Err(invalid("all fields must be orthogonally connected"));
                 }
             }
@@ -1768,6 +1812,7 @@ impl Farm {
                     crate::crop_fields::SowBase::Ordinary,
                     None,
                     false,
+                    None,
                 );
             }
             FarmPlan::SowWithScarecrow {
@@ -1778,6 +1823,7 @@ impl Farm {
                     crate::crop_fields::SowBase::Ordinary,
                     Some(cell),
                     false,
+                    None,
                 );
             }
             FarmPlan::Fence { edges } => {
@@ -1816,6 +1862,7 @@ impl Farm {
         base: crate::crop_fields::SowBase,
         scarecrow: Option<CellId>,
         resow: bool,
+        permaculturist: Option<crate::occupation_sources::RuleSource>,
     ) -> Result<(Self, Inventory), FarmError> {
         let mut next = self.clone();
         let mut cost = Inventory::new();
@@ -1829,7 +1876,7 @@ impl Farm {
                 .collect::<Vec<_>>(),
         )?;
         if let Some(cell) = scarecrow {
-            if !self.field_stacks(cell).is_empty() {
+            if !matches!(self.cell(cell), Cell::Field { stacks, .. } if stacks.is_empty()) {
                 return Err(invalid("Scarecrow requires an empty physical field"));
             }
             if !plantings
@@ -1849,7 +1896,9 @@ impl Farm {
                 .site
                 .farm_cell()
                 .map_err(|message| invalid(&message))?;
-            if next.0.purpose_markers.contains_key(&cell) {
+            if next.0.purpose_markers.contains_key(&cell)
+                && self.temporary_grain_source(cell).is_none()
+            {
                 return Err(invalid("a purpose-marked field cannot be sown"));
             }
             if matches!(planting.site, SowSite::FarmStack { .. })
@@ -1858,6 +1907,23 @@ impl Farm {
                 return Err(invalid(
                     "stack resow requires a planted field and active permission",
                 ));
+            }
+            if let Some(source) = permaculturist
+                && planting.site == cell.into()
+                && planting.crop == Crop::Grain
+                && matches!(self.cell(cell), Cell::Empty)
+                && self.empty_cells().contains(&cell)
+            {
+                let id = FieldId(next.0.next_field_id);
+                next.0.next_field_id = next
+                    .0
+                    .next_field_id
+                    .checked_add(1)
+                    .ok_or_else(|| invalid("field IDs exhausted"))?;
+                next.0.cells[cell.index()] = Cell::Field { id, stacks: vec![] };
+                next.0
+                    .purpose_markers
+                    .insert(cell, FarmPurposeMarker::TemporaryGrain { source });
             }
             match &mut next.0.cells[cell.index()] {
                 Cell::Field { stacks, .. } if stacks.is_empty() => {
@@ -1949,7 +2015,8 @@ impl Farm {
         if amount == 0 {
             return Err(invalid("crop withdrawal must be positive"));
         }
-        for cell in &mut self.0.cells {
+        for id_cell in CellId::all() {
+            let cell = &mut self.0.cells[id_cell.index()];
             if let Cell::Field { stacks, .. } = cell
                 && let Some(index) = stacks.iter().position(|stack| stack.id == id)
             {
@@ -1960,6 +2027,13 @@ impl Farm {
                 stacks[index].count -= amount;
                 if stacks[index].count == 0 {
                     stacks.remove(index);
+                    if matches!(
+                        self.0.purpose_markers.get(&id_cell),
+                        Some(FarmPurposeMarker::TemporaryGrain { .. })
+                    ) {
+                        self.0.purpose_markers.remove(&id_cell);
+                        *cell = Cell::Empty;
+                    }
                 }
                 return Ok(harvest);
             }
@@ -2154,6 +2228,19 @@ impl Farm {
                 FarmPurposeMarker::ClaimedField {} | FarmPurposeMarker::AppleTree {} => {
                     matches!(self.cell(cell), Cell::Field { stacks, .. } if stacks.is_empty())
                 }
+                FarmPurposeMarker::TemporaryGrain { source } => {
+                    source.card() == crate::CardId::Permaculturist
+                        && match source {
+                            crate::occupation_sources::RuleSource::Physical { source } => {
+                                source.validate().is_ok()
+                            }
+                            crate::occupation_sources::RuleSource::Borrowed { source } => {
+                                source.validate().is_ok()
+                            }
+                        }
+                        && matches!(self.cell(cell), Cell::Field { stacks, .. }
+                            if matches!(stacks.as_slice(), [CropStack { crop: Crop::Grain, count, .. }] if *count > 0))
+                }
                 FarmPurposeMarker::WineCellar {} => {
                     matches!(self.cell(cell), Cell::Empty)
                         && self.0.stables.contains(&cell)
@@ -2236,7 +2323,7 @@ impl Farm {
                 "house must contain the two original rooms and remain connected".into(),
             ));
         }
-        if !connected(&self.fields().into_iter().collect()) {
+        if !connected(&self.permanent_fields()) {
             return Err(FarmError::InvalidState(
                 "fields must remain connected".into(),
             ));

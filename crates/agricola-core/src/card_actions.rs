@@ -427,6 +427,7 @@ impl Game {
                 + player.farm.planted_field_count(farm::Crop::Vegetable),
             grain_fields: player.farm.planted_field_count(farm::Crop::Grain),
             grain_plantings,
+            temporary_grain_fields: player.farm.temporary_grain_fields().count() as u32,
             planted_grain: player.farm.crops().get(&Good::Grain).copied().unwrap_or(0),
             card_planted_grain: player
                 .card_crops

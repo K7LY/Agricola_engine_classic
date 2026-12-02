@@ -2615,7 +2615,21 @@ impl Game {
                 .is_some_and(|facts| facts.goods.taken.get(&Good::Stone).copied().unwrap_or(0) > 0);
         let village_beauty_during = self.village_beauty_window();
         let farm_movement_during = self.settled_game_during_window();
-        if !ordinary_during && !receipt_during && !village_beauty_during && !farm_movement_during {
+        // A space can be cleared before a farm choice has bound a concrete plan.
+        let temporary_field_during = self.state.lifecycle.is_empty()
+            && !self.village_beauty_game_ended()
+            && self.state.baking.is_none()
+            && self
+                .state
+                .pending
+                .as_ref()
+                .is_some_and(|pending| pending.stage == Stage::ActionChoice);
+        if !ordinary_during
+            && !receipt_during
+            && !village_beauty_during
+            && !farm_movement_during
+            && !temporary_field_during
+        {
             return vec![];
         }
         let players = self.player_boundary_facts(false);
@@ -2668,6 +2682,8 @@ impl Game {
                     )
                 });
                 let begging_repayment_source = card == CardId::Borrower;
+                let farm_movement_during = farm_movement_during
+                    || (card == CardId::Permaculturist && temporary_field_during);
                 if ((matches!(card, CardId::VillageBeauty | CardId::Hero)
                     || stock_crop_source
                     || finite_stock_source

@@ -9,6 +9,7 @@ pub enum FarmCardAction {
     ClaimField,
     PlaceAppleTree,
     DownsizeWoodenRoom,
+    DiscardTemporaryGrain,
     ConvertStableToWineCellar,
     PlaceWagonFort,
     ReturnWagonFort,
@@ -23,6 +24,10 @@ pub enum FarmCardAction {
 pub enum FarmCardMovement {
     PlaceAppleTree {
         cell: CellId,
+    },
+    DiscardTemporaryGrain {
+        cell: CellId,
+        amount: u32,
     },
     DownsizeWoodenRoom {
         room: CellId,
@@ -75,6 +80,7 @@ impl FarmCardMovement {
             Self::ClaimField { .. } => FarmCardAction::ClaimField,
             Self::PlaceAppleTree { .. } => FarmCardAction::PlaceAppleTree,
             Self::DownsizeWoodenRoom { .. } => FarmCardAction::DownsizeWoodenRoom,
+            Self::DiscardTemporaryGrain { .. } => FarmCardAction::DiscardTemporaryGrain,
             Self::ConvertStableToWineCellar { .. } => FarmCardAction::ConvertStableToWineCellar,
             Self::PlaceWagonFort { .. } => FarmCardAction::PlaceWagonFort,
             Self::ReturnWagonFort { .. } => FarmCardAction::ReturnWagonFort,
@@ -90,6 +96,7 @@ impl FarmCardMovement {
             Self::ClaimField { .. } => "field-claim",
             Self::PlaceAppleTree { .. } => "apple-tree-place",
             Self::DownsizeWoodenRoom { .. } => "room-remove",
+            Self::DiscardTemporaryGrain { .. } => "crop-discard",
             Self::ConvertStableToWineCellar { .. } => "wine-cellar-convert",
             Self::PlaceWagonFort { .. } => "wagon-fort-place",
             Self::ReturnWagonFort { .. } => "wagon-fort-return",
@@ -175,6 +182,18 @@ impl Game {
                 .into_iter()
                 .filter(|&cell| actor.farm.place_apple_tree(cell).is_ok())
                 .map(|cell| FarmCardMovement::PlaceAppleTree { cell })
+                .collect(),
+            FarmCardAction::DiscardTemporaryGrain => actor
+                .farm
+                .temporary_grain_fields()
+                .filter(|(_, source)| self.state.card_table.rule_source_live(*source))
+                .flat_map(|(cell, _)| {
+                    let count = actor.farm.field_stacks(cell)[0].count;
+                    [Some(1), (count > 1).then_some(count)]
+                        .into_iter()
+                        .flatten()
+                        .map(move |amount| FarmCardMovement::DiscardTemporaryGrain { cell, amount })
+                })
                 .collect(),
             FarmCardAction::DownsizeWoodenRoom => self
                 .downsizing_fence_budget(player)
@@ -318,6 +337,17 @@ impl Game {
             FarmCardMovement::PlaceAppleTree { cell } => {
                 before.place_apple_tree(*cell).map_err(|_| invalid())?
             }
+            FarmCardMovement::DiscardTemporaryGrain { cell, amount } => {
+                let source = before.temporary_grain_source(*cell).ok_or_else(invalid)?;
+                if source.user() != player || !self.state.card_table.rule_source_live(source) {
+                    return Err(invalid());
+                }
+                let stack = before.field_stacks(*cell).first().ok_or_else(invalid)?;
+                let mut farm = before.clone();
+                farm.withdraw_crop_stack(stack.id, *amount)
+                    .map_err(|_| invalid())?;
+                farm
+            }
             FarmCardMovement::DownsizeWoodenRoom { room, fences } => {
                 if self
                     .downsizing_fence_budget(player)
@@ -402,6 +432,7 @@ impl Game {
             FarmCardMovement::ClaimField { .. } => CardId::FiveYearPlan,
             FarmCardMovement::PlaceAppleTree { .. } => CardId::AppleTree,
             FarmCardMovement::DownsizeWoodenRoom { .. } => CardId::Downsizing,
+            FarmCardMovement::DiscardTemporaryGrain { .. } => CardId::Permaculturist,
             FarmCardMovement::ConvertStableToWineCellar { .. } => CardId::WineCellar,
             FarmCardMovement::PlaceWagonFort { .. } | FarmCardMovement::ReturnWagonFort { .. } => {
                 CardId::WagonFort
@@ -422,6 +453,11 @@ impl Game {
         };
         if cards::card(card).map_err(|_| invalid())?.abilities.get(usize::from(ability_index)).is_none_or(|ability| !matches!(ability.effect, cards::AbilityEffect::FarmCardAction { action } if action == movement.action())) { return Err(invalid()); }
         let before = self.state.players[player].farm.clone();
+        if let FarmCardMovement::DiscardTemporaryGrain { cell, .. } = movement
+            && before.temporary_grain_source(*cell) != Some(source.source)
+        {
+            return Err(invalid());
+        }
         let after = self.preview_card_farm_movement(player, movement)?;
         if let FarmCardMovement::DownsizeWoodenRoom { .. } = movement {
             self.finish_downsizing(source.trigger_event_id, &after)?;

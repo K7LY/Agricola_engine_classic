@@ -4912,7 +4912,15 @@ impl Game {
                     &candidates,
                 )?);
             }
-            LifecycleEffect::None => {}
+            LifecycleEffect::None => {
+                if step.event.operation.target == "final-scoring"
+                    && step.event.boundary == Some(Boundary::Before)
+                {
+                    for player in &mut self.state.players {
+                        player.farm.discard_temporary_grain(|_| true);
+                    }
+                }
+            }
             LifecycleEffect::ReturnPlayingWorker { returned } => {
                 if step.event.operation.target != "worker-return"
                     || step.event.operation.parent_event_id != Some(returned.source.event_id)

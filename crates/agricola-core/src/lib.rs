@@ -2,7 +2,7 @@
 //!
 //! This is deliberately not a complete Agricola engine. Unsupported action
 //! branches remain visible and reject execution. The trace exposes extension
-//! points. Ten majors and 620 handcards execute through explicit effects;
+//! points. Ten majors and 621 handcards execute through explicit effects;
 //! the remaining physical cards are dealt but reject unsupported play.
 
 use serde::{Deserialize, Serialize};
@@ -2650,6 +2650,12 @@ impl Game {
         if !matches!(command, Command::Undo { .. }) {
             self.consume_hunter_stock(hunter_stock);
         }
+        let table = &self.state.card_table;
+        for player in &mut self.state.players {
+            player
+                .farm
+                .discard_temporary_grain(|source| !table.rule_source_live(source));
+        }
         let current_round_action_space = self
             .state
             .round
@@ -3966,6 +3972,13 @@ impl Game {
     pub fn validate(&self) -> Result<(), RuleError> {
         let legacy = rules_revision::is_legacy_revision(self.rules_revision.as_deref())?;
         for (player, actor) in self.state.players.iter().enumerate() {
+            if actor.farm.temporary_grain_fields().any(|(_, source)| {
+                source.user() != player || !self.state.card_table.rule_source_live(source)
+            }) {
+                return Err(RuleError::InvalidSnapshot(
+                    "temporary grain field differs from its active source".into(),
+                ));
+            }
             if actor.farm.detached_pasture_sources().any(|source| {
                 source.owner != player
                     || !self.state.card_table.successful_plays().any(|played| {
