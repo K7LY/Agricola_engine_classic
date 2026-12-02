@@ -4,7 +4,7 @@ use crate::farm::{Cell, CellId, Crop, CropStackId, Farm, FarmPlan, FieldId, Plan
 use crate::occupation_sources::RuleSource;
 use crate::{Good, Inventory};
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
@@ -346,6 +346,37 @@ impl CardCropState {
         Ok(())
     }
 }
+pub(crate) fn emptied_crop_field_count(
+    sources: &[CropStackRef],
+    farm_before: &Farm,
+    farm_after: &Farm,
+    cards_before: &CardCropState,
+    cards_after: &CardCropState,
+) -> u32 {
+    sources
+        .iter()
+        .filter_map(|&source| match source {
+            CropStackRef::Farm { cell, stack, .. } => (farm_before
+                .field_stacks(cell)
+                .iter()
+                .any(|crop| crop.id == stack)
+                && farm_after.field_stacks(cell).is_empty())
+            .then_some(SowSite::FarmCell { cell }),
+            CropStackRef::Card { card, stack, .. } => {
+                let (&slot, _) = cards_before
+                    .stacks
+                    .get(&card)?
+                    .iter()
+                    .find(|(_, crop)| crop.id == stack)?;
+                cards_after
+                    .empty(card, slot)
+                    .then_some(SowSite::Card { card, slot })
+            }
+        })
+        .collect::<BTreeSet<_>>()
+        .len() as u32
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum CultivationCrops {
     Only(Crop),

@@ -143,6 +143,63 @@ fn take_current(game: &mut Game, amount: u32) {
     );
 }
 #[test]
+fn edible_roots_rewards_each_depleted_site_in_one_non_harvest_receipt() {
+    let mut game = fixture(&[
+        CardId::EdibleRoots,
+        CardId::HarvestFeast,
+        CardId::Acreage,
+        CardId::Woodcutter,
+        CardId::Forester,
+        CardId::Patron,
+    ]);
+    for card in [
+        CardId::Woodcutter,
+        CardId::Forester,
+        CardId::Patron,
+        CardId::Acreage,
+        CardId::EdibleRoots,
+    ] {
+        activate(&mut game, 0, card);
+    }
+    sow_card(&mut game, CardId::Acreage, 0, Crop::Grain);
+    sow_card(&mut game, CardId::Acreage, 1, Crop::Grain);
+
+    start_card(&mut game, 0, CardId::HarvestFeast);
+    let initial_food = game.state.players[0]
+        .inventory
+        .get(&Good::Food)
+        .copied()
+        .unwrap_or(0);
+    for _ in 0..4 {
+        drive(&mut game, |game| {
+            game.crop_withdrawal_observation().is_some()
+        });
+        let choice = game.crop_withdrawal_observation().unwrap();
+        let stack = &choice.stacks[0];
+        let amount = match game.crop_site(0, stack.source) {
+            Some(SowSite::FarmCell { cell: site }) if site == cell(2) => stack.maximum,
+            Some(SowSite::Card {
+                card: CardId::Acreage,
+                slot: 0,
+            }) => stack.maximum,
+            _ => 1,
+        };
+        take_current(&mut game, amount);
+    }
+    drive(&mut game, |game| ready(game, 1));
+    assert_eq!(
+        game.state.players[0].inventory[&Good::Food],
+        initial_food + 2
+    );
+    assert_eq!(
+        game.state.players[0].card_crops.stacks()[&CardId::Acreage][&1].count,
+        2
+    );
+    assert!(game.state.players[0].farm.field_stacks(cell(2)).is_empty());
+    assert_eq!(game.state.players[0].farm.field_stacks(cell(3))[0].count, 1);
+}
+
+#[test]
 fn g_crop_transfer_feast_conserves_card_and_physical_resources_for_all_players_without_harvest() {
     let mut game = fixture(&[
         CardId::HarvestFeast,

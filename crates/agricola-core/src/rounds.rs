@@ -6996,6 +6996,112 @@ mod tests {
         game
     }
 
+    #[test]
+    fn edible_roots_rewards_empty_fields_on_actual_harvest_receipts() {
+        let mut game = work_end_fixture(4, 0);
+        game.state.players[0].inventory.clear();
+        let [paired, vegetable, empty] = [2, 3, 4].map(|id| CellId::try_from(id).unwrap());
+        let (farm, _) = Farm::new()
+            .plan(FarmPlan::Plow {
+                source: crate::PlowSource::Ordinary,
+                cells: vec![paired, vegetable, empty],
+            })
+            .unwrap();
+        let (mut farm, _) = farm
+            .plan(FarmPlan::SowWithScarecrow {
+                plantings: vec![
+                    Planting {
+                        site: paired.into(),
+                        crop: Crop::Grain,
+                    },
+                    Planting {
+                        site: vegetable.into(),
+                        crop: Crop::Vegetable,
+                    },
+                ],
+                cell: paired,
+                smallholder: false,
+            })
+            .unwrap();
+        for stack in farm.field_stacks(paired).to_vec() {
+            farm.withdraw_crop_stack(stack.id, stack.count - 1).unwrap();
+        }
+        game.state.players[0].farm = farm;
+        let owned = [
+            CardId::Forester,
+            CardId::Woodcutter,
+            CardId::Patron,
+            CardId::LettucePatch,
+            CardId::EdibleRoots,
+        ];
+        game.state.card_table =
+            crate::card_table::CardTable::new([owned.to_vec(), vec![], vec![], vec![], vec![]])
+                .unwrap();
+        for card in owned {
+            let fee = (cards::metadata(card).kind == cards::CardKind::Occupation).then_some(0);
+            let prepared = game
+                .state
+                .card_table
+                .prepare_play_with_conditions(
+                    0,
+                    card,
+                    &Inventory::new(),
+                    cards::CostChoice::Resources,
+                    game.card_play_conditions(0, fee),
+                    4,
+                )
+                .unwrap_or_else(|error| panic!("activate {card:?}: {error}"));
+            let event_id = game.allocate_id().unwrap();
+            let farm = game.card_farm_facts(0);
+            game.state
+                .card_table
+                .commit_play_with_farm(prepared, event_id, farm, cards::CardPlayTiming::Ordinary)
+                .unwrap();
+        }
+        for (card, crop) in [
+            (CardId::Forester, Crop::Wood),
+            (CardId::LettucePatch, Crop::Vegetable),
+        ] {
+            let source = game.state.card_table.rule_source(0, card).unwrap();
+            let crops = &mut game.state.players[0].card_crops;
+            let planted = crops.sow(source, 0, crop, 0).unwrap();
+            crops.withdraw(planted, crop.initial_count() - 1).unwrap();
+        }
+
+        for step in 0..400 {
+            if game.feeding_observation().is_some() {
+                break;
+            }
+            let command = if let Some(harvest) = game.harvest_observation() {
+                Command::ChooseHarvest {
+                    player: harvest.player,
+                    receipt: harvest.receipt,
+                    choice: HarvestUse::ConvertToFood4,
+                }
+            } else {
+                game.recommend().expect("harvest continues")
+            };
+            game.apply(&format!("edible-roots-harvest-{step}"), command)
+                .unwrap();
+        }
+
+        assert!(game.feeding_observation().is_some());
+        assert_eq!(
+            game.state.players[0].inventory,
+            goods(&[
+                (Good::Grain, 2),
+                (Good::Vegetable, 1),
+                (Good::Wood, 1),
+                (Good::Food, 6)
+            ]),
+        );
+        assert!(game.state.players[0].farm.field_stacks(paired).is_empty());
+        assert_eq!(
+            game.state.players[0].farm.field_stacks(vegetable)[0].count,
+            1
+        );
+    }
+
     fn cube_cutter_owned_fixture(cards: &[CardId], inventory: Inventory) -> Game {
         let mut game = work_end_fixture(4, 0);
         for player in &mut game.state.players {

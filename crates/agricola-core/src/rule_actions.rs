@@ -2001,6 +2001,59 @@ impl Game {
         ordinary + immediate
     }
 
+    fn owner_emptied_crop_fields(&self, owner: usize, context: &TimingContext) -> u32 {
+        if context.target() != Some(Target::GoodsReceive)
+            || context.boundary != Boundary::After
+            || context.actor != Some(owner)
+        {
+            return 0;
+        }
+        let Some(receipt) = &context.goods_receipt else {
+            return 0;
+        };
+        let sources = match &receipt.from {
+            GoodsSource::CropField { player, source } if *player == owner => {
+                std::slice::from_ref(source)
+            }
+            GoodsSource::CropFields { player, sources } if *player == owner => sources.as_slice(),
+            _ => return 0,
+        };
+        // Use the committing body's snapshots. Later reactions can change the
+        // field again before the inventory receipt settles.
+        let origin = self.state.lifecycle_trace.iter().rev().find(|event| {
+            event.boundary.is_none()
+                && event.actor == Some(owner)
+                && Some(event.operation.event_id) == context.operation.parent_event_id
+        });
+        let (farm_before, farm_after, cards_before, cards_after) =
+            match origin.and_then(|event| event.result.as_ref()) {
+                Some(LifecycleResult::CropHarvest {
+                    from,
+                    before,
+                    after,
+                    before_card_crops,
+                    after_card_crops,
+                    ..
+                }) if from == &receipt.from => (before, after, before_card_crops, after_card_crops),
+                Some(LifecycleResult::CropWithdrawal {
+                    player,
+                    before,
+                    after,
+                    before_card_crops,
+                    after_card_crops,
+                    ..
+                }) if *player == owner => (before, after, before_card_crops, after_card_crops),
+                _ => return 0,
+            };
+        crate::crop_fields::emptied_crop_field_count(
+            sources,
+            farm_before,
+            farm_after,
+            cards_before,
+            cards_after,
+        )
+    }
+
     fn owner_grain_harvested_in_phase(&self, owner: usize, context: &TimingContext) -> u32 {
         if context.target() != Some(Target::HarvestField)
             || context.boundary != Boundary::End
@@ -4425,6 +4478,11 @@ impl Game {
                     owner_births_before_play: self.owner_births_before_play(owner, context),
                     owner_grain_harvested_in_phase: self
                         .owner_grain_harvested_in_phase(owner, context),
+                    owner_emptied_crop_fields: if card == CardId::EdibleRoots {
+                        self.owner_emptied_crop_fields(owner, context)
+                    } else {
+                        0
+                    },
                     between_actions,
                     owner,
                     owner_cards: &owner_cards,
@@ -5456,6 +5514,11 @@ impl Game {
                     owner_births_before_play: self.owner_births_before_play(owner, &context),
                     owner_grain_harvested_in_phase: self
                         .owner_grain_harvested_in_phase(owner, &context),
+                    owner_emptied_crop_fields: if owner_cards.contains(&CardId::EdibleRoots) {
+                        self.owner_emptied_crop_fields(owner, &context)
+                    } else {
+                        0
+                    },
                     owner,
                     owner_cards: &owner_cards,
                     owner_occupation_count: self
@@ -6500,6 +6563,7 @@ impl Game {
                                                 binding.owner(),
                                                 &frame.context,
                                             ),
+                                        owner_emptied_crop_fields: 0,
                                         normal_family_feed_completed: self
                                             .normal_family_feed_completed(
                                                 &frame.context,

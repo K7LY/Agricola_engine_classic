@@ -262,6 +262,7 @@ pub enum Selector {
     OwnerImprovementPlayIncludingSelf,
     OwnerSourcePlay,
     OwnerPositiveGrainHarvest,
+    OwnerEmptiedCropFields,
     OwnerFamilyGrowthSpace,
     OwnerVegetableReceiptOutsideFullHarvest,
     OwnerVegetableReceiptFromActionOrMinor,
@@ -626,6 +627,7 @@ pub enum Quantity {
         at_least: u32,
     },
     ByFieldsPlowed,
+    ByEmptiedCropFields,
     ByNewLargePastures {
         each: u32,
     },
@@ -769,6 +771,7 @@ impl Quantity {
                 }
             }
             Self::ByFieldsPlowed => ctx.farm_change.fields_plowed,
+            Self::ByEmptiedCropFields => ctx.card_facts.owner_emptied_crop_fields,
             Self::ByNewLargePastures { each } => {
                 ctx.farm_change.new_large_pastures.saturating_mul(each)
             }
@@ -3780,6 +3783,7 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
         | CardId::HedgeMaster => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::Ruins => (CardKind::MinorImprovement, goods(&[(Stone, 4)]), 0, 3),
         CardId::Contractor => (CardKind::Occupation, Inventory::new(), 0, 0),
+        CardId::EdibleRoots => (CardKind::MinorImprovement, Inventory::new(), 0, 0),
         CardId::Keys | CardId::OpenGate => (CardKind::MinorImprovement, goods(&[(Stone, 1)]), 0, 1),
         CardId::FieldWarden => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::HeadOfTheFamily => (CardKind::Occupation, Inventory::new(), 0, 0),
@@ -4201,6 +4205,7 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
             },
             CardId::LiquidManure => Prerequisite::TotalAnimals { minimum: 4 },
             CardId::Hayrick => Prerequisite::Fields { minimum: 1 },
+            CardId::EdibleRoots => Prerequisite::Fields { minimum: 3 },
             CardId::Haystack => Prerequisite::TotalAnimals { minimum: 6 },
             CardId::StarMeal => Prerequisite::HouseMaterial {
                 material: HouseMaterial::Stone,
@@ -8434,6 +8439,14 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
             a.effect = AbilityEffect::EducateOccupation;
             d.abilities.push(a);
         }
+        CardId::EdibleRoots => d.abilities.push(ability(
+            Target::GoodsReceive,
+            Selector::OwnerEmptiedCropFields,
+            vec![Gain {
+                good: Food,
+                quantity: Quantity::ByEmptiedCropFields,
+            }],
+        )),
         CardId::ResourceSeller => {
             let mut a = ability(Target::GoodsReceive, Selector::Owner, vec![]);
             a.effect = AbilityEffect::ReceiveGoodsSequence {
@@ -13301,6 +13314,7 @@ pub struct TriggerFacts<'a> {
     pub action_adjacent_to_occupied_family_growth: bool,
     pub owner_births_before_play: u32,
     pub owner_grain_harvested_in_phase: u32,
+    pub owner_emptied_crop_fields: u32,
 }
 #[derive(Clone, Default)]
 pub struct PlayerBoundaryFacts {
@@ -13566,6 +13580,9 @@ fn matches_trigger(id: CardId, a: &Ability, ctx: &TriggerContext<'_>) -> bool {
             Selector::OwnerSourcePlay => ctx.actor_is_owner && ctx.played_card == Some(id),
             Selector::OwnerPositiveGrainHarvest => {
                 ctx.actor_is_owner && ctx.card_facts.owner_grain_harvested_in_phase > 0
+            }
+            Selector::OwnerEmptiedCropFields => {
+                ctx.actor_is_owner && ctx.card_facts.owner_emptied_crop_fields > 0
             }
             Selector::OwnerFamilyGrowthSpace => {
                 ctx.actor_is_owner
