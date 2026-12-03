@@ -5700,6 +5700,78 @@ impl Game {
         }
     }
 
+    fn round_building_receipts(&self, player: usize) -> BTreeSet<Good> {
+        let mut materials = BTreeSet::new();
+        let mut credit = |stock: &Inventory| {
+            materials.extend(stock.iter().filter_map(|(&good, &amount)| {
+                (amount > 0 && cards::is_building_resource(good)).then_some(good)
+            }));
+        };
+        for event in self.state.trace[self.state.round_context.round_trace_start..]
+            .iter()
+            .filter(|event| event.actor == player && event.stage == Stage::GoodsReceiveBody)
+        {
+            event
+                .goods
+                .iter()
+                .for_each(|receipt| credit(&receipt.goods));
+        }
+        for event in self
+            .state
+            .lifecycle_trace
+            .iter()
+            .rev()
+            .take_while(|event| event.round == self.state.round)
+        {
+            if let Some(LifecycleResult::PlayerTransfer { recipient, goods }) = &event.result {
+                if *recipient == player {
+                    credit(goods);
+                }
+                continue;
+            }
+            if event.actor != Some(player) {
+                continue;
+            }
+            if event.boundary == Some(Boundary::After)
+                && event.operation.target == "goods-receive"
+                && let Some(receipt) =
+                    TimingContext::from_lifecycle(event).and_then(|context| context.goods_receipt)
+            {
+                credit(&receipt.goods);
+            }
+            if event.boundary.is_some() {
+                continue;
+            }
+            match &event.result {
+                Some(
+                    LifecycleResult::AbilityConversion {
+                        output,
+                        transfer_target,
+                        ..
+                    }
+                    | LifecycleResult::CardConversion {
+                        output,
+                        transfer_target,
+                        ..
+                    }
+                    | LifecycleResult::CardConversionBatch {
+                        output,
+                        transfer_target,
+                        ..
+                    }
+                    | LifecycleResult::Conversion {
+                        output,
+                        transfer_target,
+                        ..
+                    },
+                ) if *transfer_target == (GoodsSource::PlayerStock { player }) => credit(output),
+                Some(LifecycleResult::TableConversion { output, .. }) => credit(output),
+                _ => {}
+            }
+        }
+        materials
+    }
+
     fn bound_card_effect(
         &self,
         card: CardId,
@@ -5709,6 +5781,9 @@ impl Game {
         context: &TimingContext,
         between_actions: bool,
     ) -> Result<Option<Effect>, RuleError> {
+        if card == CardId::Fiddler && !self.round_building_receipts(owner).is_empty() {
+            return Ok(None);
+        }
         if card == CardId::SteamEngine
             && !self.state.spaces.iter().any(|space| {
                 context.action_space.as_deref() == Some(space.id.as_str())
@@ -30500,6 +30575,68 @@ mod tests {
                 .card_choices_for_card_at(0, "starting_player", broom)
                 .is_empty()
         );
+    }
+
+    #[test]
+    fn fr_fiddler_counts_receipts_even_after_the_material_was_spent() {
+        let card = CardId::Fiddler;
+        let mut game = fixture(0, [vec![card], vec![], vec![], vec![], vec![]]);
+        activate(&mut game, 0, card);
+        game.state.round = 2;
+        let mut earned = game.clone();
+        let before = game.state.players[0].inventory.clone();
+        earned
+            .state
+            .spaces
+            .iter_mut()
+            .find(|space| space.id == "forest")
+            .unwrap()
+            .accumulation = goods(&[(Good::Wood, 1)]);
+        apply(
+            &mut earned,
+            Command::Place {
+                player: 0,
+                worker: 0,
+                space: "forest".into(),
+            },
+        );
+        finish_retention_take(&mut earned);
+        assert_eq!(
+            earned.state.players[0].inventory[&Good::Wood],
+            before[&Good::Wood] + 1
+        );
+        earned.state.players[0]
+            .inventory
+            .insert(Good::Wood, before[&Good::Wood]);
+        assert_eq!(earned.state.players[0].inventory, before);
+
+        let round_end = |game: &mut Game| {
+            game.state.phase = Phase::RoundEnd;
+            let op = game.operation("round", None).unwrap();
+            let event = LifecycleStep::new(
+                Phase::RoundEnd,
+                2,
+                &op,
+                Some(Boundary::End),
+                None,
+                LifecycleEffect::None,
+            )
+            .event;
+            game.enter_timing(TimingContext::from_lifecycle(&event).unwrap())
+                .unwrap();
+            finish_retention_take(game);
+        };
+        round_end(&mut game);
+        assert_eq!(
+            game.state.players[0].inventory[&Good::Wood],
+            before[&Good::Wood] + 1
+        );
+        assert_eq!(
+            game.state.players[0].inventory[&Good::Food],
+            before[&Good::Food] + 1
+        );
+        round_end(&mut earned);
+        assert_eq!(earned.state.players[0].inventory, before);
     }
 
     #[test]

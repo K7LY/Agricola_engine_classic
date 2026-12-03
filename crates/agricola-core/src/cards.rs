@@ -5088,7 +5088,8 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
         CardId::AnimalWelfarist
         | CardId::DrinkerOfAbsinthe
         | CardId::LemonTrader
-        | CardId::Journeyman => (CardKind::Occupation, Inventory::new(), 0, 0),
+        | CardId::Journeyman
+        | CardId::Fiddler => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::DoveHunter
         | CardId::HeadOfTheRevolution
         | CardId::ParquetSetter
@@ -6537,6 +6538,20 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
                 rounds: vec![5, 8, 10, 12, 14],
             };
             d.abilities.push(a);
+        }
+        CardId::Fiddler => {
+            for (rounds, gains) in [
+                (vec![1, 3, 5, 7, 9, 11, 13], vec![gain(Wood, 1)]),
+                (
+                    vec![2, 4, 6, 8, 10, 12, 14],
+                    vec![gain(Wood, 1), gain(Food, 1)],
+                ),
+            ] {
+                let mut reward = ability(Target::Round, Selector::Owner, gains);
+                reward.trigger.boundary = Boundary::End;
+                reward.condition = Condition::RoundIn { rounds };
+                d.abilities.push(reward);
+            }
         }
         CardId::Journeyman => {
             let mut purchase = ability(Target::Round, Selector::Owner, vec![]);
