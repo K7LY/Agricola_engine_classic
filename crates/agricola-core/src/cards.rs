@@ -1109,6 +1109,13 @@ pub struct FoodPointTrade {
     pub bonus_points: u32,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct GoodsExchange {
+    pub input: Inventory,
+    pub output: Inventory,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum AbilityEffect {
@@ -1147,6 +1154,9 @@ pub enum AbilityEffect {
     ClaimMinerStone,
     SeekOccupation,
     ChooseNewActionResource,
+    ChooseConversion {
+        options: Vec<GoodsExchange>,
+    },
     ChooseConversionOutput {
         input: Inventory,
         outputs: Vec<Inventory>,
@@ -3881,6 +3891,7 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
         CardId::LandscapePainter => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::RoughBaker => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::WildBoarHunt => (CardKind::MinorImprovement, Inventory::new(), 0, 1),
+        CardId::CafeSinger => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::RubenesqueWoman => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::NorthSeaFisherman => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::Brakelhuhner => (CardKind::MinorImprovement, goods(&[(Food, 2)]), 0, 0),
@@ -7557,6 +7568,28 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
                 deferred_take.trigger.target = Target::GoodsTake;
                 deferred_take.trigger.boundary = Boundary::After;
                 d.abilities.push(deferred_take);
+            }
+        }
+        CardId::CafeSinger => {
+            for space in ["traveling_players", "p5_build_room_or_traveling_players"] {
+                let mut trade = ability(
+                    Target::ActionUse,
+                    Selector::OwnerActionBranch {
+                        space,
+                        branch: ActionBranch::TravelingPlayers,
+                    },
+                    vec![],
+                );
+                trade.execution = Execution::Optional;
+                trade.effect = AbilityEffect::ChooseConversion {
+                    options: [(Sheep, 1), (Cattle, 2)]
+                        .map(|(animal, count)| GoodsExchange {
+                            input: goods(&[(animal, 1)]),
+                            output: goods(&[(Vegetable, count)]),
+                        })
+                        .to_vec(),
+                };
+                d.abilities.push(trade);
             }
         }
         CardId::RubenesqueWoman => {
@@ -14545,6 +14578,10 @@ pub enum Effect {
         source: CardId,
         goods: Inventory,
     },
+    ChooseConversion {
+        source: CardId,
+        options: Vec<GoodsExchange>,
+    },
     ChooseConversionOutput {
         source: CardId,
         input: Inventory,
@@ -19255,6 +19292,28 @@ pub fn trigger_effect(
             }
         }
         AbilityEffect::GrantAction { action } => Effect::GrantAction { source: id, action },
+        AbilityEffect::ChooseConversion { options } => {
+            let vegetarian = ctx.card_facts.owner_cards.contains(&CardId::Vegetarian);
+            let options = options
+                .into_iter()
+                .filter(|trade| {
+                    affordable(ctx.owner_inventory, &trade.input).is_ok()
+                        && conversion_is_permitted(
+                            vegetarian,
+                            &trade.input,
+                            &trade.output,
+                            &Inventory::new(),
+                        )
+                })
+                .collect::<Vec<_>>();
+            if options.is_empty() {
+                return Ok(None);
+            }
+            Effect::ChooseConversion {
+                source: id,
+                options,
+            }
+        }
         AbilityEffect::ChooseConversionOutput { input, outputs } => {
             if affordable(ctx.owner_inventory, &input).is_err() {
                 return Ok(None);

@@ -238,6 +238,9 @@ pub enum TimingEffect {
     PawnImprovement {
         choices: Vec<(CardId, u32)>,
     },
+    ChooseConversion {
+        options: Vec<cards::GoodsExchange>,
+    },
     ChooseConversionOutput {
         input: Inventory,
         outputs: Vec<Inventory>,
@@ -5561,6 +5564,7 @@ impl Game {
             matches!(
                 ability.effect,
                 cards::AbilityEffect::PayForPointsWithGoods { .. }
+                    | cards::AbilityEffect::ChooseConversion { .. }
             )
         }) {
             counted_inventory = self.conversion_input_stock(owner);
@@ -6173,6 +6177,27 @@ impl Game {
                         if !self.chronicle_marker_available(binding.source.physical(), *major) =>
                     {
                         None
+                    }
+                    Effect::ChooseConversion { source, options } if self.resolving_breeding() => {
+                        let options = options
+                            .iter()
+                            .filter(|trade| {
+                                !crate::animal_actions::has_animals(&trade.input)
+                                    || (self.early_newborn_budget(binding.owner()).is_some()
+                                        && trade.output.get(&Good::Food).copied().unwrap_or(0) > 0
+                                        && self
+                                            .validate_early_newborn_conversion(
+                                                binding.owner(),
+                                                &trade.input,
+                                            )
+                                            .is_ok())
+                            })
+                            .cloned()
+                            .collect::<Vec<_>>();
+                        (!options.is_empty()).then_some(Effect::ChooseConversion {
+                            source: *source,
+                            options,
+                        })
                     }
                     Effect::ChooseCropBonus { rule, .. }
                         if self
@@ -7804,6 +7829,9 @@ impl Game {
                     Effect::Receive { goods, .. } => TimingEffect::Receive { goods },
                     Effect::ReceiveForPlayer { player, goods, .. } => {
                         TimingEffect::ReceiveForPlayer { player, goods }
+                    }
+                    Effect::ChooseConversion { options, .. } => {
+                        TimingEffect::ChooseConversion { options }
                     }
                     Effect::ChooseConversionOutput { input, outputs, .. } => {
                         TimingEffect::ChooseConversionOutput { input, outputs }
@@ -11309,6 +11337,25 @@ impl Game {
                 (vec![(player, goods)], None, None, None, None)
             }
             (
+                Effect::ChooseConversion { options, .. },
+                Some(EffectOption::PayThenReceive { cost, goods }),
+            ) if options
+                .iter()
+                .any(|option| option.input == *cost && option.output == *goods) =>
+            {
+                (
+                    vec![],
+                    None,
+                    None,
+                    Some(TimingChildEffect::Convert {
+                        bonus_points: 0,
+                        input: cost.clone(),
+                        output: goods.clone(),
+                    }),
+                    None,
+                )
+            }
+            (
                 Effect::ChooseConversionOutput { input, outputs, .. },
                 Some(EffectOption::ConversionOutput { goods }),
             ) => {
@@ -14349,6 +14396,16 @@ impl Game {
                         player: timing.player,
                         key: choice.key,
                         option: EffectOption::DiscardBegging { amount },
+                    }));
+                }
+                TimingEffect::ChooseConversion { options } => {
+                    actions.extend(options.iter().map(|option| Command::ChooseEffectOption {
+                        player: timing.player,
+                        key: choice.key,
+                        option: EffectOption::PayThenReceive {
+                            cost: option.input.clone(),
+                            goods: option.output.clone(),
+                        },
                     }));
                 }
                 TimingEffect::ChooseConversionOutput { outputs, .. } => {
@@ -28668,6 +28725,68 @@ mod tests {
                 (4, ReservationStatus::Cancelled),
             ]
         );
+    }
+
+    #[test]
+    fn fl_cafe_singer_offers_one_conversion_only_after_traveling_players() {
+        let card = CardId::CafeSinger;
+        let mut game = fixture(0, [vec![card], vec![], vec![], vec![], vec![]]);
+        activate(&mut game, 0, card);
+        game.state.players[0].inventory.insert(Good::Sheep, 1);
+        game.state.players[0].inventory.insert(Good::Cattle, 1);
+        apply(
+            &mut game,
+            Command::Place {
+                player: 0,
+                worker: 0,
+                space: "p5_build_room_or_traveling_players".into(),
+            },
+        );
+        until(&mut game, |game| {
+            game.state
+                .pending
+                .as_ref()
+                .is_some_and(|p| p.stage == Stage::ActionChoice)
+        });
+        let mut builds_room = game.clone();
+        let plan = builds_room.legal_actions().into_iter().find(|command| matches!(command,
+            Command::ChooseFarm { plan: crate::farm::FarmPlan::Build { rooms, .. }, .. } if !rooms.is_empty()
+        )).unwrap();
+        apply(&mut builds_room, plan);
+        finish_retention_take(&mut builds_room);
+        assert!(
+            !builds_room.state.players[0]
+                .inventory
+                .contains_key(&Good::Vegetable)
+        );
+
+        apply(&mut game, Command::ChooseTravelingPlayers { player: 0 });
+        let key = extra_card_play_offer(&mut game, card);
+        let options = game
+            .legal_actions()
+            .into_iter()
+            .filter(|command| {
+                matches!(command,
+                    Command::ChooseEffectOption { key: choice, .. } if *choice == key
+                )
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(options.len(), 2);
+        let convert = Command::ChooseEffectOption {
+            player: 0,
+            key,
+            option: EffectOption::PayThenReceive {
+                cost: goods(&[(Good::Cattle, 1)]),
+                goods: goods(&[(Good::Vegetable, 2)]),
+            },
+        };
+        assert!(options.contains(&convert));
+        apply(&mut game, convert.clone());
+        finish_retention_take(&mut game);
+        assert_eq!(game.state.players[0].inventory[&Good::Vegetable], 2);
+        assert_eq!(game.state.players[0].inventory[&Good::Sheep], 1);
+        assert!(!game.state.players[0].inventory.contains_key(&Good::Cattle));
+        assert!(game.apply("cafe-repeat", convert).is_err());
     }
 
     #[test]
