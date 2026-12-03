@@ -231,6 +231,10 @@ pub enum TimingEffect {
     AwardPoints {
         bonus_points: u32,
     },
+    ReceiveAndAwardPoints {
+        goods: Inventory,
+        bonus_points: u32,
+    },
     PayPlayerFoodForPoints {
         trade: cards::FoodPointTrade,
     },
@@ -5054,6 +5058,11 @@ impl Game {
                     round_starting_player: Some(self.state.round_starting_player),
                     actor_round_position: None,
                     action_actor: None,
+                    owner_family_feeding_food: if card == CardId::Knight {
+                        self.feeding_required(owner)
+                    } else {
+                        0
+                    },
                     occupied_fishing_neighborhood: 0,
                     owner_has_available_family: self.has_available_family(owner),
                     owner_used_family_growth_space: self.owner_used_family_growth_space(owner),
@@ -6241,6 +6250,7 @@ impl Game {
                     round_starting_player: Some(self.state.round_starting_player),
                     actor_round_position: None,
                     action_actor: None,
+                    owner_family_feeding_food: 0,
                     occupied_fishing_neighborhood: 0,
                     owner_has_available_family: self.has_available_family(owner),
                     normal_family_feed_completed: self
@@ -6869,6 +6879,14 @@ impl Game {
                     Effect::AwardPoints { bonus_points, .. } => {
                         TimingEffect::AwardPoints { bonus_points }
                     }
+                    Effect::ReceiveAndAwardPoints {
+                        goods,
+                        bonus_points,
+                        ..
+                    } => TimingEffect::ReceiveAndAwardPoints {
+                        goods,
+                        bonus_points,
+                    },
                     Effect::PayPlayerFoodForPoints { trade, .. } => {
                         TimingEffect::PayPlayerFoodForPoints { trade }
                     }
@@ -7448,6 +7466,7 @@ impl Game {
                                         ),
                                         actor_round_position: None,
                                         action_actor: None,
+                                        owner_family_feeding_food: 0,
                                         occupied_fishing_neighborhood: 0,
                                         owner_has_available_family: self
                                             .has_available_family(binding.owner()),
@@ -9735,6 +9754,24 @@ impl Game {
                 None,
             ),
             (Effect::PlaceRoomMarker { .. }, _) => return Err(invalid("select an eligible room")),
+            (
+                Effect::ReceiveAndAwardPoints {
+                    goods,
+                    bonus_points,
+                    ..
+                },
+                None,
+            ) => (
+                if goods.is_empty() {
+                    vec![]
+                } else {
+                    vec![(player, goods)]
+                },
+                None,
+                None,
+                (bonus_points > 0).then_some(TimingChildEffect::AwardPoints { bonus_points }),
+                None,
+            ),
             (Effect::AwardPoints { bonus_points, .. }, None) => (
                 vec![],
                 None,
@@ -11724,6 +11761,7 @@ impl Game {
                 | TimingEffect::StoreSupplyConversionGoods { .. }
                 | TimingEffect::StoreDistinctMarker { .. }
                 | TimingEffect::AwardPoints { .. }
+                | TimingEffect::ReceiveAndAwardPoints { .. }
                 | TimingEffect::PayPlayerFoodForPoints { .. }
                 | TimingEffect::Convert { .. }
                 | TimingEffect::SharedConversion { .. }

@@ -7702,6 +7702,81 @@ mod tests {
     }
 
     #[test]
+    fn nl_knight_caps_only_its_final_field_receipt_surplus() {
+        use crate::rule_actions::TimingEffect;
+
+        let card = CardId::Knight;
+        let mut game = harvest_card_fixture(card);
+        game.state.round = 14;
+        let (farm, _) = game.state.players[0]
+            .farm
+            .plan(FarmPlan::Build {
+                rooms: vec![CellId::new(2, 0).unwrap()],
+                stables: vec![],
+            })
+            .unwrap();
+        let renovation = FarmPlan::Renovate {
+            route: crate::farm::RenovationRoute::NextMaterial,
+        };
+        let (farm, _) = farm.plan(renovation.clone()).unwrap();
+        let (farm, _) = farm.plan(renovation).unwrap();
+        let cells = [CellId::new(0, 1).unwrap(), CellId::new(1, 1).unwrap()];
+        let mut edges = BTreeSet::new();
+        for edge in cells.into_iter().flat_map(CellId::edges) {
+            if !edges.insert(edge) {
+                edges.remove(&edge);
+            }
+        }
+        let (farm, _) = farm
+            .plan(FarmPlan::Fence {
+                edges: edges.into_iter().collect(),
+            })
+            .unwrap();
+        game.state.players[0].farm = farm;
+        for (cattle, food, bonus_points) in [(1, 3, 0), (4, 7, 5)] {
+            let mut branch = game.clone();
+            let inventory = goods(&[(Good::Cattle, cattle), (Good::Food, 9)]);
+            branch.state.players[0].housing = crate::livestock::recommend_housing(
+                &branch.effective_animal_capacities(0),
+                &inventory,
+            )
+            .unwrap()
+            .placements;
+            branch.state.players[0].inventory = inventory;
+            run_until(&mut branch, "knight-field", |game| {
+                game.timing_observation().is_some()
+            });
+            let timing = branch.timing_observation().unwrap();
+            assert_eq!(timing.operation.target, "harvest-field");
+            assert_eq!(timing.choices[0].source_card, card);
+            assert_eq!(
+                timing.choices[0].effect,
+                TimingEffect::ReceiveAndAwardPoints {
+                    goods: goods(&[(Good::Food, food)]),
+                    bonus_points,
+                }
+            );
+            branch
+                .apply(
+                    "collect-knight",
+                    Command::ChooseEffect {
+                        player: 0,
+                        key: timing.choices[0].key,
+                    },
+                )
+                .unwrap();
+            run_until(&mut branch, "knight-feeding", |game| {
+                game.feeding_observation().is_some()
+            });
+            assert_eq!(branch.state.players[0].inventory[&Good::Food], 9 + food);
+            assert_eq!(
+                branch.calculate_outcome().scores[0].cards,
+                i64::from(bonus_points)
+            );
+        }
+    }
+
+    #[test]
     fn nl_brewer_offers_one_real_grain_exchange_after_non_harvest_rounds() {
         use crate::rule_actions::TimingEffect;
 

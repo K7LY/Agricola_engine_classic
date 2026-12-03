@@ -1048,6 +1048,7 @@ pub struct FoodPointTrade {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum AbilityEffect {
+    KnightHarvest,
     ScheduleWine,
     BuyMail,
     VillageSchoolDiscount,
@@ -3674,6 +3675,7 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
         CardId::Plumber => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::FarmersDaughter => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::FreedomFighter => (CardKind::Occupation, Inventory::new(), 0, 0),
+        CardId::Knight => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::BasketmakersSon => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::WellInspector => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::ArdennesForest => (CardKind::MinorImprovement, Inventory::new(), 0, 0),
@@ -8093,6 +8095,14 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
             for (animal, rate) in [(Sheep, 1), (Boar, 2), (Cattle, 3)] {
                 d.conversions.push(recipe(animal, rate, Target::Game, None));
             }
+        }
+        CardId::Knight => {
+            let mut a = ability(Target::HarvestField, Selector::Owner, vec![]);
+            a.trigger.boundary = Boundary::End;
+            a.condition = Condition::RoundIn { rounds: vec![14] };
+            a.limit = Limit::OncePerFullHarvest;
+            a.effect = AbilityEffect::KnightHarvest;
+            d.abilities.push(a);
         }
         CardId::BasketmakersSon => {
             let mut reward = ability(
@@ -12747,6 +12757,11 @@ pub enum Effect {
         source: CardId,
         bonus_points: u32,
     },
+    ReceiveAndAwardPoints {
+        source: CardId,
+        goods: Inventory,
+        bonus_points: u32,
+    },
     PayPlayerFoodForPoints {
         source: CardId,
         trade: FoodPointTrade,
@@ -14530,6 +14545,7 @@ pub struct TriggerFacts<'a> {
     pub round_starting_player: Option<usize>,
     pub actor_round_position: Option<u8>,
     pub action_actor: Option<usize>,
+    pub owner_family_feeding_food: u32,
     pub occupied_fishing_neighborhood: u32,
     pub owner_has_available_family: bool,
     /// Evidence only for the current regular action-use operation.
@@ -16497,6 +16513,27 @@ pub fn trigger_effect(
                 source: id,
                 cost,
                 goods: goods(&[(good, 1)]),
+            }
+        }
+        AbilityEffect::KnightHarvest => {
+            if ctx.card_facts.full_harvest_event_id.is_none() {
+                return Ok(None);
+            }
+            let cattle = ctx.owner_inventory.get(&Good::Cattle).copied().unwrap_or(0);
+            let total = ctx
+                .owner_farm
+                .count(FarmCountFact::StoneRooms)
+                .saturating_mul(cattle);
+            if total == 0 {
+                return Ok(None);
+            }
+            let bonus_points = total
+                .saturating_sub(ctx.card_facts.owner_family_feeding_food)
+                .min(5);
+            Effect::ReceiveAndAwardPoints {
+                source: id,
+                goods: goods(&[(Good::Food, total - bonus_points)]),
+                bonus_points,
             }
         }
         AbilityEffect::AwardPoints { points } => Effect::AwardPoints {
