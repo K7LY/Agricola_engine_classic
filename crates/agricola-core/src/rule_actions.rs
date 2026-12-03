@@ -24270,6 +24270,67 @@ mod tests {
     }
 
     #[test]
+    fn rationalist_pays_one_food_to_replace_every_stone_in_an_improvement() {
+        let source_card = CardId::Rationalist;
+        let improvement = CardId::Joinery;
+        let mut game = fixture(0, [vec![source_card], vec![], vec![], vec![], vec![]]);
+        activate(&mut game, 0, source_card);
+        let payment = goods(&[(Good::Wood, 2), (Good::Clay, 2), (Good::Food, 1)]);
+        game.state.players[0].inventory = payment.clone();
+        crate::set_current_round_space_for_test(&mut game, "major_or_minor");
+        apply(
+            &mut game,
+            Command::Place {
+                player: 0,
+                worker: 0,
+                space: "major_or_minor".into(),
+            },
+        );
+        until(&mut game, |game| {
+            game.legal_actions().iter().any(|command| {
+            matches!(command, Command::ChooseCard { card, .. } if *card == improvement)
+        })
+        });
+        let choose = Command::ChooseCard {
+            player: 0,
+            card: improvement,
+            cost: CostChoice::ResourceSubstitution {
+                source: source_card,
+                from: Good::Stone,
+                to: Good::Clay,
+                base: Box::new(CostChoice::Resources),
+            },
+        };
+        assert!(game.legal_actions().contains(&choose));
+        let mut without_food = game.clone();
+        without_food.state.players[0].inventory.remove(&Good::Food);
+        assert!(!without_food.legal_actions().contains(&choose));
+        assert!(
+            without_food
+                .apply("rationalist-missing-food", choose.clone())
+                .is_err()
+        );
+        apply(&mut game, choose);
+        finish_retention_take(&mut game);
+        assert!(game.state.players[0].inventory.is_empty());
+        assert!(
+            game.state
+                .card_table
+                .active_owned(0)
+                .unwrap()
+                .contains(&improvement)
+        );
+        assert!(game.state.trace.iter().any(|entry| {
+            entry.stage == Stage::CardAfter
+                && entry.card.as_ref().is_some_and(|played| {
+                    played.card == improvement
+                        && played.result.is_some()
+                        && played.payment == payment
+                })
+        }));
+    }
+
+    #[test]
     fn grain_reaper_harvests_only_the_owner_before_the_printed_plow() {
         use crate::farm::{CellId, Crop, FarmPlan, Planting};
         let card = CardId::GrainReaper;

@@ -1791,6 +1791,8 @@ pub enum Modifier {
         to: &'static [Good],
         #[serde(skip_serializing_if = "Option::is_none")]
         kind: Option<CardKind>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        whole_resource_food_cost: Option<u32>,
     },
     DelayOtherActionGoods,
     PrivateRoundOrder,
@@ -2774,7 +2776,7 @@ fn quote_house_cost(
         if !owned.contains(&CardId::Contractor) || !is_building_resource(resource) {
             return Err(CardError::InvalidCostChoice);
         }
-        cost = substitute_one_resource(cost, resource, Good::Food)?;
+        cost = substitute_inventory_resource(cost, resource, Good::Food, None)?;
     }
     if plan
         .is_some_and(|plan| plan.reed.stored_reed() > cost.get(&Good::Reed).copied().unwrap_or(0))
@@ -3538,7 +3540,7 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
         CardId::Mailman => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::Politician => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::BargainingBaker => (CardKind::Occupation, Inventory::new(), 0, 0),
-        CardId::GemHunter => (CardKind::Occupation, Inventory::new(), 0, 0),
+        CardId::GemHunter | CardId::Rationalist => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::ClearCutting => (CardKind::MinorImprovement, goods(&[(Wood, 1)]), 1, 0),
         CardId::DebrisDealer => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::HillFarmer
@@ -6938,16 +6940,25 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
             from: &[Wood, Clay, Reed, Stone],
             to: &[Wood, Clay, Reed, Stone],
             kind: None,
+            whole_resource_food_cost: None,
         }),
         CardId::Environmentalist => d.modifiers.push(Modifier::ImprovementResourceSubstitution {
             from: &[Clay, Reed, Stone],
             to: &[Wood],
             kind: None,
+            whole_resource_food_cost: None,
         }),
         CardId::Contractor => d.modifiers.push(Modifier::ImprovementResourceSubstitution {
             from: &[Wood, Clay, Reed, Stone],
             to: &[Food],
             kind: Some(CardKind::MajorImprovement),
+            whole_resource_food_cost: None,
+        }),
+        CardId::Rationalist => d.modifiers.push(Modifier::ImprovementResourceSubstitution {
+            from: &[Stone],
+            to: &[Clay],
+            kind: None,
+            whole_resource_food_cost: Some(1),
         }),
         CardId::Magnate => d.modifiers.push(Modifier::EndScoreProvider {
             rule: EndScoreProviderRule::Most {
@@ -10106,41 +10117,50 @@ impl CostChoiceWithSource<crate::occupation_sources::RuleSource> {
     }
 }
 
-fn substitute_one_resource(
+fn substitute_inventory_resource(
     mut inventory: Inventory,
     from: Good,
     to: Good,
+    whole_resource_food_cost: Option<u32>,
 ) -> Result<Inventory, CardError> {
     let quantity = inventory
         .get_mut(&from)
         .filter(|amount| **amount > 0)
         .ok_or(CardError::InvalidCostChoice)?;
-    *quantity -= 1;
+    let units = whole_resource_food_cost.map_or(1, |_| *quantity);
+    *quantity -= units;
     inventory.retain(|_, amount| *amount > 0);
-    let amount = inventory
-        .get(&to)
-        .copied()
-        .unwrap_or(0)
-        .checked_add(1)
+    let replacement = inventory.entry(to).or_default();
+    *replacement = replacement
+        .checked_add(units)
         .ok_or(CardError::QuantityOverflow)?;
-    inventory.insert(to, amount);
+    if let Some(fee) = whole_resource_food_cost {
+        let food = inventory.entry(Good::Food).or_default();
+        *food = food.checked_add(fee).ok_or(CardError::QuantityOverflow)?;
+    }
     Ok(inventory)
 }
 
-fn substitute_resource(cost: CardCost, from: Good, to: Good) -> Result<CardCost, CardError> {
+fn substitute_resource(
+    cost: CardCost,
+    from: Good,
+    to: Good,
+    whole_resource_food_cost: Option<u32>,
+) -> Result<CardCost, CardError> {
+    let exchange = |goods| substitute_inventory_resource(goods, from, to, whole_resource_food_cost);
     Ok(match cost {
         CardCost::Resources { goods } => CardCost::Resources {
-            goods: substitute_one_resource(goods, from, to)?,
+            goods: exchange(goods)?,
         },
         CardCost::ResourcesOrReturn { goods, one_of } => CardCost::ResourcesOrReturn {
-            goods: substitute_one_resource(goods, from, to)?,
+            goods: exchange(goods)?,
             one_of,
         },
         CardCost::ResourceAlternatives { options } => {
             let options: Vec<_> = options
                 .into_iter()
                 .filter(|goods| goods.get(&from).is_some_and(|n| *n > 0))
-                .map(|goods| substitute_one_resource(goods, from, to))
+                .map(exchange)
                 .collect::<Result<_, _>>()?;
             if options.is_empty() {
                 return Err(CardError::InvalidCostChoice);
@@ -10150,6 +10170,36 @@ fn substitute_resource(cost: CardCost, from: Good, to: Good) -> Result<CardCost,
         _ => return Err(CardError::InvalidCostChoice),
     })
 }
+
+fn improvement_resource_exchange(
+    source: CardId,
+    kind: CardKind,
+    from: Good,
+    to: Good,
+) -> Result<Option<u32>, CardError> {
+    if from == to || !is_building_resource(from) {
+        return Err(CardError::InvalidCostChoice);
+    }
+    card(source)?
+        .modifiers
+        .into_iter()
+        .find_map(|modifier| match modifier {
+            Modifier::ImprovementResourceSubstitution {
+                from: inputs,
+                to: outputs,
+                kind: allowed_kind,
+                whole_resource_food_cost,
+            } if inputs.contains(&from)
+                && outputs.contains(&to)
+                && allowed_kind.is_none_or(|allowed| allowed == kind) =>
+            {
+                Some(whole_resource_food_cost)
+            }
+            _ => None,
+        })
+        .ok_or(CardError::InvalidCostChoice)
+}
+
 /// Eligibility for a minor opportunity; printed kind remains unchanged.
 pub fn is_minor_improvement_for(id: CardId, owned_cards: &[CardId], farm: FarmFacts) -> bool {
     metadata(id).kind == CardKind::MinorImprovement
@@ -10248,8 +10298,14 @@ pub(crate) fn resource_reduction_sources(
     loop {
         match choice {
             CostChoice::WoodCarver { base } => choice = base,
-            CostChoice::ResourceSubstitution { from, to, base, .. } => {
-                definition.cost = substitute_resource(definition.cost, *from, *to)?;
+            CostChoice::ResourceSubstitution {
+                source,
+                from,
+                to,
+                base,
+            } => {
+                let fee = improvement_resource_exchange(*source, definition.kind, *from, *to)?;
+                definition.cost = substitute_resource(definition.cost, *from, *to, fee)?;
                 choice = base;
             }
             CostChoice::ResourceReduction { base, .. } => {
@@ -10344,7 +10400,13 @@ fn substitution_cost_choices(
             continue;
         }
         for modifier in card(source)?.modifiers {
-            let Modifier::ImprovementResourceSubstitution { from, to, kind } = modifier else {
+            let Modifier::ImprovementResourceSubstitution {
+                from,
+                to,
+                kind,
+                whole_resource_food_cost,
+            } = modifier
+            else {
                 continue;
             };
             if kind.is_some_and(|kind| kind != d.kind) {
@@ -10355,7 +10417,12 @@ fn substitution_cost_choices(
                     if input == output {
                         continue;
                     }
-                    let Ok(cost) = substitute_resource(d.cost.clone(), input, output) else {
+                    let Ok(cost) = substitute_resource(
+                        d.cost.clone(),
+                        input,
+                        output,
+                        whole_resource_food_cost,
+                    ) else {
                         continue;
                     };
                     let mut substituted = d.clone();
@@ -11001,17 +11068,8 @@ pub fn plan_play(
                 {
                     return Err(CardError::InvalidCostChoice);
                 }
-                let allowed = card(source)?.modifiers.into_iter().any(|modifier| {
-                    matches!(modifier,
-                        Modifier::ImprovementResourceSubstitution { from: inputs, to: outputs, kind }
-                        if inputs.contains(&from) && outputs.contains(&to)
-                            && kind.is_none_or(|kind| kind == d.kind)
-                    )
-                });
-                if !allowed || from == to || !is_building_resource(from) {
-                    return Err(CardError::InvalidCostChoice);
-                }
-                d.cost = substitute_resource(d.cost, from, to)?;
+                let fee = improvement_resource_exchange(source, d.kind, from, to)?;
+                d.cost = substitute_resource(d.cost, from, to, fee)?;
                 choice = *base;
             }
             _ => break,
