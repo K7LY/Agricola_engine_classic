@@ -125,6 +125,9 @@ impl PreparedPlay {
     pub fn quote(&self) -> &PlayQuote {
         &self.quote
     }
+    pub(crate) fn use_stored_wood_for_stock_check(&mut self) {
+        crate::village_school::reduce(&mut self.quote.pay, crate::Good::Wood);
+    }
     pub(crate) fn uses_village_school(&self) -> bool {
         self.village_school_discount.is_some()
     }

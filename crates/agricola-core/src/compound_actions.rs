@@ -49,11 +49,28 @@ impl ActionUseFact {
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum ActionProgress {
     Single,
-    MinorAfterMain { completed: bool },
-    SowAndBake { sown: bool, baked: bool },
-    PlowAndSow { plowed: bool, sown: bool },
-    RenovateThenImprovement { renovated: bool },
-    RenovateThenFences { renovated: bool, fenced: bool },
+    MinorAfterMain {
+        completed: bool,
+    },
+    SowAndBake {
+        sown: bool,
+        baked: bool,
+    },
+    PlowAndSow {
+        plowed: bool,
+        sown: bool,
+    },
+    RenovateThenImprovement {
+        renovated: bool,
+    },
+    RenovateOrBuildThenStables {
+        main_completed: bool,
+        built_stables: bool,
+    },
+    RenovateThenFences {
+        renovated: bool,
+        fenced: bool,
+    },
 }
 impl ActionProgress {
     pub(crate) fn initial(space: &str) -> Self {
@@ -81,6 +98,22 @@ impl ActionProgress {
         match (self, plan) {
             (Self::Single, _) => true,
             (
+                Self::RenovateOrBuildThenStables {
+                    main_completed,
+                    built_stables,
+                },
+                FarmPlan::Build { rooms, stables },
+            ) => (rooms.is_empty() || !*main_completed) && (stables.is_empty() || !*built_stables),
+            (
+                Self::RenovateOrBuildThenStables { main_completed, .. },
+                FarmPlan::Renovate { .. },
+            ) => !*main_completed,
+            (
+                Self::RenovateThenImprovement { renovated }
+                | Self::RenovateThenFences { renovated, .. },
+                FarmPlan::Build { rooms, stables },
+            ) => !*renovated && !rooms.is_empty() && stables.is_empty(),
+            (
                 Self::SowAndBake { sown, .. },
                 FarmPlan::Sow { .. }
                 | FarmPlan::SowWithSmallholder { .. }
@@ -106,6 +139,27 @@ impl ActionProgress {
     }
     pub(crate) fn complete_farm(&mut self, plan: &FarmPlan) {
         match (self, plan) {
+            (
+                Self::RenovateOrBuildThenStables {
+                    main_completed,
+                    built_stables,
+                },
+                FarmPlan::Build { rooms, stables },
+            ) => {
+                *main_completed |= !rooms.is_empty();
+                *built_stables |= !stables.is_empty();
+            }
+            (
+                Self::RenovateOrBuildThenStables { main_completed, .. },
+                FarmPlan::Renovate { .. },
+            ) => {
+                *main_completed = true;
+            }
+            (
+                Self::RenovateThenImprovement { renovated }
+                | Self::RenovateThenFences { renovated, .. },
+                FarmPlan::Build { rooms, .. },
+            ) if !rooms.is_empty() => *renovated = true,
             (
                 Self::SowAndBake { sown, .. } | Self::PlowAndSow { sown, .. },
                 FarmPlan::Sow { .. }
@@ -144,6 +198,10 @@ impl ActionProgress {
     fn may_finish(&self) -> bool {
         match self {
             Self::SowAndBake { sown, baked } => *sown || *baked,
+            Self::RenovateOrBuildThenStables {
+                main_completed,
+                built_stables,
+            } => *main_completed || *built_stables,
             Self::PlowAndSow { plowed, sown } => *plowed || *sown,
             Self::RenovateThenImprovement { renovated }
             | Self::RenovateThenFences { renovated, .. } => *renovated,
@@ -153,7 +211,12 @@ impl ActionProgress {
     }
     pub(crate) fn farm_continuation(&self) -> Stage {
         match self {
-            Self::Single | Self::RenovateThenFences { fenced: true, .. } => Stage::ActionUseAfter,
+            Self::Single
+            | Self::RenovateThenFences { fenced: true, .. }
+            | Self::RenovateOrBuildThenStables {
+                main_completed: true,
+                built_stables: true,
+            } => Stage::ActionUseAfter,
             _ => Stage::ActionChoice,
         }
     }
@@ -171,6 +234,22 @@ impl Game {
                 | "p5_build_room_or_traveling_players"
         )
     }
+    pub(crate) fn glasses_maker_active(&self, player: usize) -> bool {
+        self.state
+            .card_table
+            .rule_source(player, CardId::GlassesMaker)
+            .is_some()
+    }
+    pub(crate) fn initial_action_progress(&self, player: usize, space: &str) -> ActionProgress {
+        if space == "build_rooms_or_stables" && self.glasses_maker_active(player) {
+            ActionProgress::RenovateOrBuildThenStables {
+                main_completed: false,
+                built_stables: false,
+            }
+        } else {
+            ActionProgress::initial(space)
+        }
+    }
     fn traveling_goods(&self) -> Inventory {
         self.state
             .spaces
@@ -181,15 +260,19 @@ impl Game {
             .clone()
     }
     pub(crate) fn has_farm_action(&self, player: usize, space: &str) -> bool {
+        self.has_printed_farm_action(player, space)
+            || self.thresher_unlocks_farm_action(player, space)
+    }
+    pub(crate) fn has_printed_farm_action(&self, player: usize, space: &str) -> bool {
         if space == "p5_build_room_or_traveling_players" && !self.traveling_goods().is_empty() {
             return true;
         }
         let actor = &self.state.players[player];
-        let progress = ActionProgress::initial(space);
+        let progress = self.initial_action_progress(player, space);
         let has_simple_plan = self
             .simple_farm_plans(player)
             .into_iter()
-            .filter(|plan| Self::farm_plan_matches(space, plan))
+            .filter(|plan| self.farm_plan_matches(player, space, plan))
             .filter(|plan| progress.allows_farm(plan))
             .any(|plan| {
                 self.farm_cost_choices(player, &actor.farm, plan, None)
@@ -210,8 +293,38 @@ impl Game {
                 )))
             || (space == "sow_and_bake" && !self.begin_bake_candidates(player).is_empty())
             || self
-                .wood_worker_food_projection(player, space)
+                .next_visitor_food_projection(player, space)
                 .is_some_and(|projected| projected.has_farm_action(player, space))
+    }
+    fn thresher_unlocks_farm_action(&self, player: usize, space: &str) -> bool {
+        if !matches!(space, "sow_and_bake" | "plow_and_sow")
+            || self
+                .state
+                .card_table
+                .rule_source(player, CardId::Thresher)
+                .is_none()
+        {
+            return false;
+        }
+        let mut stock = self.state.players[player].inventory.clone();
+        if farm_actions::pay_inventory(&mut stock, &goods(&[(Good::Food, 1)])).is_err() {
+            return false;
+        }
+        let grain = stock.entry(Good::Grain).or_default();
+        let Some(total) = grain.checked_add(1) else {
+            return false;
+        };
+        *grain = total;
+        if self.has_legal_sow_plan(player, &stock, None) {
+            return true;
+        }
+        if space == "sow_and_bake" {
+            let mut projected = self.clone();
+            projected.state.players[player].inventory = stock;
+            !projected.begin_bake_candidates(player).is_empty()
+        } else {
+            false
+        }
     }
     pub(crate) fn compound_choices(&self, player: usize) -> Vec<Command> {
         let pending = self.state.pending.as_ref().expect("compound choice");
@@ -1422,7 +1535,7 @@ mod tests {
                 cells: vec![CellId::new(4, 2).unwrap()],
             })
             .unwrap();
-        let remaining = field_farm.empty_cells();
+        let remaining = field_farm.construction_empty_cells();
         let (full_farm, _) = field_farm
             .plan(FarmPlan::Build {
                 rooms: remaining,

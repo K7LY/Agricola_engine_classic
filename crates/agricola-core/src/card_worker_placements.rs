@@ -18,6 +18,27 @@ impl Game {
         if card == CardId::GoldenEarring {
             return self.current_round_placements(player).take(2).count() == 1;
         }
+        if card == CardId::Collector {
+            return self
+                .state
+                .card_table
+                .rule_source(player, card)
+                .is_some_and(|source| {
+                    self.source_uses(source.use_key()) < 4
+                        && !self.source_used_in_round(source.use_key())
+                });
+        }
+        if card == CardId::CanalBoatman {
+            return matches!(worker, WorkerRef::Family { .. })
+                && self
+                    .state
+                    .card_table
+                    .rule_source(player, card)
+                    .is_some_and(|source| {
+                        self.canal_boatman_uses_this_round(source)
+                            < self.canal_boatman_visits_this_round(source)
+                    });
+        }
         if card != CardId::Chef {
             return true;
         }
@@ -64,6 +85,81 @@ impl Game {
         }
         Ok(())
     }
+    fn canal_boatman_visits_this_round(&self, source: RuleSource) -> usize {
+        self.state.trace[self.state.round_context.work_trace_start..]
+            .iter()
+            .filter(|entry| {
+                entry.actor == source.user()
+                    && entry.stage == Stage::ActionUseAfter
+                    && matches!(entry.space.as_str(), "fishing" | "reed_bank")
+                    && entry
+                        .operation
+                        .as_ref()
+                        .is_some_and(|operation| operation.event_id > source.activation_event_id())
+            })
+            .count()
+    }
+
+    fn canal_boatman_uses_this_round(&self, source: RuleSource) -> usize {
+        self.state.lifecycle_trace.iter().rev().take_while(|event| event.round == self.state.round).filter(|event| {
+            event.boundary.is_none()
+                && matches!(event.result, Some(LifecycleResult::CardWorkerPlacement { source: placed, .. }) if placed == source)
+        }).count()
+    }
+
+    pub(crate) fn card_worker_food_cost(card: CardId) -> u32 {
+        cards::card(card)
+            .expect("supported placement card")
+            .modifiers
+            .into_iter()
+            .find_map(|modifier| match modifier {
+                cards::Modifier::CardWorkerPlacement { food_cost, .. } => {
+                    food_cost.map(std::num::NonZeroU32::get)
+                }
+                _ => None,
+            })
+            .unwrap_or(0)
+    }
+
+    pub(crate) fn pay_card_worker_food(
+        &mut self,
+        source: RuleSource,
+        person: WorkerIdentity,
+    ) -> Result<Inventory, RuleError> {
+        let player = source.user();
+        let worker = self
+            .resolve_worker_identity(player, person)
+            .ok_or_else(|| {
+                RuleError::InvalidDecision("card placement worker is unavailable".into())
+            })?;
+        self.require_available_person(player, worker)?;
+        let food = Self::card_worker_food_cost(source.card());
+        if food == 0
+            || self.card_worker_quote(player, source.card())?.0 != source
+            || !self.card_person_eligible(player, worker, source.card())
+        {
+            return Err(RuleError::InvalidDecision(
+                "card placement payment source changed".into(),
+            ));
+        }
+        let payment = goods(&[(Good::Food, food)]);
+        farm_actions::pay_inventory(&mut self.state.players[player].inventory, &payment)?;
+        Ok(payment)
+    }
+
+    pub(crate) fn card_worker_food_paid(
+        &self,
+        source: RuleSource,
+        person: WorkerIdentity,
+        placement: u64,
+    ) -> bool {
+        let food = Self::card_worker_food_cost(source.card());
+        food == 0 || self.state.lifecycle_trace.iter().rev().take_while(|event| event.round == self.state.round).any(|event| {
+            event.boundary.is_none() && event.operation.parent_event_id == Some(placement)
+                && event.subject == Some(LifecycleSubject::CardWorkerPlacement { source, person })
+                && matches!(&event.result, Some(LifecycleResult::Payment { goods }) if goods.get(&Good::Food) == Some(&food))
+        })
+    }
 
     pub(crate) fn card_worker_quote(
         &self,
@@ -77,7 +173,7 @@ impl Game {
             .modifiers
             .iter()
             .find_map(|modifier| match modifier {
-                cards::Modifier::CardWorkerPlacement { points } => Some(*points),
+                cards::Modifier::CardWorkerPlacement { points, .. } => Some(*points),
                 _ => None,
             })
             .ok_or_else(|| {
@@ -208,10 +304,18 @@ impl Game {
         }
         if !self.card_person_eligible(player, worker, card) {
             return Err(RuleError::InvalidDecision(
-                "this person is not in the placement order required by the card".into(),
+                "person is ineligible for the card placement".into(),
             ));
         }
         let (source, bonus_points) = self.card_worker_quote(player, card)?;
+        let food = Self::card_worker_food_cost(card);
+        if food > 0
+            && !self.action_food_ability_payment_available(player, &goods(&[(Good::Food, food)]))
+        {
+            return Err(RuleError::InvalidDecision(
+                "card placement food is unavailable".into(),
+            ));
+        }
         let person = self
             .worker_identity(player, worker)
             .expect("qualified person has an identity");
@@ -235,6 +339,20 @@ impl Game {
         };
         let placement = self.operation("worker-place", Some(turn.event_id))?;
         let mut steps = VecDeque::new();
+        if food > 0 {
+            let payment = self.operation("goods-pay", Some(placement.event_id))?;
+            Self::queue_operation(
+                &mut steps,
+                self.state.phase,
+                self.state.round,
+                &payment,
+                Some(player),
+                LifecycleEffect::PayCardWorkerFood { source, person },
+            );
+            for step in &mut steps {
+                step.event.subject = Some(LifecycleSubject::CardWorkerPlacement { source, person });
+            }
+        }
         for (boundary, effect) in [
             (Some(Boundary::Before), LifecycleEffect::None),
             (
@@ -282,7 +400,16 @@ impl Game {
             .rule_cards(player)
             .expect("known player")
             .iter()
-            .filter(|&&card| self.card_worker_quote(player, card).is_ok())
+            .filter(|&&card| {
+                self.card_worker_quote(player, card).is_ok() && {
+                    let food = Self::card_worker_food_cost(card);
+                    food == 0
+                        || self.action_food_ability_payment_available(
+                            player,
+                            &goods(&[(Good::Food, food)]),
+                        )
+                }
+            })
             .flat_map(|&card| {
                 self.state.players[player]
                     .people()

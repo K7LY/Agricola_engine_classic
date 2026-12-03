@@ -49,11 +49,15 @@ impl Game {
         stock: &Inventory,
         cost: &Inventory,
     ) -> bool {
-        eligible_farm_payment(plan)
-            && self
-                .village_school_source(player, self.state.pending.as_ref(), None)
-                .is_some()
-            && fund_one_shortage(stock, cost).is_some()
+        crate::cut_willows::project_material_payment(
+            stock,
+            &mut cost.clone(),
+            &mut self.willow_stock(player, self.state.pending.as_ref()),
+            &mut (eligible_farm_payment(plan)
+                && self
+                    .village_school_source(player, self.state.pending.as_ref(), None)
+                    .is_some()),
+        )
     }
 
     pub(crate) fn apply_village_school_discount(
@@ -82,10 +86,14 @@ impl Game {
         pending.action_cause().is_some()
             && (cause == pending.action_cause()
                 || cause.is_none() && self.state.phase == Phase::Work)
-            && self
-                .village_school_source(player, Some(pending), None)
-                .is_some()
-            && fund_one_shortage(&self.state.players[player].inventory, cost).is_some()
+            && crate::cut_willows::project_material_payment(
+                &self.state.players[player].inventory,
+                &mut cost.clone(),
+                &mut self.willow_stock(player, Some(pending)),
+                &mut self
+                    .village_school_source(player, Some(pending), None)
+                    .is_some(),
+            )
     }
 
     pub(crate) fn village_school_source(
@@ -153,7 +161,105 @@ impl Game {
         event_id: u64,
     ) -> Option<(Vec<usize>, Vec<Good>, bool)> {
         let pending = self.state.pending.as_ref()?;
-        let (cost, selected_play) = match pending.stage {
+        let (cost, selected_play) =
+            self.current_material_payment(player, pending, event_id, CardId::VillageSchool)?;
+        let used_willow = self.paid_willow_wood(player, Some(event_id));
+        let willow_available = used_willow || self.willow_stock(player, Some(pending)) > 0;
+        let selected_card = selected_play.map(|play| play.card());
+        self.village_school_source(player, Some(pending), selected_card)?;
+        let positions = self
+            .state
+            .card_table
+            .hand(player)
+            .ok()?
+            .iter()
+            .enumerate()
+            .filter_map(|(position, &card)| (Some(card) != selected_card).then_some(position))
+            .collect();
+        let held = &self.state.players[player].inventory;
+        let validate_card_stock = |plan: &crate::card_table::PreparedPlay, willow| {
+            self.state
+                .card_table
+                .validate_prepared_play_stock(
+                    &crate::cut_willows::personal_card_quote(plan, willow),
+                    held,
+                    self.card_farm_facts_for_play(player, plan.card()),
+                )
+                .is_ok()
+        };
+        let personal = self
+            .personal_wood_payment(player, Some(event_id), cost.clone())
+            .ok()?;
+        let required = selected_play.map_or_else(
+            || {
+                !farm_actions::affordable(held, &personal)
+                    || !self.following_farm_payments_fit(
+                        pending,
+                        held,
+                        &personal,
+                        self.willow_stock(player, Some(pending)),
+                        true,
+                    )
+            },
+            |plan| !validate_card_stock(plan, used_willow),
+        );
+        let resources = MATERIALS
+            .into_iter()
+            .filter(|&material| {
+                if used_willow
+                    && material == Good::Wood
+                    && cost.get(&material).copied().unwrap_or(0) < 2
+                {
+                    return false;
+                }
+                if let Some(plan) = selected_play {
+                    let mut discounted = plan.clone();
+                    return discounted.apply_village_school_discount(material).is_ok()
+                        && validate_card_stock(&discounted, willow_available)
+                        && self.immediate_player_fees_affordable(
+                            player,
+                            discounted.card(),
+                            held,
+                            &crate::cut_willows::personal_card_quote(&discounted, willow_available)
+                                .quote()
+                                .pay,
+                            false,
+                            self.willow_stock(player, Some(pending))
+                                .saturating_sub(u32::from(
+                                    !used_willow
+                                        && discounted.quote().pay.contains_key(&Good::Wood),
+                                )),
+                        );
+                }
+                let mut reduced = cost.clone();
+                if !reduce(&mut reduced, material) {
+                    return false;
+                }
+                let mut remaining_willow = self.willow_stock(player, Some(pending));
+                if willow_available && reduce(&mut reduced, Good::Wood) && !used_willow {
+                    remaining_willow -= 1;
+                }
+                farm_actions::affordable(held, &reduced)
+                    && self.following_farm_payments_fit(
+                        pending,
+                        held,
+                        &reduced,
+                        remaining_willow,
+                        false,
+                    )
+            })
+            .collect::<Vec<_>>();
+        (!resources.is_empty()).then_some((positions, resources, required))
+    }
+
+    pub(crate) fn current_material_payment<'a>(
+        &self,
+        player: usize,
+        pending: &'a Pending,
+        event_id: u64,
+        funding_card: CardId,
+    ) -> Option<(Inventory, Option<&'a crate::card_table::PreparedPlay>)> {
+        Some(match pending.stage {
             Stage::CardPaymentBody if pending.card_payment_event_id == Some(event_id) => {
                 let plan = pending.card_play.as_ref()?;
                 (plan.quote().pay.clone(), Some(plan))
@@ -168,64 +274,16 @@ impl Game {
                         fact.cost.clone(),
                     )
                     .ok()?;
-                if !eligible_farm_payment(&fact.plan) {
+                if funding_card == CardId::VillageSchool && !eligible_farm_payment(&fact.plan) {
                     return None;
                 }
                 (cost, None)
             }
             _ => {
-                let cost = self.lifecycle_material_fee(player, pending, event_id)?;
+                let cost = self.lifecycle_material_fee(player, pending, event_id, funding_card)?;
                 (cost, None)
             }
-        };
-        let selected_card = selected_play.map(|play| play.card());
-        self.village_school_source(player, Some(pending), selected_card)?;
-        let positions = self
-            .state
-            .card_table
-            .hand(player)
-            .ok()?
-            .iter()
-            .enumerate()
-            .filter_map(|(position, &card)| (Some(card) != selected_card).then_some(position))
-            .collect();
-        let held = &self.state.players[player].inventory;
-        let validate_card_stock = |plan: &crate::card_table::PreparedPlay| {
-            self.state
-                .card_table
-                .validate_prepared_play_stock(
-                    plan,
-                    held,
-                    self.card_farm_facts_for_play(player, plan.card()),
-                )
-                .is_ok()
-        };
-        let required = selected_play.map_or_else(
-            || !farm_actions::affordable(held, &cost),
-            |plan| !validate_card_stock(plan),
-        );
-        let resources = MATERIALS
-            .into_iter()
-            .filter(|&material| {
-                if let Some(plan) = selected_play {
-                    let mut discounted = plan.clone();
-                    return discounted.apply_village_school_discount(material).is_ok()
-                        && validate_card_stock(&discounted)
-                        && self.immediate_player_fees_affordable(
-                            player,
-                            discounted.card(),
-                            held,
-                            &discounted.quote().pay,
-                            false,
-                        );
-                }
-                let mut reduced = cost.clone();
-                reduce(&mut reduced, material)
-                    && farm_actions::affordable(held, &reduced)
-                    && self.village_school_following_farm_payments_fit(pending, held, &reduced)
-            })
-            .collect::<Vec<_>>();
-        (!resources.is_empty()).then_some((positions, resources, required))
+        })
     }
 
     fn lifecycle_material_fee(
@@ -233,6 +291,7 @@ impl Game {
         player: usize,
         pending: &Pending,
         event_id: u64,
+        funding_card: CardId,
     ) -> Option<Inventory> {
         self.state.lifecycle.iter().find_map(|step| {
             if step.event.operation.event_id != event_id
@@ -253,7 +312,7 @@ impl Game {
                     source,
                     goods,
                 } if *payer == player
-                    && school_ability_fee(source)
+                    && (funding_card == CardId::CutWillows || school_ability_fee(source))
                     && (step.event.action_cause.is_some() || self.state.phase == Phase::Work) =>
                 {
                     Some(goods.clone())
@@ -268,11 +327,13 @@ impl Game {
         })
     }
 
-    fn village_school_following_farm_payments_fit(
+    pub(crate) fn following_farm_payments_fit(
         &self,
         pending: &Pending,
         stock: &Inventory,
         payment: &Inventory,
+        mut willow: u32,
+        mut school: bool,
     ) -> bool {
         use crate::farm_actions::FarmStep;
         if pending.stage != Stage::PaymentBody {
@@ -299,6 +360,13 @@ impl Game {
             ) else {
                 return false;
             };
+            let mut cost = cost;
+            crate::cut_willows::project_material_payment(
+                &stock,
+                &mut cost,
+                &mut willow,
+                &mut school,
+            );
             if farm_actions::pay_inventory(&mut stock, &cost).is_err() {
                 return false;
             }

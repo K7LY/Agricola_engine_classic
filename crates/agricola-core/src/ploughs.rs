@@ -91,7 +91,7 @@ pub(crate) fn card_plow_plans(farm: &Farm, source: PlowSource, maximum: usize) -
     let mut result = vec![];
     collect(
         farm,
-        &farm.empty_cells(),
+        &farm.construction_empty_cells(),
         0,
         maximum,
         source,

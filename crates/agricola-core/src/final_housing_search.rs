@@ -20,12 +20,9 @@ where
     C: Fn(AnimalPen) -> u8,
     S: FnMut(&[AnimalPlacement]) -> i64,
 {
-    if crate::livestock::cowboy_cells(capacities).next().is_some() {
+    if crate::livestock::has_single_cell_designations(capacities) {
         let mut best = None;
-        for cell in
-            std::iter::once(None).chain(crate::livestock::cowboy_cells(capacities).map(Some))
-        {
-            let projected = crate::livestock::project_cowboy_cell(capacities, cell);
+        for projected in crate::livestock::project_single_cell_designations(capacities) {
             if let Some(layout) =
                 best_projected_housing(&projected, inventory, &cell_class, &mut score)
             {

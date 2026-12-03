@@ -64,7 +64,7 @@ pub(crate) fn ledger_card_stock_good(card: CardId) -> Option<Good> {
         CardId::GrainSilo => Some(Good::Grain),
         CardId::BeanBasket => Some(Good::Vegetable),
         CardId::Golem => Some(Good::Clay),
-        CardId::PineForest => Some(Good::Wood),
+        CardId::PineForest | CardId::CutWillows => Some(Good::Wood),
         _ => None,
     }
 }
@@ -668,7 +668,7 @@ impl Game {
                     .ok_or(RuleError::NoResolutionPending)?;
                 if pending.player != source.owner
                     || pending.worker_event_id != worker_event_id
-                    || pending.stage != Stage::WorkerPlaceBody
+                    || !matches!(pending.stage, Stage::WorkerPlaceBody | Stage::WorkerMoveBody)
                     || amount != 1
                     || self.bureaucrat_placement_source(source.owner, &pending.space)
                         != Some(source)

@@ -94,6 +94,9 @@ impl Game {
                     Some(LifecycleResult::Feeding { begging, .. }) => origins
                         [event.actor.expect("feeding has an actor")]
                     .receive(BeggingOrigin::Feeding, *begging)?,
+                    Some(LifecycleResult::CollectorBeggingReceipt { source }) => {
+                        origins[source.user()].receive(BeggingOrigin::Other, 1)?;
+                    }
                     Some(LifecycleResult::GrowthFoodTransfer { payer, begging, .. }) => {
                         origins[*payer].receive(BeggingOrigin::Other, *begging)?;
                     }

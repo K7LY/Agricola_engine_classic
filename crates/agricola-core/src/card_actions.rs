@@ -416,7 +416,8 @@ impl Game {
                         && !player.farm.is_pasture_cell(cell)
                 })
                 .count() as u32,
-            family_members: player.workers.len() as u32,
+            family_members: player.family_count() as u32,
+            eligible_family_action: false,
             vacant_family_rooms: player
                 .farm
                 .family_room_count()
@@ -484,7 +485,7 @@ impl Game {
     }
     pub(crate) fn card_farm_facts_for_play(&self, player: usize, card: CardId) -> cards::FarmFacts {
         let mut farm = self.card_farm_facts(player);
-        self.fill_card_specific_farm_facts(player, card, &mut farm);
+        self.fill_card_specific_farm_facts(player, card, &mut farm, self.state.pending.as_ref());
         farm
     }
     fn fill_card_specific_farm_facts(
@@ -492,6 +493,7 @@ impl Game {
         player: usize,
         card: CardId,
         farm: &mut cards::FarmFacts,
+        pending: Option<&Pending>,
     ) {
         if card == CardId::PigWallow {
             farm.pig_wallow_possible = self.pig_wallow_fields(player).next().is_some();
@@ -502,6 +504,18 @@ impl Game {
         }
         if card == CardId::BackDoor {
             farm.back_door_possible = !self.back_door_people(player).is_empty();
+        }
+        if card == CardId::Cypress {
+            farm.eligible_family_action = self.state.phase == Phase::Work
+                && pending.map_or_else(
+                    || self.has_available_family(player),
+                    |pending| {
+                        matches!(
+                            self.acting_worker_for_pending(player, pending),
+                            Some(WorkerRef::Family { .. })
+                        )
+                    },
+                );
         }
         if card == CardId::CarriageTrip {
             farm.extra_person_placement_possible = !self.carriage_trip_options(player).is_empty();
@@ -518,8 +532,22 @@ impl Game {
         card: CardId,
         occupation_food_cost: Option<u32>,
     ) -> CardPlayConditions {
+        self.card_play_conditions_with_pending(
+            player,
+            card,
+            occupation_food_cost,
+            self.state.pending.as_ref(),
+        )
+    }
+    fn card_play_conditions_with_pending(
+        &self,
+        player: usize,
+        card: CardId,
+        occupation_food_cost: Option<u32>,
+        pending: Option<&Pending>,
+    ) -> CardPlayConditions {
         let mut conditions = self.card_play_conditions(player, occupation_food_cost);
-        self.fill_card_specific_farm_facts(player, card, &mut conditions.farm);
+        self.fill_card_specific_farm_facts(player, card, &mut conditions.farm, pending);
         conditions
     }
     pub(crate) fn queue_card_receipts(
@@ -583,7 +611,7 @@ impl Game {
         Ok(())
     }
 
-    fn queue_immediate_card_choice(
+    pub(crate) fn queue_immediate_card_choice(
         &mut self,
         player: usize,
         source_card: CardId,
@@ -618,7 +646,8 @@ impl Game {
                 | ImmediateCardOption::Receive { .. }
                 | ImmediateCardOption::ScheduleGoods { .. }
                 | ImmediateCardOption::HarvestCropRotatorField { .. }
-                | ImmediateCardOption::PlaceMail { .. } => true,
+                | ImmediateCardOption::PlaceMail { .. }
+                | ImmediateCardOption::RetireFamily { .. } => true,
                 ImmediateCardOption::ReserveStableDeliveries { rounds } => {
                     available_stables.is_some_and(|pieces| rounds.len() <= pieces)
                 }
@@ -848,6 +877,7 @@ impl Game {
                 let farm = &mut self.state.players[owner].farm;
                 *farm = match source_card {
                     CardId::ParkBench => farm.place_card_site(farm::FarmSiteCard::ParkBench, cell),
+                    CardId::PoppyField => farm.mark_poppy_field(cell),
                     _ => {
                         return Err(RuleError::InvalidDecision(
                             "card cannot mark a neighbor's farm".into(),
@@ -938,6 +968,14 @@ impl Game {
                     source,
                     action_cause,
                 )?;
+            }
+            ImmediateCardOption::RetireFamily { worker } => {
+                if source_card != CardId::Matchmaker {
+                    return Err(RuleError::InvalidDecision(
+                        "invalid retirement card source".into(),
+                    ));
+                }
+                self.retire_matchmaker_family(player, worker, activation_event_id)?;
             }
             ImmediateCardOption::Receive { goods } => self.queue_card_receipts(
                 source_card,
@@ -1760,7 +1798,10 @@ impl Game {
         let player = plan.player();
         let mut error = RuleError::InsufficientGoods;
         for plan in self.village_school_card_quotes(plan, pending) {
-            let payment = &plan.quote().pay;
+            let willow = self.willow_stock(player, pending);
+            let personal = crate::cut_willows::personal_card_quote(&plan, willow > 0);
+            let willow_spent = u32::from(personal.quote().pay != plan.quote().pay);
+            let payment = &personal.quote().pay;
             let village_school = plan.card() == CardId::Hammer
                 && !plan.uses_village_school()
                 && self
@@ -1769,7 +1810,7 @@ impl Game {
             match self
                 .state
                 .card_table
-                .validate_prepared_play_stock(&plan, stock, farm)
+                .validate_prepared_play_stock(&personal, stock, farm)
                 .map_err(card_error)
             {
                 Ok(())
@@ -1779,6 +1820,7 @@ impl Game {
                         stock,
                         payment,
                         village_school,
+                        willow.saturating_sub(willow_spent),
                     ) =>
                 {
                     return Ok(());
@@ -1854,7 +1896,7 @@ impl Game {
                     })
             })
             || self
-                .wood_worker_food_projection(player, space)
+                .next_visitor_food_projection(player, space)
                 .is_some_and(|projected| projected.has_card_opportunity_at(player, space))
     }
     pub(crate) fn card_choices_at(&self, player: usize, space: &str) -> Vec<Command> {
@@ -2453,12 +2495,14 @@ impl Game {
                 };
                 let discount =
                     self.village_school_discount(pending.player, pending.card_payment_event_id);
+                let willow = self.paid_willow_wood(pending.player, pending.card_payment_event_id);
                 // Recompute after before-effects. The receipt discounts the
                 // finalized quote, before stock prerequisites are checked.
-                let conditions = self.card_play_conditions_for(
+                let conditions = self.card_play_conditions_with_pending(
                     pending.player,
                     prior.card(),
                     prior.occupation_food_cost(),
+                    Some(pending),
                 );
                 let prepared = self
                     .state
@@ -2476,7 +2520,7 @@ impl Game {
                             prepared.apply_village_school_discount(resource)?;
                         }
                         self.state.card_table.validate_prepared_play_stock(
-                            &prepared,
+                            &crate::cut_willows::personal_card_quote(&prepared, willow),
                             &self.state.players[pending.player].inventory,
                             conditions.farm,
                         )?;
@@ -2484,7 +2528,7 @@ impl Game {
                     });
                 let prepared = match prepared {
                     Ok(prepared) => prepared,
-                    Err(error) if discount.is_some() => {
+                    Err(error) if discount.is_some() || willow => {
                         return Err(card_error(error));
                     }
                     Err(_) => {
@@ -2495,9 +2539,14 @@ impl Game {
                 if let Some(payment) = prepared.quote().card_food {
                     self.pay_card_food(pending.player, payment)?;
                 }
+                let personal = self.personal_wood_payment(
+                    pending.player,
+                    pending.card_payment_event_id,
+                    prepared.quote().pay.clone(),
+                )?;
                 farm_actions::pay_inventory(
                     &mut self.state.players[pending.player].inventory,
-                    &prepared.quote().pay,
+                    &personal,
                 )?;
                 if animal_actions::has_animals(&prepared.quote().pay) {
                     self.invalidate_housing(pending.player);
@@ -2548,10 +2597,11 @@ impl Game {
                             prior.card(),
                             &self.state.players[pending.player].inventory,
                             prior.cost_choice().clone(),
-                            self.card_play_conditions_for(
+                            self.card_play_conditions_with_pending(
                                 pending.player,
                                 prior.card(),
                                 prior.occupation_food_cost(),
+                                Some(pending),
                             ),
                             contextual_cost,
                             self.state.round,
@@ -2575,10 +2625,13 @@ impl Game {
                     .commit_play_with_farm(
                         pending.card_play.as_ref().expect("selected card").clone(),
                         pending.card_event_id.expect("card activation ID"),
-                        self.card_farm_facts_for_play(
+                        self.card_play_conditions_with_pending(
                             pending.player,
                             pending.card_play.as_ref().expect("selected card").card(),
-                        ),
+                            None,
+                            Some(pending),
+                        )
+                        .farm,
                         play_timing,
                     )
                     .map_err(card_error)?;
@@ -2879,7 +2932,11 @@ impl Game {
                                 pending.action_cause(),
                             )?;
                         }
-                        cards::Effect::ReturnPlayingFamily { source } => {
+                        cards::Effect::RemovePlayingFamily => {
+                            self.queue_cypress_removal(pending, source_activation_event_id)?;
+                        }
+                        cards::Effect::ReturnPlayingFamily { source }
+                        | cards::Effect::SendPlayingFamily { source } => {
                             let source = self.state.card_table.successful_plays()
                                 .find(|play| play.card == source && play.owner == pending.player
                                     && play.event_id == source_activation_event_id)
@@ -3110,7 +3167,9 @@ impl Game {
                         }
                         cards::Effect::ChooseUnusedCellByLeftNeighbor { source } => {
                             let owner = pending.player;
-                            let options = self.state.players[owner].farm.empty_cells().into_iter()
+                            let farm = &self.state.players[owner].farm;
+                            let cells = if source == CardId::PoppyField { farm.empty_cells() } else { farm.construction_empty_cells() };
+                            let options = cells.into_iter()
                                 .map(|cell| ImmediateCardOption::MarkNeighborCell { owner, cell })
                                 .collect();
                             self.queue_immediate_card_choice(
@@ -3119,7 +3178,7 @@ impl Game {
                             );
                         }
                         cards::Effect::PlaceFishPond => {
-                            let options=self.state.players[pending.player].farm.empty_cells().into_iter().map(|cell|ImmediateCardOption::FishPondSite{cell}).collect();
+                            let options=self.state.players[pending.player].farm.construction_empty_cells().into_iter().map(|cell|ImmediateCardOption::FishPondSite{cell}).collect();
                             self.queue_immediate_card_choice(pending.player,CardId::FishPond,source_activation_event_id,options,pending.action_event_id,pending.action_cause());
                         }
                         cards::Effect::ReturnEmptyField => {
@@ -6125,6 +6184,102 @@ mod tests {
             );
             assert_eq!(paid > 0, branch.state.lifecycle_trace.iter().any(|e| e.boundary.is_none() && matches!(&e.result,Some(LifecycleResult::ImmediateCardReceipt {card: CardId::Spittoon, from: GoodsSource::PlayerStock {player}, goods, .. }) if *player==neighbor && goods.get(&Good::Food)==Some(&paid))));
         }
+    }
+
+    #[test]
+    fn poppy_field_passes_after_the_neighbor_marks_the_last_unused_cell() {
+        let mut game = fixture();
+        let card = CardId::PoppyField;
+        game.state.card_table =
+            CardTable::new([vec![card], vec![], vec![], vec![], vec![]]).unwrap();
+        let start = game.state.players[0].inventory.clone();
+        apply(
+            &mut game,
+            Command::Place {
+                player: 0,
+                worker: 0,
+                space: "starting_player".into(),
+            },
+        );
+        let play = Command::ChooseCard {
+            player: 0,
+            card,
+            cost: CostChoice::Resources,
+        };
+        run_until(&mut game, |game| game.legal_actions().contains(&play));
+        apply(&mut game, play);
+        run_until(&mut game, |game| {
+            game.immediate_card_choice_observation().is_some()
+        });
+        let pending = game.immediate_card_choice_observation().unwrap();
+        for good in [Good::Grain, Good::Vegetable] {
+            assert_eq!(
+                game.state.players[0].inventory[&good],
+                start.get(&good).copied().unwrap_or(0) + 1
+            );
+        }
+        assert_eq!(
+            (pending.player, pending.source_card, pending.options.len()),
+            (1, card, 13)
+        );
+        let target = c(2, 0);
+        apply(
+            &mut game,
+            Command::ChooseImmediateCardEffect {
+                player: 1,
+                source_card: card,
+                option: ImmediateCardOption::MarkNeighborCell {
+                    owner: 0,
+                    cell: target,
+                },
+            },
+        );
+        run_until(&mut game, |game| {
+            game.state.pending.is_none() && game.state.lifecycle.is_empty()
+        });
+        assert!(game.state.card_table.hand(1).unwrap().contains(&card));
+        let farm = &game.state.players[0].farm;
+        let farm: farm::Farm = serde_json::from_value(serde_json::to_value(farm).unwrap()).unwrap();
+        assert_eq!(farm.poppy_fields(), &[target].into_iter().collect());
+        assert!(farm.unused_cells().contains(&target));
+        assert_eq!(farm.unused_cells().len(), 13);
+        let plow = farm::FarmPlan::Plow {
+            cells: vec![target],
+            source: crate::PlowSource::Ordinary,
+        };
+        assert!(farm.plan(plow.clone()).is_err());
+        assert!(
+            farm.plan(farm::FarmPlan::Build {
+                rooms: vec![],
+                stables: vec![target]
+            })
+            .is_err()
+        );
+        assert!(
+            farm.plan(farm::FarmPlan::Fence {
+                edges: target.edges().to_vec()
+            })
+            .is_err()
+        );
+        assert!(
+            farm.plan(farm::FarmPlan::Build {
+                rooms: farm.empty_cells(),
+                stables: vec![]
+            })
+            .is_err()
+        );
+        let rooms = farm.construction_empty_cells();
+        let farm = farm
+            .plan(farm::FarmPlan::Build {
+                rooms,
+                stables: vec![],
+            })
+            .unwrap()
+            .0;
+        assert_eq!(farm.construction_empty_cells(), [target]);
+        let farm = farm.plan(plow).unwrap().0;
+        assert!(farm.poppy_fields().is_empty());
+        assert!(farm.unused_cells().is_empty());
     }
 
     #[test]

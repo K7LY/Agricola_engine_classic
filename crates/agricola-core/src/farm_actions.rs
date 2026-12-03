@@ -245,9 +245,17 @@ impl Game {
                 | "p5_build_room_or_traveling_players"
         )
     }
-    pub(crate) fn farm_plan_matches(space: &str, plan: &FarmPlan) -> bool {
+    pub(crate) fn farm_plan_matches(&self, player: usize, space: &str, plan: &FarmPlan) -> bool {
         match (space, plan) {
             ("build_rooms_or_stables", FarmPlan::Build { .. }) => true,
+            (
+                "build_rooms_or_stables" | "p5_build_room_or_traveling_players",
+                FarmPlan::Renovate { .. },
+            ) => self.glasses_maker_active(player),
+            (
+                "renovate_then_improvement" | "renovate_then_fences",
+                FarmPlan::Build { rooms, stables },
+            ) => !rooms.is_empty() && stables.is_empty() && self.glasses_maker_active(player),
             ("p5_build_room_or_traveling_players", FarmPlan::Build { rooms, stables }) => {
                 rooms.len() == 1 && stables.is_empty()
             }
@@ -748,8 +756,34 @@ impl Game {
         else {
             return false;
         };
-        affordable(stock, &cost)
-            || self.village_school_projected_farm_cost(player, &choice.plan, stock, &cost)
+        if affordable(stock, &cost) {
+            return true;
+        }
+        let willow = self.willow_stock(player, self.state.pending.as_ref());
+        let mut cost = cost;
+        if willow > 1
+            && let FarmPlan::Build { rooms, stables } = &choice.plan
+            && rooms.len() + usize::from(!stables.is_empty()) > 1
+        {
+            let mut wood_paid_in_rooms = 0;
+            let mut wood_payments = 0;
+            for &room in &choice.room_costs {
+                let Ok(room_cost) = self.room_build_cost(player, farm, room, grant) else {
+                    return false;
+                };
+                let wood = room_cost.get(&Good::Wood).copied().unwrap_or(0);
+                wood_paid_in_rooms += wood;
+                wood_payments += u32::from(wood > 0);
+            }
+            wood_payments += u32::from(
+                !stables.is_empty()
+                    && cost.get(&Good::Wood).copied().unwrap_or(0) > wood_paid_in_rooms,
+            );
+            for _ in 1..willow.min(wood_payments) {
+                crate::village_school::reduce(&mut cost, Good::Wood);
+            }
+        }
+        self.village_school_projected_farm_cost(player, &choice.plan, stock, &cost)
     }
 
     pub(crate) fn granted_farm_choices_for_stock(
@@ -1351,7 +1385,14 @@ impl Game {
     )> {
         let plan =
             |stock: &Inventory| farm.legal_build_plans(stock, room_costs, stable_costs, options);
-        let mut plans = plan(stock);
+        let mut funded = stock.clone();
+        let willow = self.willow_stock(player, self.state.pending.as_ref());
+        if willow > 0 {
+            let maximum_payments = options.maximum_rooms + usize::from(stable_costs.len() > 1);
+            let wood = funded.entry(Good::Wood).or_default();
+            *wood = wood.saturating_add(willow.min(maximum_payments as u32));
+        }
+        let mut plans = plan(&funded);
         if self
             .village_school_source(player, self.state.pending.as_ref(), None)
             .is_none()
@@ -1359,7 +1400,7 @@ impl Game {
             return plans;
         }
         for material in crate::village_school::MATERIALS {
-            let mut funded = stock.clone();
+            let mut funded = funded.clone();
             let quantity = funded.entry(material).or_default();
             *quantity = quantity.saturating_add(1);
             plans.extend(plan(&funded));
@@ -1380,7 +1421,13 @@ impl Game {
         plans
     }
 
-    fn build_choices(&self, player: usize, stock: &Inventory) -> Vec<FarmChoice> {
+    fn build_choices(
+        &self,
+        player: usize,
+        stock: &Inventory,
+        allow_rooms: bool,
+        allow_stables: bool,
+    ) -> Vec<FarmChoice> {
         let farm = &self.state.players[player].farm;
         let owned: Vec<_> = self
             .state
@@ -1401,7 +1448,12 @@ impl Game {
             .collect();
         let stable_wood_costs =
             std::array::from_fn(|count| self.stable_wood_cost(player, count, None));
-        let stable_choices = (0..=self.available_stable_pieces(player, farm, None))
+        let stable_limit = if allow_stables {
+            self.available_stable_pieces(player, farm, None)
+        } else {
+            0
+        };
+        let stable_choices = (0..=stable_limit)
             .map(|count| {
                 cards::wood_replacement_choices(
                     &goods(&[(Good::Wood, stable_wood_costs[count])]),
@@ -1429,7 +1481,11 @@ impl Game {
                     wood_carver: self.wood_carver_available(player).is_some(),
                     stable_stone_payment: self.construction_payment_source(player).is_some(),
                     stable_wood_costs: Some(&stable_wood_costs),
-                    maximum_rooms: farm.empty_cells().len(),
+                    maximum_rooms: if allow_rooms {
+                        farm.construction_empty_cells().len()
+                    } else {
+                        0
+                    },
                     compact_designer: owned.contains(&CardId::AlternativeDesigner),
                     stored_reed: Some(crate::farm::StoredReedBudget {
                         room_amounts: &room_reed,
@@ -1574,7 +1630,7 @@ impl Game {
                         .collect()
                     })
                     .collect(),
-                farm.empty_cells().len(),
+                farm.construction_empty_cells().len(),
             ),
         };
         Farm::payment_enumeration_may_be_large(stock, &costs, &stable_costs, maximum_rooms)
@@ -1785,6 +1841,9 @@ impl Game {
             } else {
                 0
             });
+        let wood = wood.saturating_add(u32::from(
+            self.willow_stock(player, self.state.pending.as_ref()) > 0,
+        ));
         let wood = wood.saturating_add(
             if self
                 .village_school_source(player, self.state.pending.as_ref(), None)
@@ -2755,7 +2814,9 @@ impl Game {
             .into_iter()
             .flat_map(|plan| self.farm_cost_choices(player, &actor.farm, plan, granted))
             .collect();
-        if space == "build_rooms_or_stables"
+        if (space == "build_rooms_or_stables"
+            || (matches!(space, "renovate_then_improvement" | "renovate_then_fences")
+                && self.glasses_maker_active(player)))
             && !granted.is_some_and(|action| {
                 matches!(
                     action.base_action(),
@@ -2763,7 +2824,31 @@ impl Game {
                 )
             })
         {
-            choices.extend(self.build_choices(player, &actor.inventory));
+            let progress = self
+                .state
+                .pending
+                .as_ref()
+                .filter(|pending| pending.player == player && pending.space == space)
+                .map(|pending| &pending.progress);
+            let (allow_rooms, allow_stables) = match progress {
+                Some(ActionProgress::RenovateOrBuildThenStables {
+                    main_completed,
+                    built_stables,
+                }) => (!main_completed, !built_stables),
+                Some(
+                    ActionProgress::RenovateThenImprovement { renovated }
+                    | ActionProgress::RenovateThenFences { renovated, .. },
+                ) => (!renovated, false),
+                _ => (true, space == "build_rooms_or_stables"),
+            };
+            if allow_rooms || allow_stables {
+                choices.extend(self.build_choices(
+                    player,
+                    &actor.inventory,
+                    allow_rooms,
+                    allow_stables,
+                ));
+            }
         }
         if let Some(action) = granted
             && matches!(
@@ -2782,7 +2867,7 @@ impl Game {
             .filter(|choice| {
                 let plan = &choice.plan;
                 granted.map_or_else(
-                    || Self::farm_plan_matches(space, plan),
+                    || self.farm_plan_matches(player, space, plan),
                     |action| self.granted_farm_plan_matches(player, action, plan),
                 ) && self
                     .state
@@ -2798,7 +2883,10 @@ impl Game {
                     .as_ref()
                     .filter(|p| p.player == player && p.space == space)
                     .map_or_else(
-                        || ActionProgress::initial(space).allows_farm(plan),
+                        || {
+                            self.initial_action_progress(player, space)
+                                .allows_farm(plan)
+                        },
                         |p| p.progress.allows_farm(plan),
                     )
             })
@@ -2873,7 +2961,7 @@ impl Game {
             ));
         }
         let plan_matches = pending.granted_action.as_ref().map_or_else(
-            || Self::farm_plan_matches(&pending.space, &plan),
+            || self.farm_plan_matches(player, &pending.space, &plan),
             |action| self.granted_farm_plan_matches(player, action, &plan),
         );
         if !plan_matches {
@@ -2972,6 +3060,7 @@ impl Game {
         }
         let mut farm = self.state.players[player].farm.clone();
         let mut stock = self.state.players[player].inventory.clone();
+        let mut willow = self.willow_stock(player, Some(&pending));
         let mut village_school_available = self
             .village_school_source(player, Some(&pending), None)
             .is_some();
@@ -3012,13 +3101,16 @@ impl Game {
             let stored_reed =
                 game.stored_reed_payment(player, &room_costs, renovation_cost, &cost)?;
             let mut personal = pelt_roof::personal_cost(cost.clone(), stored_reed)?;
-            if !affordable(&stock, &personal)
-                && village_school_available
-                && crate::village_school::eligible_farm_payment(&plan)
-                && let Some(resource) = crate::village_school::fund_one_shortage(&stock, &personal)
-            {
-                crate::village_school::reduce(&mut personal, resource);
-                village_school_available = false;
+            let school_eligible = crate::village_school::eligible_farm_payment(&plan);
+            let mut school = village_school_available && school_eligible;
+            crate::cut_willows::project_material_payment(
+                &stock,
+                &mut personal,
+                &mut willow,
+                &mut school,
+            );
+            if school_eligible {
+                village_school_available = school;
             }
             pay_inventory(&mut stock, &personal)?;
             let operation = OperationRef {
@@ -3407,6 +3499,8 @@ impl Game {
                         ));
                     }
                     let personal = pelt_roof::personal_cost(cost.clone(), stored_reed)?;
+                    let personal =
+                        self.personal_wood_payment(pending.player, payment_id, personal)?;
                     pay_inventory(&mut self.state.players[pending.player].inventory, &personal)?;
                     if let Some(payment) = stored_reed {
                         self.pay_stored_reed(pending.player, payment)?;

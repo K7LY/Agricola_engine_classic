@@ -119,6 +119,21 @@ pub fn validate_animal_layout(
             ));
         }
     }
+    let sheep_herder_sites = capacities
+        .iter()
+        .filter(|capacity| {
+            capacity.sheep_herder_cell().is_some()
+                && occupied
+                    .get(&capacity.pen)
+                    .is_some_and(|counts| counts[0] > 0)
+        })
+        .take(2)
+        .count();
+    if sheep_herder_sites > 1 {
+        return Err(HousingError::InvalidLayout(
+            "Sheep Herder must keep the sheep on one unused cell".into(),
+        ));
+    }
     if !shared_species_capacities_fit(capacities, placements) {
         return Err(HousingError::InvalidLayout(
             "animals exceed their source's shared species capacity".into(),
@@ -132,24 +147,20 @@ fn shared_species_capacities_fit(
 ) -> bool {
     let mut groups = BTreeMap::new();
     for capacity in capacities {
-        if let Some(crate::farm::AnimalCapacityConstraint::SharedSpeciesCapacity {
+        if let Some(crate::farm::SharedAnimalCapacity {
             source,
             animal,
             maximum,
-        }) = capacity.constraint
+        }) = capacity.shared_species_capacity()
         {
             groups.entry((source, animal)).or_insert((maximum, 0_u64));
         }
     }
     for placement in placements {
-        if let Some(crate::farm::AnimalCapacityConstraint::SharedSpeciesCapacity {
-            source,
-            animal,
-            ..
-        }) = capacities
+        if let Some(crate::farm::SharedAnimalCapacity { source, animal, .. }) = capacities
             .iter()
             .find(|capacity| capacity.pen == placement.pen)
-            .and_then(|capacity| capacity.constraint)
+            .and_then(AnimalCapacity::shared_species_capacity)
             && placement.animal == animal
         {
             groups
@@ -379,7 +390,9 @@ pub(crate) fn recommend_housing_with_receipt(
     }
     if capacities.iter().any(|pen| {
         matches!(pen.pen, AnimalPen::Pasture { anchor } if destinations.contains(&anchor))
-            && matches!(pen.constraint, Some(crate::farm::AnimalCapacityConstraint::SharedSpeciesCapacity { animal: constrained, .. }) if constrained == animal)
+            && pen
+                .shared_species_capacity()
+                .is_some_and(|limit| limit.animal == animal)
     }) {
         return Err(HousingError::Unsupported(
             "receipt destination intersects a shared species capacity".into(),
@@ -398,26 +411,64 @@ pub(crate) fn recommend_housing_with_receipt(
     )
 }
 
-pub(crate) fn cowboy_cells(capacities: &[AnimalCapacity]) -> impl Iterator<Item = CellId> + '_ {
+fn cowboy_cells(capacities: &[AnimalCapacity]) -> impl Iterator<Item = CellId> + '_ {
     capacities.iter().filter_map(|capacity| match capacity.pen {
         AnimalPen::CowboyCell { cell } => Some(cell),
         _ => None,
     })
 }
 
-pub(crate) fn project_cowboy_cell(
+pub(crate) fn has_single_cell_designations(capacities: &[AnimalCapacity]) -> bool {
+    cowboy_cells(capacities).next().is_some()
+        || capacities
+            .iter()
+            .any(|capacity| capacity.sheep_herder_cell().is_some())
+}
+
+fn project_designated_cells(
     capacities: &[AnimalCapacity],
-    selected: Option<CellId>,
+    cowboy: Option<CellId>,
+    sheep_herder: Option<CellId>,
 ) -> Vec<AnimalCapacity> {
     capacities
         .iter()
-        .filter(|capacity| match capacity.pen {
-            AnimalPen::CowboyCell { cell } => selected == Some(cell),
-            AnimalPen::FarmCell { cell } => selected != Some(cell),
-            _ => true,
+        .filter_map(|capacity| {
+            match capacity.pen {
+                AnimalPen::CowboyCell { cell } if cowboy != Some(cell) => return None,
+                AnimalPen::FarmCell { cell } if cowboy == Some(cell) => return None,
+                _ => {}
+            }
+            let mut projected = capacity.clone();
+            if let Some(cell) = capacity.sheep_herder_cell()
+                && sheep_herder != Some(cell)
+            {
+                projected.capacities[0] = 0;
+            }
+            Some(projected)
         })
-        .cloned()
         .collect()
+}
+
+pub(crate) fn project_single_cell_designations(
+    capacities: &[AnimalCapacity],
+) -> impl Iterator<Item = Vec<AnimalCapacity>> + '_ {
+    let sheep_cells = std::iter::once(None)
+        .chain(
+            capacities
+                .iter()
+                .filter_map(AnimalCapacity::sheep_herder_cell)
+                .map(Some),
+        )
+        .collect::<Vec<_>>();
+    std::iter::once(None)
+        .chain(cowboy_cells(capacities).map(Some))
+        .flat_map(move |cowboy| {
+            sheep_cells
+                .clone()
+                .into_iter()
+                .filter(move |&sheep| cowboy.is_none() || sheep != cowboy)
+                .map(move |sheep| project_designated_cells(capacities, cowboy, sheep))
+        })
 }
 
 fn recommend_housing_internal(
@@ -425,19 +476,18 @@ fn recommend_housing_internal(
     owned: &Inventory,
     receipt: Option<ReceiptConstraint<'_>>,
 ) -> Result<HousingPlan, HousingError> {
-    if cowboy_cells(capacities).next().is_none() {
+    if !has_single_cell_designations(capacities) {
         return recommend_projected_housing(capacities, owned, receipt);
     }
     let mut best = None;
-    for cell in std::iter::once(None).chain(cowboy_cells(capacities).map(Some)) {
-        let projected = project_cowboy_cell(capacities, cell);
+    for projected in project_single_cell_designations(capacities) {
         let plan = recommend_projected_housing(&projected, owned, receipt)?;
         let released = plan.released.values().copied().map(u64::from).sum::<u64>();
         if best.as_ref().is_none_or(|(fewest, _)| released < *fewest) {
             best = Some((released, plan));
         }
     }
-    Ok(best.expect("includes selection without Cowboy").1)
+    Ok(best.expect("includes selection without optional cells").1)
 }
 
 fn recommend_projected_housing(
@@ -457,11 +507,11 @@ fn recommend_projected_housing(
         let mut groups = BTreeMap::new();
         let mut ordinary = 0_u64;
         for pen in &pens {
-            if let Some(crate::farm::AnimalCapacityConstraint::SharedSpeciesCapacity {
+            if let Some(crate::farm::SharedAnimalCapacity {
                 source,
                 animal,
                 maximum,
-            }) = pen.constraint
+            }) = pen.shared_species_capacity()
                 && animal == ANIMALS[species]
             {
                 groups.entry(source).or_insert(u64::from(maximum));
@@ -499,10 +549,7 @@ fn recommend_projected_housing(
         let counts = if receipt.is_some()
             || pens.iter().any(|pen| {
                 matches!(pen.sharing, AnimalSharing::Mixed { .. })
-                    || matches!(
-                        pen.constraint,
-                        Some(crate::farm::AnimalCapacityConstraint::SharedSpeciesCapacity { .. })
-                    )
+                    || pen.shared_species_capacity().is_some()
             }) {
             MixedHousingSearch::new(&pens, search_counts, &ceilings, receipt).solve()
         } else {
@@ -742,11 +789,11 @@ impl<'a> MixedHousingSearch<'a> {
         let sink = 4;
         let mut groups = BTreeMap::new();
         for pen in self.pens {
-            if let Some(crate::farm::AnimalCapacityConstraint::SharedSpeciesCapacity {
+            if let Some(crate::farm::SharedAnimalCapacity {
                 source,
                 animal,
                 maximum,
-            }) = pen.constraint
+            }) = pen.shared_species_capacity()
             {
                 groups
                     .entry((source, animal))
@@ -754,11 +801,8 @@ impl<'a> MixedHousingSearch<'a> {
             }
         }
         for (i, pen) in self.pens.iter().enumerate() {
-            if let Some(crate::farm::AnimalCapacityConstraint::SharedSpeciesCapacity {
-                source,
-                animal,
-                ..
-            }) = pen.constraint
+            if let Some(crate::farm::SharedAnimalCapacity { source, animal, .. }) =
+                pen.shared_species_capacity()
             {
                 let species = ANIMALS.iter().position(|&a| a == animal).unwrap();
                 groups.get_mut(&(source, animal)).unwrap().1 +=
@@ -858,14 +902,10 @@ impl<'a> MixedHousingSearch<'a> {
                 }
                 let node = flow.node();
                 let capacity = self.ceilings[i][species] - 1;
-                let group = match pen.constraint {
-                    Some(crate::farm::AnimalCapacityConstraint::SharedSpeciesCapacity {
-                        source,
-                        animal,
-                        ..
-                    }) if ANIMALS[species] == animal => Some(groups[&(source, animal)].2),
-                    _ => None,
-                };
+                let group = pen
+                    .shared_species_capacity()
+                    .filter(|limit| ANIMALS[species] == limit.animal)
+                    .map(|limit| groups[&(limit.source, limit.animal)].2);
                 *edge_slot = if let Some(group) = group {
                     Some(flow.add(group, node, u64::from(capacity)))
                 } else if let (Some(receipt), Some((old, new, _, _, _))) =

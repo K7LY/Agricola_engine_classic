@@ -11,6 +11,9 @@ pub enum TemporaryGuestRule {
 
 impl Game {
     pub(crate) fn has_committed_temporary_guest(&self, player: usize) -> bool {
+        if self.crown_prince_work_finished(player).is_some() {
+            return false;
+        }
         let Some(active) = self
             .state
             .card_table
@@ -310,14 +313,16 @@ impl Game {
         !passed && !later_turn && !later_card_turn
     }
     pub(crate) fn undelayed_work_turn_opportunity(&self, player: usize) -> bool {
-        self.has_qualified_person(player)
-            || (self.state.phase == Phase::Work
-                && (self.animal_guest_source(player).is_some()
-                    || self.hired_guest_source(player).is_some())
-                && self.guest_turn_deadline_open(player))
+        self.crown_prince_work_finished(player).is_none()
+            && (self.has_qualified_person(player)
+                || (self.state.phase == Phase::Work
+                    && (self.animal_guest_source(player).is_some()
+                        || self.hired_guest_source(player).is_some())
+                    && self.guest_turn_deadline_open(player)))
     }
     pub(crate) fn has_work_turn_opportunity(&self, player: usize) -> bool {
-        !self.late_placement_waits(player)
+        self.crown_prince_work_finished(player).is_none()
+            && !self.late_placement_waits(player)
             && (self.has_unplaced_worker(player)
                 || (self.state.phase == Phase::Work
                     && self.guest_turn_deadline_open(player)
