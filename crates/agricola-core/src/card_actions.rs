@@ -592,7 +592,8 @@ impl Game {
         let options: Vec<_> = options
             .into_iter()
             .filter(|option| match option {
-                ImmediateCardOption::FishPondSite { .. }
+                ImmediateCardOption::MarkNeighborCell { .. }
+                | ImmediateCardOption::FishPondSite { .. }
                 | ImmediateCardOption::ReturnEmptyField { .. }
                 | ImmediateCardOption::BackDoorFamily { .. }
                 | ImmediateCardOption::LeaveWildAnimals
@@ -780,6 +781,30 @@ impl Game {
                     parent_event_id.expect("immediate choice parent"),
                     action_cause,
                 );
+            }
+            ImmediateCardOption::MarkNeighborCell { owner, cell } => {
+                if owner >= PLAYER_COUNT
+                    || (owner + 1) % PLAYER_COUNT != player
+                    || !self.state.card_table.successful_plays().any(|play| {
+                        play.card == source_card
+                            && play.owner == owner
+                            && play.event_id == activation_event_id
+                    })
+                {
+                    return Err(RuleError::InvalidDecision(
+                        "neighbor does not own this farm choice".into(),
+                    ));
+                }
+                let farm = &mut self.state.players[owner].farm;
+                *farm = match source_card {
+                    CardId::ParkBench => farm.place_card_site(farm::FarmSiteCard::ParkBench, cell),
+                    _ => {
+                        return Err(RuleError::InvalidDecision(
+                            "card cannot mark a neighbor's farm".into(),
+                        ));
+                    }
+                }
+                .map_err(|err| RuleError::InvalidFarmPlan(err.to_string()))?;
             }
             ImmediateCardOption::FishPondSite { cell } => {
                 self.state.players[player].farm = self.state.players[player]
@@ -2862,6 +2887,16 @@ impl Game {
                             pending.action_event_id,
                             pending.action_cause(),
                         ),
+                        cards::Effect::ChooseUnusedCellByLeftNeighbor { source } => {
+                            let owner = pending.player;
+                            let options = self.state.players[owner].farm.empty_cells().into_iter()
+                                .map(|cell| ImmediateCardOption::MarkNeighborCell { owner, cell })
+                                .collect();
+                            self.queue_immediate_card_choice(
+                                (owner + 1) % PLAYER_COUNT, source, source_activation_event_id,
+                                options, pending.action_event_id, pending.action_cause(),
+                            );
+                        }
                         cards::Effect::PlaceFishPond => {
                             let options=self.state.players[pending.player].farm.empty_cells().into_iter().map(|cell|ImmediateCardOption::FishPondSite{cell}).collect();
                             self.queue_immediate_card_choice(pending.player,CardId::FishPond,source_activation_event_id,options,pending.action_event_id,pending.action_cause());
@@ -5351,6 +5386,58 @@ mod tests {
                 .unwrap()
                 .fits([1, 1, 1])
         );
+    }
+
+    #[test]
+    fn park_bench_neighbor_selects_a_permanently_used_cell_on_the_owners_farm() {
+        let mut game = fixture();
+        let card = CardId::ParkBench;
+        game.state.card_table =
+            CardTable::new([vec![card], vec![], vec![], vec![], vec![]]).unwrap();
+        apply(
+            &mut game,
+            Command::Place {
+                player: 0,
+                worker: 0,
+                space: "starting_player".into(),
+            },
+        );
+        let play = Command::ChooseCard {
+            player: 0,
+            card,
+            cost: CostChoice::Resources,
+        };
+        run_until(&mut game, |g| g.legal_actions().contains(&play));
+        apply(&mut game, play);
+        run_until(&mut game, |g| {
+            g.immediate_card_choice_observation().is_some()
+        });
+        let cell = c(2, 0);
+        let choose = |player, owner| Command::ChooseImmediateCardEffect {
+            player,
+            source_card: card,
+            option: ImmediateCardOption::MarkNeighborCell { owner, cell },
+        };
+        let obs = game.immediate_card_choice_observation().unwrap();
+        assert_eq!((obs.player, obs.options.len()), (1, 13));
+        let before = game.clone();
+        assert!(game.apply("owner-chooses", choose(0, 0)).is_err());
+        assert!(game.apply("wrong-farm", choose(1, 1)).is_err());
+        assert!(game == before);
+        let mut restored: Game =
+            serde_json::from_value(serde_json::to_value(&game).unwrap()).unwrap();
+        for g in [&mut game, &mut restored] {
+            apply(g, choose(1, 0));
+            run_until(g, |g| {
+                g.state.pending.is_none() && g.state.lifecycle.is_empty()
+            });
+            let farm = &g.state.players[0].farm;
+            assert_eq!(farm.card_site(farm::FarmSiteCard::ParkBench), Some(cell));
+            assert!(!farm.legal_room_cells().contains(&cell));
+            assert_eq!(farm.unused_cells().len(), 12);
+            assert!(g.state.players[1].farm.unused_cells().contains(&cell));
+        }
+        assert!(game == restored);
     }
 
     #[test]

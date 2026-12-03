@@ -197,6 +197,7 @@ impl<'de> Deserialize<'de> for Cell {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum FarmSiteCard {
+    ParkBench,
     FishPond,
     BackyardWell,
     Bonfire,

@@ -4322,6 +4322,7 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
         CardId::BuildingTycoon => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::CheeseMarket => (CardKind::MinorImprovement, Inventory::new(), 0, 0),
         CardId::DwellingMound => (CardKind::MinorImprovement, Inventory::new(), 0, 4),
+        CardId::ParkBench => (CardKind::MinorImprovement, goods(&[(Wood, 1)]), 0, 2),
         CardId::LoveLetter => (CardKind::MinorImprovement, Inventory::new(), 0, 0),
         CardId::GardenWood => (CardKind::MinorImprovement, goods(&[(Food, 1)]), 0, 0),
         CardId::PlentifulFields => (CardKind::MinorImprovement, Inventory::new(), 0, 0),
@@ -4515,6 +4516,7 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
             Inventory::new()
         },
         prerequisite: match id {
+            CardId::ParkBench => Prerequisite::MinimumUnusedFarmCells { minimum: 8 },
             CardId::FishPond => Prerequisite::MinimumUnusedFarmCells { minimum: 1 },
             CardId::PigWallow => Prerequisite::ReturnableFieldAndSinglePasture,
             CardId::BackDoor => Prerequisite::RevealedFamilyGrowthAndAvailablePerson,
@@ -4903,6 +4905,7 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
         CardId::FrontGarden => d.modifiers.push(Modifier::EndScore {
             rule: EndScoreRule::UnusedHomeNeighbors,
         }),
+        CardId::ParkBench => {}
         CardId::CheeseMarket => {
             let mut award = ability(Target::Round, Selector::Owner, vec![]);
             award.trigger.boundary = Boundary::End;
@@ -12773,6 +12776,9 @@ pub fn evaluate_end_score(
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Effect {
+    ChooseUnusedCellByLeftNeighbor {
+        source: CardId,
+    },
     ReceiveForPlayer {
         source: CardId,
         player: usize,
@@ -13436,6 +13442,9 @@ pub fn on_play_with_facts(
     }
     if id == CardId::Nicholas {
         return Ok(vec![Effect::OffspringGifts { source: id }]);
+    }
+    if id == CardId::ParkBench {
+        return Ok(vec![Effect::ChooseUnusedCellByLeftNeighbor { source: id }]);
     }
     if id == CardId::FishPond {
         return Ok(vec![Effect::PlaceFishPond]);
