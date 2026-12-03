@@ -224,6 +224,12 @@ pub enum RecordDecision {
         worker: WorkerRef,
         card: CardId,
     },
+    PlaceBetweenRounds {
+        player: usize,
+        worker: WorkerRef,
+        first: String,
+        second: String,
+    },
     Place {
         player: usize,
         worker: usize,
@@ -535,6 +541,12 @@ impl<'de> Deserialize<'de> for RecordDecision {
                 player: usize,
                 worker: WorkerRef,
                 card: CardId,
+            },
+            PlaceBetweenRounds {
+                player: usize,
+                worker: WorkerRef,
+                first: String,
+                second: String,
             },
             Place {
                 player: usize,
@@ -938,6 +950,17 @@ impl<'de> Deserialize<'de> for RecordDecision {
                 player,
                 guest,
                 use_guest,
+            },
+            Input::PlaceBetweenRounds {
+                player,
+                worker,
+                first,
+                second,
+            } => Self::PlaceBetweenRounds {
+                player,
+                worker,
+                first,
+                second,
             },
             Input::Place {
                 player,
@@ -1645,6 +1668,17 @@ impl Game {
                 guest: *guest,
                 use_guest: *use_guest,
             },
+            Command::PlaceBetweenRounds {
+                player,
+                worker,
+                first,
+                second,
+            } => RecordDecision::PlaceBetweenRounds {
+                player: *player,
+                worker: *worker,
+                first: first.clone(),
+                second: second.clone(),
+            },
             Command::Place {
                 player,
                 worker,
@@ -2215,6 +2249,17 @@ impl RecordDecision {
                 player: *player,
                 guest: *guest,
                 use_guest: *use_guest,
+            },
+            Self::PlaceBetweenRounds {
+                player,
+                worker,
+                first,
+                second,
+            } => Command::PlaceBetweenRounds {
+                player: *player,
+                worker: *worker,
+                first: first.clone(),
+                second: second.clone(),
             },
             Self::Place {
                 player,

@@ -194,11 +194,12 @@ impl Game {
         if self.state.lifecycle.is_empty() {
             let pending = self.state.pending.as_ref()?;
             return (pending.stage == Stage::Handoff
-                && pending.completion == PendingCompletion::WorkHandoff)
-                .then_some((
-                    pending.player,
-                    PersonPlacementDestination::ActionSpace(&pending.space),
-                ));
+                && pending.completion == PendingCompletion::WorkHandoff
+                && self.mother_second_destination(pending).is_none())
+            .then_some((
+                pending.player,
+                PersonPlacementDestination::ActionSpace(&pending.space),
+            ));
         }
         match self.state.lifecycle.front()?.effect {
             LifecycleEffect::EndCardWorkTurn {

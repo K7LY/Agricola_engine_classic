@@ -21656,6 +21656,99 @@ mod tests {
     }
 
     #[test]
+    fn mother_of_two_uses_two_revealed_round_cards_with_one_second_person() {
+        let card = CardId::MotherOfTwo;
+        let mut game = fixture(0, [vec![card], vec![], vec![], vec![], vec![]]);
+        activate(&mut game, 0, card);
+        game.state.players[0].workers.extend([None, None]);
+        game.state.round = 7;
+        let first = "sheep";
+        let second = "stone_1";
+        for (index, id) in [(1, first), (4, second)] {
+            let from = game.round_order.iter().position(|item| item == id).unwrap();
+            game.round_order.swap(from, index);
+            if !game.state.spaces.iter().any(|space| space.id == id) {
+                game.state.spaces.push(round_space(id));
+            }
+            let space = game
+                .state
+                .spaces
+                .iter_mut()
+                .find(|space| space.id == id)
+                .unwrap();
+            space.accumulation.insert(
+                if id == first {
+                    Good::Sheep
+                } else {
+                    Good::Stone
+                },
+                1,
+            );
+        }
+        let worker = WorkerRef::Family { index: 1 };
+        let choice = |first: &str, second: &str| Command::PlaceBetweenRounds {
+            player: 0,
+            worker,
+            first: first.into(),
+            second: second.into(),
+        };
+        assert!(!game.legal_actions().contains(&choice(first, second)));
+        apply(
+            &mut game,
+            Command::Place {
+                player: 0,
+                worker: 0,
+                space: "day_laborer".into(),
+            },
+        );
+        until(&mut game, |g| g.state.pending.is_none());
+        game.state.current_player = Some(0);
+        assert!(game.legal_actions().contains(&choice(first, second)));
+        assert!(game.legal_actions().contains(&choice(second, first)));
+        let inventory = game.state.players[0].inventory.clone();
+        apply(&mut game, choice(second, first));
+        for _ in 0..200 {
+            if game.state.pending.is_none() && game.state.lifecycle.is_empty() {
+                break;
+            }
+            let command = if game.housing_observation().is_some() {
+                game.recommend().unwrap()
+            } else {
+                Command::Advance
+            };
+            apply(&mut game, command);
+        }
+        assert!(game.state.pending.is_none());
+        let person = crate::WorkerPlacement { player: 0, worker };
+        assert_eq!(game.space_occupants(first), vec![person.clone()]);
+        assert_eq!(game.space_occupants(second), vec![person]);
+        assert_eq!(
+            game.state.players[0].inventory[&Good::Stone],
+            inventory[&Good::Stone] + 1
+        );
+        assert_eq!(game.state.players[0].inventory[&Good::Sheep], 1);
+        let actual: Vec<_> = game
+            .state
+            .trace
+            .iter()
+            .filter(|entry| {
+                entry.actor == 0
+                    && entry.stage == Stage::ActionUseAfter
+                    && [first, second].contains(&entry.space.as_str())
+            })
+            .collect();
+        assert_eq!(
+            actual
+                .iter()
+                .map(|entry| entry.space.as_str())
+                .collect::<Vec<_>>(),
+            [second, first]
+        );
+        assert_eq!(actual[0].work_turn, actual[1].work_turn);
+        assert_eq!(game.work_person_placements(0).len(), 2);
+    }
+
+    #[test]
     fn tinkerer_offers_its_placement_only_to_the_owners_first_person() {
         let card = CardId::Tinkerer;
         let destination = crate::action_spaces::TINKERER_SPACE;

@@ -561,6 +561,7 @@ impl crate::Game {
                     })
                 })
             })
+            .chain(self.mother_second_occupants(space))
             .collect()
     }
 

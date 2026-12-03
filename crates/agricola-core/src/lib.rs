@@ -2,7 +2,7 @@
 //!
 //! This is deliberately not a complete Agricola engine. Unsupported action
 //! branches remain visible and reject execution. The trace exposes extension
-//! points. Ten majors and 695 handcards execute through explicit effects;
+//! points. Ten majors and 696 handcards execute through explicit effects;
 //! the remaining physical cards are dealt but reject unsupported play.
 
 use serde::{Deserialize, Serialize};
@@ -87,6 +87,7 @@ mod harvest_order;
 mod headmaster;
 mod master_detective;
 pub mod matched_accumulation;
+mod mother_of_two;
 mod neutrality;
 mod pelt_roof;
 mod resource_lender;
@@ -343,6 +344,12 @@ pub enum Command {
         player: usize,
         worker: usize,
         space: String,
+    },
+    PlaceBetweenRounds {
+        player: usize,
+        worker: WorkerRef,
+        first: String,
+        second: String,
     },
     MoveFamily {
         player: usize,
@@ -626,6 +633,12 @@ impl<'de> Deserialize<'de> for Command {
                 player: usize,
                 worker: usize,
                 space: String,
+            },
+            PlaceBetweenRounds {
+                player: usize,
+                worker: WorkerRef,
+                first: String,
+                second: String,
             },
             MoveFamily {
                 player: usize,
@@ -918,6 +931,17 @@ impl<'de> Deserialize<'de> for Command {
                 player,
                 guest,
                 use_guest,
+            },
+            Input::PlaceBetweenRounds {
+                player,
+                worker,
+                first,
+                second,
+            } => Self::PlaceBetweenRounds {
+                player,
+                worker,
+                first,
+                second,
             },
             Input::MoveFamily {
                 player,
@@ -2436,6 +2460,15 @@ impl Game {
                 self.choose_delayed_guest(*player, *guest, *use_guest)?;
                 Vec::new()
             }
+            Command::PlaceBetweenRounds {
+                player,
+                worker,
+                first,
+                second,
+            } => {
+                self.place_mother_pair(*player, *worker, first, second)?;
+                Vec::new()
+            }
             Command::MoveFamily {
                 player,
                 worker,
@@ -3443,6 +3476,10 @@ impl Game {
                 Stage::Handoff
             }
             Stage::Handoff => {
+                if self.begin_mother_second_action(&pending)? {
+                    self.state.trace.push(event.clone());
+                    return Ok(event);
+                }
                 if pending
                     .golem_repeat
                     .is_some_and(|repeat| repeat.stage == golem::RepeatStage::First)
@@ -3951,8 +3988,11 @@ impl Game {
     }
 
     fn normal_placement_actions(&self, player: usize) -> Vec<Command> {
-        self.placement_actions(player)
+        let placements = self.placement_actions(player);
+        let mother_pairs = self.mother_pair_commands(player, &placements);
+        placements
             .into_iter()
+            .chain(mother_pairs)
             .chain(self.card_worker_placement_actions(player))
             .chain(self.skip_work_turn_choices(player))
             .chain(self.raw_conversion_candidates(player))
@@ -3968,7 +4008,8 @@ impl Game {
         let first_turn = self
             .person_pair_first_turn()
             .expect("live first person turn");
-        self.placement_actions_after_pair_origin(player, Some(first_turn))
+        let mut placements: Vec<_> = self
+            .placement_actions_after_pair_origin(player, Some(first_turn))
             .into_iter()
             .chain(self.card_worker_placement_actions(player))
             .filter(|command| {
@@ -3988,7 +4029,9 @@ impl Game {
                     .or_else(|| self.person_pair_source(player, first, second))
                     .is_some()
             })
-            .collect()
+            .collect();
+        placements.extend(self.mother_pair_commands(player, &placements));
+        placements
     }
 
     fn place_person_pair(

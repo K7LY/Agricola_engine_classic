@@ -4337,7 +4337,8 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
         CardId::StreetChansonnier
         | CardId::Surrealist
         | CardId::Tinkerer
-        | CardId::GermanByChoice => (CardKind::Occupation, Inventory::new(), 0, 0),
+        | CardId::GermanByChoice
+        | CardId::MotherOfTwo => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::SixthSenseAcademy => (CardKind::MinorImprovement, goods(&[(Food, 2)]), 1, 0),
         CardId::Archway => (CardKind::MinorImprovement, goods(&[(Clay, 2)]), 0, 4),
         CardId::RiverPort => (CardKind::MinorImprovement, goods(&[(Food, 1)]), 0, 1),
@@ -10523,7 +10524,8 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
         | CardId::MasterDetective
         | CardId::Caregiver
         | CardId::GoodsFraudster
-        | CardId::Surrealist => {}
+        | CardId::Surrealist
+        | CardId::MotherOfTwo => {}
         CardId::ClayStarter
         | CardId::JourneymanThatcher
         | CardId::ObedientBrother
