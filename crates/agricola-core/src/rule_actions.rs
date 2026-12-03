@@ -2621,6 +2621,25 @@ impl Game {
         }
     }
 
+    fn covetous_farmer_turn(&self) -> Option<usize> {
+        if self.state.phase != Phase::Work || self.active_work_movement_window().is_some() {
+            return None;
+        }
+        let player = match self.state.pending.as_ref() {
+            Some(pending) => pending.worker_action()?.player,
+            None => self.state.current_player?,
+        };
+        if !self.state.lifecycle.is_empty()
+            && self.timing_player(self.active_timing_frame()?.id) != Some(player)
+        {
+            return None;
+        }
+        self.state
+            .card_table
+            .rule_source(player, CardId::CovetousFarmer)
+            .map(|_| player)
+    }
+
     pub(crate) fn during_ability_sources(&self) -> Vec<(usize, CardId, BoundaryKey)> {
         if self.occupation_replacement_waiting().is_some() {
             return vec![];
@@ -2659,7 +2678,13 @@ impl Game {
                 .is_some_and(|facts| facts.goods.taken.get(&Good::Stone).copied().unwrap_or(0) > 0);
         let village_beauty_during = self.village_beauty_window();
         let farm_movement_during = self.settled_game_during_window();
-        if !ordinary_during && !receipt_during && !village_beauty_during && !farm_movement_during {
+        let covetous_farmer_during = self.covetous_farmer_turn();
+        if !ordinary_during
+            && !receipt_during
+            && !village_beauty_during
+            && !farm_movement_during
+            && covetous_farmer_during.is_none()
+        {
             return vec![];
         }
         let players = self.player_boundary_facts(false);
@@ -2693,6 +2718,9 @@ impl Game {
                 self.state.round,
             );
             for &card in &owner_cards {
+                if card == CardId::CovetousFarmer && covetous_farmer_during != Some(owner) {
+                    continue;
+                }
                 let definition = cards::card(card).expect("owned card has definition");
                 let farm_movement_source = definition.abilities.iter().any(|ability| {
                     matches!(ability.effect, cards::AbilityEffect::FarmCardAction { .. })
@@ -2722,6 +2750,7 @@ impl Game {
                     && self.village_beauty_game_ended())
                     || (farm_movement_source && !farm_movement_during)
                     || (!ordinary_during
+                        && card != CardId::CovetousFarmer
                         && !matches!(card, CardId::ClassicStoneCarrier | CardId::JackOfAllTrades)
                         && !(matches!(card, CardId::VillageBeauty | CardId::Hero)
                             && village_beauty_during)
@@ -2936,6 +2965,16 @@ impl Game {
                             },
                         })
                         .collect(),
+                    cards::AbilityEffect::CovetousFarmer => {
+                        cards::covetous_farmer_resources(player, &self.player_boundary_facts(false))
+                            .into_iter()
+                            .map(|goods| Command::ChooseEffectOption {
+                                player,
+                                key,
+                                option: EffectOption::Receive { goods },
+                            })
+                            .collect()
+                    }
                     cards::AbilityEffect::StorehouseStock { operation } => self
                         .storehouse_options(player, *operation)
                         .into_iter()
@@ -4857,6 +4896,9 @@ impl Game {
         context: &TimingContext,
         between_actions: bool,
     ) -> Result<Option<Effect>, RuleError> {
+        if card == CardId::CovetousFarmer && self.covetous_farmer_turn() != Some(owner) {
+            return Ok(None);
+        }
         if card == CardId::Chemist
             && self
                 .action_space_goods_placement_ids(card, context)
@@ -18649,6 +18691,67 @@ mod tests {
             apply(game, command);
         }
         panic!("retained take did not finish");
+    }
+
+    #[test]
+    fn covetous_farmer_takes_a_missing_unanimous_resource_only_once_on_its_own_turn() {
+        let card = CardId::CovetousFarmer;
+        let mut game = take_retention_fixture(&[card], "forest", goods(&[(Good::Wood, 1)]));
+        game.state.players[0].inventory = goods(&[(Good::Clay, 1)]);
+        for player in &mut game.state.players[1..] {
+            player.inventory = goods(&[(Good::Clay, 1), (Good::Wood, 1), (Good::Stone, 1)]);
+        }
+        game.state.players[1].inventory.insert(Good::Reed, 1);
+        let activation = game.state.card_table.activation(card).unwrap().event_id;
+        let key = BoundaryKey::Ability {
+            instance_id: activation,
+            ability_index: 0,
+        };
+        let choice = |resource| Command::ChooseEffectOption {
+            player: 0,
+            key,
+            option: EffectOption::Receive {
+                goods: goods(&[(resource, 1)]),
+            },
+        };
+        let offered = |g: &Game| {
+            [Good::Wood, Good::Clay, Good::Reed, Good::Stone]
+                .into_iter()
+                .filter(|&resource| g.legal_actions().contains(&choice(resource)))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(offered(&game), [Good::Wood, Good::Stone]);
+        let mut stale = game.clone();
+        stale.state.players[4].inventory.remove(&Good::Wood);
+        assert!(
+            stale
+                .apply("peer-spent-resource", choice(Good::Wood))
+                .is_err()
+        );
+        apply(&mut game, choice(Good::Wood));
+        until(&mut game, |game| game.state.lifecycle.is_empty());
+        assert_eq!(game.state.players[0].inventory.get(&Good::Wood), Some(&1));
+        assert!(offered(&game).is_empty());
+        begin_retention_take(&mut game, "forest");
+        finish_retention_take(&mut game);
+
+        game.state.round = 2;
+        assert_ne!(game.state.current_player, Some(0));
+        assert!(offered(&game).is_empty());
+        game.state.current_player = Some(0);
+        assert_eq!(offered(&game), [Good::Stone]);
+        apply(
+            &mut game,
+            Command::Place {
+                player: 0,
+                worker: 1,
+                space: "day_laborer".into(),
+            },
+        );
+        assert_eq!(offered(&game), [Good::Stone]);
+        apply(&mut game, choice(Good::Stone));
+        finish_retention_take(&mut game);
+        assert_eq!(game.state.players[0].inventory.get(&Good::Stone), Some(&1));
     }
 
     #[test]

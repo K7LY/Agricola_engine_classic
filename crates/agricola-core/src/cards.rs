@@ -1023,6 +1023,7 @@ pub enum AbilityEffect {
     VillageSchoolDiscount,
     GemHunter,
     RemodelBeforeRenovation,
+    CovetousFarmer,
     ChooseMoochPeer,
     ClaimMinerStone,
     SeekOccupation,
@@ -3538,7 +3539,9 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
         CardId::Mailman => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::Politician => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::BargainingBaker => (CardKind::Occupation, Inventory::new(), 0, 0),
-        CardId::Chemist | CardId::GemHunter => (CardKind::Occupation, Inventory::new(), 0, 0),
+        CardId::Chemist | CardId::CovetousFarmer | CardId::GemHunter => {
+            (CardKind::Occupation, Inventory::new(), 0, 0)
+        }
         CardId::ClearCutting => (CardKind::MinorImprovement, goods(&[(Wood, 1)]), 1, 0),
         CardId::DebrisDealer => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::HillFarmer | CardId::BeeKeeper | CardId::Cowboy | CardId::FenceDealer => {
@@ -5283,6 +5286,14 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
             );
             grain.trigger.boundary = Boundary::Before;
             d.abilities.push(grain);
+        }
+        CardId::CovetousFarmer => {
+            let mut a = ability(Target::Game, Selector::Owner, vec![]);
+            a.trigger.boundary = Boundary::During;
+            a.execution = Execution::Optional;
+            a.limit = Limit::OncePerRound;
+            a.effect = AbilityEffect::CovetousFarmer;
+            d.abilities.push(a);
         }
         CardId::Chemist => {
             let mut a = ability(Target::GoodsTake, Selector::Owner, vec![]);
@@ -14316,6 +14327,29 @@ pub struct PlayerBoundaryFacts {
     pub inventory: Inventory,
     pub unused_farm_spaces: u32,
 }
+pub(crate) fn covetous_farmer_resources(
+    owner: usize,
+    players: &[PlayerBoundaryFacts],
+) -> Vec<Inventory> {
+    let Some(player) = players.get(owner) else {
+        return vec![];
+    };
+    [Good::Wood, Good::Clay, Good::Reed, Good::Stone]
+        .into_iter()
+        .filter(|good| {
+            player.inventory.get(good).copied().unwrap_or(0) == 0
+                && players.iter().enumerate().all(|(seat, opponent)| {
+                    seat == owner
+                        || opponent
+                            .inventory
+                            .get(good)
+                            .is_some_and(|&quantity| quantity > 0)
+                })
+        })
+        .map(|good| goods(&[(good, 1)]))
+        .collect()
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct WorkPhaseFacts {
     pub players: Vec<WorkPhasePlayerFacts>,
@@ -15780,6 +15814,16 @@ pub fn trigger_effect(
                 return Ok(None);
             }
             Effect::DoubleActionFood { source: id, food }
+        }
+        AbilityEffect::CovetousFarmer => {
+            let options = covetous_farmer_resources(ctx.card_facts.owner, ctx.card_facts.players);
+            if options.is_empty() {
+                return Ok(None);
+            }
+            Effect::ChooseReceive {
+                source: id,
+                options,
+            }
         }
         AbilityEffect::GemHunter => {
             let take = ctx
