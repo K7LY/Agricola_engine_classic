@@ -2208,6 +2208,9 @@ pub enum Modifier {
         round: u8,
         minimum: u8,
     },
+    RotatingMaterialReceipts {
+        top_first: [Good; 4],
+    },
     KeepFamilyHomeAfterPlay {
         minimum: u8,
     },
@@ -5114,6 +5117,7 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
         CardId::Agrarian
         | CardId::Boatswain
         | CardId::CabbageLover
+        | CardId::CardPlayer
         | CardId::CountryDoctor
         | CardId::ConvictNumber24601
         | CardId::Musketeer
@@ -8734,6 +8738,9 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
         }
         CardId::Conservator => d.modifiers.push(Modifier::DirectStoneRenovation),
         CardId::FarmSteward => d.modifiers.push(Modifier::NextFamilyGrowthWithoutRoom),
+        CardId::CardPlayer => d.modifiers.push(Modifier::RotatingMaterialReceipts {
+            top_first: crate::card_player::MATERIALS,
+        }),
         CardId::ConvictNumber24601 => d
             .modifiers
             .push(Modifier::KeepFamilyHomeAfterPlay { minimum: 1 }),
@@ -15595,6 +15602,7 @@ pub fn evaluate_end_score(
                 | Modifier::EndWorkMovement { .. }
                 | Modifier::PersonPlacementPair { .. }
                 | Modifier::KeepFamilyHome { .. }
+                | Modifier::RotatingMaterialReceipts { .. }
                 | Modifier::KeepFamilyHomeAfterPlay { .. }
                 | Modifier::OwnerPeopleRestriction { .. }
                 | Modifier::PreserveHarvestedVegetables

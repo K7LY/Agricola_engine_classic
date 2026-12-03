@@ -710,6 +710,170 @@ struct EmptiedCropReceipt<'a> {
     cards_after: &'a CardCropState,
 }
 
+impl LifecycleEvent {
+    pub(crate) fn receipt_fact(&self) -> Option<cards::GoodsReceiveFact> {
+        match &self.result {
+            Some(LifecycleResult::MailPurchase { lot }) => Some(cards::GoodsReceiveFact {
+                goods: lot.goods.clone(),
+                from: GoodsSource::CardStock {
+                    card: lot.source.card,
+                    activation_event_id: lot.source.event_id,
+                },
+                cause: cards::GoodsReceiptCause::Card {
+                    card: lot.source.card,
+                },
+            }),
+            Some(LifecycleResult::DeferredActionReceipt { receipt, bundle_id }) => receipt
+                .bundles
+                .iter()
+                .find(|bundle| bundle.bundle_id == *bundle_id)
+                .map(|bundle| cards::GoodsReceiveFact {
+                    goods: bundle.goods.clone(),
+                    from: bundle.from.clone(),
+                    cause: cards::GoodsReceiptCause::Action,
+                }),
+            Some(LifecycleResult::GroundPickaxeWood { space, wood }) => {
+                Some(cards::GoodsReceiveFact {
+                    goods: goods(&[(Good::Wood, *wood)]),
+                    from: GoodsSource::ActionSpace {
+                        space: space.clone(),
+                    },
+                    cause: cards::GoodsReceiptCause::Action,
+                })
+            }
+            Some(LifecycleResult::AgrarianFoodReceived { refund, .. }) => {
+                Some(cards::GoodsReceiveFact {
+                    goods: goods(&[(Good::Food, 1)]),
+                    from: GoodsSource::ActionSpace {
+                        space: crate::agrarian::FIELD_SPACE.into(),
+                    },
+                    cause: if *refund {
+                        cards::GoodsReceiptCause::Card {
+                            card: CardId::Agrarian,
+                        }
+                    } else {
+                        cards::GoodsReceiptCause::Action
+                    },
+                })
+            }
+            Some(LifecycleResult::WoodWorkerFood { space, food }) => {
+                Some(cards::GoodsReceiveFact {
+                    goods: goods(&[(Good::Food, *food)]),
+                    from: GoodsSource::ActionSpace {
+                        space: space.clone(),
+                    },
+                    cause: cards::GoodsReceiptCause::Action,
+                })
+            }
+            Some(LifecycleResult::WoodWorkerTrade { .. }) => Some(cards::GoodsReceiveFact {
+                goods: goods(&[(Good::Wood, 1)]),
+                from: GoodsSource::GeneralStock,
+                cause: cards::GoodsReceiptCause::Card {
+                    card: CardId::WoodWorker,
+                },
+            }),
+            Some(LifecycleResult::CardActionSpaceReceipt {
+                source,
+                space,
+                goods,
+                ..
+            }) => Some(cards::GoodsReceiveFact {
+                goods: goods.clone(),
+                from: GoodsSource::ActionSpace {
+                    space: space.clone(),
+                },
+                cause: cards::GoodsReceiptCause::Card {
+                    card: source.card(),
+                },
+            }),
+            Some(LifecycleResult::WorkTurnSkipReceipt { source, goods, .. }) => {
+                Some(cards::GoodsReceiveFact {
+                    goods: goods.clone(),
+                    from: GoodsSource::GeneralStock,
+                    cause: cards::GoodsReceiptCause::Card {
+                        card: source.card(),
+                    },
+                })
+            }
+            Some(LifecycleResult::SelfBeforePaymentReceipt { source, goods, .. }) => {
+                Some(cards::GoodsReceiveFact {
+                    goods: goods.clone(),
+                    from: GoodsSource::GeneralStock,
+                    cause: cards::GoodsReceiptCause::Card { card: source.card },
+                })
+            }
+            Some(LifecycleResult::CropWithdrawalReceipt {
+                cause,
+                player,
+                withdrawals,
+                goods,
+            }) => Some(cards::GoodsReceiveFact {
+                goods: goods.clone(),
+                from: if let [withdrawal] = withdrawals.as_slice() {
+                    GoodsSource::CropField {
+                        player: *player,
+                        source: withdrawal.source,
+                    }
+                } else {
+                    GoodsSource::CropFields {
+                        player: *player,
+                        sources: withdrawals
+                            .iter()
+                            .map(|withdrawal| withdrawal.source)
+                            .collect(),
+                    }
+                },
+                cause: cards::GoodsReceiptCause::Card { card: cause.card() },
+            }),
+            Some(LifecycleResult::ImmediateCardReceipt {
+                card, from, goods, ..
+            }) => Some(cards::GoodsReceiveFact {
+                goods: goods.clone(),
+                from: from.clone(),
+                cause: cards::GoodsReceiptCause::Card { card: *card },
+            }),
+            // Physical stock does not turn a card effect into a worker action.
+            Some(LifecycleResult::AbilityReceipt {
+                source,
+                from,
+                goods,
+                ..
+            })
+            | Some(LifecycleResult::GrowthFoodTransfer {
+                source,
+                from,
+                goods,
+                ..
+            }) => Some(cards::GoodsReceiveFact {
+                goods: goods.clone(),
+                from: from.clone(),
+                cause: cards::GoodsReceiptCause::Card {
+                    card: source.card(),
+                },
+            }),
+            Some(LifecycleResult::CardReceipt {
+                source_card,
+                from,
+                goods,
+                ..
+            }) => Some(cards::GoodsReceiveFact {
+                goods: goods.clone(),
+                from: from.clone(),
+                cause: cards::GoodsReceiptCause::Card { card: *source_card },
+            }),
+            Some(LifecycleResult::FarmFieldStockReceipt { from, goods })
+            | Some(LifecycleResult::FieldReceipt { from, goods, .. }) => {
+                Some(cards::GoodsReceiveFact {
+                    goods: goods.clone(),
+                    from: from.clone(),
+                    cause: cards::GoodsReceiptCause::FieldHarvest,
+                })
+            }
+            _ => None,
+        }
+    }
+}
+
 impl TimingContext {
     fn tax_collector_window(&self, owner: usize) -> bool {
         self.target() == Some(Target::CardPlay)
@@ -1145,167 +1309,7 @@ impl TimingContext {
             goods_receipt: if event.operation.target == "goods-receive"
                 && boundary == Boundary::After
             {
-                match &event.result {
-                    Some(LifecycleResult::MailPurchase { lot }) => Some(cards::GoodsReceiveFact {
-                        goods: lot.goods.clone(),
-                        from: GoodsSource::CardStock {
-                            card: lot.source.card,
-                            activation_event_id: lot.source.event_id,
-                        },
-                        cause: cards::GoodsReceiptCause::Card {
-                            card: lot.source.card,
-                        },
-                    }),
-                    Some(LifecycleResult::DeferredActionReceipt { receipt, bundle_id }) => receipt
-                        .bundles
-                        .iter()
-                        .find(|bundle| bundle.bundle_id == *bundle_id)
-                        .map(|bundle| cards::GoodsReceiveFact {
-                            goods: bundle.goods.clone(),
-                            from: bundle.from.clone(),
-                            cause: cards::GoodsReceiptCause::Action,
-                        }),
-                    Some(LifecycleResult::GroundPickaxeWood { space, wood }) => {
-                        Some(cards::GoodsReceiveFact {
-                            goods: goods(&[(Good::Wood, *wood)]),
-                            from: GoodsSource::ActionSpace {
-                                space: space.clone(),
-                            },
-                            cause: cards::GoodsReceiptCause::Action,
-                        })
-                    }
-                    Some(LifecycleResult::AgrarianFoodReceived { refund, .. }) => {
-                        Some(cards::GoodsReceiveFact {
-                            goods: goods(&[(Good::Food, 1)]),
-                            from: GoodsSource::ActionSpace {
-                                space: crate::agrarian::FIELD_SPACE.into(),
-                            },
-                            cause: if *refund {
-                                cards::GoodsReceiptCause::Card {
-                                    card: CardId::Agrarian,
-                                }
-                            } else {
-                                cards::GoodsReceiptCause::Action
-                            },
-                        })
-                    }
-                    Some(LifecycleResult::WoodWorkerFood { space, food }) => {
-                        Some(cards::GoodsReceiveFact {
-                            goods: goods(&[(Good::Food, *food)]),
-                            from: GoodsSource::ActionSpace {
-                                space: space.clone(),
-                            },
-                            cause: cards::GoodsReceiptCause::Action,
-                        })
-                    }
-                    Some(LifecycleResult::WoodWorkerTrade { .. }) => {
-                        Some(cards::GoodsReceiveFact {
-                            goods: goods(&[(Good::Wood, 1)]),
-                            from: GoodsSource::GeneralStock,
-                            cause: cards::GoodsReceiptCause::Card {
-                                card: CardId::WoodWorker,
-                            },
-                        })
-                    }
-                    Some(LifecycleResult::CardActionSpaceReceipt {
-                        source,
-                        space,
-                        goods,
-                        ..
-                    }) => Some(cards::GoodsReceiveFact {
-                        goods: goods.clone(),
-                        from: GoodsSource::ActionSpace {
-                            space: space.clone(),
-                        },
-                        cause: cards::GoodsReceiptCause::Card {
-                            card: source.card(),
-                        },
-                    }),
-                    Some(LifecycleResult::WorkTurnSkipReceipt { source, goods, .. }) => {
-                        Some(cards::GoodsReceiveFact {
-                            goods: goods.clone(),
-                            from: GoodsSource::GeneralStock,
-                            cause: cards::GoodsReceiptCause::Card {
-                                card: source.card(),
-                            },
-                        })
-                    }
-                    Some(LifecycleResult::SelfBeforePaymentReceipt { source, goods, .. }) => {
-                        Some(cards::GoodsReceiveFact {
-                            goods: goods.clone(),
-                            from: GoodsSource::GeneralStock,
-                            cause: cards::GoodsReceiptCause::Card { card: source.card },
-                        })
-                    }
-                    Some(LifecycleResult::CropWithdrawalReceipt {
-                        cause,
-                        player,
-                        withdrawals,
-                        goods,
-                    }) => Some(cards::GoodsReceiveFact {
-                        goods: goods.clone(),
-                        from: if let [withdrawal] = withdrawals.as_slice() {
-                            GoodsSource::CropField {
-                                player: *player,
-                                source: withdrawal.source,
-                            }
-                        } else {
-                            GoodsSource::CropFields {
-                                player: *player,
-                                sources: withdrawals
-                                    .iter()
-                                    .map(|withdrawal| withdrawal.source)
-                                    .collect(),
-                            }
-                        },
-                        cause: cards::GoodsReceiptCause::Card { card: cause.card() },
-                    }),
-                    Some(LifecycleResult::ImmediateCardReceipt {
-                        card, from, goods, ..
-                    }) => Some(cards::GoodsReceiveFact {
-                        goods: goods.clone(),
-                        from: from.clone(),
-                        cause: cards::GoodsReceiptCause::Card { card: *card },
-                    }),
-                    // Physical stock does not turn a card effect into a worker action.
-                    Some(LifecycleResult::AbilityReceipt {
-                        source,
-                        from,
-                        goods,
-                        ..
-                    })
-                    | Some(LifecycleResult::GrowthFoodTransfer {
-                        source,
-                        from,
-                        goods,
-                        ..
-                    }) => Some(cards::GoodsReceiveFact {
-                        goods: goods.clone(),
-                        from: from.clone(),
-                        cause: cards::GoodsReceiptCause::Card {
-                            card: source.card(),
-                        },
-                    }),
-                    Some(LifecycleResult::CardReceipt {
-                        source_card,
-                        from,
-                        goods,
-                        ..
-                    }) => Some(cards::GoodsReceiveFact {
-                        goods: goods.clone(),
-                        from: from.clone(),
-                        cause: cards::GoodsReceiptCause::Card { card: *source_card },
-                    }),
-                    Some(LifecycleResult::FarmFieldStockReceipt { from, goods })
-                    | Some(LifecycleResult::FieldReceipt { from, goods, .. }) => {
-                        Some(cards::GoodsReceiveFact {
-                            goods: goods.clone(),
-                            from: from.clone(),
-                            cause: cards::GoodsReceiptCause::FieldHarvest,
-                        })
-                    }
-                    _ => None,
-                }
+                event.receipt_fact()
             } else {
                 None
             },
@@ -7235,6 +7239,11 @@ impl Game {
     }
 
     pub(crate) fn enter_timing(&mut self, mut context: TimingContext) -> Result<(), RuleError> {
+        if let Some(receipt) = &mut context.goods_receipt
+            && let Some(good) = self.returned_receipt_material(context.operation.event_id)
+        {
+            farm_actions::pay_inventory(&mut receipt.goods, &goods(&[(good, 1)]))?;
+        }
         if context.target() == Some(Target::ActionUse)
             && context.boundary == Boundary::After
             && let Some(owner) = context.actor

@@ -228,6 +228,14 @@ impl Game {
                         .find(|bundle| bundle.bundle_id == *bundle_id)
                 {
                     add_goods(&mut goods, &bundle.goods);
+                    if let Some(returned) = self.returned_receipt_material(event.operation.event_id)
+                    {
+                        crate::farm_actions::pay_inventory(
+                            &mut goods,
+                            &crate::goods(&[(returned, 1)]),
+                        )
+                        .expect("returned good is part of the receipt");
+                    }
                 }
             }
         }

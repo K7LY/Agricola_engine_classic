@@ -59,7 +59,7 @@ impl Drop for GameFile {
 fn complete_catalog_has_the_exact_active_card_whitelist_without_touching_a_save() {
     let game = GameFile::empty();
     let defined = game.ok(&["catalog"]);
-    assert_eq!(defined.as_array().unwrap().len(), 870);
+    assert_eq!(defined.as_array().unwrap().len(), 871);
     let catalog = defined.as_array().unwrap();
     assert!(catalog.iter().all(|card| card.get("name").is_none()));
     for id in ["101081", "101125", "101132"] {
@@ -397,7 +397,7 @@ fn complete_catalog_has_the_exact_active_card_whitelist_without_touching_a_save(
         "spaces":["p5_occupation_or_family_growth"],"minimum_round":5}})
     );
     for (kind, count) in [
-        ("occupation", 426),
+        ("occupation", 427),
         ("minor_improvement", 434),
         ("major_improvement", 10),
     ] {
@@ -1804,7 +1804,7 @@ fn complete_catalog_has_the_exact_active_card_whitelist_without_touching_a_save(
             .iter()
             .filter(|card| card["kind"] != "major_improvement")
             .count(),
-        860
+        861
     );
     for (deck, count) in [
         ("e", 126),
