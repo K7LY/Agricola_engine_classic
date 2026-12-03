@@ -5081,7 +5081,9 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
         CardId::Priest => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::Recluse => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::Necklace => (CardKind::MinorImprovement, goods(&[(Stone, 1)]), 1, 0),
-        CardId::AnimalWelfarist => (CardKind::Occupation, Inventory::new(), 0, 0),
+        CardId::AnimalWelfarist | CardId::DrinkerOfAbsinthe => {
+            (CardKind::Occupation, Inventory::new(), 0, 0)
+        }
         CardId::DoveHunter | CardId::HeadOfTheRevolution | CardId::ParquetSetter => {
             (CardKind::Occupation, Inventory::new(), 0, 0)
         }
@@ -10029,6 +10031,7 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
         | CardId::Game
         | CardId::CloisterRuins
         | CardId::HeadOfTheRevolution
+        | CardId::DrinkerOfAbsinthe
         | CardId::GrainSpeculator => {}
         CardId::Fireplace2
         | CardId::Fireplace3
@@ -17232,8 +17235,13 @@ pub fn on_play_with_facts(
             })
             .collect());
     }
-    if id == CardId::CloisterRuins {
-        return Ok(((round + 1)..=14)
+    if matches!(id, CardId::CloisterRuins | CardId::DrinkerOfAbsinthe) {
+        let start = if id == CardId::DrinkerOfAbsinthe {
+            (round + 1).max(7)
+        } else {
+            round + 1
+        };
+        return Ok((start..=14)
             .map(|round| Effect::ScheduleReceive {
                 source: id,
                 round,
@@ -23151,6 +23159,23 @@ mod tests {
             "stone rooms make the net score positive"
         );
     }
+    #[test]
+    fn fr_drinker_of_absinthe_schedules_only_later_rounds_from_seven_through_fourteen() {
+        let card = CardId::DrinkerOfAbsinthe;
+        for (played_round, first_due) in [(3, 7), (7, 8), (10, 11), (14, 15)] {
+            let scheduled = on_play(card, played_round).unwrap();
+            let expected: Vec<_> = (first_due..=14)
+                .map(|round| Effect::ScheduleReceive {
+                    source: card,
+                    round,
+                    goods: goods(&[(Good::Food, 1)]),
+                    resolution: ReservationResolution::Receive,
+                })
+                .collect();
+            assert_eq!(scheduled, expected);
+        }
+    }
+
     #[test]
     fn wa_signed_printed_points_are_checked_before_other_card_points_and_yeoman_can_offset_them() {
         let farm = Farm::new();
