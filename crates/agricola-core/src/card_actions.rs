@@ -392,7 +392,15 @@ impl Game {
             .state
             .card_table
             .physical_rule_source(player, CardId::BeeKeeper);
-        let player = &self.state.players[player];
+        let actor = &self.state.players[player];
+        let mixed_card_fields = actor
+            .card_crops
+            .mixed_fields()
+            .filter(|&card| self.state.card_table.rule_source(player, card).is_some())
+            .count() as u32;
+        let mixed_physical = actor.farm.fields().into_iter().filter(|&cell|
+            matches!(actor.farm.field_stacks(cell), [a,b] if a.crop.companion()==Some(b.crop))).count() as u32;
+        let player = actor;
         let unused_cells = player.farm.unused_cells();
         let center_three_unused = (1..=3).all(|x| {
             unused_cells.contains(&farm::CellId::new(x, 1).expect("center farm coordinate"))
@@ -444,7 +452,9 @@ impl Game {
             rooms: player.farm.room_count() as u32,
             pastures: player.farm.pastures().len() as u32,
             planted_fields: player.farm.planted_field_count(farm::Crop::Grain)
-                + player.farm.planted_field_count(farm::Crop::Vegetable),
+                + player.farm.planted_field_count(farm::Crop::Vegetable)
+                - mixed_physical,
+            mixed_crop_fields: mixed_physical + mixed_card_fields,
             grain_fields: player.farm.planted_field_count(farm::Crop::Grain),
             grain_plantings,
             planted_grain: player.farm.crops().get(&Good::Grain).copied().unwrap_or(0),

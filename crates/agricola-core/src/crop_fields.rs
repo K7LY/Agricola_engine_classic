@@ -149,6 +149,13 @@ impl CardCropState {
     pub fn stacks(&self) -> &BTreeMap<CardId, BTreeMap<u8, CardCropStack>> {
         &self.stacks
     }
+    pub(crate) fn mixed_fields(&self) -> impl Iterator<Item = CardId> + '_ {
+        self.stacks.iter().filter_map(|(&card, stacks)| {
+            (stacks.len() == 2 && card_cultivation(card).is_some_and(|r| r.can_mix()))
+                .then_some(card)
+        })
+    }
+
     pub fn goods(&self) -> Inventory {
         let mut goods = Inventory::new();
         for stack in self.stacks.values().flat_map(|slots| slots.values()) {
@@ -3647,6 +3654,8 @@ mod tests {
         );
         let mut farm = actor.farm.clone();
         assert_eq!(farm.crop_field_equivalent_count(), 2);
+        assert_eq!(game.card_farm_facts(0).planted_fields, 2);
+        assert_eq!(game.card_farm_facts(0).mixed_crop_fields, 1);
         assert_eq!(
             farm.harvest_fields(),
             goods(&[(Good::Grain, 2), (Good::Vegetable, 1)])
@@ -3671,6 +3680,7 @@ mod tests {
             game.state.players[0].card_crops = sown.card_crops;
         }
         assert_eq!(game.empty_crop_field_count(0), 0);
+        assert_eq!(game.card_farm_facts(0).mixed_crop_fields, 1);
         let refs = game.harvest_sources(0);
         assert_eq!(refs.len(), 2);
         for &stack in &refs {

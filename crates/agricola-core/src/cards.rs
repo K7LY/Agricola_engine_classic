@@ -11935,6 +11935,8 @@ pub struct FarmFacts {
     pub rooms: u32,
     pub pastures: u32,
     pub planted_fields: u32,
+    #[serde(default, skip_serializing_if = "crate::cards::no_crop_fields")]
+    pub mixed_crop_fields: u32,
     pub grain_fields: u32,
     /// Positive grain stacks across physical fields and card cultivation sites.
     pub grain_plantings: u32,
@@ -11944,6 +11946,10 @@ pub struct FarmFacts {
     /// Unbuilt pieces not held by another card reservation or action marker.
     pub unbuilt_fences: u32,
 }
+fn no_crop_fields(count: &u32) -> bool {
+    *count == 0
+}
+
 impl Default for FarmFacts {
     fn default() -> Self {
         Self {
@@ -11972,6 +11978,7 @@ impl Default for FarmFacts {
             rooms: 0,
             pastures: 0,
             planted_fields: 0,
+            mixed_crop_fields: 0,
             grain_fields: 0,
             grain_plantings: 0,
             planted_grain: 0,
@@ -11986,6 +11993,7 @@ impl FarmFacts {
         self.grain_plantings
             .saturating_add(self.vegetable_fields)
             .saturating_add(self.card_vegetable_fields)
+            .saturating_sub(self.mixed_crop_fields)
     }
 
     fn count(self, fact: FarmCountFact) -> u32 {
@@ -12309,14 +12317,7 @@ pub fn plan_play(
         Prerequisite::OccupationsAndPlantedFields {
             occupations,
             fields,
-        } if prerequisite_occupations < occupations
-            || ctx
-                .farm
-                .grain_plantings
-                .saturating_add(ctx.farm.vegetable_fields)
-                .saturating_add(ctx.farm.card_vegetable_fields)
-                < fields =>
-        {
+        } if prerequisite_occupations < occupations || ctx.farm.crop_plantings() < fields => {
             return Err(CardError::PrerequisiteNotMet);
         }
         Prerequisite::OccupationsAndPastures {
