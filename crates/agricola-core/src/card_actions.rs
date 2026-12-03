@@ -191,6 +191,7 @@ impl Game {
                 .players
                 .iter()
                 .map(|player| cards::WorkPhasePlayerFacts {
+                    building_resources_gained: 0,
                     spaces: Vec::new(),
                     worked_people: 0,
                     start_unused_farm_spaces: u32::try_from(player.farm.unused_cells().len())

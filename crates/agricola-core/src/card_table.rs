@@ -736,6 +736,10 @@ impl CardTable {
     }
     /// Hands are private information. A public observation must expose this only
     /// to its owner; serializing CardTable is a trusted save, not an observation.
+    pub(crate) fn was_dealt(&self, card: CardId) -> bool {
+        self.dealt.contains(&card)
+    }
+
     pub fn hand(&self, player: usize) -> Result<&BTreeSet<CardId>, TableError> {
         check_player(player)?;
         Ok(&self.hands[player])

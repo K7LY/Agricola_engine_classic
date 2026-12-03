@@ -510,6 +510,9 @@ pub enum Condition {
     },
     WorkFamilyOnAllBoards,
     WorkUsedFirstAndLastRoundCards,
+    WorkBuildingResourcesGained {
+        minimum: u64,
+    },
     WorkVerticalColumn,
     WorkOrthogonallyAdjacent,
     WorkUsedStableAndFenceSpaces,
@@ -3862,6 +3865,7 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
         CardId::Copse => (CardKind::MinorImprovement, goods(&[(Wood, 2)]), 1, 1),
         CardId::Acreage => (CardKind::MinorImprovement, Inventory::new(), 1, 0),
         CardId::TurnipField => (CardKind::MinorImprovement, Inventory::new(), 3, 1),
+        CardId::DutchClaypipe => (CardKind::MinorImprovement, goods(&[(Clay, 1)]), 0, 0),
         CardId::WaterHouse => (
             CardKind::MinorImprovement,
             goods(&[(Stone, 1), (Clay, 1)]),
@@ -5972,6 +5976,12 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
             a.execution = Execution::Optional;
             a.effect = AbilityEffect::DoubleActionFood;
             d.abilities.push(a);
+        }
+        CardId::DutchClaypipe => {
+            let mut reward = ability(Target::ReturnHome, Selector::Owner, vec![gain(Food, 2)]);
+            reward.trigger.boundary = Boundary::Start;
+            reward.condition = Condition::WorkBuildingResourcesGained { minimum: 7 };
+            d.abilities.push(reward);
         }
         CardId::Spinney | CardId::WaterHouse => {
             let (space, good, amount) = match id {
@@ -14842,6 +14852,8 @@ pub struct WorkPhaseFacts {
 }
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct WorkPhasePlayerFacts {
+    #[serde(default, skip_serializing_if = "is_zero_resource_gain")]
+    pub building_resources_gained: u64,
     pub spaces: Vec<String>,
     pub worked_people: u32,
     pub start_unused_farm_spaces: u32,
@@ -14849,6 +14861,10 @@ pub struct WorkPhasePlayerFacts {
     pub built_stable_on_action_space: bool,
     pub built_fences_on_action_space: bool,
 }
+fn is_zero_resource_gain(value: &u64) -> bool {
+    *value == 0
+}
+
 impl<'a> TriggerFacts<'a> {
     fn dairy_animal_leader(&self) -> Option<usize> {
         let herd = |facts: &PlayerBoundaryFacts| {
@@ -16006,6 +16022,12 @@ pub fn trigger_effect(
         {
             return Ok(None);
         }
+        Condition::WorkBuildingResourcesGained { minimum }
+            if !work_player(ctx)
+                .is_some_and(|facts| facts.building_resources_gained >= *minimum) =>
+        {
+            return Ok(None);
+        }
         Condition::WorkUsedFirstAndLastRoundCards
             if !work_player(ctx).is_some_and(|facts| {
                 let rounds = ctx.card_facts.round_action_spaces;
@@ -16185,6 +16207,7 @@ pub fn trigger_effect(
         | Condition::WorkFamilySameBoardCount { .. }
         | Condition::WorkFamilyOnAllBoards
         | Condition::WorkUsedFirstAndLastRoundCards
+        | Condition::WorkBuildingResourcesGained { .. }
         | Condition::WorkVerticalColumn
         | Condition::WorkOrthogonallyAdjacent
         | Condition::WorkUsedStableAndFenceSpaces

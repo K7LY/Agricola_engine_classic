@@ -2,7 +2,7 @@
 //!
 //! This is deliberately not a complete Agricola engine. Unsupported action
 //! branches remain visible and reject execution. The trace exposes extension
-//! points. Ten majors and 682 handcards execute through explicit effects;
+//! points. Ten majors and 683 handcards execute through explicit effects;
 //! the remaining physical cards are dealt but reject unsupported play.
 
 use serde::{Deserialize, Serialize};
@@ -94,6 +94,7 @@ pub mod styrian_oak;
 pub mod table_conversions;
 mod wood_worker;
 pub mod work_movements;
+mod work_resources;
 pub mod worker_availability;
 pub use crop_fields::{
     CardCropState, CropStackRef, HarvestObservation, HarvestReceiptRef, HarvestUse, SowSite,
@@ -2283,6 +2284,7 @@ impl Game {
         }
         let previous_lease = self.state.card_table.occupation_lease();
         let previous_feeding_order = self.feeding_order();
+        let work_stock = self.work_resource_stock_before(command);
         if self.repeat_projection.is_none()
             && self.golem_first_choice_needs_check(command)
             && !self.golem_choice_preserves_repeat(command)
@@ -2755,6 +2757,9 @@ impl Game {
         }
         self.preserve_action_advance_backing()?;
         self.cap_pieceworker_funding();
+        if let Some(before) = work_stock {
+            self.record_work_resource_gains(before, lifecycle_start);
+        }
         if source == CommandSource::Bot {
             self.undo = None;
         }

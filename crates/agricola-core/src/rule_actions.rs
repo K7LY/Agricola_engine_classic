@@ -3373,7 +3373,11 @@ impl Game {
         &self,
         context: &TimingContext,
     ) -> Option<&cards::WorkPhaseFacts> {
-        (context.target() == Some(Target::WorkPhase)).then_some(&self.state.work_phase_facts)
+        matches!(
+            context.target(),
+            Some(Target::WorkPhase | Target::ReturnHome)
+        )
+        .then_some(&self.state.work_phase_facts)
     }
     pub(crate) fn feeding_opportunity_id(&self) -> Option<u64> {
         if self.state.phase != Phase::Feeding {
@@ -20269,6 +20273,80 @@ mod tests {
         assert_eq!(game, restored);
         assert_eq!(game.state.players[0].inventory, goods(&[(Good::Wood, 2)]));
         assert_eq!(game.state.players[1].inventory, goods(&[(Good::Wood, 1)]));
+    }
+
+    #[test]
+    fn dutch_claypipe_counts_each_work_receipt_before_return_home() {
+        let card = CardId::DutchClaypipe;
+        for (clay, bonus) in [(6, 0), (7, 2)] {
+            let mut game = fixture(0, [vec![card], vec![], vec![], vec![], vec![]]);
+            for p in &mut game.state.players {
+                p.inventory.clear();
+            }
+            game.state
+                .spaces
+                .iter_mut()
+                .find(|s| s.id == "clay_pit")
+                .unwrap()
+                .accumulation = goods(&[(Good::Clay, clay)]);
+            begin_retention_take(&mut game, "clay_pit");
+            finish_retention_take(&mut game);
+            assert_eq!(
+                game.state.work_phase_facts.players[0].building_resources_gained,
+                u64::from(clay)
+            );
+            game.state.current_player = Some(0);
+            apply(
+                &mut game,
+                Command::Place {
+                    player: 0,
+                    worker: 1,
+                    space: "starting_player".into(),
+                },
+            );
+            let play = Command::ChooseCard {
+                player: 0,
+                card,
+                cost: CostChoice::Resources,
+            };
+            until(&mut game, |g| g.legal_actions().contains(&play));
+            apply(&mut game, play);
+            finish_retention_take(&mut game);
+            assert_eq!(game.state.players[0].inventory[&Good::Clay], clay - 1);
+            let food_before = game.state.players[0]
+                .inventory
+                .get(&Good::Food)
+                .copied()
+                .unwrap_or(0);
+            let op = game
+                .operation("return-home-phase", Some(game.state.round_context.round_id))
+                .unwrap();
+            game.state.lifecycle.push_back(LifecycleStep::new(
+                Phase::ReturnHome,
+                1,
+                &op,
+                Some(Boundary::Start),
+                None,
+                LifecycleEffect::None,
+            ));
+            for _ in 0..80 {
+                if game.state.lifecycle.is_empty() && game.state.timing_frames.is_empty() {
+                    break;
+                }
+                let command = game.recommend().expect("home continues");
+                apply(&mut game, command);
+            }
+            assert!(game.state.lifecycle.is_empty() && game.state.timing_frames.is_empty());
+            assert_eq!(
+                game.state.players[0]
+                    .inventory
+                    .get(&Good::Food)
+                    .copied()
+                    .unwrap_or(0),
+                food_before + bonus
+            );
+            assert!(game.work_resource_stock_before(&Command::Advance).is_none());
+        }
     }
 
     #[test]
