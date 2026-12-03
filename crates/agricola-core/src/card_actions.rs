@@ -482,12 +482,22 @@ impl Game {
             }),
         }
     }
-    fn pig_wallow_fields(&self, player: usize) -> impl Iterator<Item = farm::CellId> + '_ {
+    fn returnable_empty_fields(
+        &self,
+        player: usize,
+        card: CardId,
+    ) -> impl Iterator<Item = farm::CellId> + '_ {
         let farm = &self.state.players[player].farm;
-        let remaining = self.available_fence_pieces(player, None);
         farm.empty_fields().into_iter().filter(move |&field| {
             farm.return_empty_field(field)
-                .is_ok_and(|after| after.single_cell_fence_plans(remaining).next().is_some())
+                .is_ok_and(|after| match card {
+                    CardId::AbandonedWillow => true,
+                    CardId::PigWallow => after
+                        .single_cell_fence_plans(self.available_fence_pieces(player, None))
+                        .next()
+                        .is_some(),
+                    _ => false,
+                })
         })
     }
     pub(crate) fn card_farm_facts_for_play(&self, player: usize, card: CardId) -> cards::FarmFacts {
@@ -503,7 +513,10 @@ impl Game {
         pending: Option<&Pending>,
     ) {
         if card == CardId::PigWallow {
-            farm.pig_wallow_possible = self.pig_wallow_fields(player).next().is_some();
+            farm.pig_wallow_possible = self.returnable_empty_fields(player, card).next().is_some();
+        }
+        if card == CardId::AbandonedWillow {
+            farm.empty_physical_fields = self.returnable_empty_fields(player, card).count() as u32;
         }
         if card == CardId::GardenWood {
             farm.unused_house_neighbors = self.state.players[player].farm.unused_house_neighbors();
@@ -1014,17 +1027,29 @@ impl Game {
                     .map_err(|e| RuleError::InvalidFarmPlan(e.to_string()))?;
             }
             ImmediateCardOption::ReturnEmptyField { cell } => {
-                if !self.pig_wallow_fields(player).any(|field| field == cell) {
+                if !self
+                    .returnable_empty_fields(player, source_card)
+                    .any(|field| field == cell)
+                {
                     return Err(RuleError::InvalidFarmPlan(
-                        "unavailable field for Pig Wallow".into(),
+                        "field cannot be returned".into(),
                     ));
                 }
-                let player = &mut self.state.players[player];
-                player.farm = player
+                let actor = &mut self.state.players[player];
+                actor.farm = actor
                     .farm
                     .return_empty_field(cell)
                     .map_err(|error| RuleError::InvalidFarmPlan(error.to_string()))?;
-                player.card_crops.clear_removed_ditch_sites(&player.farm);
+                actor.card_crops.clear_removed_ditch_sites(&actor.farm);
+                if source_card == CardId::AbandonedWillow {
+                    self.queue_card_receipts(
+                        source_card,
+                        activation_event_id,
+                        activation_event_id,
+                        vec![(player, goods(&[(Good::Wood, 4)]))],
+                        action_cause,
+                    )?;
+                }
             }
             ImmediateCardOption::BackDoorFamily { worker } => {
                 self.start_back_door_placement(player, worker, activation_event_id)?
@@ -3385,8 +3410,11 @@ impl Game {
                             self.queue_immediate_card_choice(pending.player,CardId::FishPond,source_activation_event_id,options,pending.action_event_id,pending.action_cause());
                         }
                         cards::Effect::ReturnEmptyField => {
-                            let options=self.pig_wallow_fields(pending.player).map(|cell|ImmediateCardOption::ReturnEmptyField{cell}).collect();
-                            self.queue_immediate_card_choice(pending.player,CardId::PigWallow,source_activation_event_id,options,pending.action_event_id,pending.action_cause());
+                            let source = outcome.quote.card;
+                            let options = self.returnable_empty_fields(pending.player, source)
+                                .map(|cell| ImmediateCardOption::ReturnEmptyField { cell }).collect();
+                            self.queue_immediate_card_choice(pending.player, source, source_activation_event_id,
+                                options, pending.action_event_id, pending.action_cause());
                         }
                         cards::Effect::DiscountNextFamilyFeeding => {
                             let round = self.state.round;
@@ -7846,6 +7874,78 @@ mod tests {
             game.state.players[0].workers[0].as_deref(),
             Some("starting_player")
         );
+    }
+
+    #[test]
+    fn fr_abandoned_willow_returns_only_a_legal_empty_field_and_passes_after_receipt() {
+        let card = CardId::AbandonedWillow;
+        let mut game = fixture();
+        game.state.card_table =
+            CardTable::new([vec![card], vec![], vec![], vec![], vec![]]).unwrap();
+        let cells = [
+            CellId::new(0, 1).unwrap(),
+            CellId::new(1, 1).unwrap(),
+            CellId::new(2, 1).unwrap(),
+        ];
+        let farm = game.state.players[0]
+            .farm
+            .plan(FarmPlan::Plow {
+                cells: cells.to_vec(),
+                source: crate::PlowSource::Ordinary,
+            })
+            .unwrap()
+            .0;
+        game.state.players[0].farm = farm
+            .plan(FarmPlan::Sow {
+                plantings: vec![Planting {
+                    site: cells[0].into(),
+                    crop: Crop::Grain,
+                }],
+            })
+            .unwrap()
+            .0;
+        let wood = game.state.players[0]
+            .inventory
+            .get(&Good::Wood)
+            .copied()
+            .unwrap_or(0);
+        apply(
+            &mut game,
+            Command::Place {
+                player: 0,
+                worker: 0,
+                space: "starting_player".into(),
+            },
+        );
+        let play = Command::ChooseCard {
+            player: 0,
+            card,
+            cost: CostChoice::Resources,
+        };
+        run_until(&mut game, |g| g.legal_actions().contains(&play));
+        apply(&mut game, play);
+        run_until(&mut game, |g| {
+            g.immediate_card_choice_observation().is_some()
+        });
+        let decision = |cell| Command::ChooseImmediateCardEffect {
+            player: 0,
+            source_card: card,
+            option: ImmediateCardOption::ReturnEmptyField { cell },
+        };
+        assert!(!game.legal_actions().contains(&decision(cells[0])));
+        assert!(!game.legal_actions().contains(&decision(cells[1])));
+        apply(&mut game, decision(cells[2]));
+        run_until(&mut game, |g| {
+            g.state.pending.is_none() && g.state.lifecycle.is_empty()
+        });
+        assert!(
+            game.state.players[0]
+                .farm
+                .unused_cells()
+                .contains(&cells[2])
+        );
+        assert_eq!(game.state.players[0].inventory[&Good::Wood], wood + 4);
+        assert!(game.state.card_table.hand(1).unwrap().contains(&card));
     }
 
     #[test]

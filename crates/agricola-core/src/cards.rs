@@ -4508,7 +4508,9 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
         CardId::GoosePond => (CardKind::MinorImprovement, Inventory::new(), 3, 1),
         CardId::ChickenCoop => (CardKind::MinorImprovement, Inventory::new(), 0, 1),
         CardId::FishPond => (CardKind::MinorImprovement, goods(&[(Clay, 1)]), 0, 0),
-        CardId::PigWallow => (CardKind::MinorImprovement, Inventory::new(), 0, 0),
+        CardId::AbandonedWillow | CardId::PigWallow => {
+            (CardKind::MinorImprovement, Inventory::new(), 0, 0)
+        }
         CardId::RotherhamPlow => (CardKind::MinorImprovement, goods(&[(Wood, 2)]), 1, 0),
         CardId::FriendlyPastures => (CardKind::MinorImprovement, goods(&[(Wood, 2)]), 0, 1),
         CardId::Fruitcake => (CardKind::MinorImprovement, goods(&[(Grain, 1)]), 2, 1),
@@ -5146,6 +5148,7 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
             CardId::FishPond | CardId::PoppyField => {
                 Prerequisite::MinimumUnusedFarmCells { minimum: 1 }
             }
+            CardId::AbandonedWillow => Prerequisite::EmptyPhysicalFields { minimum: 1 },
             CardId::PigWallow => Prerequisite::ReturnableFieldAndSinglePasture,
             CardId::BackDoor => Prerequisite::RevealedFamilyGrowthAndAvailablePerson,
             CardId::Remodeling => Prerequisite::WoodenHouseAndRemovableStable,
@@ -5330,6 +5333,7 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
                 | CardId::ExtraEffort
                 | CardId::ItinerantLaborers
                 | CardId::PrizeWinningSheep
+                | CardId::AbandonedWillow
                 | CardId::PigWallow
                 | CardId::MiniPasture
                 | CardId::Field
@@ -11878,6 +11882,7 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
         | CardId::FarmersBall
         | CardId::Yoke
         | CardId::OxTeam
+        | CardId::AbandonedWillow
         | CardId::PigWallow
         | CardId::MiniPasture
         | CardId::Lover
@@ -15837,6 +15842,9 @@ pub fn on_play_with_facts(
     }
     if id == CardId::FishPond {
         return Ok(vec![Effect::PlaceFishPond]);
+    }
+    if id == CardId::AbandonedWillow {
+        return Ok(vec![Effect::ReturnEmptyField]);
     }
     if id == CardId::PigWallow {
         return Ok(vec![
