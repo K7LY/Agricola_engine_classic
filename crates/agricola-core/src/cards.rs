@@ -4329,6 +4329,7 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
         CardId::Caregiver | CardId::TravelAgent | CardId::SeedScatterer => {
             (CardKind::Occupation, Inventory::new(), 0, 0)
         }
+        CardId::SodaProducer => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::SixthSenseAcademy => (CardKind::MinorImprovement, goods(&[(Food, 2)]), 1, 0),
         CardId::Archway => (CardKind::MinorImprovement, goods(&[(Clay, 2)]), 0, 4),
         CardId::RiverPort => (CardKind::MinorImprovement, goods(&[(Food, 1)]), 0, 1),
@@ -7896,6 +7897,20 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
             a.condition = Condition::OwnerUnusedPeopleAtHome { minimum: 2 };
             d.abilities.push(a);
         }
+        CardId::SodaProducer => {
+            for space in ["fishing", "reed_bank"] {
+                let mut a = ability(
+                    Target::ActionUse,
+                    Selector::OwnerActionSpace { space },
+                    vec![],
+                );
+                a.effect = AbilityEffect::StoreSupplyGood {
+                    good: Stone,
+                    amount: std::num::NonZeroU32::MIN,
+                };
+                d.abilities.push(a);
+            }
+        }
         CardId::TravelAgent => {
             for good in [Grain, Wood, Clay, Reed, Sheep] {
                 let mut a = ability(
@@ -10486,6 +10501,11 @@ pub enum CostChoiceWithSource<S> {
         budget: CardFoodBudgetWithSource<S>,
         base: Box<CostChoiceWithSource<S>>,
     },
+    CardMaterials {
+        source: S,
+        goods: Inventory,
+        base: Box<CostChoiceWithSource<S>>,
+    },
     Resources,
     OccupationFeeDiscount {
         source: S,
@@ -10524,6 +10544,11 @@ impl<'de, S: Deserialize<'de>> Deserialize<'de> for CostChoiceWithSource<S> {
                 budget: CardFoodBudgetWithSource<S>,
                 base: Box<CostChoiceWithSource<S>>,
             },
+            CardMaterials {
+                source: S,
+                goods: Inventory,
+                base: Box<CostChoiceWithSource<S>>,
+            },
             Resources {},
             OccupationFeeDiscount {
                 source: S,
@@ -10553,6 +10578,15 @@ impl<'de, S: Deserialize<'de>> Deserialize<'de> for CostChoiceWithSource<S> {
         }
         Ok(match Input::<S>::deserialize(deserializer)? {
             Input::OccupationCardFood { budget, base } => Self::OccupationCardFood { budget, base },
+            Input::CardMaterials {
+                source,
+                goods,
+                base,
+            } => Self::CardMaterials {
+                source,
+                goods,
+                base,
+            },
             Input::Resources {} => Self::Resources,
             Input::OccupationFeeDiscount { source } => Self::OccupationFeeDiscount { source },
             Input::WoodCarver { base } => Self::WoodCarver { base },
@@ -10585,6 +10619,15 @@ impl<S> CostChoiceWithSource<S> {
                     source: map(budget.source)?,
                     maximum: budget.maximum,
                 },
+                base: Box::new((*base).try_map_source(map)?),
+            },
+            Self::CardMaterials {
+                source,
+                goods,
+                base,
+            } => CostChoiceWithSource::CardMaterials {
+                source: map(source)?,
+                goods,
                 base: Box::new((*base).try_map_source(map)?),
             },
             Self::Resources => CostChoiceWithSource::Resources,
@@ -10621,9 +10664,9 @@ impl<S> CostChoiceWithSource<S> {
     pub(crate) fn uses_wood_carver(&self) -> bool {
         match self {
             Self::WoodCarver { .. } => true,
-            Self::ResourceSubstitution { base, .. } | Self::ResourceReduction { base, .. } => {
-                base.uses_wood_carver()
-            }
+            Self::ResourceSubstitution { base, .. }
+            | Self::ResourceReduction { base, .. }
+            | Self::CardMaterials { base, .. } => base.uses_wood_carver(),
             _ => false,
         }
     }
@@ -10633,7 +10676,9 @@ impl CostChoiceWithSource<crate::occupation_sources::RuleSource> {
     pub(crate) fn occupation_fee_source(&self) -> Option<crate::occupation_sources::RuleSource> {
         match self {
             Self::OccupationFeeDiscount { source } => Some(*source),
-            Self::OccupationCardFood { base, .. } => base.occupation_fee_source(),
+            Self::OccupationCardFood { base, .. } | Self::CardMaterials { base, .. } => {
+                base.occupation_fee_source()
+            }
             _ => None,
         }
     }
@@ -10780,7 +10825,9 @@ pub(crate) fn resource_reduction_sources(
     let mut choice = choice;
     loop {
         match choice {
-            CostChoice::WoodCarver { base } => choice = base,
+            CostChoice::WoodCarver { base } | CostChoice::CardMaterials { base, .. } => {
+                choice = base
+            }
             CostChoice::ResourceSubstitution { from, to, base, .. } => {
                 definition.cost = substitute_resource(definition.cost, *from, *to)?;
                 choice = base;
@@ -10809,6 +10856,12 @@ fn is_free_improvement(id: CardId, owned_cards: &[CardId]) -> Result<bool, CardE
     }
     Ok(false)
 }
+const WELL_IMPROVEMENTS: &[CardId] = &[CardId::Well, CardId::VillageWell, CardId::BackyardWell];
+
+pub(crate) fn is_well_improvement(card: CardId) -> bool {
+    WELL_IMPROVEMENTS.contains(&card)
+}
+
 pub(crate) fn is_building_resource(good: Good) -> bool {
     matches!(good, Good::Wood | Good::Clay | Good::Reed | Good::Stone)
 }
@@ -11145,6 +11198,10 @@ pub struct CardFoodPayment {
     pub amount: std::num::NonZeroU32,
 }
 impl PlayQuote {
+    pub(crate) fn has_payment(&self) -> bool {
+        !self.pay.is_empty() || self.card_food.is_some() || !self.card_materials.is_empty()
+    }
+
     pub(crate) fn total_payment(&self) -> Result<Inventory, CardError> {
         let mut total = self.pay.clone();
         if let Some(payment) = self.card_food {
@@ -11152,6 +11209,14 @@ impl PlayQuote {
             *food = food
                 .checked_add(payment.amount.get())
                 .ok_or(CardError::QuantityOverflow)?;
+        }
+        for payment in &self.card_materials {
+            for (&good, &amount) in &payment.goods {
+                let total = total.entry(good).or_default();
+                *total = total
+                    .checked_add(amount)
+                    .ok_or(CardError::QuantityOverflow)?;
+            }
         }
         Ok(total)
     }
@@ -11206,8 +11271,16 @@ pub(crate) fn split_card_food(
 }
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
+pub struct CardMaterialPayment {
+    pub source: crate::occupation_sources::RuleSource,
+    pub goods: Inventory,
+}
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct PlayQuote {
     pub card: CardId,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub card_materials: Vec<CardMaterialPayment>,
     pub pay: Inventory,
     pub card_food: Option<CardFoodPayment>,
     pub return_cards: Vec<CardId>,
@@ -11261,6 +11334,35 @@ pub fn plan_play(
             return Err(CardError::InvalidCostChoice);
         }
         return split_card_food_budget(plan_play(id, ctx, *base)?, budget);
+    }
+    if let CostChoice::CardMaterials {
+        source,
+        goods,
+        base,
+    } = choice
+    {
+        if !ctx.owned_cards.contains(&source.card())
+            || source.card() != CardId::SodaProducer
+            || !is_well_improvement(id)
+            || goods.len() != 1
+            || goods.get(&Good::Stone).copied().unwrap_or(0) == 0
+        {
+            return Err(CardError::InvalidCostChoice);
+        }
+        let mut quote = plan_play(id, ctx, *base)?;
+        if quote
+            .card_materials
+            .iter()
+            .any(|payment| payment.source == source)
+        {
+            return Err(CardError::InvalidCostChoice);
+        }
+        crate::farm_actions::pay_inventory(&mut quote.pay, &goods)
+            .map_err(|_| CardError::InvalidCostChoice)?;
+        quote
+            .card_materials
+            .push(CardMaterialPayment { source, goods });
+        return Ok(quote);
     }
     if ctx.owned_cards.contains(&id) {
         return Err(CardError::AlreadyOwned);
@@ -11734,6 +11836,7 @@ pub fn plan_play(
     }
     Ok(PlayQuote {
         card_food: None,
+        card_materials: vec![],
         card: id,
         pay,
         return_cards,

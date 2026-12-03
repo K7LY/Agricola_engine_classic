@@ -5534,6 +5534,17 @@ impl Game {
                                         == Some(pending.space.as_str())
                             })
                     }
+                    Effect::StoreSupplyGood {
+                        source: CardId::SodaProducer,
+                        ..
+                    } => self.state.pending.as_ref().is_some_and(|pending| {
+                        pending.completion.is_work_turn()
+                            && pending.action_event_id == operation_event_id
+                            && self.state.players[pending.player]
+                                .person_location(pending.worker)
+                                .and_then(|location| location.as_deref())
+                                == Some(pending.space.as_str())
+                    }),
                     Effect::Irrigate { .. } => self.has_irrigation_choice(owner, &timing_operation),
                     Effect::HarvestWinterRoom { .. } => self.winter_room_source(owner).is_some(),
                     Effect::ClaimMinerStone { .. } => {
@@ -10973,7 +10984,10 @@ impl Game {
                     } => {
                         if binding.card() == CardId::FishPond {
                             "fishing-food-store"
-                        } else if matches!(binding.card(), CardId::Headmaster | CardId::PeltRoof) {
+                        } else if matches!(
+                            binding.card(),
+                            CardId::Headmaster | CardId::PeltRoof | CardId::SodaProducer
+                        ) {
                             "supply-goods-store"
                         } else {
                             "conversion-goods-store"
@@ -21562,6 +21576,98 @@ mod tests {
         assert!(game.state.players[0].inventory.is_empty());
         assert_eq!(game.state.card_table.occupation_count(0).unwrap(), 0);
         assert!(game.state.card_table.hand(1).unwrap().contains(&card));
+    }
+
+    #[test]
+    fn soda_producer_reserves_stone_for_the_well_and_debits_it_on_payment() {
+        let card = CardId::SodaProducer;
+        let mut game = fixture(0, [vec![card], vec![], vec![], vec![], vec![]]);
+        activate(&mut game, 0, card);
+        game.state.players[0].inventory = goods(&[(Good::Stone, 2), (Good::Wood, 1)]);
+        apply(
+            &mut game,
+            Command::Place {
+                player: 0,
+                worker: 0,
+                space: "fishing".into(),
+            },
+        );
+        for _ in 0..70 {
+            if game.state.pending.is_none() && game.state.lifecycle.is_empty() {
+                break;
+            }
+            let step = game
+                .recommend()
+                .expect("Soda Producer fishing continuation");
+            apply(&mut game, step);
+        }
+        let source = game.state.card_table.rule_source(0, card).unwrap();
+        assert_eq!(
+            game.stored_materials(source),
+            Some(&goods(&[(Good::Stone, 1)]))
+        );
+        assert_eq!(game.state.players[0].inventory[&Good::Stone], 2);
+
+        let destination = "major_or_minor";
+        let round = game.scheduled_space_round(destination).unwrap();
+        game.state.round = round;
+        if !game
+            .state
+            .spaces
+            .iter()
+            .any(|space| space.id == destination)
+        {
+            game.state.spaces.push(round_space(destination));
+        }
+        game.state.current_player = Some(0);
+        apply(
+            &mut game,
+            Command::Place {
+                player: 0,
+                worker: 1,
+                space: destination.into(),
+            },
+        );
+        until(&mut game, |g| {
+            g.state.lifecycle.is_empty()
+                && g.state
+                    .pending
+                    .as_ref()
+                    .is_some_and(|pending| pending.stage == Stage::ActionChoice)
+        });
+        let cost = CostChoice::CardMaterials {
+            source,
+            goods: goods(&[(Good::Stone, 1)]),
+            base: Box::new(CostChoice::Resources),
+        };
+        let foreign = Command::ChooseCard {
+            player: 0,
+            card: CardId::Joinery,
+            cost: cost.clone(),
+        };
+        assert!(game.apply("soda-stone-for-non-well", foreign).is_err());
+        let well = Command::ChooseCard {
+            player: 0,
+            card: CardId::Well,
+            cost,
+        };
+        assert!(game.legal_actions().contains(&well));
+        apply(&mut game, well);
+        until(&mut game, |g| {
+            g.state.pending.is_none() && g.state.lifecycle.is_empty()
+        });
+        assert!(
+            game.state
+                .card_table
+                .owned(0)
+                .unwrap()
+                .contains(&CardId::Well)
+        );
+        assert!(
+            game.stored_materials(source)
+                .is_some_and(Inventory::is_empty)
+        );
+        assert!(!game.state.players[0].inventory.contains_key(&Good::Stone));
     }
 
     #[test]

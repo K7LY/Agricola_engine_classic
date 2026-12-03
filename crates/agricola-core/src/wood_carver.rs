@@ -80,6 +80,7 @@ impl Game {
         if cards::metadata(card).kind == cards::CardKind::Occupation {
             choices.extend(self.occupation_cost_choices(1).into_iter().skip(1));
         }
+        self.extend_material_card_choices(player, card, &mut choices);
         choices
     }
     #[allow(clippy::too_many_arguments)]

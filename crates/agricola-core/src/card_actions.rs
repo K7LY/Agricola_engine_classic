@@ -502,7 +502,7 @@ impl Game {
             ));
         }
     }
-    fn card_play_conditions_for(
+    pub(crate) fn card_play_conditions_for(
         &self,
         player: usize,
         card: CardId,
@@ -1622,6 +1622,14 @@ impl Game {
         let player = plan.player();
         let mut error = RuleError::InsufficientGoods;
         for plan in self.village_school_card_quotes(plan, pending) {
+            if plan
+                .quote()
+                .card_materials
+                .iter()
+                .any(|payment| !self.material_payment_valid(player, payment))
+            {
+                continue;
+            }
             let payment = &plan.quote().pay;
             let village_school = plan.card() == CardId::Hammer
                 && !plan.uses_village_school()
@@ -2120,12 +2128,11 @@ impl Game {
             Some(&pending),
         )?;
         pending.card_event_id = Some(self.allocate_id()?);
-        pending.card_payment_event_id =
-            if prepared.quote().pay.is_empty() && prepared.quote().card_food.is_none() {
-                None
-            } else {
-                Some(self.allocate_id()?)
-            };
+        pending.card_payment_event_id = if !prepared.quote().has_payment() {
+            None
+        } else {
+            Some(self.allocate_id()?)
+        };
         pending.card_play = Some(prepared);
         pending.stage = Stage::CardBefore;
         self.state.pending = Some(pending);
@@ -2351,6 +2358,9 @@ impl Game {
                 if let Some(payment) = prepared.quote().card_food {
                     self.pay_card_food(pending.player, payment)?;
                 }
+                for payment in &prepared.quote().card_materials {
+                    self.pay_card_materials(pending.player, payment)?;
+                }
                 farm_actions::pay_inventory(
                     &mut self.state.players[pending.player].inventory,
                     &prepared.quote().pay,
@@ -2412,12 +2422,7 @@ impl Game {
                             contextual_cost,
                             self.state.round,
                         ) {
-                            Ok(prepared)
-                                if prepared.quote().pay.is_empty()
-                                    && prepared.quote().card_food.is_none() =>
-                            {
-                                Some(prepared)
-                            }
+                            Ok(prepared) if !prepared.quote().has_payment() => Some(prepared),
                             Ok(_) | Err(_) => {
                                 Self::return_to_card_choice(pending);
                                 return Ok(Stage::ActionChoice);
