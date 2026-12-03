@@ -31,7 +31,7 @@ pub struct PlowUpgradeRule {
     pub allowed_spaces: PlowSpaces,
     pub other_player_food_fee: Option<u32>,
     pub maximum_fields: u32,
-    pub maximum_uses: u32,
+    pub maximum_uses: Option<u32>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -141,16 +141,18 @@ impl Game {
                             .and_then(|uses| uses.get(&player))
                             .copied()
                             .unwrap_or(0);
-                        (used < rule.maximum_uses).then_some((
-                            PlowUseRef {
-                                card,
-                                owner,
-                                acting_player: player,
-                                food_fee,
-                                activation_event_id,
-                            },
-                            rule,
-                        ))
+                        rule.maximum_uses
+                            .is_none_or(|limit| used < limit)
+                            .then_some((
+                                PlowUseRef {
+                                    card,
+                                    owner,
+                                    acting_player: player,
+                                    food_fee,
+                                    activation_event_id,
+                                },
+                                rule,
+                            ))
                     })
             })
             .collect()

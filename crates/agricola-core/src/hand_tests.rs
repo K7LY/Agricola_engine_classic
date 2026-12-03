@@ -1244,7 +1244,7 @@ fn k_ploughs_printed_costs_and_ordinary_space_limits() {
         );
         assert_eq!(definition.printed_points, 0);
         assert!(definition.modifiers.iter().any(|modifier| matches!(modifier,
-            cards::Modifier::PlowUpgrade { rule } if rule.maximum_fields == 3 && rule.maximum_uses == uses
+            cards::Modifier::PlowUpgrade { rule } if rule.maximum_fields == 3 && rule.maximum_uses == Some(uses)
                 && rule.allowed_spaces == crate::ploughs::PlowSpaces::PlowField && rule.other_player_food_fee.is_none())));
     }
 }

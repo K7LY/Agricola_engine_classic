@@ -1788,7 +1788,18 @@ impl Farm {
                 cost = self.renovation_cost(route)?;
                 next.0.material = route.destination(self.material())?;
             }
-            FarmPlan::Plow { cells, .. } => {
+            FarmPlan::Plow { cells, source } => {
+                if matches!(
+                    source,
+                    crate::PlowSource::Card {
+                        card: crate::CardId::RotherhamPlow
+                    }
+                ) && !matches!(cells.as_slice(), [a,b] if a.x().abs_diff(b.x()) > 1 || a.y().abs_diff(b.y()) > 1)
+                {
+                    return Err(invalid(
+                        "Rotherham Plow requires two non-neighboring fields",
+                    ));
+                }
                 if cells.is_empty() {
                     return Err(invalid("plowing requires a cell"));
                 }

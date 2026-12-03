@@ -3940,6 +3940,7 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
         CardId::CattleMarket => (CardKind::MinorImprovement, goods(&[(Sheep, 1)]), 0, 0),
         CardId::GoosePond => (CardKind::MinorImprovement, Inventory::new(), 3, 1),
         CardId::ChickenCoop => (CardKind::MinorImprovement, Inventory::new(), 0, 1),
+        CardId::RotherhamPlow => (CardKind::MinorImprovement, goods(&[(Wood, 2)]), 1, 0),
         CardId::FriendlyPastures => (CardKind::MinorImprovement, goods(&[(Wood, 2)]), 0, 1),
         CardId::Fruitcake => (CardKind::MinorImprovement, goods(&[(Grain, 1)]), 2, 1),
         CardId::ClockworkMan => (CardKind::MinorImprovement, goods(&[(Stone, 1)]), 0, 1),
@@ -6525,14 +6526,16 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
                     | CardId::CrookedPlough => 3,
                     _ => 2,
                 },
-                maximum_uses: if matches!(
-                    id,
-                    CardId::RidingPlough | CardId::MoldboardPlough | CardId::SwingPlough
-                ) {
-                    2
-                } else {
-                    1
-                },
+                maximum_uses: Some(
+                    if matches!(
+                        id,
+                        CardId::RidingPlough | CardId::MoldboardPlough | CardId::SwingPlough
+                    ) {
+                        2
+                    } else {
+                        1
+                    },
+                ),
                 allowed_spaces: if matches!(
                     id,
                     CardId::MoldboardPlough | CardId::SwingPlough | CardId::CrookedPlough
@@ -7312,13 +7315,21 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
             ScheduleRounds::AllFuture,
             ScheduleRepeat::PerTrigger,
         )),
+        CardId::RotherhamPlow => d.modifiers.push(Modifier::PlowUpgrade {
+            rule: crate::ploughs::PlowUpgradeRule {
+                allowed_spaces: crate::ploughs::PlowSpaces::PlowField,
+                other_player_food_fee: None,
+                maximum_fields: 2,
+                maximum_uses: None,
+            },
+        }),
         CardId::IronPlow => {
             d.modifiers.push(Modifier::PlowUpgrade {
                 rule: crate::ploughs::PlowUpgradeRule {
                     allowed_spaces: crate::ploughs::PlowSpaces::PlowField,
                     other_player_food_fee: None,
                     maximum_fields: 2,
-                    maximum_uses: 1,
+                    maximum_uses: Some(1),
                 },
             });
             d.abilities.push(granted_action_ability(

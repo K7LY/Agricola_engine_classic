@@ -96,6 +96,43 @@ fn command(card: Option<CardId>, cells: &[u8]) -> Command {
     }
 }
 #[test]
+fn rotherham_plow_offers_separated_pairs_connected_to_the_existing_fields() {
+    let card = CardId::RotherhamPlow;
+    let mut game = fixture_with_improvements(0, [card, CardId::RidingPlough]);
+    let actor = &mut game.state.players[0];
+    actor.farm = actor
+        .farm
+        .plan(FarmPlan::Plow {
+            cells: vec![CellId::try_from(7).unwrap()],
+            source: PlowSource::Ordinary,
+        })
+        .unwrap()
+        .0;
+    let mut other = game.clone();
+    start(&mut other, "plow_and_sow");
+    assert!(
+        !other
+            .legal_actions()
+            .contains(&command(Some(card), &[6, 8]))
+    );
+    start(&mut game, "plow_field");
+    let separated = command(Some(card), &[6, 8]);
+    assert!(game.legal_actions().contains(&separated));
+    assert!(
+        game.apply("diagonal-rotherham", command(Some(card), &[2, 6]))
+            .is_err()
+    );
+    assert!(
+        game.apply("single-rotherham", command(Some(card), &[8]))
+            .is_err()
+    );
+    apply(&mut game, separated);
+    drive(&mut game, |g| g.state.pending.is_none());
+    assert_eq!(game.state.players[0].farm.fields().len(), 3);
+    assert!(game.upgraded_plow_plans(0,"plow_field").iter().any(|plan|matches!(plan,FarmPlan::Plow{source:PlowSource::Card{card:source},..} if *source==card)));
+}
+
+#[test]
 fn iron_plow_grants_optional_sowing_only_after_its_one_ordinary_plow_upgrade() {
     let card = CardId::IronPlow;
     let mut game = fixture_with_improvements(0, [card, CardId::RidingPlough]);
