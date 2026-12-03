@@ -8,7 +8,7 @@ use crate::rounds::LifecycleEffect;
 use std::collections::VecDeque;
 #[path = "receipt_exchange.rs"]
 mod receipt_exchange;
-pub use receipt_exchange::ReceivedGoodExchange;
+pub use receipt_exchange::{MarketTrade, ReceivedGoodExchange};
 
 fn same_crop_bonus_target(a: CropStackRef, b: CropStackRef) -> bool {
     match (a, b) {
@@ -39,6 +39,9 @@ pub enum PhaseGuestDestination {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum EffectOption {
+    TradeAtMarketSquare {
+        trade: MarketTrade,
+    },
     RetainOneGood {
         good: Good,
     },
@@ -205,6 +208,9 @@ pub enum EffectOption {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum TimingEffect {
+    TradeAtMarketSquare {
+        trades: Vec<MarketTrade>,
+    },
     ReturnRoundFence {
         space: String,
     },
@@ -1372,6 +1378,9 @@ impl HandBinding {
 }
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum TimingChildEffect {
+    TradeAtMarketSquare {
+        trade: MarketTrade,
+    },
     ExchangeReceivedGood {
         origin: String,
         exchange: ReceivedGoodExchange,
@@ -6206,6 +6215,11 @@ impl Game {
                     {
                         None
                     }
+                    Effect::TradeAtMarketSquare
+                        if self.market_square_trades(&frame.context).is_empty() =>
+                    {
+                        None
+                    }
                     Effect::ExchangeReceivedGood
                         if self.alchemist_exchanges(&frame.context).is_empty() =>
                     {
@@ -6948,6 +6962,7 @@ impl Game {
                     .card_table
                     .rule_source(actor, CardId::Alchemist)
                     .is_some()
+                    || self.state.card_table.effect_is_active(CardId::MarketSquare)
             })
         {
             context.remaining_received = Some(receipt.goods.clone());
@@ -7395,7 +7410,8 @@ impl Game {
                         }
                         let decision_player = if matches!(
                             ability.effect,
-                            cards::AbilityEffect::GrantFamilyGrowthToActor
+                            cards::AbilityEffect::TradeAtMarketSquare
+                                | cards::AbilityEffect::GrantFamilyGrowthToActor
                                 | cards::AbilityEffect::BuyMail
                                 | cards::AbilityEffect::PayPlayerFoodForPoints {
                                     payer: cards::FoodPointsPayer::TriggerActor,
@@ -7665,6 +7681,9 @@ impl Game {
                             .draisine_routes(candidate.owner, frame.context.operation.event_id),
                     },
                     Effect::ReturnRoundFence { space } => TimingEffect::ReturnRoundFence { space },
+                    Effect::TradeAtMarketSquare => TimingEffect::TradeAtMarketSquare {
+                        trades: self.market_square_trades(&frame.context),
+                    },
                     Effect::ExchangeReceivedGood => TimingEffect::ExchangeReceivedGood {
                         exchanges: self.alchemist_exchanges(&frame.context),
                     },
@@ -11786,6 +11805,17 @@ impl Game {
                     None,
                 )
             }
+            (Effect::TradeAtMarketSquare, Some(EffectOption::TradeAtMarketSquare { trade }))
+                if self.market_square_trades(&frame.context).contains(trade) =>
+            {
+                (
+                    vec![],
+                    None,
+                    None,
+                    Some(TimingChildEffect::TradeAtMarketSquare { trade: *trade }),
+                    None,
+                )
+            }
             (
                 Effect::ExchangeReceivedGood,
                 Some(EffectOption::ExchangeReceivedGood { exchange }),
@@ -12902,6 +12932,7 @@ impl Game {
                     }
                     TimingChildEffect::DeactivateOccupation { .. }
                     | TimingChildEffect::ReceiveResourceStock { .. } => "goods-receive",
+                    TimingChildEffect::TradeAtMarketSquare { .. } => "goods-pay",
                     TimingChildEffect::ExchangeReceivedGood { .. } => "action-space-goods-place",
                     TimingChildEffect::ReceiveFromActionSpace { .. } => "goods-receive",
                     TimingChildEffect::Distribute { .. } => "action-space-goods-move",
@@ -13371,6 +13402,17 @@ impl Game {
                 TimingChildEffect::Retain { .. } | TimingChildEffect::DoubleActionFood { .. } => {
                     unreachable!("retention adjusts the pending take")
                 }
+                TimingChildEffect::TradeAtMarketSquare { trade } => {
+                    LifecycleEffect::TradeAtMarketSquare {
+                        source: AbilityReceiptSource {
+                            key,
+                            source: binding.source,
+                            trigger_event_id: trigger.event_id,
+                        },
+                        player,
+                        trade: *trade,
+                    }
+                }
                 TimingChildEffect::ExchangeReceivedGood { origin, exchange } => {
                     LifecycleEffect::ExchangeReceivedGood {
                         source: AbilityReceiptSource {
@@ -13614,6 +13656,16 @@ impl Game {
                             .ok_or_else(|| invalid("Bothy visitor lost its place"))?,
                         to: CardId::GardenersBothy.source_id().into(),
                     },
+                    TimingChildEffect::TradeAtMarketSquare { trade } => {
+                        LifecycleSubject::AbilityPayment {
+                            source: AbilityReceiptSource {
+                                key,
+                                source: binding.source,
+                                trigger_event_id: trigger.event_id,
+                            },
+                            goods: trade.payment(),
+                        }
+                    }
                     TimingChildEffect::ExchangeReceivedGood { origin, exchange } => {
                         LifecycleSubject::ActionSpaceGoodsPlacement {
                             source_card: binding.card(),
@@ -14773,6 +14825,13 @@ impl Game {
                             key: choice.key,
                             option: EffectOption::GrantAction { action },
                         }
+                    }));
+                }
+                TimingEffect::TradeAtMarketSquare { trades } => {
+                    actions.extend(trades.iter().map(|&trade| Command::ChooseEffectOption {
+                        player: timing.player,
+                        key: choice.key,
+                        option: EffectOption::TradeAtMarketSquare { trade },
                     }));
                 }
                 TimingEffect::ExchangeReceivedGood { exchanges } => {
@@ -28585,6 +28644,137 @@ mod tests {
             goods(&[(Good::Sheep, 1)])
         );
     }
+    #[test]
+    fn pi_market_square_stocks_four_materials_and_pays_the_owner_for_another_players_trade() {
+        let card = CardId::MarketSquare;
+        let mut game = fixture(0, [vec![card], vec![], vec![], vec![], vec![]]);
+        game.state.players[0].inventory = goods(&[(Good::Wood, 2)]);
+        game.state.players[1].inventory = goods(&[(Good::Food, 1)]);
+        apply(
+            &mut game,
+            Command::Place {
+                player: 0,
+                worker: 0,
+                space: "starting_player".into(),
+            },
+        );
+        extra_card_play_select(&mut game, card);
+        until(&mut game, |g| {
+            g.immediate_card_choice_observation().is_some()
+        });
+        assert_eq!(
+            game.immediate_card_choice_observation()
+                .unwrap()
+                .options
+                .len(),
+            35
+        );
+        apply(
+            &mut game,
+            Command::ChooseImmediateCardEffect {
+                player: 0,
+                source_card: card,
+                option: ImmediateCardOption::StockMarketSquare {
+                    goods: goods(&[(Good::Stone, 3), (Good::Reed, 1)]),
+                },
+            },
+        );
+        finish_retention_take(&mut game);
+        assert!(!game.state.players[0].inventory.contains_key(&Good::Wood));
+        let before_fee = game.state.players[0]
+            .inventory
+            .get(&Good::Food)
+            .copied()
+            .unwrap_or(0);
+        let pile = game
+            .state
+            .spaces
+            .iter()
+            .find(|s| s.id == "forest")
+            .unwrap()
+            .accumulation[&Good::Wood];
+        apply(
+            &mut game,
+            Command::Place {
+                player: 1,
+                worker: 0,
+                space: "forest".into(),
+            },
+        );
+        let key = extra_card_play_offer(&mut game, card);
+        assert_eq!(game.timing_observation().unwrap().player, 1);
+        let command = |give, take| Command::ChooseEffectOption {
+            player: 1,
+            key,
+            option: EffectOption::TradeAtMarketSquare {
+                trade: MarketTrade { give, take },
+            },
+        };
+        assert!(
+            !game
+                .legal_actions()
+                .contains(&command(Good::Reed, Good::Stone))
+        );
+        apply(&mut game, command(Good::Wood, Good::Stone));
+        finish_retention_take(&mut game);
+        assert_eq!(
+            game.state.players[1].inventory,
+            goods(&[(Good::Wood, pile - 1), (Good::Stone, 1)])
+        );
+        assert_eq!(game.state.players[0].inventory[&Good::Food], before_fee + 1);
+        let source = game.state.card_table.rule_source(0, card).unwrap();
+        assert_eq!(
+            game.stored_goods_for_source(source),
+            Some(&goods(&[
+                (Good::Stone, 2),
+                (Good::Reed, 1),
+                (Good::Wood, 1)
+            ]))
+        );
+        assert!(game.state.lifecycle_trace.iter().any(|e| e.boundary.is_none() && e.actor==Some(0)
+            && matches!(&e.result,Some(LifecycleResult::AbilityReceipt {from:GoodsSource::PlayerStock {player:1}, goods:paid,..}) if *paid == goods(&[(Good::Food,1)]))));
+    }
+
+    #[test]
+    fn pi_market_square_owner_needs_food_and_must_trade_a_different_resource() {
+        let card = CardId::MarketSquare;
+        let mut game = take_retention_fixture(&[card], "forest", goods(&[(Good::Wood, 1)]));
+        let activation = game.state.card_table.activation(card).unwrap().event_id;
+        game.stock_market_square(
+            0,
+            card,
+            activation,
+            goods(&[(Good::Wood, 2), (Good::Reed, 2)]),
+        )
+        .unwrap();
+        let mut foodless = game.clone();
+        begin_retention_take(&mut foodless, "forest");
+        until(&mut foodless, |g| {
+            g.timing_observation().is_some() || g.state.pending.is_none()
+        });
+        assert!(foodless.timing_observation().is_none());
+        game.state.players[0].inventory = goods(&[(Good::Food, 1)]);
+        begin_retention_take(&mut game, "forest");
+        let key = extra_card_play_offer(&mut game, card);
+        let command = |take| Command::ChooseEffectOption {
+            player: 0,
+            key,
+            option: EffectOption::TradeAtMarketSquare {
+                trade: MarketTrade {
+                    give: Good::Wood,
+                    take,
+                },
+            },
+        };
+        assert!(!game.legal_actions().contains(&command(Good::Wood)));
+        apply(&mut game, command(Good::Reed));
+        finish_retention_take(&mut game);
+        assert_eq!(
+            game.state.players[0].inventory,
+            goods(&[(Good::Food, 1), (Good::Reed, 1)])
+        );
+    }
+
     #[test]
     fn pi_alchemist_returns_the_received_animal_and_uses_real_board_stock() {
         let card = CardId::Alchemist;

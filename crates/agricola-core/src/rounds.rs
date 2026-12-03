@@ -1061,6 +1061,11 @@ pub(crate) struct PastureReceiptPlacement {
 }
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) enum LifecycleEffect {
+    TradeAtMarketSquare {
+        source: AbilityReceiptSource,
+        player: usize,
+        trade: crate::rule_actions::MarketTrade,
+    },
     ExchangeReceivedGood {
         source: AbilityReceiptSource,
         origin: String,
@@ -7094,6 +7099,16 @@ impl Game {
                     .pawn_improvement(player, card)
                     .map_err(crate::card_actions::card_error)?;
                 step.event.result = Some(LifecycleResult::PawnImprovement { source, card });
+            }
+            LifecycleEffect::TradeAtMarketSquare {
+                source,
+                player,
+                trade,
+            } => {
+                self.complete_market_square_trade(player, source, trade, &step.event.operation)?;
+                step.event.result = Some(LifecycleResult::Payment {
+                    goods: trade.payment(),
+                });
             }
             LifecycleEffect::ExchangeReceivedGood {
                 source,

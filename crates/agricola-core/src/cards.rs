@@ -1266,6 +1266,7 @@ pub enum AbilityEffect {
     HouseBoatFishing,
     UndertakeMonasticVow,
     TakeBuildingResourceFromOtherSpace,
+    TradeAtMarketSquare,
     ExchangeReceivedGood,
     DraisineRoute,
     JoyHouseLodging,
@@ -3834,6 +3835,7 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
         | CardId::PestExterminator
         | CardId::MarriageCounselor
         | CardId::WoundedVeteran => (CardKind::Occupation, Inventory::new(), 0, 0),
+        CardId::MarketSquare => (CardKind::MinorImprovement, goods(&[(Wood, 2)]), 0, 1),
         CardId::FishingPier => (CardKind::MinorImprovement, goods(&[(Wood, 2)]), 1, 1),
         CardId::WoodenDraisine => (CardKind::MinorImprovement, goods(&[(Wood, 2)]), 0, 0),
         CardId::GiftTable => (CardKind::MinorImprovement, goods(&[(Wood, 1)]), 0, 0),
@@ -7867,6 +7869,12 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
                 gains: vec![],
             };
             d.abilities.push(hire);
+        }
+        CardId::MarketSquare => {
+            let mut exchange = ability(Target::GoodsReceive, Selector::AnyPlayer, vec![]);
+            exchange.execution = Execution::Optional;
+            exchange.effect = AbilityEffect::TradeAtMarketSquare;
+            d.abilities.push(exchange);
         }
         CardId::Alchemist => {
             let mut exchange = ability(Target::GoodsReceive, Selector::Owner, vec![]);
@@ -12017,8 +12025,11 @@ fn is_free_improvement(id: CardId, owned_cards: &[CardId]) -> Result<bool, CardE
 pub(crate) fn is_building_resource(good: Good) -> bool {
     matches!(good, Good::Wood | Good::Clay | Good::Reed | Good::Stone)
 }
-/// Enumerate bounded allocations; each chosen unit reduces one printed resource.
-fn resource_reduction_choices(base: &Inventory, maximum: u32) -> Result<Vec<Inventory>, CardError> {
+/// Allocate building resources up to the available stock and requested total.
+fn building_resource_allocations(
+    base: &Inventory,
+    maximum: u32,
+) -> Result<Vec<Inventory>, CardError> {
     let resources: Vec<_> = base
         .iter()
         .filter(|(good, amount)| is_building_resource(**good) && **amount > 0)
@@ -12202,7 +12213,7 @@ fn cost_choices_for_definition(
     for base in ordinary {
         let branch = branch_resources(&d.cost, &base)?;
         let maximum = selected_resource_reduction(id, owned_cards, farm, &branch)?;
-        let reductions = resource_reduction_choices(&branch, maximum)?;
+        let reductions = building_resource_allocations(&branch, maximum)?;
         if reductions.is_empty() {
             choices.push(base);
         } else {
@@ -14814,6 +14825,7 @@ pub enum Effect {
         options: Vec<Good>,
     },
     TakeBuildingResourceFromOtherSpace,
+    TradeAtMarketSquare,
     ExchangeReceivedGood,
     DraisineRoute,
     JoyHouseLodging,
@@ -15347,6 +15359,22 @@ pub fn on_play_with_facts(
     }
     if id == CardId::Raspberries {
         return Ok(vec![Effect::PlaceRaspberries { source: id }]);
+    }
+    if id == CardId::MarketSquare {
+        let supply = goods(&[
+            (Good::Wood, 4),
+            (Good::Clay, 4),
+            (Good::Reed, 4),
+            (Good::Stone, 4),
+        ]);
+        let options = building_resource_allocations(&supply, 4)?
+            .into_iter()
+            .map(|goods| crate::ImmediateCardOption::StockMarketSquare { goods })
+            .collect();
+        return Ok(vec![Effect::ChooseImmediate {
+            source: id,
+            options,
+        }]);
     }
     if id == CardId::GoldMedal {
         return Ok(vec![Effect::ChooseImmediate {
@@ -18645,6 +18673,17 @@ pub fn trigger_effect(
             Effect::ReturnRoundFence {
                 space: space.to_string(),
             }
+        }
+        AbilityEffect::TradeAtMarketSquare => {
+            if !ctx.card_facts.goods_receipt.is_some_and(|r| {
+                r.action_origin(ctx.action_space).is_some()
+                    && r.goods
+                        .iter()
+                        .any(|(&good, &count)| is_building_resource(good) && count > 0)
+            }) {
+                return Ok(None);
+            }
+            Effect::TradeAtMarketSquare
         }
         AbilityEffect::ExchangeReceivedGood => {
             if !ctx.card_facts.goods_receipt.is_some_and(|receipt| {
@@ -22215,12 +22254,15 @@ mod k_manufacturer_cost_tests {
         let printed = goods(&[(Good::Wood, 1), (Good::Stone, 1), (Good::Food, 10)]);
         let both = goods(&[(Good::Wood, 1), (Good::Stone, 1)]);
         assert_eq!(
-            resource_reduction_choices(&printed, 2).unwrap(),
+            building_resource_allocations(&printed, 2).unwrap(),
             vec![both.clone()]
         );
-        assert_eq!(resource_reduction_choices(&printed, 3).unwrap(), vec![both]);
         assert_eq!(
-            resource_reduction_choices(&goods(&[(Good::Wood, u32::MAX), (Good::Clay, 1)]), 2),
+            building_resource_allocations(&printed, 3).unwrap(),
+            vec![both]
+        );
+        assert_eq!(
+            building_resource_allocations(&goods(&[(Good::Wood, u32::MAX), (Good::Clay, 1)]), 2),
             Err(CardError::QuantityOverflow)
         );
     }

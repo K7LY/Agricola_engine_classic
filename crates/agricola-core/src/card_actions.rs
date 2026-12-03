@@ -702,7 +702,8 @@ impl Game {
         let options: Vec<_> = options
             .into_iter()
             .filter(|option| match option {
-                ImmediateCardOption::KeepDrawnResource { .. }
+                ImmediateCardOption::StockMarketSquare { .. }
+                | ImmediateCardOption::KeepDrawnResource { .. }
                 | ImmediateCardOption::PlaceChiselArrow { .. }
                 | ImmediateCardOption::ParlorRoom { .. }
                 | ImmediateCardOption::StoreFutureFood { .. }
@@ -883,6 +884,9 @@ impl Game {
         let operation = marker.event.operation.clone();
         self.state.lifecycle_trace.push(marker.event);
         match option {
+            ImmediateCardOption::StockMarketSquare { goods } => {
+                self.stock_market_square(player, source_card, activation_event_id, goods)?;
+            }
             ImmediateCardOption::KeepDrawnResource { good } => {
                 self.keep_contortionist_resource(player, &operation, good)?
             }

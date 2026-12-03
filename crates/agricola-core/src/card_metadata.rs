@@ -966,7 +966,9 @@ impl CardId {
     pub const FertilityShrine: Self = Self(113014);
     pub const Pitchfork: Self = Self(113021);
     pub const Alchemist: Self = Self(113001);
-    pub const IMPLEMENTED: [Self; 807] = [
+    pub const MarketSquare: Self = Self(113019);
+    pub const IMPLEMENTED: [Self; 808] = [
+        Self::MarketSquare,
         Self::Alchemist,
         Self::Pitchfork,
         Self::FertilityShrine,
@@ -1872,7 +1874,7 @@ mod tests {
         assert_eq!(counts, [(53, 73), (43, 48), (43, 48)]);
         assert_eq!(Deck::ALL_ACTIVE.len(), 18);
         assert_eq!(all_metadata().len(), 1033);
-        assert_eq!(CardId::IMPLEMENTED.len(), 807);
+        assert_eq!(CardId::IMPLEMENTED.len(), 808);
         assert_eq!(CardId::MAJORS.len(), 10);
         assert_eq!(
             CardId::IMPLEMENTED
@@ -1949,9 +1951,9 @@ mod tests {
                 .iter()
                 .filter(|&&id| metadata(id).kind == CardKind::MinorImprovement)
                 .count(),
-            389
+            390
         );
-        assert_eq!(CardId::IMPLEMENTED.len() - CardId::MAJORS.len(), 797);
+        assert_eq!(CardId::IMPLEMENTED.len() - CardId::MAJORS.len(), 798);
         for id in CardId::MAJORS {
             assert_eq!(metadata(id).kind, CardKind::MajorImprovement);
         }
