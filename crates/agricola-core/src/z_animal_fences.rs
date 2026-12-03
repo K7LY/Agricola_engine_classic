@@ -123,6 +123,9 @@ impl Game {
                 .copied()
                 .unwrap_or(0)
                 .saturating_add(u32::from(discount))
+                .saturating_add(u32::from(
+                    self.willow_stock(player, self.state.pending.as_ref()) > 0,
+                ))
         };
         match action {
             FarmCardAction::PlaceBonfire

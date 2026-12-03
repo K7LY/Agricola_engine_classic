@@ -4284,9 +4284,14 @@ impl Game {
                     Some(step.event.operation.event_id),
                     &mut goods,
                 )?;
+                let personal = self.personal_wood_payment(
+                    source.owner,
+                    Some(step.event.operation.event_id),
+                    goods.clone(),
+                )?;
                 farm_actions::pay_inventory(
                     &mut self.state.players[source.owner].inventory,
-                    &goods,
+                    &personal,
                 )?;
                 step.event.result = Some(LifecycleResult::Payment { goods });
             }
@@ -5275,12 +5280,17 @@ impl Game {
                     Some(step.event.operation.event_id),
                     &mut paid,
                 )?;
-                if !self.action_food_ability_payment_available(player, &paid) {
+                let personal = self.personal_wood_payment(
+                    player,
+                    Some(step.event.operation.event_id),
+                    paid.clone(),
+                )?;
+                if !self.action_food_ability_payment_available(player, &personal) {
                     return Err(RuleError::InsufficientGoods);
                 }
                 let oak = self.validate_oak_payment(player, &source, &goods)?;
                 let stored_crop = self.validate_crop_storage_payment(player, &source, &goods)?;
-                farm_actions::pay_inventory(&mut self.state.players[player].inventory, &paid)?;
+                farm_actions::pay_inventory(&mut self.state.players[player].inventory, &personal)?;
                 if stored_crop || oak {
                     self.record_source_use(source.use_key(), None)?;
                 }
