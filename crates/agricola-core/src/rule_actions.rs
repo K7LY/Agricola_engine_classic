@@ -31615,6 +31615,126 @@ mod tests {
     }
 
     #[test]
+    fn fr_cowboy_and_mother_plows_instead_of_receiving_and_counts_the_third_guest_action() {
+        use crate::worker_availability::{GuestPlacementTiming, GuestUseDecision, GuestWorker};
+        let card = CardId::CowboyAndMother;
+        let mut game = fixture(0, [vec![card], vec![], vec![], vec![], vec![]]);
+        activate(&mut game, 0, card);
+        game.state.round = 12;
+        for (worker, space) in ["forest", "fishing"].into_iter().enumerate() {
+            game.state.current_player = Some(0);
+            apply(
+                &mut game,
+                Command::Place {
+                    player: 0,
+                    worker,
+                    space: space.into(),
+                },
+            );
+            finish_retention_take(&mut game);
+        }
+        let finish_work = |game: &mut Game| {
+            game.capture_work_phase_end();
+            game.state.phase = Phase::WorkPhaseComplete;
+            game.state.current_player = None;
+            apply(game, Command::Advance);
+        };
+
+        let mut guest = game.clone();
+        guest.state.current_player = Some(0);
+        guest.state.players[0].guest_workers.push(GuestWorker {
+            timing: GuestPlacementTiming::Ordinary,
+            use_decision: GuestUseDecision::Accepted,
+            round: 12,
+            space: None,
+        });
+        apply(
+            &mut guest,
+            Command::PlaceGuest {
+                player: 0,
+                guest: 0,
+                space: "day_laborer".into(),
+            },
+        );
+        finish_retention_take(&mut guest);
+        finish_work(&mut guest);
+        assert_eq!(
+            guest.state.work_phase_facts.players[0].completed_board_actions,
+            3
+        );
+        until(&mut guest, |game| {
+            assert!(!game.timing_observation().is_some_and(|timing| {
+                timing
+                    .choices
+                    .iter()
+                    .any(|choice| choice.source_card == card)
+            }));
+            game.state.phase == Phase::ReturnHome
+        });
+
+        let food = game.state.players[0].inventory[&Good::Food];
+        finish_work(&mut game);
+        extra_card_play_offer(&mut game, card);
+        let options = game.timing_observation().unwrap().choices;
+        assert!(options.iter().any(|choice| choice.source_card == card
+            && matches!(
+                &choice.effect,
+                TimingEffect::ChooseReceive { options } if options.len() == 4
+            )));
+        let plow = options
+            .into_iter()
+            .find(|choice| {
+                choice.source_card == card
+                    && matches!(choice.effect, TimingEffect::GrantAction { .. })
+            })
+            .unwrap();
+        apply(
+            &mut game,
+            Command::ChooseEffect {
+                player: 0,
+                key: plow.key,
+            },
+        );
+        until(&mut game, |game| {
+            game.legal_actions().iter().any(|command| {
+                matches!(
+                    command,
+                    Command::ChooseFarm {
+                        plan: farm::FarmPlan::Plow { .. },
+                        ..
+                    }
+                )
+            })
+        });
+        let plow = game
+            .legal_actions()
+            .into_iter()
+            .find(|command| {
+                matches!(
+                    command,
+                    Command::ChooseFarm {
+                        plan: farm::FarmPlan::Plow { .. },
+                        ..
+                    }
+                )
+            })
+            .unwrap();
+        apply(&mut game, plow);
+        until(&mut game, |game| {
+            game.state.pending.is_none()
+                && game.state.players[0].farm.fields().len() == 1
+                && !game.timing_observation().is_some_and(|timing| {
+                    timing
+                        .choices
+                        .iter()
+                        .any(|choice| choice.source_card == card)
+                })
+        });
+        assert_eq!(game.state.players[0].farm.fields().len(), 1);
+        assert_eq!(game.state.players[0].inventory[&Good::Food], food);
+    }
+
+    #[test]
     fn fr_drawing_genius_buys_an_improvement_at_normal_cost_after_the_latest_round_space() {
         let card = CardId::DrawingGenius;
         let minor = CardId::CornSheaf;
