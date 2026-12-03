@@ -1857,6 +1857,9 @@ pub struct ScheduledReceipt {
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum EndScoreRule {
     RectangularFieldsAndPastures,
+    MissingCropBonus {
+        points: u32,
+    },
     Fixed {
         points: u32,
     },
@@ -4718,7 +4721,7 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
         CardId::ClayPath => (CardKind::MinorImprovement, goods(&[(Clay, 3)]), 0, 1),
         CardId::PavedRoad => (CardKind::MinorImprovement, goods(&[(Stone, 5)]), 0, 2),
         CardId::WoodenStrongbox => (CardKind::MinorImprovement, goods(&[(Wood, 1)]), 0, 0),
-        CardId::Horse => (CardKind::MinorImprovement, Inventory::new(), 0, 0),
+        CardId::AppleGarden | CardId::Horse => (CardKind::MinorImprovement, Inventory::new(), 0, 0),
         CardId::Mansion => (
             CardKind::MinorImprovement,
             goods(&[(Wood, 3), (Clay, 3), (Reed, 2), (Stone, 3)]),
@@ -7093,6 +7096,9 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
             rule: EndScoreRule::StableCountThresholds {
                 thresholds: [(3, 1), (4, 2)],
             },
+        }),
+        CardId::AppleGarden => d.modifiers.push(Modifier::EndScore {
+            rule: EndScoreRule::MissingCropBonus { points: 2 },
         }),
         CardId::Horse => d.modifiers.push(Modifier::EndScore {
             rule: EndScoreRule::MissingAnimalTypeBonus { points: 2 },
@@ -14000,6 +14006,15 @@ fn end_score_points(
     });
     let points = match rule {
         EndScoreRule::Fixed { points } => *points,
+        EndScoreRule::MissingCropBonus { points } => {
+            let farm_crops = owner.farm.crops();
+            let has_missing_crop = [Good::Grain, Good::Vegetable].into_iter().any(|crop| {
+                [owner.inventory, &farm_crops, &owner.external_crops]
+                    .into_iter()
+                    .all(|stock| stock.get(&crop).copied().unwrap_or(0) == 0)
+            });
+            u32::from(has_missing_crop) * points
+        }
         EndScoreRule::RectangularFieldsAndPastures => {
             let farm = owner.farm;
             let fields = crate::farm::CellId::all()
@@ -21454,6 +21469,48 @@ mod tests {
             quote_play(CardId::Keys, &context, swap(Good::Stone)),
             Err(CardError::InvalidCostChoice)
         );
+    }
+
+    #[test]
+    fn fr_apple_garden_adds_one_bonus_without_changing_crop_categories() {
+        use crate::farm::{CellId, Crop, FarmPlan, Planting};
+        let card = CardId::AppleGarden;
+        let cell = CellId::new(0, 1).unwrap();
+        let farm = Farm::new()
+            .plan(FarmPlan::Plow {
+                cells: vec![cell],
+                source: crate::PlowSource::Ordinary,
+            })
+            .unwrap()
+            .0
+            .plan(FarmPlan::Sow {
+                plantings: vec![Planting {
+                    site: cell.into(),
+                    crop: Crop::Grain,
+                }],
+            })
+            .unwrap()
+            .0;
+        let inventory = Inventory::new();
+        for (farm, veg, bonus) in [(&Farm::new(), 0, 2), (&farm, 0, 2), (&farm, 1, 0)] {
+            let score = base_score(farm, &inventory);
+            let ctx = ScoreContext {
+                players: &[ScorePlayerContext {
+                    family_members: 2,
+                    worked_people_in_round14: 0,
+                    external_crops: goods(&[(Good::Vegetable, veg)]),
+                    farm,
+                    inventory: &inventory,
+                    housing: &[],
+                    owned_cards: &[card],
+                    played_cards: &[(card, 1)],
+                }],
+                card_animal_states: &[],
+            };
+            let result = evaluate_end_score(&ctx, 0, score.clone()).unwrap();
+            assert_eq!(result.cards, bonus);
+            assert_eq!(result.farm, score.farm);
+        }
     }
 
     #[test]
