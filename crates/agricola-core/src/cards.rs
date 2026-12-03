@@ -4536,6 +4536,7 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
         ),
         CardId::Badger => (CardKind::MinorImprovement, goods(&[(Clay, 1)]), 0, 0),
         CardId::Brickyard => (CardKind::MinorImprovement, Inventory::new(), 2, 0),
+        CardId::Camembert => (CardKind::MinorImprovement, Inventory::new(), 2, 1),
         CardId::FishPond => (CardKind::MinorImprovement, goods(&[(Clay, 1)]), 0, 0),
         CardId::AbandonedWillow | CardId::PigWallow => {
             (CardKind::MinorImprovement, Inventory::new(), 0, 0)
@@ -11977,6 +11978,7 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
         | CardId::AbandonedWillow
         | CardId::Absinthe
         | CardId::BarberShop
+        | CardId::Camembert
         | CardId::PigWallow
         | CardId::MiniPasture
         | CardId::Lover
@@ -15314,6 +15316,7 @@ pub enum Effect {
         source: CardId,
     },
     PlaceBadgerMarker,
+    DistributeVisitorFood,
     MoveBadgerMarker,
     OfferTableConversion {
         source: CardId,
@@ -15961,6 +15964,9 @@ pub fn on_play_with_facts(
                 resolution: ReservationResolution::PlaceNextVisitorFood,
             })
             .collect());
+    }
+    if id == CardId::Camembert {
+        return Ok(vec![Effect::DistributeVisitorFood]);
     }
     if id == CardId::Badger {
         return Ok(vec![Effect::PlaceBadgerMarker]);

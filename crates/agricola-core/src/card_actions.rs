@@ -679,6 +679,34 @@ impl Game {
         );
     }
 
+    fn camembert_food_options(&self, activation_event_id: u64) -> Vec<ImmediateCardOption> {
+        let chosen: std::collections::BTreeSet<_> = self
+            .state
+            .lifecycle_trace
+            .iter()
+            .filter_map(|event| {
+                if event.operation.event_id != activation_event_id || event.boundary.is_some() {
+                    return None;
+                }
+                match event.result.as_ref()? {
+                    LifecycleResult::ImmediateCardChoice {
+                        source_card: CardId::Camembert,
+                        option: ImmediateCardOption::DistributeVisitorFood { space },
+                    } => Some(space.as_str()),
+                    _ => None,
+                }
+            })
+            .collect();
+        if chosen.len() == 3 {
+            return vec![];
+        }
+        self.next_visitor_food_destinations()
+            .into_iter()
+            .filter(|space| !chosen.contains(space.as_str()))
+            .map(|space| ImmediateCardOption::DistributeVisitorFood { space })
+            .collect()
+    }
+
     pub(crate) fn queue_immediate_card_choice(
         &mut self,
         player: usize,
@@ -707,6 +735,7 @@ impl Game {
                 | ImmediateCardOption::FishPondSite { .. }
                 | ImmediateCardOption::ReturnEmptyField { .. }
                 | ImmediateCardOption::MarkActionSpace { .. }
+                | ImmediateCardOption::DistributeVisitorFood { .. }
                 | ImmediateCardOption::BackDoorFamily { .. }
                 | ImmediateCardOption::CarriageBoardPlacement { .. }
                 | ImmediateCardOption::CarriageCardPlacement { .. }
@@ -1026,6 +1055,25 @@ impl Game {
                     .farm
                     .place_card_site(farm::FarmSiteCard::FishPond, cell)
                     .map_err(|e| RuleError::InvalidFarmPlan(e.to_string()))?;
+            }
+            ImmediateCardOption::DistributeVisitorFood { space } => {
+                if source_card != CardId::Camembert
+                    || !self.next_visitor_food_destinations().contains(&space)
+                {
+                    return Err(RuleError::InvalidDecision("invalid Camembert space".into()));
+                }
+                self.add_visitor_food(&space)?;
+                let options = self.camembert_food_options(activation_event_id);
+                if !options.is_empty() {
+                    self.queue_immediate_card_choice(
+                        player,
+                        source_card,
+                        activation_event_id,
+                        options,
+                        parent_event_id.expect("Camembert card action"),
+                        action_cause,
+                    );
+                }
             }
             ImmediateCardOption::MarkActionSpace { space } => {
                 if source_card != CardId::Badger
@@ -3418,6 +3466,11 @@ impl Game {
                         cards::Effect::PlaceFishPond => {
                             let options=self.state.players[pending.player].farm.construction_empty_cells().into_iter().map(|cell|ImmediateCardOption::FishPondSite{cell}).collect();
                             self.queue_immediate_card_choice(pending.player,CardId::FishPond,source_activation_event_id,options,pending.action_event_id,pending.action_cause());
+                        }
+                        cards::Effect::DistributeVisitorFood => {
+                            let options = self.camembert_food_options(source_activation_event_id);
+                            self.queue_immediate_card_choice(pending.player, CardId::Camembert,
+                                source_activation_event_id, options, pending.action_event_id, pending.action_cause());
                         }
                         cards::Effect::PlaceBadgerMarker => {
                             let options = self.badger_initial_spaces()
@@ -7891,6 +7944,77 @@ mod tests {
             game.state.players[0].workers[0].as_deref(),
             Some("starting_player")
         );
+    }
+
+    #[test]
+    fn fr_camembert_funds_three_distinct_spaces_including_an_occupied_one() {
+        let card = CardId::Camembert;
+        let mut game = fixture();
+        game.state.card_table = CardTable::new([
+            vec![card, CardId::Tutor, CardId::Woodcutter],
+            vec![],
+            vec![],
+            vec![],
+            vec![],
+        ])
+        .unwrap();
+        for occupation in [CardId::Tutor, CardId::Woodcutter] {
+            direct_play(&mut game, 0, occupation, CostChoice::Resources);
+        }
+        apply(
+            &mut game,
+            Command::Place {
+                player: 0,
+                worker: 0,
+                space: "starting_player".into(),
+            },
+        );
+        let play = Command::ChooseCard {
+            player: 0,
+            card,
+            cost: CostChoice::Resources,
+        };
+        run_until(&mut game, |g| g.legal_actions().contains(&play));
+        apply(&mut game, play);
+        run_until(&mut game, |g| {
+            g.immediate_card_choice_observation().is_some()
+        });
+        let place_token = |space: &str| Command::ChooseImmediateCardEffect {
+            player: 0,
+            source_card: card,
+            option: ImmediateCardOption::DistributeVisitorFood {
+                space: space.into(),
+            },
+        };
+        assert!(!game.space_occupants("starting_player").is_empty());
+        apply(&mut game, place_token("starting_player"));
+        assert!(
+            !game
+                .legal_actions()
+                .contains(&place_token("starting_player"))
+        );
+        apply(&mut game, place_token("fishing"));
+        apply(&mut game, place_token("day_laborer"));
+        assert!(game.immediate_card_choice_observation().is_none());
+        assert_eq!(game.state.next_visitor_food.len(), 3);
+        run_until(&mut game, |g| g.state.pending.is_none());
+        let food = game.state.players[1]
+            .inventory
+            .get(&Good::Food)
+            .copied()
+            .unwrap_or(0);
+        apply(
+            &mut game,
+            Command::Place {
+                player: 1,
+                worker: 0,
+                space: "day_laborer".into(),
+            },
+        );
+        run_until(&mut game, |g| g.state.pending.is_none());
+        assert_eq!(game.state.players[1].inventory[&Good::Food], food + 3);
+        assert!(!game.state.next_visitor_food.contains_key("day_laborer"));
+        assert_eq!(game.state.next_visitor_food["starting_player"], 1);
     }
 
     #[test]

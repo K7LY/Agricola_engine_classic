@@ -144,6 +144,18 @@ impl Game {
 }
 
 impl Game {
+    pub(crate) fn add_visitor_food(&mut self, space: &str) -> Result<(), RuleError> {
+        let pile = self
+            .state
+            .next_visitor_food
+            .entry(space.into())
+            .or_default();
+        *pile = pile
+            .checked_add(1)
+            .ok_or_else(|| RuleError::InvalidDecision("visitor food overflow".into()))?;
+        Ok(())
+    }
+
     pub(crate) fn next_visitor_food_destinations(&self) -> Vec<String> {
         self.state
             .spaces
@@ -187,12 +199,7 @@ impl Game {
             .complete_reservation(id, self.state.round)
             .map_err(crate::card_actions::card_error)?
             .ok_or_else(|| RuleError::InvalidDecision("visitor food was already placed".into()))?;
-        *self
-            .state
-            .next_visitor_food
-            .entry(space.into())
-            .or_default() += 1;
-        Ok(())
+        self.add_visitor_food(space)
     }
 
     pub(crate) fn golden_helmet_spaces(
@@ -248,11 +255,6 @@ impl Game {
                 "Golden Helmet requires a qualified placement and action space".into(),
             ));
         }
-        *self
-            .state
-            .next_visitor_food
-            .entry(space.into())
-            .or_default() += 1;
-        Ok(())
+        self.add_visitor_food(space)
     }
 }
