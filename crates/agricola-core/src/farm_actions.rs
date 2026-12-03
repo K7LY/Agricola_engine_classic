@@ -265,7 +265,7 @@ impl Game {
             _ => false,
         }
     }
-    fn granted_farm_plan_matches(
+    pub(crate) fn granted_farm_plan_matches(
         &self,
         player: usize,
         action: &cards::GrantedAction,

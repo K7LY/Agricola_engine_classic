@@ -142,6 +142,13 @@ pub enum Crop {
     Reed,
 }
 impl Crop {
+    pub(crate) fn companion(self) -> Option<Self> {
+        match self {
+            Self::Grain => Some(Self::Vegetable),
+            Self::Vegetable => Some(Self::Grain),
+            _ => None,
+        }
+    }
     pub fn good(self) -> Good {
         match self {
             Self::Grain => Good::Grain,
@@ -433,6 +440,14 @@ impl FarmPlan {
         )
     }
 
+    pub(crate) fn sow_plantings_mut(&mut self) -> Option<&mut Vec<Planting>> {
+        match self {
+            Self::Sow { plantings }
+            | Self::SowWithSmallholder { plantings }
+            | Self::SowWithScarecrow { plantings, .. } => Some(plantings),
+            _ => None,
+        }
+    }
     pub(crate) fn sow_plantings(&self) -> Option<&[Planting]> {
         match self {
             Self::Sow { plantings }
@@ -1116,7 +1131,10 @@ impl Farm {
     pub(crate) fn crop_field_equivalent_count(&self) -> u32 {
         self.fields()
             .iter()
-            .map(|&cell| self.field_stacks(cell).len().max(1) as u32)
+            .map(|&cell| {
+                let paired_grain = matches!(self.field_stacks(cell), [a,b] if a.crop == Crop::Grain && b.crop == Crop::Grain);
+                1 + u32::from(paired_grain)
+            })
             .sum()
     }
     pub(crate) fn return_empty_field(&self, field: CellId) -> Result<Self, FarmError> {
@@ -1953,6 +1971,7 @@ impl Farm {
                     crate::crop_fields::SowBase::Ordinary,
                     None,
                     false,
+                    None,
                 );
             }
             FarmPlan::SowWithScarecrow {
@@ -1963,6 +1982,7 @@ impl Farm {
                     crate::crop_fields::SowBase::Ordinary,
                     Some(cell),
                     false,
+                    None,
                 );
             }
             FarmPlan::Fence { edges } => {
@@ -2001,6 +2021,7 @@ impl Farm {
         base: crate::crop_fields::SowBase,
         scarecrow: Option<CellId>,
         resow: bool,
+        mixed_field: Option<CellId>,
     ) -> Result<(Self, Inventory), FarmError> {
         let mut next = self.clone();
         let mut cost = Inventory::new();
@@ -2045,7 +2066,11 @@ impl Farm {
                 ));
             }
             match &mut next.0.cells[cell.index()] {
-                Cell::Field { stacks, .. } if stacks.is_empty() => {
+                Cell::Field { stacks, .. }
+                    if stacks.is_empty()
+                        || (mixed_field == Some(cell)
+                            && matches!(stacks.as_slice(), [stack] if stack.crop.companion() == Some(planting.crop))) =>
+                {
                     let id = CropStackId(next.0.next_stack_id);
                     next.0.next_stack_id = next
                         .0
@@ -2065,12 +2090,10 @@ impl Farm {
                         _ if stacks.len() == 1 => 0,
                         _ => return Err(invalid("multiple planted stacks require a chosen stack")),
                     };
-                    if stacks.iter().any(|stack| stack.crop != planting.crop) {
-                        return Err(invalid("resowing cannot mix resources on a field"));
-                    }
                     let stack = stacks
                         .get_mut(stack_index)
-                        .ok_or_else(|| invalid("resow stack index is absent"))?;
+                        .filter(|stack| stack.crop == planting.crop)
+                        .ok_or_else(|| invalid("resowing requires a stack of the selected crop"))?;
                     stack.count = stack
                         .count
                         .checked_add(base.initial_count(planting.crop))
@@ -2498,10 +2521,10 @@ impl Farm {
                     ));
                 }
                 if stacks.len() > 2
-                    || (stacks.len() == 2 && stacks.iter().any(|stack| stack.crop != Crop::Grain))
+                    || matches!(stacks.as_slice(), [a,b] if !(a.crop == Crop::Grain && b.crop == Crop::Grain || a.crop.companion() == Some(b.crop)))
                 {
                     return Err(FarmError::InvalidState(
-                        "only two independent grain stacks may share a field".into(),
+                        "invalid pair of field crops".into(),
                     ));
                 }
                 for stack in stacks {

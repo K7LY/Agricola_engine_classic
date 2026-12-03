@@ -106,7 +106,7 @@ fn z_scarecrow_two_independent_stacks_share_only_physical_geometry() {
     assert!(planted.plan(planted_plan(cell, false)).is_err());
     let json = serde_json::to_value(&planted).unwrap();
     let mut bad = json.clone();
-    bad["cells"][2]["stacks"][1]["crop"] = serde_json::json!("vegetable");
+    bad["cells"][2]["stacks"][1]["crop"] = serde_json::json!("reed");
     assert!(serde_json::from_value::<Farm>(bad).is_err());
     let mut old = json;
     old["cells"][2]

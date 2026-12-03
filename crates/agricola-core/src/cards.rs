@@ -1115,6 +1115,7 @@ pub enum AbilityEffect {
     ScheduleWine,
     BuyMail,
     VillageSchoolDiscount,
+    MixSownField,
     ResourceLender,
     WoodWorkerTrade,
     GemHunter,
@@ -3705,6 +3706,7 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
         CardId::LovableVagabond => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::MailCoachDriver => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::Herald => (CardKind::Occupation, Inventory::new(), 0, 0),
+        CardId::FarmCart => (CardKind::MinorImprovement, goods(&[(Good::Wood, 3)]), 0, 1),
         CardId::Scarecrow => (CardKind::MinorImprovement, Inventory::new(), 0, 0),
         CardId::GiantPumpkin => (CardKind::MinorImprovement, Inventory::new(), 0, 0),
         CardId::MotherOfTwins => (CardKind::Occupation, Inventory::new(), 0, 0),
@@ -5017,6 +5019,13 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
                 };
                 d.abilities.push(a);
             }
+        }
+        CardId::FarmCart => {
+            let mut mix = ability(Target::CropSow, Selector::Owner, vec![]);
+            mix.trigger.boundary = Boundary::Before;
+            mix.execution = Execution::Optional;
+            mix.effect = AbilityEffect::MixSownField;
+            d.abilities.push(mix);
         }
         CardId::VillageSchool => {
             let mut discount = ability(Target::GoodsPay, Selector::Owner, vec![]);
@@ -13648,6 +13657,7 @@ pub enum Effect {
     RemodelBeforeRenovation {
         source: CardId,
     },
+    MixSownField,
     ResourceLender,
     WoodWorkerTrade,
     ReceiveAnimalOrAlternate {
@@ -17390,6 +17400,7 @@ pub fn trigger_effect(
                 action: GrantedAction::BuildUpToTwoStables { wood_each: 1 },
             }
         }
+        AbilityEffect::MixSownField => Effect::MixSownField,
         AbilityEffect::ResourceLender => Effect::ResourceLender,
         AbilityEffect::WoodWorkerTrade => {
             if !ctx.cause_is_action

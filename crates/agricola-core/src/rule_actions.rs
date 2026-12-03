@@ -56,6 +56,9 @@ pub enum EffectOption {
     PawnImprovement {
         card: CardId,
     },
+    MixSownField {
+        planting: farm::Planting,
+    },
     LendActionResource {
         good: Good,
     },
@@ -201,6 +204,9 @@ pub enum TimingEffect {
     VillageSchoolDiscount {
         positions: Vec<usize>,
         resources: Vec<Good>,
+    },
+    MixSownField {
+        choices: Vec<farm::Planting>,
     },
     LendActionResources {
         resources: Inventory,
@@ -5965,6 +5971,13 @@ impl Game {
                     self.is_between_actions_for_timing(frame),
                 )?;
                 let effect = effect.and_then(|effect| match &effect {
+                    Effect::MixSownField
+                        if self
+                            .farm_cart_choices(binding.owner(), &frame.context.operation)
+                            .is_empty() =>
+                    {
+                        None
+                    }
                     Effect::ResourceLender
                         if self
                             .resource_loan_quote(
@@ -7767,6 +7780,9 @@ impl Game {
                     Effect::ChooseGrantAction { actions, .. } => {
                         TimingEffect::ChooseGrantAction { actions }
                     }
+                    Effect::MixSownField => TimingEffect::MixSownField {
+                        choices: self.farm_cart_choices(candidate.owner, &frame.context.operation),
+                    },
                     Effect::ResourceLender => {
                         let binding = frame
                             .bindings
@@ -9580,6 +9596,29 @@ impl Game {
         let effect = self
             .timing_effect(frame, key)?
             .ok_or_else(|| invalid("effect is not currently applicable"))?;
+        if effect == Effect::MixSownField {
+            let Some(EffectOption::MixSownField { planting }) = option else {
+                return Err(invalid("select a complementary seed and field"));
+            };
+            let operation = frame.context.operation.clone();
+            let frame_id = frame.id;
+            if !self
+                .farm_cart_choices(player, &operation)
+                .contains(planting)
+            {
+                return Err(invalid("Farm Cart choice is no longer available"));
+            }
+            self.close_foreign_timing_checkpoint(player);
+            self.state
+                .timing_frames
+                .last_mut()
+                .expect("current sowing window")
+                .window
+                .choose(key, &live, |candidate| applicable.contains(&candidate.key))
+                .map_err(invalid)?;
+            self.commit_farm_cart_planting(player, planting)?;
+            return self.complete_timing_effect(frame_id, key);
+        }
         if matches!(effect, Effect::ResourceLender) {
             let Some(EffectOption::LendActionResource { good }) = option else {
                 return Err(invalid(
@@ -12990,6 +13029,15 @@ impl Game {
         let mut actions = vec![];
         for choice in &timing.choices {
             match &choice.effect {
+                TimingEffect::MixSownField { choices } => {
+                    actions.extend(choices.iter().cloned().map(|planting| {
+                        Command::ChooseEffectOption {
+                            player: timing.player,
+                            key: choice.key,
+                            option: EffectOption::MixSownField { planting },
+                        }
+                    }));
+                }
                 TimingEffect::LendActionResources { choices, .. } => {
                     actions.extend(choices.iter().map(|&good| Command::ChooseEffectOption {
                         player: timing.player,
