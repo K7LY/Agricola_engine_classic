@@ -1033,6 +1033,7 @@ pub enum CropBonusRule {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum AbilityEffect {
+    RewardDairyAnimalLeader,
     ScheduleWine,
     BuyMail,
     VillageSchoolDiscount,
@@ -4318,6 +4319,7 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
         CardId::GardeningTools => (CardKind::MinorImprovement, goods(&[(Wood, 2)]), 0, 0),
         CardId::FenceHelper => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::BuildingTycoon => (CardKind::Occupation, Inventory::new(), 0, 0),
+        CardId::CheeseMarket => (CardKind::MinorImprovement, Inventory::new(), 0, 0),
         CardId::LoveLetter => (CardKind::MinorImprovement, Inventory::new(), 0, 0),
         CardId::GardenWood => (CardKind::MinorImprovement, goods(&[(Food, 1)]), 0, 0),
         CardId::PlentifulFields => (CardKind::MinorImprovement, Inventory::new(), 0, 0),
@@ -4898,6 +4900,12 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
         CardId::FrontGarden => d.modifiers.push(Modifier::EndScore {
             rule: EndScoreRule::UnusedHomeNeighbors,
         }),
+        CardId::CheeseMarket => {
+            let mut award = ability(Target::Round, Selector::Owner, vec![]);
+            award.trigger.boundary = Boundary::End;
+            award.effect = AbilityEffect::RewardDairyAnimalLeader;
+            d.abilities.push(award);
+        }
         CardId::LoveLetter => {
             let mut reward = ability(
                 Target::FamilyGrowth,
@@ -12760,6 +12768,11 @@ pub fn evaluate_end_score(
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Effect {
+    ReceiveForPlayer {
+        source: CardId,
+        player: usize,
+        goods: Inventory,
+    },
     PlantCardCrop {
         source: CardId,
         crop: crate::farm::Crop,
@@ -14788,6 +14801,32 @@ pub struct WorkPhasePlayerFacts {
     pub built_fences_on_action_space: bool,
 }
 impl<'a> TriggerFacts<'a> {
+    fn dairy_animal_leader(&self) -> Option<usize> {
+        let herd = |facts: &PlayerBoundaryFacts| {
+            let count = |good: Good| u64::from(facts.inventory.get(&good).copied().unwrap_or(0));
+            count(Good::Sheep) + 2 * count(Good::Cattle)
+        };
+        let highest = self
+            .players
+            .iter()
+            .map(herd)
+            .max()
+            .filter(|&count| count > 0)?;
+        if self
+            .players
+            .get(self.owner)
+            .is_some_and(|owner| herd(owner) == highest)
+        {
+            return Some(self.owner);
+        }
+        let mut leaders = self
+            .players
+            .iter()
+            .enumerate()
+            .filter(|(_, facts)| herd(facts) == highest);
+        let (winner, _) = leaders.next()?;
+        leaders.next().is_none().then_some(winner)
+    }
     fn round_action_space(&self, round: u8) -> Option<&'a str> {
         round
             .checked_sub(1)
@@ -16120,6 +16159,19 @@ pub fn trigger_effect(
             .collect::<Inventory>()
     };
     let effect = match a.effect {
+        AbilityEffect::RewardDairyAnimalLeader => {
+            if crate::rounds::is_harvest_round(ctx.round) {
+                return Ok(None);
+            }
+            let Some(player) = ctx.card_facts.dairy_animal_leader() else {
+                return Ok(None);
+            };
+            Effect::ReceiveForPlayer {
+                source: id,
+                player,
+                goods: goods(&[(Good::Grain, 1)]),
+            }
+        }
         AbilityEffect::DivertActionSpaceGoods { good, amount } => {
             if !ctx.cause_is_action || amount == 0 {
                 return Ok(None);

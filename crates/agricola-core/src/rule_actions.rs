@@ -149,6 +149,10 @@ pub enum EffectOption {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum TimingEffect {
+    ReceiveForPlayer {
+        player: usize,
+        goods: Inventory,
+    },
     BuyMail {
         lot: MailLot,
     },
@@ -7100,6 +7104,9 @@ impl Game {
                     }
                     Effect::OfferGrainSale { .. } => TimingEffect::OfferGrainSale,
                     Effect::Receive { goods, .. } => TimingEffect::Receive { goods },
+                    Effect::ReceiveForPlayer { player, goods, .. } => {
+                        TimingEffect::ReceiveForPlayer { player, goods }
+                    }
                     Effect::ChooseConversionOutput { input, outputs, .. } => {
                         TimingEffect::ChooseConversionOutput { input, outputs }
                     }
@@ -9588,6 +9595,14 @@ impl Game {
                 None,
             ),
             (Effect::BakeOpportunity { .. }, None) => (vec![], None, None, None, None),
+            (
+                Effect::ReceiveForPlayer {
+                    player: recipient,
+                    goods,
+                    ..
+                },
+                None,
+            ) => (vec![(recipient, goods)], None, None, None, None),
             (Effect::Receive { goods, .. }, None) => {
                 (vec![(player, goods)], None, None, None, None)
             }
@@ -10192,7 +10207,7 @@ impl Game {
                 }),
                 None,
             ),
-            (Effect::Receive { .. }, Some(_)) => {
+            (Effect::Receive { .. } | Effect::ReceiveForPlayer { .. }, Some(_)) => {
                 return Err(invalid("fixed receipt does not accept an option"));
             }
             (Effect::BakeOpportunity { .. }, Some(_)) => {
@@ -12177,6 +12192,7 @@ impl Game {
                 | TimingEffect::OfferGrainSale
                 | TimingEffect::PlaceCrops { .. }
                 | TimingEffect::Receive { .. }
+                | TimingEffect::ReceiveForPlayer { .. }
                 | TimingEffect::ReceiveOwnerAndOthers { .. }
                 | TimingEffect::StoreStockCrop { .. }
                 | TimingEffect::PayThenReceive { .. }
@@ -12635,6 +12651,60 @@ mod full_harvest_ancestry_tests {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn cheese_market_pays_only_the_qualified_player_at_a_nonharvest_round_end() {
+        for (round, owner_animals, rival_animals, third_sheep, winner) in [
+            (3, (1, 0), (0, 1), 0, Some(1)),
+            (3, (0, 1), (2, 0), 2, Some(0)),
+            (3, (1, 0), (0, 1), 2, None),
+            (3, (0, 0), (0, 0), 0, None),
+            (4, (0, 0), (0, 1), 0, None),
+        ] {
+            let mut game = Game::new(9137, 0).unwrap();
+            let card = CardId::CheeseMarket;
+            game.state.card_table =
+                crate::card_table::CardTable::new([vec![card], vec![], vec![], vec![], vec![]])
+                    .unwrap();
+            activate(&mut game, 0, card);
+            for (i, (sheep, cattle)) in [owner_animals, rival_animals, (third_sheep, 0)]
+                .into_iter()
+                .enumerate()
+            {
+                for (good, n) in [(Good::Sheep, sheep), (Good::Cattle, cattle)] {
+                    if n > 0 {
+                        game.state.players[i].inventory.insert(good, n);
+                    }
+                }
+            }
+            game.state.round = round;
+            game.state.phase = Phase::RoundEnd;
+            game.state.lifecycle.clear();
+            let operation = game.operation("round", None).unwrap();
+            game.state.lifecycle.push_back(LifecycleStep::new(
+                Phase::RoundEnd,
+                round,
+                &operation,
+                Some(Boundary::End),
+                None,
+                LifecycleEffect::None,
+            ));
+            for _ in 0..32 {
+                if game.state.lifecycle.is_empty() && game.state.timing_frames.is_empty() {
+                    break;
+                }
+                let cmd = game.recommend().unwrap();
+                apply(&mut game, cmd);
+            }
+            for (i, person) in game.state.players.iter().enumerate() {
+                assert_eq!(
+                    person.inventory.get(&Good::Grain).copied().unwrap_or(0),
+                    u32::from(winner == Some(i)),
+                    "round {round}, owner {owner_animals:?}, rival {rival_animals:?}"
+                );
+            }
+        }
+    }
+
     fn i_feed_fixture(cards: &[CardId], animals: Inventory) -> Game {
         let feed = CardId::AnimalFeed;
         let mut hands = std::array::from_fn(|_| vec![]);
