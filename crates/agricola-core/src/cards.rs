@@ -2450,6 +2450,8 @@ pub enum Modifier {
     CostReduction {
         rule: CostReduction,
     },
+    CatLoverRoomDiscount,
+    MiserRoomDiscount,
     RoomBaseCost {
         rule: RoomBaseCostRule,
     },
@@ -3010,6 +3012,10 @@ pub enum RoomCostChoice {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct HouseCostPlan {
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub miser: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cat_lover: Option<CatLoverDiscount>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub spars: Option<SparsReed>,
     pub reed: ReedCostPlan,
@@ -3019,6 +3025,79 @@ pub struct HouseCostPlan {
     pub contractor_resource: Option<Good>,
     pub designer: Option<DesignerRoomPlan>,
 }
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CatLoverDiscount {
+    pub wood: u8,
+    pub clay: u8,
+    pub reed: u8,
+    pub stone: u8,
+}
+
+impl CatLoverDiscount {
+    pub(crate) fn choices(cost: &Inventory, limit: u8, stored_reed: u32) -> Vec<Self> {
+        let [wood, clay, reed, stone] = Self::available(cost, limit, stored_reed);
+        let total = limit.min(wood + clay + reed + stone);
+        let mut choices = vec![];
+        if total > 0 {
+            for wood in 0..=wood.min(total) {
+                for clay in 0..=clay.min(total - wood) {
+                    for reed in 0..=reed.min(total - wood - clay) {
+                        let remaining = total - wood - clay - reed;
+                        if remaining <= stone {
+                            choices.push(Self {
+                                wood,
+                                clay,
+                                reed,
+                                stone: remaining,
+                            });
+                        }
+                    }
+                }
+            }
+        }
+        choices
+    }
+
+    fn available(cost: &Inventory, limit: u8, stored_reed: u32) -> [u8; 4] {
+        [Good::Wood, Good::Clay, Good::Reed, Good::Stone].map(|good| {
+            cost.get(&good)
+                .copied()
+                .unwrap_or(0)
+                .saturating_sub(if good == Good::Reed { stored_reed } else { 0 })
+                .min(u32::from(limit)) as u8
+        })
+    }
+
+    pub(crate) fn apply(
+        self,
+        cost: &mut Inventory,
+        limit: u8,
+        stored_reed: u32,
+    ) -> Result<(), CardError> {
+        let max = Self::available(cost, limit, stored_reed);
+        let chosen = [self.wood, self.clay, self.reed, self.stone];
+        let total = chosen.iter().copied().map(u16::from).sum::<u16>();
+        let required = limit.min(max.into_iter().sum());
+        if total == 0
+            || total != u16::from(required)
+            || chosen.into_iter().zip(max).any(|(used, max)| used > max)
+        {
+            return Err(CardError::InvalidCostChoice);
+        }
+        for (good, quantity) in [Good::Wood, Good::Clay, Good::Reed, Good::Stone]
+            .into_iter()
+            .zip(chosen)
+        {
+            if quantity > 0 {
+                *cost.get_mut(&good).expect("validated Cat Lover resource") -= u32::from(quantity);
+            }
+        }
+        cost.retain(|_, amount| *amount > 0);
+        Ok(())
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum ReedCostPlan {
@@ -3187,6 +3266,49 @@ impl RoomCostChoice {
         }
     }
 
+    pub(crate) fn with_cat_lover_discount(self, discount: CatLoverDiscount) -> Self {
+        self.with_room_substitutions(|plan| plan.cat_lover = Some(discount))
+    }
+
+    pub(crate) fn with_miser(self) -> Self {
+        self.with_room_substitutions(|plan| plan.miser = true)
+    }
+
+    pub(crate) fn uses_miser(self) -> bool {
+        matches!(self, Self::Modified { substitutions, .. } | Self::Franki { substitutions, .. } if substitutions.miser)
+    }
+
+    fn with_room_substitutions(self, modify: impl FnOnce(&mut HouseCostPlan)) -> Self {
+        let (base_card, mut substitutions) = match self {
+            Self::Modified {
+                base_card,
+                substitutions,
+            } => (base_card, substitutions),
+            Self::Ordinary | Self::Card { .. } => (
+                match self {
+                    Self::Card { card } => Some(card),
+                    _ => None,
+                },
+                HouseCostPlan {
+                    miser: false,
+                    cat_lover: None,
+                    spars: None,
+                    reed: ReedCostPlan::Ordinary,
+                    frame: None,
+                    construction_discount: None,
+                    contractor_resource: None,
+                    designer: None,
+                },
+            ),
+            Self::Franki { .. } => unreachable!("site discount follows general room substitutions"),
+        };
+        modify(&mut substitutions);
+        Self::Modified {
+            base_card,
+            substitutions,
+        }
+    }
+
     pub(crate) fn with_franki_discount(self, resource: Good) -> Self {
         let (base_card, substitutions) = match self {
             Self::Ordinary | Self::Card { .. } => (
@@ -3195,6 +3317,8 @@ impl RoomCostChoice {
                     _ => None,
                 },
                 HouseCostPlan {
+                    miser: false,
+                    cat_lover: None,
                     spars: None,
                     reed: ReedCostPlan::Ordinary,
                     frame: None,
@@ -3239,7 +3363,9 @@ impl RoomCostChoice {
 }
 impl HouseCostPlan {
     pub(crate) fn is_ordinary(self) -> bool {
-        self.spars.is_none()
+        !self.miser
+            && self.cat_lover.is_none()
+            && self.spars.is_none()
             && self.reed == ReedCostPlan::Ordinary
             && self.frame.is_none()
             && self.construction_discount.is_none()
@@ -3357,6 +3483,15 @@ fn room_base_cost(
             _ => None,
         })
         .ok_or(CardError::InvalidCostChoice)
+}
+
+impl RoomDiscount {
+    pub(crate) fn with_miser(self) -> Self {
+        Self {
+            material: self.material.saturating_add(1),
+            reed: self.reed.saturating_add(1),
+        }
+    }
 }
 
 /// House-only exemption precedes reed substitution; no replacement is payable
@@ -3500,7 +3635,12 @@ fn quote_house_cost(
     owned: &[CardId],
     room_discount: RoomDiscount,
 ) -> Result<Inventory, CardError> {
-    if plan.is_some_and(|plan| plan.is_ordinary() || plan.construction_discount.is_some()) {
+    if plan.is_some_and(|plan| {
+        plan.is_ordinary()
+            || plan.construction_discount.is_some()
+            || plan.cat_lover.is_some()
+            || plan.miser
+    }) {
         return Err(CardError::InvalidCostChoice);
     }
     let mut cost = replace_reed(
@@ -3700,6 +3840,8 @@ fn house_cost_plans_with_room_discount(
         for frame in [None, Some(FrameMaterial::Clay), Some(FrameMaterial::Stone)] {
             for &designer in &designers {
                 let plan = HouseCostPlan {
+                    miser: false,
+                    cat_lover: None,
                     spars: None,
                     reed,
                     frame,
@@ -3722,6 +3864,8 @@ fn house_cost_plans_with_room_discount(
         for choice in choices {
             let cost = quote_house_cost(base.clone(), operation, choice, owned, room_discount)?;
             let mut plan = choice.unwrap_or(HouseCostPlan {
+                miser: false,
+                cat_lover: None,
                 spars: None,
                 reed: ReedCostPlan::Ordinary,
                 frame: None,
@@ -3752,6 +3896,8 @@ fn house_cost_plans_with_room_discount(
         let mut waived_costs = std::collections::BTreeSet::new();
         for ordinary in plans.clone() {
             let mut plan = ordinary.unwrap_or(HouseCostPlan {
+                miser: false,
+                cat_lover: None,
                 spars: None,
                 reed: ReedCostPlan::Ordinary,
                 frame: None,
@@ -4413,6 +4559,7 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
         | CardId::MarriageCounselor
         | CardId::WoundedVeteran => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::ShelterInTheField => (CardKind::MinorImprovement, Inventory::new(), 0, 1),
+        CardId::CatLover | CardId::Miser => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::WitchesDanceGround => (CardKind::MinorImprovement, Inventory::new(), 0, 0),
         CardId::MasterCarpenter => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::MeetingPost => (CardKind::MinorImprovement, Inventory::new(), 0, 1),
@@ -12401,6 +12548,8 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
                 d.abilities.push(give_back);
             }
         }
+        CardId::CatLover => d.modifiers.push(Modifier::CatLoverRoomDiscount),
+        CardId::Miser => d.modifiers.push(Modifier::MiserRoomDiscount),
         CardId::WitchesDanceGround => {
             d.prerequisite = Prerequisite::Occupations { minimum: 3 };
             let mut change = ability(Target::CardPlay, Selector::OwnerSourcePlay, vec![]);
@@ -17415,6 +17564,8 @@ pub fn evaluate_end_score(
                 | Modifier::ImprovementResourceSubstitution { .. }
                 | Modifier::CostReduction { .. }
                 | Modifier::RoomBaseCost { .. }
+                | Modifier::CatLoverRoomDiscount
+                | Modifier::MiserRoomDiscount
                 | Modifier::RenovationBaseCost { .. }
                 | Modifier::HouseBoundaryForPastures
                 | Modifier::ResowExistingCrops
@@ -24648,6 +24799,8 @@ mod tests {
             CardId::FrameBuilder,
         ];
         let plan = |reed, frame| HouseCostPlan {
+            miser: false,
+            cat_lover: None,
             spars: None,
             reed,
             frame,
@@ -24836,6 +24989,8 @@ mod tests {
     fn alpha_contractor_substitutes_one_resource_in_rooms_renovations_and_major_improvements() {
         let owner = &[CardId::Contractor];
         let choose = |base| HouseCostPlan {
+            miser: false,
+            cat_lover: None,
             spars: None,
             reed: ReedCostPlan::Ordinary,
             frame: None,

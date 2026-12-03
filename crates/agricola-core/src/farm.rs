@@ -554,6 +554,7 @@ pub struct BuildPlanOptions<'a> {
     pub stable_stone_payment: bool,
     pub stable_wood_costs: Option<&'a [u32; 5]>,
     pub maximum_rooms: usize,
+    pub single_room_costs: Option<&'a [bool]>,
     pub franki_room_costs: Option<&'a [bool]>,
     pub compact_designer: bool,
     pub stored_reed: Option<StoredReedBudget<'a>>,
@@ -2134,6 +2135,7 @@ impl Farm {
             stable_stone_payment,
             stable_wood_costs,
             maximum_rooms,
+            single_room_costs,
             franki_room_costs,
             compact_designer,
             stored_reed,
@@ -2244,11 +2246,16 @@ impl Farm {
                     }
                 }
             }
-            if rooms.len() >= maximum_rooms {
+            if rooms.len() >= maximum_rooms
+                || single_room_costs.is_some_and(|flags| choices.iter().any(|&index| flags[index]))
+            {
                 continue;
             }
             let room_cells = farm.legal_room_cells();
             for (index, cost) in room_costs.iter().enumerate() {
+                if !rooms.is_empty() && single_room_costs.is_some_and(|flags| flags[index]) {
+                    continue;
+                }
                 for &cell in &room_cells {
                     let franki = farm.franki_stone(cell).is_some();
                     if franki_room_costs.is_some_and(|flags| flags[index]) && !franki {
@@ -4219,6 +4226,7 @@ mod tests {
                 maximum_rooms: 13,
                 franki_room_costs: None,
                 compact_designer: false,
+                single_room_costs: None,
                 stored_reed: None,
             },
         );
@@ -4253,6 +4261,7 @@ mod tests {
                 maximum_rooms: 13,
                 franki_room_costs: None,
                 compact_designer: false,
+                single_room_costs: None,
                 stored_reed: None,
             },
         );
