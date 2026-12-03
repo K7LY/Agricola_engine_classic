@@ -5544,6 +5544,78 @@ mod tests {
     }
 
     #[test]
+    fn wa_cast_iron_oven_converts_one_grain_after_an_occupation_and_during_a_bake() {
+        let mut game = fixture();
+        crate::set_current_round_space_for_test(&mut game, "sow_and_bake");
+        let oven = CardId::CastIronOven;
+        let occupation = CardId::Woodcutter;
+        game.state.card_table =
+            CardTable::new([vec![oven, occupation], vec![], vec![], vec![], vec![]]).unwrap();
+        game.state.players[0].inventory = goods(&[(Good::Clay, 3), (Good::Grain, 3)]);
+        direct_play(&mut game, 0, oven, CostChoice::Resources);
+        assert_eq!(game.calculate_outcome().scores[0].cards, 2);
+
+        apply(
+            &mut game,
+            Command::Place {
+                player: 0,
+                worker: 0,
+                space: "occupation".into(),
+            },
+        );
+        let play = Command::ChooseCard {
+            player: 0,
+            card: occupation,
+            cost: CostChoice::Resources,
+        };
+        run_until(&mut game, |game| game.legal_actions().contains(&play));
+        apply(&mut game, play);
+        let oven_choice = |game: &Game| {
+            game.timing_observation()?
+                .choices
+                .into_iter()
+                .find(|choice| choice.source_card == oven)
+        };
+        run_until(&mut game, |game| oven_choice(game).is_some());
+        let key = oven_choice(&game).unwrap().key;
+        apply(&mut game, Command::ChooseEffect { player: 0, key });
+        run_until(&mut game, |game| game.state.pending.is_none());
+        assert_eq!(
+            game.state.players[0].inventory,
+            goods(&[(Good::Grain, 2), (Good::Food, 4)])
+        );
+
+        game.state.current_player = Some(0);
+        apply(
+            &mut game,
+            Command::Place {
+                player: 0,
+                worker: 1,
+                space: "sow_and_bake".into(),
+            },
+        );
+        let bake = Command::BeginBake {
+            player: 0,
+            card: oven,
+            recipe_index: 0,
+            units: 1,
+        };
+        run_until(&mut game, |game| game.legal_actions().contains(&bake));
+        assert!(!game.legal_actions().contains(&Command::BeginBake {
+            player: 0,
+            card: oven,
+            recipe_index: 0,
+            units: 2,
+        }));
+        apply(&mut game, bake);
+        run_until(&mut game, |game| game.state.pending.is_none());
+        assert_eq!(
+            game.state.players[0].inventory,
+            goods(&[(Good::Grain, 1), (Good::Food, 8)])
+        );
+    }
+
+    #[test]
     fn wa_islands_of_peace_pays_once_when_all_four_marked_cells_become_used() {
         let card = CardId::IslandsOfPeace;
         let mut game = fixture();

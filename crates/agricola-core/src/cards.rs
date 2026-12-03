@@ -70,6 +70,7 @@ impl ImprovementGroup {
                     | CardId::BakersOven
                     | CardId::BeehiveOven
                     | CardId::ErrantOven
+                    | CardId::CastIronOven
             ),
             Self::Well => matches!(card, CardId::Well | CardId::BackyardWell),
             Self::Pottery => card == CardId::Pottery,
@@ -3751,6 +3752,7 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
         CardId::BeerTable => (CardKind::MinorImprovement, goods(&[(Wood, 2)]), 0, 0),
         CardId::BeerParlor => (CardKind::MinorImprovement, goods(&[(Clay, 2)]), 0, 0),
         CardId::IslandsOfPeace => (CardKind::MinorImprovement, goods(&[(Food, 1)]), 0, 0),
+        CardId::CastIronOven => (CardKind::MinorImprovement, goods(&[(Clay, 3)]), 0, 2),
         CardId::FrankiPile => (CardKind::MinorImprovement, Inventory::new(), 2, 0),
         CardId::BowlerHat => (CardKind::MinorImprovement, goods(&[(Reed, 1)]), 0, 0),
         CardId::SteamEngine => (CardKind::MinorImprovement, goods(&[(Wood, 2)]), 0, 1),
@@ -8048,6 +8050,18 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
                 Selector::OwnerBreadBakeWithoutEquipment { card: id },
                 vec![gain(Food, 1)],
             ));
+        }
+        CardId::CastIronOven => {
+            d.conversions
+                .push(recipe(Grain, 4, Target::BreadBake, Some(1)));
+            let mut convert = ability(Target::CardPlay, Selector::OwnerOccupationPlay, vec![]);
+            convert.execution = Execution::Optional;
+            convert.effect = AbilityEffect::Convert {
+                input: goods(&[(Grain, 1)]),
+                output: goods(&[(Food, 4)]),
+                bonus_points: 0,
+            };
+            d.abilities.push(convert);
         }
         CardId::MeatPie | CardId::PumpkinPie => {
             let inputs: Vec<_> = if id == CardId::MeatPie {
@@ -15089,12 +15103,13 @@ pub(crate) fn family_growth_space(space: &str, round: u8) -> bool {
         "family_growth_then_minor" | "family_growth_without_room"
     ) || space == "p5_occupation_or_family_growth" && round >= 5
 }
-const OVENS: [CardId; 5] = [
+const OVENS: [CardId; 6] = [
     CardId::ClayOven,
     CardId::StoneOven,
     CardId::WoodFiredOven,
     CardId::BakersOven,
     CardId::BeehiveOven,
+    CardId::CastIronOven,
 ];
 
 fn matches_trigger(id: CardId, a: &Ability, ctx: &TriggerContext<'_>) -> bool {
