@@ -7330,15 +7330,17 @@ impl Game {
         clay_worker: Option<WorkerRef>,
         food: u32,
     ) -> u32 {
-        self.feeding_member_requirements(player, clay_worker, food)
-            .iter()
-            .map(|member| member.food)
-            .sum::<u32>()
+        self.feeding_plan(player, clay_worker, food).0
+    }
+    fn feeding_plan(&self, player: usize, clay_worker: Option<WorkerRef>, food: u32) -> (u32, u32) {
+        let (members, vegetable_food_used) = self.feeding_member_plan(player, clay_worker, food);
+        let food = members.iter().map(|member| member.food).sum::<u32>()
             + self
                 .card_feeding_requirements(player)
                 .iter()
                 .map(|requirement| requirement.food)
-                .sum::<u32>()
+                .sum::<u32>();
+        (food, vegetable_food_used)
     }
     pub(crate) fn card_feeding_requirements(&self, player: usize) -> Vec<CardFeedingRequirement> {
         self.state
@@ -7398,9 +7400,8 @@ impl Game {
                     })
             })
             .transpose()?;
-        let required = self.feeding_plan_required(player, clay_worker, food);
-        let undiscounted = self.feeding_plan_required(player, clay_worker, 0);
-        let potato_food = std::num::NonZeroU32::new(undiscounted - required);
+        let (required, vegetable_food_used) = self.feeding_plan(player, clay_worker, food);
+        let potato_food = std::num::NonZeroU32::new(vegetable_food_used);
         if food > required {
             return Err(RuleError::InvalidDecision(
                 "feeding cannot exceed the required food".into(),
@@ -11978,6 +11979,83 @@ mod tests {
             game.state.players[1].workers = vec![Some("forest".into()); 4];
             assert_eq!(game.feeding_required(1), 8, "another player has no Cook");
         }
+    }
+
+    #[test]
+    fn fl_fry_cook_adjusts_two_adult_rations_without_changing_newborns() {
+        let mut game = work_end_fixture(4, 0);
+        give_played_card(&mut game, 0, CardId::FryCook);
+        for (adults, newborns, required) in [(2, 0, 2), (3, 1, 6), (4, 1, 9), (5, 0, 11)] {
+            game.state.players[0].workers = vec![Some("forest".into()); adults + newborns];
+            game.state.players[0].newborns = (adults..adults + newborns).collect();
+            assert_eq!(game.feeding_required(0), required);
+            let members = game.individual_feeding_requirements(0);
+            assert_eq!(
+                members[..2]
+                    .iter()
+                    .map(|member| member.food)
+                    .collect::<Vec<_>>(),
+                vec![1, 1]
+            );
+            assert!(members[2..adults].iter().all(|member| member.food == 3));
+            assert!(members[adults..].iter().all(|member| member.food == 1));
+        }
+        assert_eq!(game.feeding_required(1), 4);
+    }
+
+    #[test]
+    fn fl_fry_cook_allows_individual_clay_and_vegetable_feeding_substitutions() {
+        let mut game = work_end_fixture(4, 0);
+        game.state.phase = Phase::Feeding;
+        game.state.players[0].workers = vec![Some("forest".into()); 3];
+        game.state.players[0].inventory =
+            goods(&[(Good::Clay, 4), (Good::Grain, 1), (Good::Food, 4)]);
+        game.state.players[0].fruitcake_harvest = Some(4);
+        game.state.card_table = crate::card_table::CardTable::new(std::array::from_fn(|player| {
+            if player == 0 {
+                vec![
+                    CardId::FryCook,
+                    CardId::PotatoEater,
+                    CardId::Fruitcake,
+                    CardId::HungerWall,
+                ]
+            } else {
+                vec![]
+            }
+        }))
+        .unwrap();
+        for id in [
+            CardId::FryCook,
+            CardId::PotatoEater,
+            CardId::Fruitcake,
+            CardId::HungerWall,
+        ] {
+            let prepared = game
+                .state
+                .card_table
+                .prepare_play(
+                    0,
+                    id,
+                    &game.state.players[0].inventory,
+                    cards::CostChoice::Resources,
+                    (cards::metadata(id).kind == crate::card_metadata::CardKind::Occupation)
+                        .then_some(0),
+                    4,
+                )
+                .unwrap();
+            let event = game.allocate_id().unwrap();
+            game.state.card_table.commit_play(prepared, event).unwrap();
+        }
+        assert_eq!(game.clay_feeding_options(0).len(), 3);
+        for index in 0..3 {
+            assert_eq!(
+                game.feeding_plan(0, Some(WorkerRef::Family { index }), 0),
+                (0, 0)
+            );
+        }
+        game.state.players[0].fruitcake_harvest = None;
+        game.state.round_context.potato_feeding_food.insert(0, 1);
+        assert_eq!(game.feeding_plan(0, None, 3), (3, 1));
     }
 
     #[test]

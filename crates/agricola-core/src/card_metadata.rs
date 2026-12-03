@@ -931,7 +931,9 @@ impl CardId {
     pub const PoppyField: Self = Self(111037);
     pub const StableArchitect: Self = Self(112146);
     pub const HashWithFries: Self = Self(112128);
-    pub const IMPLEMENTED: [Self; 772] = [
+    pub const FryCook: Self = Self(112141);
+    pub const IMPLEMENTED: [Self; 773] = [
+        Self::FryCook,
         Self::HashWithFries,
         Self::StableArchitect,
         Self::PoppyField,

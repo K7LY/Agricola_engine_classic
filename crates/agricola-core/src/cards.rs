@@ -2119,6 +2119,7 @@ pub enum Modifier {
         amount: u32,
     },
     FeedAllButTwoAtOne,
+    FryCookFeeding,
     ReduceBeggingWhenFoodExhausted {
         amount: u32,
     },
@@ -3416,13 +3417,17 @@ pub fn quote_cost(
     Ok(base)
 }
 
-/// Mature members normally eat two food and newborns one. Cook reduces only
-/// the mature members beyond the first two; newborn feeding stays independent.
+/// Adult food before allocating individual discounts and alternate payments.
 pub fn feeding_food_required(mature: u32, newborns: u32, modifiers: &[Modifier]) -> u32 {
     let mature_food = if modifiers.contains(&Modifier::FeedAllButTwoAtOne) {
         2 * mature.min(2) + mature.saturating_sub(2)
     } else {
         2 * mature
+    };
+    let mature_food = if modifiers.contains(&Modifier::FryCookFeeding) {
+        mature_food - mature.min(2) + mature.saturating_sub(2)
+    } else {
+        mature_food
     };
     mature_food + newborns
 }
@@ -3866,7 +3871,7 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
         CardId::PancakePan => (CardKind::MinorImprovement, goods(&[(Clay, 1)]), 0, 0),
         CardId::SmallFarmer => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::LandscapePainter => (CardKind::Occupation, Inventory::new(), 0, 0),
-        CardId::Freemason | CardId::StableArchitect => {
+        CardId::Freemason | CardId::StableArchitect | CardId::FryCook => {
             (CardKind::Occupation, Inventory::new(), 0, 0)
         }
         CardId::PicnicOnGrass => (CardKind::MinorImprovement, Inventory::new(), 0, 1),
@@ -7669,6 +7674,7 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
         }
         CardId::Academic | CardId::Outhouse | CardId::Bust => {}
         CardId::Cook => d.modifiers.push(Modifier::FeedAllButTwoAtOne),
+        CardId::FryCook => d.modifiers.push(Modifier::FryCookFeeding),
         CardId::Axe | CardId::Carpenter | CardId::ClaySupports => {
             let rule = match id {
                 CardId::Axe => RoomBaseCostRule {
@@ -13907,6 +13913,7 @@ pub fn evaluate_end_score(
                 | Modifier::FreeEveryThirdFence
                 | Modifier::FreeAdditionalFences { .. }
                 | Modifier::FeedAllButTwoAtOne
+                | Modifier::FryCookFeeding
                 | Modifier::ReduceBeggingWhenFoodExhausted { .. }
                 | Modifier::HouseReedExemption
                 | Modifier::ReplaceOriginalImprovementOpportunity
