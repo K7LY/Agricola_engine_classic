@@ -131,6 +131,9 @@ pub enum Prerequisite {
         minimum: u32,
     },
     NoOccupations,
+    AtMostOccupations {
+        maximum: u32,
+    },
     VacantFamilyRoom,
     OtherPlayerOccupationsBelow {
         maximum_exclusive: u32,
@@ -4196,6 +4199,7 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
         CardId::Canal => (CardKind::MinorImprovement, Inventory::new(), 2, 0),
         CardId::Bottles => (CardKind::MinorImprovement, Inventory::new(), 0, 4),
         CardId::LumberMill => (CardKind::MinorImprovement, goods(&[(Stone, 2)]), 0, 2),
+        CardId::NightWatch => (CardKind::MinorImprovement, Inventory::new(), 0, 2),
         CardId::TavernKeeper => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::LivestockKeeper => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::Remodeler => (CardKind::Occupation, Inventory::new(), 0, 0),
@@ -6384,6 +6388,22 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
                 other_player_food_fee: 1,
             },
         }),
+        CardId::NightWatch => {
+            d.prerequisite = Prerequisite::AtMostOccupations { maximum: 1 };
+            d.modifiers.push(Modifier::AdditionalActionSpace {
+                rule: crate::action_spaces::AdditionalActionSpaceRule {
+                    id: crate::action_spaces::NIGHT_WATCH_SPACE,
+                    name: crate::action_spaces::NIGHT_WATCH_SPACE,
+                    reward:
+                        crate::action_spaces::AdditionalActionSpaceReward::AccumulateWithSupplyFee {
+                            good: Grain,
+                            amount: 1,
+                            food_fee: 2,
+                        },
+                    other_player_food_fee: 0,
+                },
+            });
+        }
         CardId::Tavern => d.modifiers.push(Modifier::AdditionalActionSpace {
             rule: crate::action_spaces::AdditionalActionSpaceRule {
                 id: crate::action_spaces::TAVERN_SPACE,
@@ -10932,6 +10952,10 @@ pub fn plan_play(
             return Err(CardError::PrerequisiteNotMet);
         }
         Prerequisite::NoOccupations => None,
+        Prerequisite::AtMostOccupations { maximum } if prerequisite_occupations > maximum => {
+            return Err(CardError::PrerequisiteNotMet);
+        }
+        Prerequisite::AtMostOccupations { .. } => None,
         Prerequisite::OtherPlayerOccupationsBelow { maximum_exclusive } => {
             if !ctx
                 .other_player_occupations

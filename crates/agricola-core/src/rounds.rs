@@ -457,6 +457,10 @@ pub enum LifecycleResult {
         input: Inventory,
         output: Inventory,
     },
+    NightWatchExchange {
+        source: crate::action_spaces::CardActionSpaceRef,
+        bonus_points: u32,
+    },
     FarmFieldStockReceipt {
         from: GoodsSource,
         goods: Inventory,
@@ -896,6 +900,11 @@ pub(crate) struct PastureReceiptPlacement {
 }
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) enum LifecycleEffect {
+    AwaitNightWatchExchange {
+        player: usize,
+        source: crate::action_spaces::CardActionSpaceRef,
+        grain: u32,
+    },
     HarvestTulipFood {
         player: usize,
         cell: crate::farm::CellId,
@@ -3272,6 +3281,7 @@ impl Game {
                     | LifecycleEffect::AwaitTableConversion { .. }
                     | LifecycleEffect::AwaitFenceMarker { .. }
                     | LifecycleEffect::AwaitImmediateCardChoice { .. }
+                    | LifecycleEffect::AwaitNightWatchExchange { .. }
                     | LifecycleEffect::AwaitImmediateRemodel { .. }
                     | LifecycleEffect::AwaitImmediateAnimalPurchase { .. }
                     | LifecycleEffect::AwaitCropWithdrawal { .. }
@@ -4904,9 +4914,13 @@ impl Game {
             }
             LifecycleEffect::TransferActionSpaceFee { payer, fee } => {
                 self.transfer_action_space_fee(payer, &fee)?;
-                step.event.result = Some(LifecycleResult::PlayerTransfer {
-                    recipient: fee.source.owner,
-                    goods: fee.goods,
+                step.event.result = Some(if fee.to_general_supply {
+                    LifecycleResult::Payment { goods: fee.goods }
+                } else {
+                    LifecycleResult::PlayerTransfer {
+                        recipient: fee.source.owner,
+                        goods: fee.goods,
+                    }
                 });
             }
             LifecycleEffect::TransferSharedConversionFee {
@@ -5193,6 +5207,7 @@ impl Game {
             | LifecycleEffect::AwaitTableConversion { .. }
             | LifecycleEffect::AwaitFenceMarker { .. }
             | LifecycleEffect::AwaitImmediateCardChoice { .. }
+            | LifecycleEffect::AwaitNightWatchExchange { .. }
             | LifecycleEffect::AwaitImmediateRemodel { .. }
             | LifecycleEffect::AwaitImmediateAnimalPurchase { .. }
             | LifecycleEffect::AwaitCropWithdrawal { .. }
@@ -6091,6 +6106,7 @@ impl Game {
                 | LifecycleEffect::AwaitFenceMarker { player, .. }
                 | LifecycleEffect::AwaitDelayedGuest { player, .. }
                 | LifecycleEffect::AwaitImmediateCardChoice { player, .. }
+                | LifecycleEffect::AwaitNightWatchExchange { player, .. }
                 | LifecycleEffect::AwaitHarvestUse { player, .. }
                 | LifecycleEffect::AwaitPartialHarvestConversion { player }
                 | LifecycleEffect::AwaitFeed { player }
@@ -6891,6 +6907,7 @@ impl Game {
                         | LifecycleEffect::AwaitTableConversion { .. }
                         | LifecycleEffect::AwaitFenceMarker { .. }
                         | LifecycleEffect::AwaitImmediateCardChoice { .. }
+                        | LifecycleEffect::AwaitNightWatchExchange { .. }
                         | LifecycleEffect::AwaitImmediateRemodel { .. }
                         | LifecycleEffect::AwaitImmediateAnimalPurchase { .. }
                         | LifecycleEffect::AwaitCropWithdrawal { .. }
@@ -6976,6 +6993,9 @@ impl Game {
         }
     }
     pub(crate) fn round_legal_actions(&self) -> Vec<Command> {
+        if let Some(choices) = self.night_watch_choices() {
+            return choices;
+        }
         if self.active_auction().is_some() {
             return self.auction_choices();
         }

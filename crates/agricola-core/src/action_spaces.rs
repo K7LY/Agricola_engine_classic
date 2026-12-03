@@ -12,6 +12,7 @@ pub const CLAY_DIGGER_SPACE: &str = "clay_digger";
 pub const MASTER_FORESTER_SPACE: &str = "master_forester";
 pub const CLAY_DEPOSIT_SPACE: &str = "clay_deposit";
 pub const TAVERN_SPACE: &str = "tavern";
+pub const NIGHT_WATCH_SPACE: &str = "night_watch";
 pub const SPIELEFEST_SPACE: &str = "spielefest";
 pub const COFFEE_HOUSE_SPACE: &str = "coffee_house";
 pub const PRIVATE_SCHOOL_SPACE: &str = "private_school";
@@ -43,6 +44,11 @@ pub enum AdditionalActionSpaceReward {
         amount: u32,
         initial_amount: u32,
     },
+    AccumulateWithSupplyFee {
+        good: Good,
+        amount: u32,
+        food_fee: u32,
+    },
     Receive {
         good: Good,
         amount: u32,
@@ -53,6 +59,7 @@ pub enum AdditionalActionSpaceReward {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
 pub enum CardActionSpaceChoice {
+    ExchangeNightWatchGrain { amount: u32 },
     ReturnBegging { amount: u8 },
     Goods,
     BonusPoints,
@@ -124,6 +131,8 @@ pub struct ActionSpaceFee {
     pub space: String,
     pub source: CardActionSpaceRef,
     pub goods: Inventory,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub to_general_supply: bool,
 }
 
 impl crate::Game {
@@ -169,6 +178,11 @@ impl crate::Game {
                     } else {
                         crate::goods(&[(good, initial_amount)])
                     },
+                    crate::goods(&[(good, amount)]),
+                    Inventory::new(),
+                ),
+                AdditionalActionSpaceReward::AccumulateWithSupplyFee { good, amount, .. } => (
+                    Inventory::new(),
                     crate::goods(&[(good, amount)]),
                     Inventory::new(),
                 ),
@@ -300,7 +314,7 @@ impl crate::Game {
             .iter()
             .find(|space| space.id == space_id)
             .ok_or_else(|| crate::RuleError::UnknownSpace(space_id.into()))?;
-        let (source, amount) = match space.source {
+        let (source, amount, to_general_supply) = match space.source {
             ActionSpaceSource::Board => {
                 let mut permission = None;
                 for owner in 0..self.state.players.len() {
@@ -333,10 +347,10 @@ impl crate::Game {
                         }
                     }
                 }
-                let Some(permission) = permission else {
+                let Some((source, amount)) = permission else {
                     return Ok(None);
                 };
-                permission
+                (source, amount, false)
             }
             ActionSpaceSource::Card { source } => {
                 self.validate_owned_action_source(source)?;
@@ -358,20 +372,29 @@ impl crate::Game {
                             "additional space does not match its card".into(),
                         )
                     })?;
-                if matches!(rule.reward, AdditionalActionSpaceReward::Accumulate { .. })
-                    && space.accumulation.is_empty()
+                if matches!(
+                    rule.reward,
+                    AdditionalActionSpaceReward::Accumulate { .. }
+                        | AdditionalActionSpaceReward::AccumulateWithSupplyFee { .. }
+                ) && space.accumulation.is_empty()
                 {
                     return Err(crate::RuleError::NoLegalAction(space_id.into()));
                 }
-                (source, rule.other_player_food_fee)
+                match rule.reward {
+                    AdditionalActionSpaceReward::AccumulateWithSupplyFee { food_fee, .. } => {
+                        (source, food_fee, true)
+                    }
+                    _ => (source, rule.other_player_food_fee, false),
+                }
             }
         };
         self.validate_owned_action_source(source)?;
-        if player == source.owner
-            || amount == 0
-            || self
-                .additional_space_owner_rule_source(player, space_id)
-                .is_some()
+        if amount == 0
+            || !to_general_supply
+                && (player == source.owner
+                    || self
+                        .additional_space_owner_rule_source(player, space_id)
+                        .is_some())
         {
             return Ok(None);
         }
@@ -379,16 +402,18 @@ impl crate::Game {
             space: space_id.into(),
             source,
             goods: crate::goods(&[(Good::Food, amount)]),
+            to_general_supply,
         };
         let mut payer = self.state.players[player].inventory.clone();
         crate::farm_actions::pay_inventory(&mut payer, &fee.goods)?;
-        if self.state.players[source.owner]
-            .inventory
-            .get(&Good::Food)
-            .copied()
-            .unwrap_or(0)
-            .checked_add(amount)
-            .is_none()
+        if !to_general_supply
+            && self.state.players[source.owner]
+                .inventory
+                .get(&Good::Food)
+                .copied()
+                .unwrap_or(0)
+                .checked_add(amount)
+                .is_none()
         {
             return Err(crate::RuleError::InvalidDecision(
                 "additional-space payment overflow".into(),
@@ -408,10 +433,12 @@ impl crate::Game {
             ));
         }
         crate::farm_actions::pay_inventory(&mut self.state.players[payer].inventory, &fee.goods)?;
-        crate::add_goods(
-            &mut self.state.players[fee.source.owner].inventory,
-            &fee.goods,
-        );
+        if !fee.to_general_supply {
+            crate::add_goods(
+                &mut self.state.players[fee.source.owner].inventory,
+                &fee.goods,
+            );
+        }
         Ok(())
     }
 
@@ -496,7 +523,12 @@ impl crate::Game {
         let Some(fee) = pending.action_space_fee.as_ref() else {
             return Ok(());
         };
-        let operation = self.operation("goods-transfer", Some(pending.action_event_id))?;
+        let target = if fee.to_general_supply {
+            "goods-pay"
+        } else {
+            "goods-transfer"
+        };
+        let operation = self.operation(target, Some(pending.action_event_id))?;
         let mut queue = std::collections::VecDeque::new();
         Self::queue_operation(
             &mut queue,
@@ -901,8 +933,14 @@ impl crate::Game {
         player: usize,
         choice: CardActionSpaceChoice,
     ) -> Result<(), crate::RuleError> {
-        if let CardActionSpaceChoice::ReturnBegging { amount } = choice {
-            return self.choose_chapel(player, amount);
+        match choice {
+            CardActionSpaceChoice::ReturnBegging { amount } => {
+                return self.choose_chapel(player, amount);
+            }
+            CardActionSpaceChoice::ExchangeNightWatchGrain { amount } => {
+                return self.choose_night_watch_exchange(player, amount);
+            }
+            _ => {}
         }
         crate::check_player(player)?;
         if !self.state.lifecycle.is_empty() {

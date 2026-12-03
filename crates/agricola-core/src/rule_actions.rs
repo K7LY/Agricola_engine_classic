@@ -23295,6 +23295,92 @@ mod tests {
     }
 
     #[test]
+    fn night_watch_charges_every_visitor_and_exchanges_only_the_grain_they_receive() {
+        let card = CardId::NightWatch;
+        let driver = CardId::try_from(103329).unwrap();
+        let space = crate::action_spaces::NIGHT_WATCH_SPACE;
+        for visitor in [0, 1] {
+            let mut game = fixture(0, [vec![card], vec![], vec![driver], vec![], vec![]]);
+            if visitor == 1 {
+                activate(&mut game, 2, driver);
+            }
+            apply(
+                &mut game,
+                Command::Place {
+                    player: 0,
+                    worker: 0,
+                    space: "starting_player".into(),
+                },
+            );
+            extra_card_play_select(&mut game, card);
+            finish_retention_take(&mut game);
+            assert!(game.action_space_fee(visitor, space).is_err());
+            for round in [2, 3] {
+                let operation = game.operation("replenish-phase", None).unwrap();
+                game.state
+                    .lifecycle
+                    .push_back(crate::rounds::LifecycleStep::new(
+                        Phase::Replenish,
+                        round,
+                        &operation,
+                        None,
+                        None,
+                        LifecycleEffect::Replenish,
+                    ));
+                game.refresh_lifecycle_state();
+                finish_retention_take(&mut game);
+            }
+            let owner_food = game.state.players[0].inventory[&Good::Food];
+            let visitor_stock = &mut game.state.players[visitor].inventory;
+            visitor_stock.insert(Good::Grain, 5);
+            visitor_stock.insert(Good::Food, 1);
+            assert!(game.action_space_fee(visitor, space).is_err());
+            game.state.players[visitor].inventory.insert(Good::Food, 3);
+            game.state.phase = Phase::Work;
+            game.state.current_player = Some(visitor);
+            apply(
+                &mut game,
+                Command::Place {
+                    player: visitor,
+                    worker: 1,
+                    space: space.into(),
+                },
+            );
+            if visitor == 1 {
+                finish_retention_take(&mut game);
+                assert_eq!(game.state.players[visitor].inventory[&Good::Grain], 5);
+                let mut queue = VecDeque::new();
+                game.queue_mail_coach_receipts(&mut queue, 3);
+                game.state.lifecycle = queue;
+                game.refresh_lifecycle_state();
+            }
+            until(&mut game, |game| game.night_watch_choices().is_some());
+            assert_eq!(game.state.players[visitor].inventory[&Good::Grain], 7);
+            assert_eq!(game.state.players[visitor].inventory[&Good::Food], 1);
+            if visitor == 1 {
+                assert_eq!(game.state.players[0].inventory[&Good::Food], owner_food);
+            }
+            let exchange = |amount| Command::ChooseCardActionSpace {
+                player: visitor,
+                choice: crate::action_spaces::CardActionSpaceChoice::ExchangeNightWatchGrain {
+                    amount,
+                },
+            };
+            assert_eq!(
+                game.legal_actions(),
+                (0..=2).map(exchange).collect::<Vec<_>>()
+            );
+            apply(&mut game, exchange(1));
+            finish_retention_take(&mut game);
+            assert_eq!(game.state.players[visitor].inventory[&Good::Grain], 6);
+            assert_eq!(
+                game.calculate_outcome().scores[visitor].cards,
+                if visitor == 0 { 3 } else { 1 }
+            );
+        }
+    }
+
+    #[test]
     fn carriage_trip_places_one_person_then_passes_and_resumes_the_original_turn() {
         let card = CardId::CarriageTrip;
         let earring = CardId::GoldenEarring;

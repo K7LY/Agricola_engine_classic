@@ -834,7 +834,9 @@ impl CardId {
     pub const OxCart: Self = Self(111040);
     pub const TulipField: Self = Self(111048);
     pub const CarriageTrip: Self = Self(111051);
-    pub const IMPLEMENTED: [Self; 675] = [
+    pub const NightWatch: Self = Self(111050);
+    pub const IMPLEMENTED: [Self; 676] = [
+        Self::NightWatch,
         Self::CarriageTrip,
         Self::TulipField,
         Self::OxCart,

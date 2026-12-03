@@ -324,12 +324,8 @@ impl Game {
             &mut self.state.players[receipt.player].inventory,
             &bundle.goods,
         );
-        if animal_actions::has_animals(&bundle.goods) {
-            let operation = OperationRef {
-                event_id: bundle.receive_event_id,
-                parent_event_id: Some(receipt.cause.action_event_id),
-                target: "goods-receive".into(),
-            };
+        let animals = animal_actions::has_animals(&bundle.goods);
+        if animals || Self::night_watch_bundle(bundle) {
             let after_index = self
                 .state
                 .lifecycle
@@ -339,12 +335,16 @@ impl Game {
                         && step.event.boundary == Some(Boundary::After)
                 })
                 .expect("held receipt has its after boundary");
-            self.open_housing(
-                receipt.player,
-                operation,
-                after_index + 1,
-                Some(receipt.cause),
-            );
+            if animals {
+                self.open_housing(
+                    receipt.player,
+                    operation.clone(),
+                    after_index + 1,
+                    Some(receipt.cause),
+                );
+            } else {
+                self.queue_night_watch_exchange(receipt.player, bundle, after_index + 1)?;
+            }
         }
         Ok(LifecycleResult::DeferredActionReceipt {
             receipt,

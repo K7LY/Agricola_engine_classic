@@ -3310,6 +3310,11 @@ impl Game {
                 }
             }
             Stage::GoodsReceiveAfter => {
+                self.queue_night_watch_exchange(
+                    pending.player,
+                    &pending.bundles[pending.receive_index],
+                    0,
+                )?;
                 if animal_actions::has_animals(&pending.bundles[pending.receive_index].goods) {
                     let cause = OperationRef {
                         event_id: pending.bundles[pending.receive_index].receive_event_id,
@@ -4639,6 +4644,7 @@ mod cz_seeress_tests;
 #[cfg(test)]
 mod cz_jack_round_tests;
 
+mod night_watch;
 pub mod occupation_sources;
 pub use occupation_sources::AbilityUseKey;
 #[cfg(test)]
