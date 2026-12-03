@@ -192,6 +192,9 @@ pub enum LifecycleResult {
     GovernorDraw {
         count: usize,
     },
+    FieldMessengerCell {
+        cell: crate::farm::CellId,
+    },
     GovernorSelection {
         positions: Vec<u8>,
     },
@@ -1077,6 +1080,7 @@ pub(crate) enum LifecycleEffect {
     ReturnPlayingWorker {
         returned: crate::played_worker_returns::PlayedWorkerReturn,
     },
+    DrawFieldMessengerCell,
     DrawGovernorOccupations {
         player: usize,
         activation: u64,
@@ -5200,6 +5204,41 @@ impl Game {
             | LifecycleEffect::AwaitBake { .. }
             | LifecycleEffect::AwaitTiming { .. } => {
                 unreachable!()
+            }
+            LifecycleEffect::DrawFieldMessengerCell => {
+                let player = step.event.actor.expect("Field Messenger draw actor");
+                let activation = step
+                    .event
+                    .operation
+                    .parent_event_id
+                    .expect("Field Messenger activation");
+                if !self
+                    .state
+                    .card_table
+                    .physical_rule_source(player, CardId::FieldMessenger)
+                    .is_some_and(|source| source.activation_event_id == activation)
+                {
+                    return Err(RuleError::InvalidDecision(
+                        "Field Messenger lost its active card play".into(),
+                    ));
+                }
+                let unused = self.state.players[player].farm.unused_cells();
+                let index = self
+                    .state
+                    .card_random
+                    .draw_indices(unused.len() as u32, 1)?[0];
+                let cell = unused
+                    .into_iter()
+                    .nth(index as usize)
+                    .expect("drawn farm cell");
+                self.begin_immediate_granted_action(
+                    player,
+                    activation,
+                    cards::GrantedAction::DevelopFarmCell { cell },
+                    true,
+                )?;
+                self.undo = None;
+                step.event.result = Some(LifecycleResult::FieldMessengerCell { cell });
             }
             LifecycleEffect::DrawGovernorOccupations {
                 player,

@@ -272,6 +272,28 @@ impl Game {
         plan: &FarmPlan,
     ) -> bool {
         match (action.base_action(), plan) {
+            (cards::GrantedAction::DevelopFarmCell { cell }, plan) => {
+                let farm = &self.state.players[player].farm;
+                match plan {
+                    FarmPlan::Plow {
+                        source: crate::PlowSource::Ordinary,
+                        cells,
+                    } => cells.as_slice() == [*cell],
+                    FarmPlan::Build { rooms, stables } => {
+                        rooms.is_empty()
+                            && stables.as_slice() == [*cell]
+                            && self.available_stable_pieces(player, farm, Some(action)) > 0
+                    }
+                    FarmPlan::Fence { edges } => {
+                        let perimeter = Self::unfenced_cell_edges(farm, *cell);
+                        edges.len() == perimeter.len()
+                            && perimeter.iter().all(|edge| edges.contains(edge))
+                            && edges.len() as u32
+                                <= self.available_fence_builds(player, Some(action))
+                    }
+                    _ => false,
+                }
+            }
             (
                 cards::GrantedAction::PlowThenSowGrain,
                 FarmPlan::Plow {
@@ -461,6 +483,13 @@ impl Game {
         }
     }
 
+    fn unfenced_cell_edges(farm: &Farm, cell: crate::farm::CellId) -> Vec<crate::farm::EdgeId> {
+        cell.edges()
+            .into_iter()
+            .filter(|edge| !farm.fences().contains(edge))
+            .collect()
+    }
+
     fn granted_farm_candidates_for_stock(
         &self,
         player: usize,
@@ -469,6 +498,22 @@ impl Game {
     ) -> Vec<FarmPlan> {
         let actor = &self.state.players[player];
         match action.base_action() {
+            cards::GrantedAction::DevelopFarmCell { cell } => [
+                FarmPlan::Plow {
+                    source: crate::PlowSource::Ordinary,
+                    cells: vec![*cell],
+                },
+                FarmPlan::Build {
+                    rooms: vec![],
+                    stables: vec![*cell],
+                },
+                FarmPlan::Fence {
+                    edges: Self::unfenced_cell_edges(&actor.farm, *cell),
+                },
+            ]
+            .into_iter()
+            .filter(|plan| actor.farm.plan(plan.clone()).is_ok())
+            .collect(),
             cards::GrantedAction::CopyExtension { .. } => self
                 .copy_extension_farm_choices_for_stock(player, action, stock)
                 .into_iter()
@@ -1858,7 +1903,12 @@ impl Game {
                 "Paddocks fences must divide existing pasture cells".into(),
             ));
         }
-        let free_base = if let Some(maximum) = delivery {
+        let free_base = if matches!(
+            grant.map(cards::GrantedAction::base_action),
+            Some(cards::GrantedAction::DevelopFarmCell { .. })
+        ) {
+            edges.len() as u32
+        } else if let Some(maximum) = delivery {
             maximum.min(edges.len() as u32)
         } else if mini {
             let eligible = grant.and_then(|action| match action.base_action() {
@@ -1967,7 +2017,9 @@ impl Game {
                 "select one base cost per room".into(),
             ));
         }
-        if let Some(cost) = grant.and_then(cards::GrantedAction::fixed_cost) {
+        if let Some(cost) = grant.and_then(cards::GrantedAction::fixed_cost)
+            && !matches!(plan, FarmPlan::Fence { .. })
+        {
             if matches!(plan,FarmPlan::Build{stables,..} if !stables.is_empty())
                 && self.sawhorse_unused_activation(player).is_some()
             {
@@ -2213,6 +2265,28 @@ impl Game {
         pending: &Pending,
         plan: &FarmPlan,
     ) -> Result<(), RuleError> {
+        if let Some(cards::GrantedAction::DevelopFarmCell { cell }) =
+            pending.granted_action.as_ref()
+        {
+            let activation = pending
+                .suspended_pending
+                .as_ref()
+                .and_then(|parent| parent.card_event_id);
+            let live = self
+                .state
+                .card_table
+                .physical_rule_source(pending.player, CardId::FieldMessenger)
+                .is_some_and(|source| Some(source.activation_event_id) == activation);
+            let matching_draw = self.state.lifecycle_trace.iter().rev().any(|event| {
+                event.actor == Some(pending.player) && event.operation.parent_event_id == activation
+                    && matches!(event.result, Some(LifecycleResult::FieldMessengerCell { cell: drawn }) if drawn == *cell)
+            });
+            if !live || !matching_draw {
+                return Err(RuleError::InvalidDecision(
+                    "farm development requires its actual Field Messenger draw".into(),
+                ));
+            }
+        }
         if matches!(
             pending.granted_action.as_ref(),
             Some(
@@ -2530,6 +2604,7 @@ impl Game {
         {
             match action.base_action() {
                 cards::GrantedAction::Plow { .. }
+                | cards::GrantedAction::DevelopFarmCell { .. }
                 | cards::GrantedAction::ReclaimStableSites
                 | cards::GrantedAction::PlowThenSowGrain
                 | cards::GrantedAction::SowGrainInNewField { .. } => {

@@ -2588,6 +2588,21 @@ impl Game {
                                 },
                             )?;
                         }
+                        cards::Effect::DrawFieldMessengerCell => {
+                            if !self.state.players[pending.player].farm.unused_cells().is_empty() {
+                                let operation = self.operation("card-random-draw", Some(source_activation_event_id))?;
+                                let mut step = rounds::LifecycleStep::new(
+                                    self.state.phase,
+                                    self.state.round,
+                                    &operation,
+                                    None,
+                                    Some(pending.player),
+                                    rounds::LifecycleEffect::DrawFieldMessengerCell,
+                                );
+                                step.event.action_cause = pending.action_cause();
+                                self.state.lifecycle.push_front(step);
+                            }
+                        }
                         cards::Effect::DrawGovernorOccupations => {
                             self.queue_governor_draw(
                                 pending.player,
@@ -7804,6 +7819,103 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn nl_field_messenger_draws_once_and_fences_only_that_cell_for_free() {
+        let mut game = fixture();
+        let card = CardId::FieldMessenger;
+        game.state.card_table =
+            CardTable::new([vec![card], vec![], vec![], vec![], vec![]]).unwrap();
+        game.state.players[0].inventory.remove(&Good::Wood);
+        let unused = game.state.players[0].farm.unused_cells();
+        apply(
+            &mut game,
+            Command::Place {
+                player: 0,
+                worker: 0,
+                space: "occupation".into(),
+            },
+        );
+        run_until(&mut game, |game| {
+            game.state
+                .pending
+                .as_ref()
+                .is_some_and(|pending| pending.stage == Stage::ActionChoice)
+        });
+        apply(
+            &mut game,
+            Command::ChooseCard {
+                player: 0,
+                card,
+                cost: CostChoice::Resources,
+            },
+        );
+        await_immediate_farm_choice(&mut game);
+        let drawn = game
+            .state
+            .lifecycle_trace
+            .iter()
+            .filter_map(|event| match event.result {
+                Some(LifecycleResult::FieldMessengerCell { cell }) => Some(cell),
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        let [cell] = drawn.as_slice() else {
+            panic!("exactly one public draw")
+        };
+        assert!(unused.contains(cell));
+        assert!(game.undo.is_none());
+
+        let mut restored: Game =
+            serde_json::from_str(&serde_json::to_string(&game).unwrap()).unwrap();
+        let other = unused.iter().copied().find(|other| other != cell).unwrap();
+        let invalid = Command::ChooseFarm {
+            player: 0,
+            plan: FarmPlan::Plow {
+                source: crate::PlowSource::Ordinary,
+                cells: vec![other],
+            },
+            room_costs: vec![],
+            renovation_cost: None,
+            wood_substitution: None,
+            wood_carver: None,
+            decline_hedge_keeper: false,
+            construction_payment: None,
+        };
+        assert!(
+            restored
+                .apply("field-messenger-wrong-cell", invalid)
+                .is_err()
+        );
+        let choices = restored.legal_actions();
+        assert_eq!(
+            choices
+                .iter()
+                .filter(|command| matches!(command, Command::ChooseFarm { .. }))
+                .count(),
+            3
+        );
+        assert!(choices.contains(&Command::FinishAction { player: 0 }));
+        let fence = choices
+            .into_iter()
+            .find(|command| {
+                matches!(
+                    command,
+                    Command::ChooseFarm {
+                        plan: FarmPlan::Fence { .. },
+                        ..
+                    }
+                )
+            })
+            .expect("free pasture is a legal choice");
+        apply(&mut restored, fence);
+        run_until(&mut restored, |game| game.state.pending.is_none());
+        assert_eq!(
+            restored.state.players[0].farm.pastures()[0].cells,
+            [*cell].into()
+        );
+        assert_eq!(restored.state.players[0].inventory.get(&Good::Wood), None);
     }
 
     #[test]

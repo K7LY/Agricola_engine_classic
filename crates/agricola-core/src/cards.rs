@@ -1318,6 +1318,9 @@ pub enum GrantedAction {
     RepeatWorkerAction,
     ReclaimStableSites,
     BuildBeeStable,
+    DevelopFarmCell {
+        cell: crate::farm::CellId,
+    },
     PlowThenSowGrain,
     SowGrainInNewField {
         cell: crate::farm::CellId,
@@ -1552,7 +1555,7 @@ impl GrantedAction {
     pub(crate) fn fixed_cost(&self) -> Option<&Inventory> {
         static FREE: Inventory = Inventory::new();
         match self.base_action() {
-            Self::BuildBeeStable => Some(&FREE),
+            Self::BuildBeeStable | Self::DevelopFarmCell { .. } => Some(&FREE),
             Self::Plow { cost, .. }
             | Self::BuildStable { cost }
             | Self::StableDelivery { cost }
@@ -4258,7 +4261,9 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
         CardId::ParquetSetter => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::OldMaster => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::Grafter => (CardKind::Occupation, Inventory::new(), 0, 0),
-        CardId::GovernorGeneral => (CardKind::Occupation, Inventory::new(), 0, 0),
+        CardId::FieldMessenger | CardId::GovernorGeneral => {
+            (CardKind::Occupation, Inventory::new(), 0, 0)
+        }
         CardId::CheeseCarrier => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::MilkingShed => (
             CardKind::MinorImprovement,
@@ -10056,7 +10061,7 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
             grow.limit = Limit::OncePerSource;
             d.abilities.push(grow);
         }
-        CardId::Governor | CardId::Nicholas => {}
+        CardId::FieldMessenger | CardId::Governor | CardId::Nicholas => {}
         CardId::JackOfAllTrades => {
             for (target, boundary) in [
                 (Target::Game, Boundary::During),
@@ -12862,6 +12867,7 @@ pub enum Effect {
         source: CardId,
     },
     DrawGovernorOccupations,
+    DrawFieldMessengerCell,
     ReturnPriceMarker {
         source: CardId,
         remaining: u8,
@@ -13370,6 +13376,9 @@ pub fn on_play_with_facts(
             },
             Effect::ReturnPlayingFamily { source: id },
         ]);
+    }
+    if id == CardId::FieldMessenger {
+        return Ok(vec![Effect::DrawFieldMessengerCell]);
     }
     if id == CardId::Governor {
         return Ok(vec![Effect::DrawGovernorOccupations]);
