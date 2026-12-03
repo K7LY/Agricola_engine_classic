@@ -1684,6 +1684,7 @@ impl Game {
                 cards::TriggerFacts {
                     completed_placement: None,
                     owner_card_supply_food: 0,
+                    grain_matched_birth: None,
                     bountiful_harvest: None,
                     converted_animal_claims: Some(&frame.converted_animal_claims),
                     ..cards::TriggerFacts::default()
@@ -3021,6 +3022,7 @@ impl Game {
                             self.state.players[owner].workers.len() as u32,
                             cards::TriggerFacts {
                                 owner_card_supply_food: 0,
+                                grain_matched_birth: None,
                                 bountiful_harvest: None,
                                 price_markers: self.price_marker_facts(
                                     owner,
@@ -3308,6 +3310,48 @@ impl Game {
                             })
                     })
             })
+    }
+
+    fn grain_matched_birth(
+        &self,
+        player: usize,
+        card: CardId,
+        context: &TimingContext,
+    ) -> Option<farm::Animal> {
+        if card != CardId::GrasshopperBundles
+            || context.target() != Some(Target::HarvestBreeding)
+            || context.boundary != Boundary::End
+        {
+            return None;
+        }
+        let active = self.state.card_table.physical_rule_source(player, card)?;
+        self.state.lifecycle_trace.iter().find_map(|event| {
+            if event.actor != Some(player)
+                || event.boundary.is_some()
+                || event.operation.parent_event_id != Some(context.operation.event_id)
+            {
+                return None;
+            }
+            let Some(LifecycleResult::Breeding {
+                animal,
+                offspring,
+                grasshopper_source: Some(source),
+                ..
+            }) = &event.result
+            else {
+                return None;
+            };
+            if *source != active || *offspring == 0 {
+                return None;
+            }
+            [
+                farm::Animal::Sheep,
+                farm::Animal::Boar,
+                farm::Animal::Cattle,
+            ]
+            .into_iter()
+            .find(|species| species.good() == *animal)
+        })
     }
 
     fn work_phase_facts_for_context(
@@ -5252,6 +5296,7 @@ impl Game {
                     } else {
                         0
                     },
+                    grain_matched_birth: self.grain_matched_birth(owner, card, context),
                     bountiful_harvest: (card == CardId::BountifulHarvest
                         && (matches!(
                             context.target(),
@@ -6497,6 +6542,7 @@ impl Game {
                     .expect("a player cannot have more family members than u32"),
                 cards::TriggerFacts {
                     owner_card_supply_food: 0,
+                    grain_matched_birth: None,
                     bountiful_harvest: None,
                     occupation_fee_discount_used: self
                         .state
@@ -7670,6 +7716,7 @@ impl Game {
                                         family_took_one_accumulated_building_resource: false,
                                         village_school_offer: None,
                                         village_school_funds_ability: false,
+                                        grain_matched_birth: self.grain_matched_birth(binding.owner(), binding.card(), &frame.context),
                                         bountiful_harvest: None,
                                         occupation_fee_discount_used: frame
                                             .context

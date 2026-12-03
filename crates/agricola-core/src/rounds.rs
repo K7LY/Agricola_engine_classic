@@ -412,6 +412,8 @@ pub enum LifecycleResult {
         animal: Good,
         parents: u32,
         offspring: u32,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        grasshopper_source: Option<crate::occupation_sources::PhysicalRuleSource>,
     },
     RamDiscarded {
         source: crate::occupation_sources::PhysicalRuleSource,
@@ -5315,6 +5317,10 @@ impl Game {
                     animal,
                     parents,
                     offspring,
+                    grasshopper_source: step
+                        .event
+                        .actor
+                        .and_then(|player| self.grasshopper_birth_source(player, animal)),
                 });
             }
             LifecycleEffect::ReceiveBirth {

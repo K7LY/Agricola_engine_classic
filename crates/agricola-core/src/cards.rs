@@ -1033,6 +1033,7 @@ pub enum CropBonusRule {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum AbilityEffect {
+    ExtraOffspringFromPlantedGrain,
     RewardDairyAnimalLeader,
     ScheduleWine,
     BuyMail,
@@ -4323,6 +4324,7 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
         CardId::CheeseMarket => (CardKind::MinorImprovement, Inventory::new(), 0, 0),
         CardId::DwellingMound => (CardKind::MinorImprovement, Inventory::new(), 0, 4),
         CardId::ParkBench => (CardKind::MinorImprovement, goods(&[(Wood, 1)]), 0, 2),
+        CardId::GrasshopperBundles => (CardKind::MinorImprovement, Inventory::new(), 0, 0),
         CardId::LoveLetter => (CardKind::MinorImprovement, Inventory::new(), 0, 0),
         CardId::GardenWood => (CardKind::MinorImprovement, goods(&[(Food, 1)]), 0, 0),
         CardId::PlentifulFields => (CardKind::MinorImprovement, Inventory::new(), 0, 0),
@@ -4516,6 +4518,7 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
             Inventory::new()
         },
         prerequisite: match id {
+            CardId::GrasshopperBundles => Prerequisite::Pastures { minimum: 2 },
             CardId::ParkBench => Prerequisite::MinimumUnusedFarmCells { minimum: 8 },
             CardId::FishPond => Prerequisite::MinimumUnusedFarmCells { minimum: 1 },
             CardId::PigWallow => Prerequisite::ReturnableFieldAndSinglePasture,
@@ -4905,6 +4908,13 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
         CardId::FrontGarden => d.modifiers.push(Modifier::EndScore {
             rule: EndScoreRule::UnusedHomeNeighbors,
         }),
+        CardId::GrasshopperBundles => {
+            let mut extra = ability(Target::HarvestBreeding, Selector::Owner, vec![]);
+            extra.trigger.boundary = Boundary::End;
+            extra.execution = Execution::Optional;
+            extra.effect = AbilityEffect::ExtraOffspringFromPlantedGrain;
+            d.abilities.push(extra);
+        }
         CardId::ParkBench => {}
         CardId::CheeseMarket => {
             let mut award = ability(Target::Round, Selector::Owner, vec![]);
@@ -14682,6 +14692,7 @@ pub enum WorkerActionRepeat {
 
 #[derive(Clone, Default)]
 pub struct TriggerFacts<'a> {
+    pub grain_matched_birth: Option<Animal>,
     pub village_school_offer: Option<(Vec<usize>, Vec<Good>, bool)>,
     pub village_school_funds_ability: bool,
     pub owner_renovated_this_round: bool,
@@ -16200,6 +16211,12 @@ pub fn trigger_effect(
         AbilityEffect::HarvestWinterRoom => Effect::HarvestWinterRoom { source: id },
         AbilityEffect::ExtraFieldHarvest => Effect::ExtraFieldHarvest { source: id },
         AbilityEffect::HarvestOtherGrainField => Effect::HarvestOtherGrainField { source: id },
+        AbilityEffect::ExtraOffspringFromPlantedGrain => {
+            let Some(animal) = ctx.card_facts.grain_matched_birth else {
+                return Ok(None);
+            };
+            Effect::ExtraBreeding { source: id, animal }
+        }
         AbilityEffect::ExtraBreeding { animal } => Effect::ExtraBreeding { source: id, animal },
         AbilityEffect::RemodelBeforeRenovation => Effect::RemodelBeforeRenovation { source: id },
         AbilityEffect::DrawAnimals => Effect::DrawAnimals { source: id },

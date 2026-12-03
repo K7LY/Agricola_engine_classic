@@ -632,6 +632,25 @@ impl Game {
             released: validated.released,
         })
     }
+    pub(crate) fn grasshopper_birth_source(
+        &self,
+        player: usize,
+        born: Good,
+    ) -> Option<crate::occupation_sources::PhysicalRuleSource> {
+        let source = self
+            .state
+            .card_table
+            .physical_rule_source(player, CardId::GrasshopperBundles)?;
+        let actor = &self.state.players[player];
+        let grain = |goods: Inventory| u64::from(goods.get(&Good::Grain).copied().unwrap_or(0));
+        let species = match grain(actor.farm.crops()) + grain(actor.card_crops.goods()) {
+            0..=3 => Good::Sheep,
+            4..=7 => Good::Boar,
+            _ => Good::Cattle,
+        };
+        (born == species).then_some(source)
+    }
+
     fn breeding_parent_count(&self, player: usize, animal: Good) -> u32 {
         self.state.players[player]
             .inventory
@@ -1628,7 +1647,8 @@ mod tests {
             Some(LifecycleResult::Breeding {
                 animal: Good::Boar,
                 parents: 2,
-                offspring: 1
+                offspring: 1,
+                grasshopper_source: None,
             })
         )));
         assert_eq!(
@@ -1968,6 +1988,100 @@ mod tests {
         assert_eq!(game.state, before);
     }
     #[test]
+    fn grasshopper_bundles_adds_only_an_actual_matching_harvest_birth() {
+        let mut game = Game::new(0, 0).unwrap();
+        let card = CardId::GrasshopperBundles;
+        let pens = [c(3, 2), c(4, 2)];
+        let edges = pens
+            .iter()
+            .flat_map(|cell| cell.edges())
+            .collect::<BTreeSet<_>>();
+        game.state.players[0].farm = Farm::new()
+            .plan(FarmPlan::Build {
+                rooms: vec![],
+                stables: pens.to_vec(),
+            })
+            .unwrap()
+            .0
+            .plan(FarmPlan::Fence {
+                edges: edges.into_iter().collect(),
+            })
+            .unwrap()
+            .0;
+        game.state.card_table =
+            crate::card_table::CardTable::new([vec![card], vec![], vec![], vec![], vec![]])
+                .unwrap();
+        let prepared = game
+            .state
+            .card_table
+            .prepare_play_with_conditions(
+                0,
+                card,
+                &game.state.players[0].inventory,
+                CostChoice::Resources,
+                game.card_play_conditions(0, None),
+                1,
+            )
+            .unwrap();
+        let id = game.allocate_id().unwrap();
+        let farm = game.card_farm_facts(0);
+        game.state
+            .card_table
+            .commit_play_with_farm(prepared, id, farm, cards::CardPlayTiming::Ordinary)
+            .unwrap();
+        assign(
+            &mut game,
+            goods(&[(Good::Sheep, 2), (Good::Boar, 2), (Good::Grain, 10)]),
+        );
+        enter_breeding(&mut game);
+        let op = game
+            .state
+            .lifecycle
+            .front()
+            .unwrap()
+            .event
+            .operation
+            .clone();
+        game.state.lifecycle.push_back(LifecycleStep::new(
+            Phase::Harvest,
+            game.state.round,
+            &op,
+            Some(Boundary::End),
+            None,
+            LifecycleEffect::None,
+        ));
+        let decision = game
+            .breeding_choices(0)
+            .into_iter()
+            .find(
+                |cmd| matches!(cmd, Command::ChooseBreeding {offspring, ..} if offspring.len()==2),
+            )
+            .unwrap();
+        apply(&mut game, decision);
+        advance_until(&mut game, |g| {
+            g.legal_actions()
+                .iter()
+                .any(|c| matches!(c, Command::ChooseEffect { .. }))
+        });
+        let mut decline = game.clone();
+        apply(&mut decline, Command::FinishTiming { player: 0 });
+        assert_eq!(decline.state.players[0].inventory[&Good::Sheep], 3);
+        let accept = game
+            .legal_actions()
+            .into_iter()
+            .find(|c| matches!(c, Command::ChooseEffect { .. }))
+            .unwrap();
+        apply(&mut game, accept);
+        advance_until(&mut game, |g| g.breeding_observation().is_some());
+        let extra = game.breeding_choices(0).into_iter().find(|cmd| matches!(cmd, Command::ChooseBreeding {offspring, ..} if *offspring==goods(&[(Good::Sheep,1)]))).unwrap();
+        apply(&mut game, extra);
+        advance_until(&mut game, |g| {
+            g.state.players[0].inventory[&Good::Sheep] == 4
+        });
+        assert_eq!(game.state.players[0].inventory[&Good::Boar], 3);
+    }
+
+    #[test]
     fn livestock_keeper_breeding_offers_free_births_and_one_food_for_one_species() {
         let mut game = Game::new(0, 0).unwrap();
         let first = c(3, 2);
@@ -2138,7 +2252,8 @@ mod tests {
             Some(LifecycleResult::Breeding {
                 animal: Good::Sheep,
                 parents: 2,
-                offspring: 1
+                offspring: 1,
+                grasshopper_source: None,
             })
         );
         let receipt = game
