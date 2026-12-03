@@ -4023,6 +4023,7 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
         CardId::MinimumWage => (CardKind::MinorImprovement, Inventory::new(), 0, 0),
         CardId::RowBoat => (CardKind::MinorImprovement, goods(&[(Wood, 1)]), 1, 1),
         CardId::WoodenShoes => (CardKind::MinorImprovement, goods(&[(Wood, 1)]), 0, 0),
+        CardId::EndiveField => (CardKind::MinorImprovement, goods(&[(Food, 2)]), 2, 0),
         CardId::Brabant => (CardKind::MinorImprovement, Inventory::new(), 0, 0),
         CardId::StoneBank => (CardKind::MinorImprovement, Inventory::new(), 1, 0),
         CardId::WaterHouse => (
@@ -7201,10 +7202,12 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
             crop: crate::farm::Crop::Wood,
             slots: 2,
         }),
-        CardId::Beanfield | CardId::VegetableGarden => d.modifiers.push(Modifier::CardCropField {
-            crop: crate::farm::Crop::Vegetable,
-            slots: 1,
-        }),
+        CardId::Beanfield | CardId::VegetableGarden | CardId::EndiveField => {
+            d.modifiers.push(Modifier::CardCropField {
+                crop: crate::farm::Crop::Vegetable,
+                slots: 1,
+            })
+        }
         CardId::LettucePatch => d.modifiers.push(Modifier::CardCropField {
             crop: crate::farm::Crop::Vegetable,
             slots: 1,
@@ -14758,7 +14761,7 @@ pub fn on_play_with_facts(
     let immediate_receipt = match id {
         CardId::Herald => Some(goods(&[(Good::Wood, 2)])),
         CardId::Alms if round > 1 => Some(goods(&[(Good::Food, u32::from(round - 1))])),
-        CardId::FarmersMarket => Some(goods(&[(Good::Vegetable, 1)])),
+        CardId::FarmersMarket | CardId::EndiveField => Some(goods(&[(Good::Vegetable, 1)])),
         CardId::MagicBeans => Some(goods(&[(Good::Vegetable, 2)])),
         CardId::ReedSale => Some(goods(&[(Good::Food, 3)])),
         CardId::Underbrush => Some(goods(&[(Good::Wood, 2)])),

@@ -898,6 +898,13 @@ impl crate::Game {
             })
             .collect()
     }
+    fn sowable_card_cultivations(&self, player: usize) -> impl Iterator<Item = SowSourceRef> {
+        let harvest_round = crate::rounds::is_harvest_round(self.state.round);
+        self.active_card_cultivations(player)
+            .into_iter()
+            .filter(move |site| site.source.card() != CardId::EndiveField || harvest_round)
+    }
+
     pub(crate) fn sow_sources(&self, player: usize, plan: &FarmPlan) -> Vec<SowSourceRef> {
         let Some(plantings) = plan.sow_plantings() else {
             return vec![];
@@ -1035,7 +1042,7 @@ impl crate::Game {
                 }
             }
         }
-        for source in self.active_card_cultivations(player) {
+        for source in self.sowable_card_cultivations(player) {
             let rule = card_cultivation(source.source.card()).expect("active cultivation");
             for slot in (0..rule.slots).filter(|&slot| rule.has_site(&actor.farm, slot)) {
                 let stack = actor
@@ -1209,7 +1216,7 @@ impl crate::Game {
                         (stack.crop != Crop::Reed || reed_nursery)
                             && stock.get(&stack.crop.good()).copied().unwrap_or(0) > 0
                     }))
-            || self.active_card_cultivations(player).iter().any(|source| {
+            || self.sowable_card_cultivations(player).any(|source| {
                 let rule = card_cultivation(source.source.card()).expect("active cultivation");
                 (0..rule.slots)
                     .filter(|&slot| rule.has_site(&actor.farm, slot))
@@ -1519,7 +1526,7 @@ impl crate::Game {
             let outcome = plan_sow(
                 farm,
                 &self.state.players[player].card_crops,
-                &self.active_card_cultivations(player),
+                &self.sowable_card_cultivations(player).collect::<Vec<_>>(),
                 plantings,
                 bonuses,
             )
@@ -3370,6 +3377,54 @@ mod tests {
             .is_err()
         );
         assert_eq!(crops.vegetable_count(), 0);
+    }
+
+    #[test]
+    fn fl_endive_field_sows_only_in_harvest_rounds_and_keeps_its_crop_between_them() {
+        let card = CardId::EndiveField;
+        let mut game = sow_bonus_game(&[CardId::Academic, CardId::Tutor, card]);
+        let stock = crate::goods(&[(Good::Vegetable, 1)]);
+        assert!(
+            matches!(&crate::cards::on_play(card,3).unwrap()[..], [crate::cards::Effect::Receive {goods,..}] if *goods == stock)
+        );
+        let site = SowSite::Card { card, slot: 0 };
+        let plan = FarmPlan::Sow {
+            plantings: vec![Planting {
+                site,
+                crop: Crop::Vegetable,
+            }],
+        };
+        for (round, can_sow) in [(3, false), (4, true), (5, false)] {
+            game.state.round = round;
+            assert_eq!(game.empty_crop_field_count(0), 1);
+            assert_eq!(game.has_legal_sow_plan(0, &stock, None), can_sow);
+            assert_eq!(
+                game.legal_sow_plans(0, &stock, None).contains(&plan),
+                can_sow
+            );
+            assert_eq!(
+                game.plan_farm_with_crops(0, &Farm::new(), &plan, None)
+                    .is_ok(),
+                can_sow
+            );
+        }
+        game.state.round = 4;
+        let (_, cost, result) = game
+            .plan_farm_crop_body(0, &Farm::new(), &plan, None)
+            .unwrap();
+        assert_eq!(cost, stock);
+        game.state.players[0].card_crops = result.unwrap().card_crops;
+        game.state.round = 5;
+        let harvest = game.harvest_sources(0);
+        assert_eq!(harvest.len(), 1);
+        assert_eq!(
+            game.state.players[0]
+                .card_crops
+                .harvest(harvest[0])
+                .unwrap(),
+            stock
+        );
+        assert_eq!(game.state.players[0].farm.scoring_field_count(), 0);
     }
 
     #[test]
