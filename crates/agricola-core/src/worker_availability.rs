@@ -404,24 +404,6 @@ impl Game {
                 crate::cards::Modifier::OwnerPeopleRestriction { rounds } => {
                     rounds.contains(&self.state.round)
                 }
-                crate::cards::Modifier::KeepFamilyHome { round, minimum }
-                    if self.state.round == *round && matches!(worker, WorkerRef::Family { .. }) =>
-                {
-                    actor
-                        .workers
-                        .iter()
-                        .enumerate()
-                        .filter(|(index, location)| {
-                            location.is_none()
-                                && actor.family_present(*index)
-                                && !actor.newborns.contains(index)
-                                && self
-                                    .person_on_card(player, WorkerRef::Family { index: *index })
-                                    .is_none()
-                        })
-                        .count()
-                        <= usize::from(*minimum)
-                }
                 _ => false,
             });
             if restricted {
@@ -538,60 +520,101 @@ impl Game {
         }
         Ok(WorkerAvailability::Available)
     }
+    fn families_held_home(&self, player: usize) -> (usize, Option<WorkerRestrictionSource>) {
+        let table = &self.state.card_table;
+        let mut required = 0;
+        let mut reason = None;
+        for reservation in table.reservations().filter(|reservation| {
+            reservation.source == CardId::SundaySchool
+                && reservation.owner == player
+                && reservation.round == self.state.round
+                && reservation.status == crate::card_table::ReservationStatus::Pending
+        }) {
+            required += 1;
+            reason.get_or_insert(WorkerRestrictionSource {
+                card: reservation.source,
+                owner: player,
+                activation_event_id: reservation.source_activation_event_id,
+            });
+        }
+        for card in [CardId::Honeymoon, CardId::ConvictNumber24601] {
+            let Some(activation) = table.activation(card).filter(|_| {
+                table.effect_is_active(card)
+                    && table.owned(player).is_ok_and(|owned| owned.contains(&card))
+            }) else {
+                continue;
+            };
+            for modifier in crate::cards::card(card)
+                .expect("restriction card definition")
+                .modifiers
+            {
+                let minimum = match modifier {
+                    crate::cards::Modifier::KeepFamilyHome { round, minimum }
+                        if self.state.round == round =>
+                    {
+                        minimum
+                    }
+                    crate::cards::Modifier::KeepFamilyHomeAfterPlay { minimum }
+                        if self.state.round > activation.round =>
+                    {
+                        minimum
+                    }
+                    _ => continue,
+                };
+                required += usize::from(minimum);
+                reason.get_or_insert(WorkerRestrictionSource {
+                    card,
+                    owner: player,
+                    activation_event_id: activation.event_id,
+                });
+            }
+        }
+        (required, reason)
+    }
+
     pub(crate) fn base_person_availability(
         &self,
         player: usize,
         worker: WorkerRef,
     ) -> Result<WorkerAvailability, RuleError> {
         let basic = self.unrestricted_person_availability(player, worker)?;
-        if basic.is_available() && matches!(worker, WorkerRef::Family { .. }) {
-            let mut schools = self
-                .state
-                .card_table
-                .reservations()
-                .filter(|reservation| {
-                    reservation.source == CardId::SundaySchool
-                        && reservation.owner == player
-                        && reservation.round == self.state.round
-                        && reservation.status == crate::card_table::ReservationStatus::Pending
-                })
-                .peekable();
-            if let Some(first) = schools.peek() {
-                let source = WorkerRestrictionSource {
-                    card: first.source,
-                    owner: first.owner,
-                    activation_event_id: first.source_activation_event_id,
-                };
-                let lost = schools.count();
-                let available = self.state.players[player]
-                    .family_worker_indexes()
-                    .filter(|&index| {
-                        self.unrestricted_person_availability(player, WorkerRef::Family { index })
-                            .is_ok_and(|availability| availability.is_available())
-                    })
-                    .count();
-                if available <= lost {
-                    return Ok(WorkerAvailability::CardRestricted { source });
-                }
-            }
+        if !basic.is_available() {
+            return Ok(basic);
         }
-        if basic.is_available()
-            && let Some(source) = self.hired_guest_debt(player)
-            && self.state.players[player]
+        let (family_held, reason) = self.families_held_home(player);
+        let debt = self.hired_guest_debt(player);
+        if family_held == 0 && debt.is_none() {
+            return Ok(basic);
+        }
+        let actor = &self.state.players[player];
+        let available = |person| {
+            self.unrestricted_person_availability(player, person)
+                .is_ok_and(|availability| availability.is_available())
+        };
+        let family_available = actor
+            .family_worker_indexes()
+            .filter(|&index| available(WorkerRef::Family { index }))
+            .count();
+        if let Some(source) = reason
+            && matches!(worker, WorkerRef::Family { .. })
+            && family_available <= family_held
+        {
+            return Ok(WorkerAvailability::CardRestricted { source });
+        }
+        if let Some(source) = debt
+            && actor
                 .people()
                 .into_iter()
-                .filter(|&p| {
-                    self.unrestricted_person_availability(player, p)
-                        .is_ok_and(|a| a.is_available())
-                })
+                .filter(|&person| available(person))
                 .count()
+                .saturating_sub(family_available.min(family_held))
                 <= 1
         {
             return Ok(WorkerAvailability::CardRestricted {
                 source: WorkerRestrictionSource {
                     card: source.card(),
                     owner: source.physical().owner,
-                    activation_event_id: source.physical().activation_event_id,
+                    activation_event_id: source.activation_event_id(),
                 },
             });
         }
