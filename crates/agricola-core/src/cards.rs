@@ -297,6 +297,7 @@ pub enum Target {
     FieldPlow,
     FenceBuild,
     HouseExtend,
+    RoomBuild,
     StableBuild,
     HouseRenovate,
     FamilyGrowth,
@@ -1408,6 +1409,7 @@ pub enum AbilityEffect {
     },
     RedeemConvertedAnimals,
     GrowFamilyAfterRoomBuild,
+    InsertTowerRoom,
     AdoptNewborns,
     StoreSheepConversionFood,
     StoreBountifulHarvestFood,
@@ -4240,9 +4242,11 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
         | CardId::MarriageCounselor
         | CardId::WoundedVeteran => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::ShelterInTheField => (CardKind::MinorImprovement, Inventory::new(), 0, 1),
-        CardId::Benefactor | CardId::AwardWinner | CardId::Reformer | CardId::MasterCarpenter => {
-            (CardKind::Occupation, Inventory::new(), 0, 0)
-        }
+        CardId::TowerBuilder
+        | CardId::Benefactor
+        | CardId::AwardWinner
+        | CardId::Reformer
+        | CardId::MasterCarpenter => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::MeetingPost => (CardKind::MinorImprovement, Inventory::new(), 0, 1),
         CardId::MarketSquare => (CardKind::MinorImprovement, goods(&[(Wood, 2)]), 0, 1),
         CardId::FishingPier => (CardKind::MinorImprovement, goods(&[(Wood, 2)]), 1, 1),
@@ -6485,6 +6489,21 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
         CardId::HedgeKeeper => {
             d.modifiers
                 .push(Modifier::FreeAdditionalFences { amount: 3 });
+        }
+        CardId::TowerBuilder => {
+            let mut room = ability(
+                Target::RoomBuild,
+                Selector::OwnerActionSpaceAny {
+                    spaces: vec![
+                        "build_rooms_or_stables",
+                        "p5_build_room_or_traveling_players",
+                    ],
+                },
+                vec![],
+            );
+            room.execution = Execution::Optional;
+            room.effect = AbilityEffect::InsertTowerRoom;
+            d.abilities.push(room);
         }
         CardId::Benefactor => {
             let mut room = ability(Target::Game, Selector::Owner, vec![]);
@@ -16773,6 +16792,9 @@ pub enum Effect {
     PlaceStreetChansonnierPerson {
         source: CardId,
     },
+    InsertTowerRoom {
+        cells: Vec<crate::farm::CellId>,
+    },
     PlaceRoomMarker {
         source: CardId,
         material: Good,
@@ -19114,6 +19136,7 @@ pub struct TriggerFacts<'a> {
     pub crop_rotation_sites: Vec<(crate::SowSite, crate::farm::Crop)>,
     pub pawnable_improvements: Vec<(CardId, u32)>,
     pub room_marker_choices: &'a [crate::farm::CellId],
+    pub tower_room_cells: Vec<crate::farm::CellId>,
 }
 #[derive(Clone, Default)]
 pub struct PlayerBoundaryFacts {
@@ -21686,6 +21709,14 @@ pub fn trigger_effect(
             Effect::AwardPoints {
                 source: id,
                 bonus_points,
+            }
+        }
+        AbilityEffect::InsertTowerRoom => {
+            if ctx.card_facts.tower_room_cells.is_empty() {
+                return Ok(None);
+            }
+            Effect::InsertTowerRoom {
+                cells: ctx.card_facts.tower_room_cells.clone(),
             }
         }
         AbilityEffect::PlaceRoomMarker { material } => {

@@ -104,6 +104,9 @@ pub enum EffectOption {
     PlaceStreetChansonnierPerson {
         worker: WorkerRef,
     },
+    InsertTowerRoom {
+        cell: crate::farm::CellId,
+    },
     PlaceRoomMarker {
         room: crate::farm::CellId,
     },
@@ -330,6 +333,9 @@ pub enum TimingEffect {
     },
     RemodelBeforeRenovation {
         choices: Vec<crate::remodeling::RemodelChoice>,
+    },
+    InsertTowerRoom {
+        cells: Vec<crate::farm::CellId>,
     },
     PlaceRoomMarker {
         material: Good,
@@ -878,6 +884,7 @@ impl TimingContext {
             "crop-sow" => Some(Target::CropSow),
             "field-plow" => Some(Target::FieldPlow),
             "fence-build" => Some(Target::FenceBuild),
+            "room-build" => Some(Target::RoomBuild),
             "house-extend" => Some(Target::HouseExtend),
             "stable-build" => Some(Target::StableBuild),
             "house-renovate" => Some(Target::HouseRenovate),
@@ -6370,6 +6377,7 @@ impl Game {
                     source_used_this_round: source
                         .is_some_and(|source| self.source_used_in_round(source.use_key())),
                     newly_built_stables: &new_stables,
+                    tower_room_cells: self.tower_room_cells(card, owner, &context.operation),
                     room_marker_choices: &room_marker_choices,
                     source_used_this_turn: source.is_some_and(|source| {
                         self.source_used_for_reaction(card, source.use_key(), context)
@@ -8687,6 +8695,7 @@ impl Game {
                         points,
                         other_receipt,
                     },
+                    Effect::InsertTowerRoom { cells } => TimingEffect::InsertTowerRoom { cells },
                     Effect::PlaceRoomMarker {
                         material, rooms, ..
                     } => TimingEffect::PlaceRoomMarker { material, rooms },
@@ -9435,6 +9444,7 @@ impl Game {
                                         crop_rotation_sites: vec![],
                                         pawnable_improvements: vec![],
                                         owner_emptied_crop_fields: 0,
+                                        tower_room_cells: self.tower_room_cells(binding.card(), binding.owner(), &frame.context.operation),
                                         room_marker_choices: &[],
                                         normal_family_feed_completed: self
                                             .normal_family_feed_completed(
@@ -13722,6 +13732,11 @@ impl Game {
                 Some(TimingChildEffect::OfferGrainSale),
                 None,
             ),
+            (Effect::InsertTowerRoom { cells }, Some(EffectOption::InsertTowerRoom { cell }))
+                if cells.contains(cell) =>
+            {
+                (vec![], None, None, None, None)
+            }
             (
                 Effect::PlaceRoomMarker { rooms, .. },
                 Some(EffectOption::PlaceRoomMarker { room }),
@@ -13956,6 +13971,9 @@ impl Game {
             .window
             .choose(key, &live, |candidate| applicable.contains(&candidate.key))
             .map_err(invalid)?;
+        if let Some(EffectOption::InsertTowerRoom { cell }) = option {
+            self.queue_tower_room(binding.source, &trigger, *cell)?;
+        }
         if let Some(amount) = chanson_food {
             self.retain_chanson_receipt_food(player, &trigger, amount)?;
         }
@@ -16196,6 +16214,13 @@ impl Game {
                             key: choice.key,
                             option: EffectOption::PlaceSaxophoneFamily { choice: placement },
                         }
+                    }));
+                }
+                TimingEffect::InsertTowerRoom { cells } => {
+                    actions.extend(cells.iter().map(|&cell| Command::ChooseEffectOption {
+                        player: timing.player,
+                        key: choice.key,
+                        option: EffectOption::InsertTowerRoom { cell },
                     }));
                 }
                 TimingEffect::PlaceRoomMarker { rooms, .. } => {
@@ -20974,6 +20999,80 @@ mod tests {
             })
         ));
         assert_eq!(game, before);
+    }
+
+    #[test]
+    fn fr_tower_builder_extends_the_last_two_room_home_once_after_paid_construction() {
+        let tower = CardId::TowerBuilder;
+        let mut game = fixture(
+            0,
+            [
+                vec![tower, CardId::Architect],
+                vec![],
+                vec![],
+                vec![],
+                vec![],
+            ],
+        );
+        activate(&mut game, 0, tower);
+        activate(&mut game, 0, CardId::Architect);
+        for other in &mut game.state.players[1..] {
+            other.farm = other
+                .farm
+                .plan(farm::FarmPlan::Build {
+                    rooms: vec![farm::CellId::new(2, 0).unwrap()],
+                    stables: vec![],
+                })
+                .unwrap()
+                .0;
+        }
+        game.state.players[0].inventory = goods(&[(Good::Wood, 5), (Good::Reed, 2)]);
+        apply(
+            &mut game,
+            Command::Place {
+                player: 0,
+                worker: 0,
+                space: "build_rooms_or_stables".into(),
+            },
+        );
+        let room = |game: &Game| {
+            game.legal_actions().into_iter().find(|c| matches!(c,Command::ChooseFarm{plan:farm::FarmPlan::Build {rooms,stables},..} if rooms.len()==1 && stables.is_empty()))
+        };
+        extra_card_play_until(&mut game, |g| room(g).is_some());
+        let first = room(&game).unwrap();
+        apply(&mut game, first);
+        let offer = extra_card_play_offer(&mut game, tower);
+        assert_eq!(game.state.players[0].farm.room_count(), 3);
+        assert!(game.state.players[0].inventory.is_empty());
+        let cell = game.legal_actions().into_iter().find(|c| matches!(c, Command::ChooseEffectOption { key, option: EffectOption::InsertTowerRoom{..},..} if *key == offer)).unwrap();
+        apply(&mut game, cell);
+        finish_retention_take(&mut game);
+        assert_eq!(game.state.players[0].farm.room_count(), 4);
+        assert_eq!(game.state.players[0].inventory.get(&Good::Food), Some(&4));
+        let extension = game
+            .state
+            .trace
+            .iter()
+            .filter(|e| {
+                e.boundary == Some(Boundary::After)
+                    && e.operation
+                        .as_ref()
+                        .is_some_and(|op| op.target == "house-extend")
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(extension.len(), 1);
+        let parent = extension[0].operation.as_ref().unwrap().event_id;
+        assert_eq!(
+            game.state
+                .trace
+                .iter()
+                .filter(|e| e.stage == Stage::FarmBody
+                    && e.operation.as_ref().is_some_and(
+                        |op| op.target == "room-build" && op.parent_event_id == Some(parent)
+                    ))
+                .count(),
+            2
+        );
     }
 
     #[test]
