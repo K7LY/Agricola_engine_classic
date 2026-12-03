@@ -42,6 +42,9 @@ pub enum PhaseGuestDestination {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum EffectOption {
+    HoldBackpacker {
+        worker: WorkerRef,
+    },
     TradeAtMarketSquare {
         trade: MarketTrade,
     },
@@ -232,6 +235,12 @@ pub enum EffectOption {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum TimingEffect {
+    Footman {
+        resume: bool,
+    },
+    HoldBackpacker {
+        people: Vec<WorkerRef>,
+    },
     TradeAtMarketSquare {
         trades: Vec<MarketTrade>,
     },
@@ -1462,6 +1471,12 @@ impl HandBinding {
 }
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum TimingChildEffect {
+    Footman {
+        resume: bool,
+    },
+    HoldBackpacker {
+        worker: WorkerRef,
+    },
     TradeAtMarketSquare {
         trade: MarketTrade,
     },
@@ -3513,6 +3528,8 @@ impl Game {
     }
     fn terminal_effect_available(&self, player: usize, effect: &Effect) -> bool {
         match effect {
+            Effect::HoldBackpacker => !self.backpacker_people(player).is_empty(),
+            Effect::Footman { resume } => self.footman_available(player, *resume),
             Effect::DistributeVirtuousFences => self.can_distribute_virtuous_fences(player),
             Effect::WithdrawPlantedCrops { .. } => !self.fish_farm_crop_sites(player).is_empty(),
             Effect::StorehouseStock { operation, .. } => {
@@ -8178,6 +8195,10 @@ impl Game {
                             .expect("applicable visitor");
                         TimingEffect::MoveToBothy { worker, crop }
                     }
+                    Effect::Footman { resume } => TimingEffect::Footman { resume },
+                    Effect::HoldBackpacker => TimingEffect::HoldBackpacker {
+                        people: self.backpacker_people(candidate.owner),
+                    },
                     Effect::RowToFishing => TimingEffect::RowToFishing {
                         people: self.row_boat_people(candidate.owner),
                     },
@@ -13569,6 +13590,24 @@ impl Game {
                 )
             }
             (Effect::MoveToBothy, Some(_)) => return Err(invalid("Bothy moves the acting person")),
+            (Effect::Footman { resume }, None) if self.footman_available(player, resume) => (
+                vec![],
+                None,
+                None,
+                Some(TimingChildEffect::Footman { resume }),
+                None,
+            ),
+            (Effect::HoldBackpacker, Some(EffectOption::HoldBackpacker { worker }))
+                if self.backpacker_people(player).contains(worker) =>
+            {
+                (
+                    vec![],
+                    None,
+                    None,
+                    Some(TimingChildEffect::HoldBackpacker { worker: *worker }),
+                    None,
+                )
+            }
             (Effect::RowToFishing, Some(EffectOption::RowToFishing { worker }))
                 if self.row_boat_people(player).contains(worker) =>
             {
@@ -14243,6 +14282,9 @@ impl Game {
                     TimingChildEffect::SelectMoochPeer { .. } => "mooch-selection",
                     TimingChildEffect::RowToFishing { .. }
                     | TimingChildEffect::MoveToBothy { .. } => "worker-move",
+                    TimingChildEffect::HoldBackpacker { .. } => "backpacker-stay",
+                    TimingChildEffect::Footman { resume: false } => "footman-delay",
+                    TimingChildEffect::Footman { resume: true } => "footman-replay",
                     TimingChildEffect::PlaceRoomMarker { .. } => "room-marker-place",
                     TimingChildEffect::PlaceStreetChansonnierPerson { .. } => "worker-place",
                     TimingChildEffect::AwardPoints { .. } => "bonus-points",
@@ -14436,6 +14478,22 @@ impl Game {
                     lot: lot.clone(),
                 },
                 TimingChildEffect::MoveToBothy { worker } => LifecycleEffect::MoveToBothy {
+                    source: AbilityReceiptSource {
+                        key,
+                        source: binding.source,
+                        trigger_event_id: trigger.event_id,
+                    },
+                    worker: *worker,
+                },
+                TimingChildEffect::Footman { resume } => LifecycleEffect::Footman {
+                    source: AbilityReceiptSource {
+                        key,
+                        source: binding.source,
+                        trigger_event_id: trigger.event_id,
+                    },
+                    resume: *resume,
+                },
+                TimingChildEffect::HoldBackpacker { worker } => LifecycleEffect::HoldBackpacker {
                     source: AbilityReceiptSource {
                         key,
                         source: binding.source,
@@ -15115,6 +15173,27 @@ impl Game {
                             .ok_or_else(|| invalid("rower lost its place"))?,
                         to: "fishing".into(),
                     },
+                    TimingChildEffect::HoldBackpacker { worker } => {
+                        let space = self.state.players[player]
+                            .person_location(*worker)
+                            .and_then(Clone::clone)
+                            .ok_or_else(|| invalid("Backpacker lost its action space"))?;
+                        LifecycleSubject::Worker {
+                            worker: *worker,
+                            from: space.clone(),
+                            to: space,
+                        }
+                    }
+                    TimingChildEffect::Footman { resume } => {
+                        let (worker, space) = self
+                            .footman_person(player, *resume)
+                            .ok_or_else(|| invalid("Footman lost its placed person"))?;
+                        LifecycleSubject::Worker {
+                            worker,
+                            from: space.clone(),
+                            to: space,
+                        }
+                    }
                     TimingChildEffect::PlaceStreetChansonnierPerson { worker } => {
                         LifecycleSubject::Worker {
                             worker: *worker,
@@ -15915,6 +15994,17 @@ impl Game {
                         player: timing.player,
                         key: choice.key,
                         option: EffectOption::RemodelBeforeRenovation { choice: *remodel },
+                    }));
+                }
+                TimingEffect::Footman { .. } => actions.push(Command::ChooseEffect {
+                    player: timing.player,
+                    key: choice.key,
+                }),
+                TimingEffect::HoldBackpacker { people } => {
+                    actions.extend(people.iter().map(|&worker| Command::ChooseEffectOption {
+                        player: timing.player,
+                        key: choice.key,
+                        option: EffectOption::HoldBackpacker { worker },
                     }));
                 }
                 TimingEffect::RowToFishing { people } => {
@@ -34301,6 +34391,70 @@ mod tests {
         finish_retention_take(&mut game);
         assert_eq!(game.stored_good_remaining(source, Good::Vegetable), 2);
         assert_eq!(game.state.players[0].inventory[&Good::Vegetable], 1);
+    }
+
+    #[test]
+    fn pi_footman_delays_the_live_pile_until_after_another_turn_or_owes_begging() {
+        let card = CardId::Footman;
+        let mut game = fixture(0, [vec![card], vec![], vec![], vec![], vec![]]);
+        activate(&mut game, 0, card);
+        let wood = game.state.players[0].inventory[&Good::Wood];
+        let pile = |game: &Game| {
+            game.state
+                .spaces
+                .iter()
+                .find(|space| space.id == "forest")
+                .unwrap()
+                .accumulation
+                .get(&Good::Wood)
+                .copied()
+                .unwrap_or(0)
+        };
+        let before = pile(&game);
+        apply(
+            &mut game,
+            Command::Place {
+                player: 0,
+                worker: 0,
+                space: "forest".into(),
+            },
+        );
+        let key = extra_card_play_offer(&mut game, card);
+        apply(&mut game, Command::ChooseEffect { player: 0, key });
+        finish_retention_take(&mut game);
+        assert_eq!(game.state.players[0].workers[0].as_deref(), Some("forest"));
+        assert_eq!(game.state.players[0].inventory[&Good::Wood], wood);
+        assert_eq!(pile(&game), before);
+
+        let mut unclaimed = game.clone();
+        unclaimed.state.current_player = None;
+        unclaimed.state.phase = Phase::WorkPhaseComplete;
+        until(&mut unclaimed, |game| game.state.players[0].begging == 1);
+        assert_eq!(unclaimed.state.players[0].inventory[&Good::Wood], wood);
+
+        game.state.current_player = Some(0);
+        apply(
+            &mut game,
+            Command::Place {
+                player: 0,
+                worker: 1,
+                space: "day_laborer".into(),
+            },
+        );
+        let key = extra_card_play_offer(&mut game, card);
+        assert!(
+            game.timing_observation()
+                .unwrap()
+                .choices
+                .iter()
+                .any(|choice| choice.effect == (TimingEffect::Footman { resume: true }))
+        );
+        apply(&mut game, Command::ChooseEffect { player: 0, key });
+        finish_retention_take(&mut game);
+        assert_eq!(game.state.players[0].inventory[&Good::Wood], wood + before);
+        assert_eq!(pile(&game), 0);
+        assert_eq!(game.state.players[0].begging, 0);
+        assert_eq!(game.current_round_placements(0).count(), 2);
     }
 
     #[test]

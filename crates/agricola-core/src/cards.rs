@@ -1167,6 +1167,10 @@ pub struct GoodsExchange {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum AbilityEffect {
+    HoldBackpacker,
+    Footman {
+        resume: bool,
+    },
     ReturnRoundFence,
     RetainOneAnimalOrResource,
     BankOneStone,
@@ -4168,6 +4172,8 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
         CardId::Alchemist
         | CardId::SunriseHerder
         | CardId::Contortionist
+        | CardId::Backpacker
+        | CardId::Footman
         | CardId::ChiselMaker
         | CardId::Altruist
         | CardId::Professor
@@ -8707,6 +8713,34 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
                 let mut draw = ability(Target::ActionUse, selector, vec![]);
                 draw.effect = AbilityEffect::DrawContortionistResources;
                 d.abilities.push(draw);
+            }
+        }
+        CardId::Backpacker => {
+            let mut stay = ability(Target::ReturnHome, Selector::Owner, vec![]);
+            stay.trigger.boundary = Boundary::Start;
+            stay.condition = Condition::RoundIn {
+                rounds: vec![2, 4, 6, 8, 10, 12, 14],
+            };
+            stay.execution = Execution::Optional;
+            stay.limit = Limit::OncePerRound;
+            stay.effect = AbilityEffect::HoldBackpacker;
+            d.abilities.push(stay);
+        }
+        CardId::Footman => {
+            for (target, boundary, resume) in [
+                (Target::WorkerPlace, Boundary::After, false),
+                (Target::ActionUse, Boundary::End, true),
+            ] {
+                let mut delay = ability(target, Selector::Owner, vec![]);
+                delay.trigger.boundary = boundary;
+                delay.execution = Execution::Optional;
+                delay.limit = if resume {
+                    Limit::None
+                } else {
+                    Limit::OncePerRound
+                };
+                delay.effect = AbilityEffect::Footman { resume };
+                d.abilities.push(delay);
             }
         }
         CardId::GardenersBothy => {
@@ -16022,6 +16056,10 @@ pub fn evaluate_end_score(
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Effect {
+    HoldBackpacker,
+    Footman {
+        resume: bool,
+    },
     ReturnRoundFence {
         space: String,
     },
@@ -20066,6 +20104,8 @@ pub fn trigger_effect(
         }
         AbilityEffect::MoveToBothy => Effect::MoveToBothy,
         AbilityEffect::RowToFishing => Effect::RowToFishing,
+        AbilityEffect::HoldBackpacker => Effect::HoldBackpacker,
+        AbilityEffect::Footman { resume } => Effect::Footman { resume },
         AbilityEffect::Irrigate => Effect::Irrigate { source: id },
         AbilityEffect::HarvestWinterRoom => Effect::HarvestWinterRoom { source: id },
         AbilityEffect::ExtraFieldHarvest => Effect::ExtraFieldHarvest { source: id },
