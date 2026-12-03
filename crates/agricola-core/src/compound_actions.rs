@@ -314,7 +314,9 @@ impl Game {
                     player,
                     self.fence_piece_budget(player, &stock, None, self.farm_work_turn()),
                 ))
-            || (space == "sow_and_bake" && !self.begin_bake_candidates(player).is_empty())
+            || (space == "sow_and_bake"
+                && (!self.begin_bake_candidates(player).is_empty()
+                    || self.can_store_kitchen_food(player)))
             || self
                 .next_visitor_projection(player, space)
                 .is_some_and(|projected| projected.has_farm_action(player, space))
@@ -393,6 +395,9 @@ impl Game {
         );
         if pending.progress.may_bake() {
             actions.extend(self.begin_bake_candidates(player));
+            if self.can_store_kitchen_food(player) {
+                actions.push(Self::kitchen_storage_choice(player));
+            }
         }
         if pending.progress.may_improve() || pending.progress.may_minor() {
             actions.extend(self.card_choices(player));

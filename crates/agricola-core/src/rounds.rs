@@ -9187,6 +9187,9 @@ impl Game {
     }
 
     pub(crate) fn raw_conversion_allowed(&self, player: usize) -> bool {
+        if self.kitchen_table_required_bake_pending() {
+            return false;
+        }
         if let Some(LifecycleEffect::AwaitPartialHarvestConversion { player: owner }) =
             self.state.lifecycle.front().map(|step| &step.effect)
         {

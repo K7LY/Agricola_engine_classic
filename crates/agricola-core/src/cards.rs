@@ -5036,6 +5036,7 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
             (CardKind::MinorImprovement, goods(&[(Stone, 1)]), 0, 1)
         }
         CardId::Grotto => (CardKind::MinorImprovement, Inventory::new(), 2, 0),
+        CardId::KitchenTable => (CardKind::MinorImprovement, Inventory::new(), 0, 0),
         CardId::SundaySchool => (CardKind::MinorImprovement, goods(&[(Food, 2)]), 0, 0),
         CardId::ParkCemetery => (CardKind::MinorImprovement, Inventory::new(), 0, 0),
         CardId::WinterDeadwood => (CardKind::MinorImprovement, Inventory::new(), 0, 0),
@@ -6191,6 +6192,23 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
                 amount: std::num::NonZeroU32::MIN,
             };
             d.abilities.push(deposit);
+        }
+        CardId::KitchenTable => {
+            let mut release = ability(Target::Game, Selector::Owner, vec![]);
+            release.trigger.boundary = Boundary::During;
+            release.execution = Execution::Optional;
+            release.effect = AbilityEffect::RemoveFromCardStock {
+                good: Food,
+                destination: crate::stored_goods::CardStockDestination::Owner,
+                maximum: Some(std::num::NonZeroU32::MIN),
+            };
+            let mut bake = ability(
+                Target::GoodsReceive,
+                Selector::OwnerReceiptFromSource,
+                vec![],
+            );
+            bake.effect = AbilityEffect::BakeOpportunity;
+            d.abilities.extend([release, bake]);
         }
         CardId::Grotto => {
             for (good, quantity) in [(Clay, 3), (Stone, 2)] {
