@@ -98,7 +98,7 @@ fn cz_beer_festival_bakes_immediately_and_caps_food_points() {
     for amount in 0..=12 {
         assert_eq!(
             cards::score(source, &goods(&[(Good::Food, amount)])).unwrap(),
-            (amount / 3).min(3)
+            (amount / 3).min(3) as i32
         );
     }
 }

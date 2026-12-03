@@ -753,6 +753,73 @@ impl CardTable {
         Ok(())
     }
 
+    pub(crate) fn exchange_begging_letter(
+        &mut self,
+        source: CardPlayHistory,
+        offers: &[(usize, CardId)],
+        kept: Option<CardId>,
+        redistribution: &[(usize, CardId)],
+    ) -> Result<(), TableError> {
+        check_player(source.owner)?;
+        if source.card != CardId::BeggingLetter
+            || !self.owned[source.owner].contains(&source.card)
+            || self.activation(source.card).is_none_or(|active| {
+                active.event_id != source.event_id
+                    || active.round != source.round
+                    || active.status != OccupationEffectStatus::Active
+            })
+            || kept.is_some() == offers.is_empty()
+            || kept.is_some_and(|kept| !offers.iter().any(|&(_, card)| card == kept))
+        {
+            return Err(TableError::InvalidState("invalid Begging Letter exchange"));
+        }
+        let donors: BTreeSet<_> = offers.iter().map(|&(player, _)| player).collect();
+        let recipients: BTreeSet<_> = redistribution.iter().map(|&(player, _)| player).collect();
+        let expected: BTreeSet<_> = std::iter::once(source.card)
+            .chain(
+                offers
+                    .iter()
+                    .map(|&(_, card)| card)
+                    .filter(|&card| Some(card) != kept),
+            )
+            .collect();
+        let dealt: BTreeSet<_> = redistribution.iter().map(|&(_, card)| card).collect();
+        if donors.len() != offers.len()
+            || recipients.len() != redistribution.len()
+            || recipients.contains(&source.owner)
+            || (!donors.is_empty() && donors != recipients)
+            || dealt.len() != redistribution.len()
+            || dealt != expected
+        {
+            return Err(TableError::InvalidState(
+                "Begging Letter distribution changed",
+            ));
+        }
+        let mut next = self.clone();
+        for &(donor, card) in offers {
+            check_player(donor)?;
+            if cards::metadata(card).kind != CardKind::MinorImprovement
+                || !next.hands[donor].remove(&card)
+            {
+                return Err(TableError::InvalidState(
+                    "Begging Letter offers require a minor improvement from hand",
+                ));
+            }
+        }
+        next.owned[source.owner].remove(&source.card);
+        next.activations.remove(&source.card);
+        if let Some(card) = kept {
+            next.hands[source.owner].insert(card);
+        }
+        for &(recipient, card) in redistribution {
+            check_player(recipient)?;
+            next.hands[recipient].insert(card);
+        }
+        next.validate()?;
+        *self = next;
+        Ok(())
+    }
+
     pub(crate) fn archive_hand_card(
         &mut self,
         player: usize,
@@ -763,7 +830,18 @@ impl CardTable {
             .iter()
             .nth(position)
             .ok_or(TableError::InvalidState("hand position is out of range"))?;
-        self.hands[player].remove(&card);
+        self.discard_from_hand(player, card)
+    }
+
+    pub(crate) fn discard_from_hand(
+        &mut self,
+        player: usize,
+        card: CardId,
+    ) -> Result<(), TableError> {
+        check_player(player)?;
+        if !self.hands[player].remove(&card) {
+            return Err(TableError::InvalidState("discarded card is not in hand"));
+        }
         self.discarded.insert(card);
         Ok(())
     }
@@ -840,7 +918,8 @@ impl CardTable {
         (definition.kind != CardKind::Occupation
             && definition.play_disposition == PlayDisposition::Keep
             && definition.printed_points > 0)
-            .then_some(definition.printed_points * 3)
+            .then(|| u32::try_from(i64::from(definition.printed_points) * 3).ok())
+            .flatten()
     }
 
     pub(crate) fn pawnable_improvements(&self, player: usize) -> Vec<(CardId, u32)> {
@@ -1186,6 +1265,80 @@ impl CardTable {
             })
             .collect()
     }
+    pub(crate) fn improvements_used_for_payment(
+        &self,
+        prepared: &PreparedPlay,
+        farm: FarmFacts,
+    ) -> Result<Vec<crate::occupation_sources::PhysicalRuleSource>, TableError> {
+        if cards::metadata(prepared.card).kind == CardKind::Occupation {
+            return Ok(vec![]);
+        }
+        let owner = prepared.player;
+        let cards: Vec<_> = self.rule_cards(owner)?.into_iter().collect();
+        let occupation_count = self.occupation_count(owner)?;
+        let others = self.other_player_minor_occupation_counts(owner);
+        let mut sources = Vec::new();
+        for source in cards
+            .iter()
+            .copied()
+            .filter_map(|card| self.physical_rule_source(owner, card))
+        {
+            if cards::metadata(source.card).kind == CardKind::Occupation {
+                continue;
+            }
+            if prepared
+                .resource_reduction_sources
+                .iter()
+                .any(|selected| selected.physical() == source)
+            {
+                sources.push(source);
+                continue;
+            }
+            if !cards::card(source.card)?.modifiers.iter().any(|modifier| {
+                matches!(
+                    modifier,
+                    cards::Modifier::CostReduction { .. }
+                        | cards::Modifier::FreeImprovement { .. }
+                        | cards::Modifier::ImprovementResourceSubstitution { .. }
+                )
+            }) {
+                continue;
+            }
+            let others_owned: Vec<_> = cards
+                .iter()
+                .copied()
+                .filter(|&card| card != source.card)
+                .collect();
+            let other_payment = self.quote_with_context(
+                prepared.card,
+                &PlayPlanContext {
+                    owned_cards: &others_owned,
+                    occupations: occupation_count,
+                    other_player_occupations: &others,
+                    farm,
+                    occupation_food_cost: prepared.occupation_food_cost,
+                    round: prepared.round,
+                },
+                prepared.cost_choice.clone(),
+                &prepared.contextual_play_cost,
+            );
+            let used = match other_payment {
+                Ok(mut quote) => {
+                    if let Some(resource) = prepared.village_school_discount {
+                        crate::village_school::reduce(&mut quote.pay, resource);
+                    }
+                    quote.pay != prepared.quote.pay
+                }
+                Err(TableError::Card(CardError::InvalidCostChoice)) => true,
+                Err(_) => false,
+            };
+            if used {
+                sources.push(source);
+            }
+        }
+        Ok(sources)
+    }
+
     pub(crate) fn validate_resource_reduction_sources(
         &self,
         prepared: &PreparedPlay,

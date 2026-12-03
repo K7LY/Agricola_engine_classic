@@ -2,7 +2,7 @@
 //!
 //! This is deliberately not a complete Agricola engine. Unsupported action
 //! branches remain visible and reject execution. The trace exposes extension
-//! points. Ten majors and 761 handcards execute through explicit effects;
+//! points. Ten majors and 780 handcards execute through explicit effects;
 //! the remaining physical cards are dealt but reject unsupported play.
 
 use serde::{Deserialize, Serialize};
@@ -15,12 +15,13 @@ mod back_door;
 mod gold_medal;
 mod raspberries;
 pub use gold_medal::MedalCategory;
-pub use raspberries::RaspberryPatch;
+pub use raspberries::{IslandsFood, RaspberryPatch};
 mod animal_actions;
 mod animal_purchases;
 pub mod auctions;
 mod baking;
 mod begging;
+mod begging_letter;
 pub mod bountiful_harvest;
 mod mailman;
 pub mod year_of_disaster;
@@ -46,11 +47,13 @@ mod opportunist;
 mod personal_returns;
 mod poorhouse;
 pub use personal_returns::PersonalReturnDomain;
+mod improvement_usage;
 mod played_worker_returns;
 pub use backyard::BackyardResidence;
 pub use crown_prince::CrownPrinceChoice;
 pub use played_worker_returns::FamilyAbsence;
 pub use work_movements::TravelingPlayersMovement;
+mod printed_materials;
 mod random_occupation;
 pub mod veterinarian;
 #[cfg(test)]
@@ -247,6 +250,9 @@ pub enum ImmediateCardOption {
     SpittoonNeighbor { player: usize },
     ParlorRoom { cell: Option<farm::CellId> },
     MarkNeighborCell { owner: usize, cell: farm::CellId },
+    BeggingLetterCard { position: usize },
+    FrankiStone { cell: farm::CellId },
+    FinishFrankiStones,
     FishPondSite { cell: farm::CellId },
     ReturnEmptyField { cell: farm::CellId },
     BackDoorFamily { worker: WorkerRef },
@@ -1419,6 +1425,8 @@ pub struct Player {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub raspberries: Option<RaspberryPatch>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub islands_food: Option<IslandsFood>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fruitcake_harvest: Option<u8>,
     #[serde(default)]
     pub card_crops: CardCropState,
@@ -1575,7 +1583,7 @@ enum PendingCompletion {
     },
     PersonPairSecond {
         resume_player: usize,
-        source: crate::occupation_sources::RuleSource,
+        source: crate::board_layout::PersonPairSource,
         first_work_turn_event_id: u64,
     },
     TimingEffect {
@@ -1641,6 +1649,12 @@ impl PendingCompletion {
                 | Self::CrownPrinceAction { .. }
         )
     }
+}
+
+struct BoardPlacement {
+    space: ActionSpace,
+    permission: Option<stored_goods::PlacementPermission>,
+    fee: Option<action_spaces::ActionSpaceFee>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -2231,6 +2245,7 @@ impl Game {
                 backyard_residence: None,
                 farm: Farm::new(),
                 raspberries: None,
+                islands_food: None,
                 fruitcake_harvest: None,
                 card_crops: CardCropState::default(),
                 newborns: BTreeSet::new(),
@@ -2842,7 +2857,7 @@ impl Game {
             }
         };
         if !matches!(command, Command::Undo { .. }) {
-            self.collect_used_raspberries(&events, lifecycle_start)?;
+            self.collect_farm_site_food(&events, lifecycle_start)?;
             self.reconcile_backyard_residences()?;
         }
         let current_round_action_space = self
@@ -2986,16 +3001,37 @@ impl Game {
                 "the early turn requires its authorized person".into(),
             ));
         }
+        let placement = self.quote_board_placement(player, worker, space_id)?;
+        if self.repeat_projection.is_none()
+            && !self.golem_placement_is_legal(player, worker, space_id)
+        {
+            return Err(RuleError::NoLegalAction(space_id.into()));
+        }
+        self.begin_person_action(
+            player,
+            worker,
+            placement.space,
+            placement.permission,
+            placement.fee,
+            completion,
+        )
+    }
+
+    fn quote_board_placement(
+        &self,
+        player: usize,
+        worker: WorkerRef,
+        space_id: &str,
+    ) -> Result<BoardPlacement, RuleError> {
         let space = self
             .state
             .spaces
             .iter()
             .find(|s| s.id == space_id)
-            .ok_or_else(|| RuleError::UnknownSpace(space_id.into()))?
-            .clone();
+            .ok_or_else(|| RuleError::UnknownSpace(space_id.into()))?;
         let placement_permission = self.placement_permission(player, worker, space_id)?;
         let action_space_fee = self.action_space_fee(player, space_id)?;
-        if self.marked_empty_accumulation(player, &space)
+        if self.marked_empty_accumulation(player, space)
             && !self.marked_space_bake_available(player, space_id)
         {
             return Err(RuleError::NoLegalAction(space_id.into()));
@@ -3008,19 +3044,11 @@ impl Game {
         {
             return Err(RuleError::NoLegalAction(space_id.into()));
         }
-        if self.repeat_projection.is_none()
-            && !self.golem_placement_is_legal(player, worker, space_id)
-        {
-            return Err(RuleError::NoLegalAction(space_id.into()));
-        }
-        self.begin_person_action(
-            player,
-            worker,
-            space,
-            placement_permission,
-            action_space_fee,
-            completion,
-        )
+        Ok(BoardPlacement {
+            space: space.clone(),
+            permission: placement_permission,
+            fee: action_space_fee,
+        })
     }
 
     pub(crate) fn begin_person_action(
@@ -3373,6 +3401,7 @@ impl Game {
             }
             Stage::ActionUseBody => {
                 self.validate_additional_space_owner_rule(&pending)?;
+                self.record_comic_shop_visit(&pending)?;
                 if pending.space == "starting_player"
                     && !self
                         .state
@@ -3721,7 +3750,7 @@ impl Game {
             governor: self.governor_observation(viewer),
             private_rounds: self.private_round_observation(viewer),
             future_round_order: self.future_round_order_observation(),
-            immediate_card_choice: self.immediate_card_choice_observation(),
+            immediate_card_choice: self.immediate_card_choice_for(viewer),
             auction: self.auction_observation(viewer),
             immediate_remodel: self.immediate_remodel_observation(),
             immediate_animal_purchase: self.immediate_animal_purchase_observation(),
@@ -4288,6 +4317,9 @@ impl Game {
             self.validate_family_retirement(player, actor)?;
             self.validate_backyard_residence(player)?;
             if let Some(patch) = &actor.raspberries {
+                patch.validate(self, player)?;
+            }
+            if let Some(patch) = &actor.islands_food {
                 patch.validate(self, player)?;
             }
             if actor.farm.detached_pasture_sources().any(|source| {

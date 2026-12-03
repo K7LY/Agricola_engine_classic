@@ -121,6 +121,12 @@ impl Game {
             .unwrap_or(0)
     }
 
+    pub(crate) fn can_pay_card_worker_food(&self, player: usize, card: CardId) -> bool {
+        let food = Self::card_worker_food_cost(card);
+        food == 0
+            || self.action_food_ability_payment_available(player, &goods(&[(Good::Food, food)]))
+    }
+
     pub(crate) fn pay_card_worker_food(
         &mut self,
         source: RuleSource,
@@ -284,17 +290,24 @@ impl Game {
                 "card placement requires ordinary work".into(),
             ));
         }
-        let expected = self.state.current_player.ok_or(RuleError::SliceComplete)?;
-        if expected != player {
-            return Err(RuleError::WrongPlayer {
-                expected,
-                actual: player,
-            });
+        let additional = matches!(
+            completion,
+            PendingCompletion::AdditionalTimingPlacement { .. }
+        );
+        if !additional {
+            let expected = self.state.current_player.ok_or(RuleError::SliceComplete)?;
+            if expected != player {
+                return Err(RuleError::WrongPlayer {
+                    expected,
+                    actual: player,
+                });
+            }
         }
         self.require_available_person(player, worker)?;
         // The next queued early permission belongs to a later turn, after this pair.
         if enclosing_turn.is_none()
             && !phase_guest
+            && !additional
             && !matches!(completion, PendingCompletion::PersonPairSecond { .. })
             && !self.early_work_worker_allowed(player, worker)
         {
@@ -309,9 +322,7 @@ impl Game {
         }
         let (source, bonus_points) = self.card_worker_quote(player, card)?;
         let food = Self::card_worker_food_cost(card);
-        if food > 0
-            && !self.action_food_ability_payment_available(player, &goods(&[(Good::Food, food)]))
-        {
+        if !self.can_pay_card_worker_food(player, card) {
             return Err(RuleError::InvalidDecision(
                 "card placement food is unavailable".into(),
             ));
@@ -328,7 +339,9 @@ impl Game {
         } else if let PendingCompletion::PhaseGuestAction { phase_event_id, .. } = completion {
             self.operation("work-turn", Some(phase_event_id))?
         } else {
-            self.begin_attempt(player);
+            if !additional {
+                self.begin_attempt(player);
+            }
             let turn = self.operation("work-turn", None)?;
             self.state.card_table.bind_occupation_lease_turn(
                 self.state.round_context.work_id,
@@ -401,14 +414,8 @@ impl Game {
             .expect("known player")
             .iter()
             .filter(|&&card| {
-                self.card_worker_quote(player, card).is_ok() && {
-                    let food = Self::card_worker_food_cost(card);
-                    food == 0
-                        || self.action_food_ability_payment_available(
-                            player,
-                            &goods(&[(Good::Food, food)]),
-                        )
-                }
+                self.card_worker_quote(player, card).is_ok()
+                    && self.can_pay_card_worker_food(player, card)
             })
             .flat_map(|&card| {
                 self.state.players[player]

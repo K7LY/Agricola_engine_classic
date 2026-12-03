@@ -52,6 +52,9 @@ pub enum EffectOption {
     TakeStoredGoods {
         amount: u32,
     },
+    DiscardMinorForBuildingMaterial {
+        choice: MinorMaterialChoice,
+    },
     VillageSchoolDiscount {
         position: usize,
         resource: Good,
@@ -213,6 +216,9 @@ pub enum TimingEffect {
     PoorhouseDraw {
         recipients: Vec<usize>,
     },
+    DiscardMinorForBuildingMaterial {
+        choices: Vec<MinorMaterialChoice>,
+    },
     BuyMail {
         lot: MailLot,
     },
@@ -308,6 +314,8 @@ pub enum TimingEffect {
     PayForPointsWithGoods {
         costs: Vec<Inventory>,
         points: u32,
+        #[serde(default, skip_serializing_if = "Inventory::is_empty")]
+        other_receipt: Inventory,
     },
     ChooseCropBonus {
         stacks: Vec<CropStackRef>,
@@ -642,6 +650,13 @@ pub(crate) struct TimingContext {
     matched_accumulation: Vec<crate::matched_accumulation::AccumulationChoice>,
     requested: Vec<Good>,
 }
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct MinorMaterialChoice {
+    pub card: CardId,
+    pub good: Good,
+}
+
 struct EmptiedCropReceipt<'a> {
     sources: &'a [CropStackRef],
     farm_before: &'a farm::Farm,
@@ -1394,6 +1409,9 @@ enum TimingChildEffect {
         destination: crate::stored_goods::CardStockDestination,
         amount: std::num::NonZeroU32,
     },
+    DiscardMinorForBuildingMaterial {
+        choice: MinorMaterialChoice,
+    },
     ArchiveHandCard {
         position: usize,
     },
@@ -1500,6 +1518,8 @@ pub(crate) struct TimingFrame {
     /// A granted child resolves before the interrupted lifecycle can continue.
     #[serde(default)]
     suspended_lifecycle: VecDeque<LifecycleStep>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    suspended_pending: Option<Box<Pending>>,
     converted_animal_claims: Vec<crate::card_animals::ConvertedAnimalClaim>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     resource_loan: Option<crate::resource_lender::ResourceLoanDraft>,
@@ -5452,6 +5472,84 @@ impl Game {
             .sum::<u64>() == 1
     }
 
+    fn minor_material_choices(&self, player: usize) -> Vec<MinorMaterialChoice> {
+        self.state
+            .card_table
+            .hand(player)
+            .expect("known player")
+            .iter()
+            .copied()
+            .filter(|&card| cards::metadata(card).kind == cards::CardKind::MinorImprovement)
+            .flat_map(|card| {
+                crate::printed_materials::minor_building_materials(card)
+                    .map(move |good| MinorMaterialChoice { card, good })
+            })
+            .filter(|choice| {
+                self.state.players[player]
+                    .inventory
+                    .get(&choice.good)
+                    .copied()
+                    .unwrap_or(0)
+                    < u32::MAX
+            })
+            .collect()
+    }
+
+    pub(crate) fn commit_minor_material_choice(
+        &mut self,
+        player: usize,
+        source: AbilityReceiptSource,
+        choice: MinorMaterialChoice,
+        cause: &OperationRef,
+    ) -> Result<(), RuleError> {
+        if source.card() != CardId::MaterneJam
+            || !self.ability_payment_active(player, &source)
+            || !self.minor_material_choices(player).contains(&choice)
+        {
+            return Err(invalid("no longer a valid minor-improvement discard"));
+        }
+        self.state
+            .card_table
+            .discard_from_hand(player, choice.card)
+            .map_err(invalid)?;
+        self.queue_card_receipts(
+            source.card(),
+            source.source.physical().activation_event_id,
+            cause.event_id,
+            vec![(player, goods(&[(choice.good, 1)]))],
+            None,
+        )
+    }
+
+    fn well_food_received_at_round_start(&self, context: &TimingContext) -> bool {
+        context.target() == Some(Target::GoodsReceive)
+            && context.boundary == Boundary::After
+            && context.operation.parent_event_id == Some(self.state.round_context.round_id)
+            && self.state.phase == Phase::RoundStart
+            && context.goods_receipt.as_ref().is_some_and(|receipt| {
+                receipt.goods.get(&Good::Food).is_some_and(|food| *food > 0)
+                    && matches!(receipt.cause, cards::GoodsReceiptCause::Card { card }
+                        if cards::is_well_improvement(card))
+            })
+    }
+
+    fn vegetable_reduction_for_ability(
+        &self,
+        player: usize,
+        card: CardId,
+        ability: Option<&cards::Ability>,
+    ) -> u32 {
+        if card == CardId::Vegetarian || ability.is_some_and(|ability| {
+            matches!(&ability.effect,
+                cards::AbilityEffect::Convert {input, ..} | cards::AbilityEffect::ChooseConversionOutput {input, ..}
+                    if input.contains_key(&Good::Vegetable))
+        }) {
+            self.vegetable_food_reduction(player)
+        } else {
+            0
+        }
+    }
+
     fn bound_card_effect(
         &self,
         card: CardId,
@@ -5461,6 +5559,29 @@ impl Game {
         context: &TimingContext,
         between_actions: bool,
     ) -> Result<Option<Effect>, RuleError> {
+        if card == CardId::SteamEngine
+            && !self.state.spaces.iter().any(|space| {
+                context.action_space.as_deref() == Some(space.id.as_str())
+                    && !space.refill.is_empty()
+                    && (space.id != "p5_build_room_or_traveling_players"
+                        || context
+                            .completed_action_branches
+                            .contains(&ActionBranch::TravelingPlayers))
+            })
+        {
+            return Ok(None);
+        }
+        if card == CardId::BeerParlor
+            && !cards::all_placed_on_one_board(
+                self.state.players[owner]
+                    .workers
+                    .iter()
+                    .map(Option::as_deref),
+                &self.round_order,
+            )
+        {
+            return Ok(None);
+        }
         if card == CardId::CovetousFarmer && self.covetous_farmer_turn() != Some(owner) {
             return Ok(None);
         }
@@ -5611,6 +5732,10 @@ impl Game {
                     } else {
                         [false; PLAYER_COUNT]
                     },
+                    well_food_received_at_round_start: card == CardId::MarlyMachine
+                        && self.well_food_received_at_round_start(context),
+                    vegetable_food_reduction: self
+                        .vegetable_reduction_for_ability(owner, card, ability),
                     owner_card_supply_food: if card == CardId::Pilgrim
                         && context.target() == Some(Target::Round)
                         && context.boundary == Boundary::Start
@@ -6233,6 +6358,13 @@ impl Game {
                     ) =>
                     {
                         None
+                    }
+                    Effect::ChooseAdditionalPlacement { source } => {
+                        let actions = self.additional_person_placements(binding.owner());
+                        (!actions.is_empty()).then_some(Effect::ChooseGrantAction {
+                            source: *source,
+                            actions,
+                        })
                     }
                     Effect::ChooseGrantAction { source, actions } => {
                         let actions: Vec<_> = actions
@@ -7068,6 +7200,15 @@ impl Game {
                 cards::TriggerFacts {
                     round_card_players,
                     card_worker_source,
+                    vegetable_food_reduction: if context.actor == Some(owner)
+                        && context
+                            .actual_conversion_input
+                            .contains_key(&Good::Vegetable)
+                    {
+                        self.vegetable_food_reduction(owner)
+                    } else {
+                        0
+                    },
                     owner_card_supply_food: 0,
                     divertible_pile: None,
                     disaster_dues_due: false,
@@ -7397,6 +7538,7 @@ impl Game {
             source_pass,
             only_binding,
             suspended_lifecycle: VecDeque::new(),
+            suspended_pending: None,
             converted_animal_claims: Vec::new(),
             resource_loan: None,
             grand_pensionary_selection: None,
@@ -7833,9 +7975,16 @@ impl Game {
                     Effect::ExchangeNurseryReed { .. } => TimingEffect::ExchangeNurseryReed {
                         options: self.reed_nursery_payments(candidate.owner),
                     },
-                    Effect::PayForPointsWithGoods { costs, points, .. } => {
-                        TimingEffect::PayForPointsWithGoods { costs, points }
-                    }
+                    Effect::PayForPointsWithGoods {
+                        costs,
+                        points,
+                        other_receipt,
+                        ..
+                    } => TimingEffect::PayForPointsWithGoods {
+                        costs,
+                        points,
+                        other_receipt,
+                    },
                     Effect::PlaceRoomMarker {
                         material, rooms, ..
                     } => TimingEffect::PlaceRoomMarker { material, rooms },
@@ -8046,6 +8195,11 @@ impl Game {
                             .min(workers.len()),
                         workers,
                     },
+                    Effect::DiscardMinorForBuildingMaterial { .. } => {
+                        TimingEffect::DiscardMinorForBuildingMaterial {
+                            choices: self.minor_material_choices(candidate.owner),
+                        }
+                    }
                     Effect::ArchiveHandCard { hand_size, .. } => {
                         TimingEffect::ArchiveHandCard { hand_size }
                     }
@@ -8115,6 +8269,7 @@ impl Game {
                         choice.effect,
                         TimingEffect::ChooseGrantAction { .. }
                             | TimingEffect::ArchiveHandCard { .. }
+                            | TimingEffect::DiscardMinorForBuildingMaterial { .. }
                             | TimingEffect::VillageSchoolDiscount { .. }
                     )
                     && !(matches!(
@@ -8425,6 +8580,8 @@ impl Game {
                                         } else {
                                             [false; PLAYER_COUNT]
                                         },
+                                        well_food_received_at_round_start: binding.card() == CardId::MarlyMachine && self.well_food_received_at_round_start(&frame.context),
+                                        vegetable_food_reduction: self.vegetable_reduction_for_ability(binding.owner(), binding.card(), ability),
                                         owner_card_supply_food: 0,
                                         family_took_one_accumulated_building_resource: false,
                                         village_school_offer: None,
@@ -8608,6 +8765,78 @@ impl Game {
             .is_none_or(|_| trigger_actor.is_some_and(|actor| actor != player))
     }
 
+    fn additional_person_placements(&self, player: usize) -> Vec<cards::GrantedAction> {
+        if self.state.phase != Phase::Work {
+            return vec![];
+        }
+        let cards = self
+            .state
+            .card_table
+            .rule_cards(player)
+            .expect("known player");
+        self.state.players[player]
+            .people()
+            .into_iter()
+            .filter(|&worker| self.require_available_person(player, worker).is_ok())
+            .flat_map(|worker| {
+                let board = self
+                    .state
+                    .spaces
+                    .iter()
+                    .filter(move |space| {
+                        self.additional_placement_available(player, worker, &space.id)
+                    })
+                    .map(move |space| cards::GrantedAction::PlacePersonOnBoard {
+                        worker,
+                        space: space.id.clone(),
+                    });
+                let card = cards
+                    .iter()
+                    .copied()
+                    .filter(move |&card| {
+                        self.card_worker_quote(player, card).is_ok()
+                            && self.can_pay_card_worker_food(player, card)
+                            && self.card_person_eligible(player, worker, card)
+                    })
+                    .map(move |card| cards::GrantedAction::PlacePersonOnCard { worker, card });
+                board.chain(card)
+            })
+            .collect()
+    }
+
+    fn additional_placement_available(
+        &self,
+        player: usize,
+        worker: WorkerRef,
+        space: &str,
+    ) -> bool {
+        if self.quote_board_placement(player, worker, space).is_err() {
+            return false;
+        }
+        if self.repeat_projection.is_some() || self.golem_first_repeat(player, worker).is_none() {
+            return true;
+        }
+        let mut projection = self.clone();
+        projection.state.current_player = Some(player);
+        projection.state.pending = None;
+        projection.state.lifecycle.clear();
+        projection.golem_placement_is_legal(player, worker, space)
+    }
+
+    fn cat_tongue_placement(
+        &self,
+        player: usize,
+    ) -> Result<(WorkerRef, BoardPlacement), RuleError> {
+        if self.state.phase != Phase::Work {
+            return Err(RuleError::NoLegalAction("fishing".into()));
+        }
+        let worker = WorkerRef::Guest {
+            index: self.state.players[player].guest_workers.len(),
+        };
+        let placement = self.quote_board_placement(player, worker, "fishing")?;
+        Ok((worker, placement))
+    }
+
     fn can_begin_granted_action(
         &self,
         player: usize,
@@ -8679,6 +8908,19 @@ impl Game {
                     ) || after_payment.marked_space_bake_available(player, &pending.space))
             }
             cards::GrantedAction::Barbecue { .. } => true,
+            cards::GrantedAction::PlaceFishingGuest => self.cat_tongue_placement(player).is_ok(),
+            cards::GrantedAction::PlacePersonOnBoard { worker, space } => {
+                self.state.phase == Phase::Work
+                    && self.require_available_person(player, *worker).is_ok()
+                    && self.additional_placement_available(player, *worker, space)
+            }
+            cards::GrantedAction::PlacePersonOnCard { worker, card } => {
+                self.state.phase == Phase::Work
+                    && self.require_available_person(player, *worker).is_ok()
+                    && self.card_worker_quote(player, *card).is_ok()
+                    && self.can_pay_card_worker_food(player, *card)
+                    && self.card_person_eligible(player, *worker, *card)
+            }
             cards::GrantedAction::SowFiveYearPlan => {
                 self.state.players[player].farm.claimed_field().is_some()
                     && !self
@@ -8737,6 +8979,7 @@ impl Game {
         }
         match action.base_action() {
             cards::GrantedAction::Barbecue { .. } => true,
+            cards::GrantedAction::PlaceFishingGuest => self.cat_tongue_placement(player).is_ok(),
             cards::GrantedAction::FamilyGrowth {
                 room_rule, count, ..
             } => self.can_grant_family_growth(player, *room_rule, *count, action_cause),
@@ -8987,6 +9230,79 @@ impl Game {
         let suspended_pending = self.state.pending.take().map(Box::new);
         if matches!(
             action.base_action(),
+            cards::GrantedAction::PlaceFishingGuest
+        ) {
+            let source = source
+                .map(|receipt| receipt.source)
+                .filter(|source| {
+                    source.card() == CardId::CatTongue
+                        && source.user() == player
+                        && self.state.card_table.rule_source_live(*source)
+                })
+                .ok_or_else(|| invalid("inactive Fishing guest source"))?;
+            let (worker, placement) = self.cat_tongue_placement(player)?;
+            self.state.players[player]
+                .guest_workers
+                .push(crate::GuestWorker {
+                    timing: worker_availability::GuestPlacementTiming::CardGranted { source },
+                    use_decision: worker_availability::GuestUseDecision::Accepted,
+                    round: self.state.round,
+                    space: None,
+                });
+            self.begin_person_action(
+                player,
+                worker,
+                placement.space,
+                placement.permission,
+                placement.fee,
+                PendingCompletion::AdditionalTimingPlacement { frame_id, key },
+            )?;
+            self.state
+                .pending
+                .as_mut()
+                .expect("started Fishing action")
+                .suspended_pending = suspended_pending;
+            self.record_source_use(source.use_key(), None)?;
+            self.refresh_lifecycle_state();
+            return Ok(());
+        }
+        if let cards::GrantedAction::PlacePersonOnBoard { worker, space } = action.base_action() {
+            self.require_additional_placement_source(player, source.as_ref())?;
+            let placement = self.quote_board_placement(player, *worker, space)?;
+            self.begin_person_action(
+                player,
+                *worker,
+                placement.space,
+                placement.permission,
+                placement.fee,
+                PendingCompletion::AdditionalTimingPlacement { frame_id, key },
+            )?;
+            self.state
+                .pending
+                .as_mut()
+                .expect("started additional placement")
+                .suspended_pending = suspended_pending;
+            self.refresh_lifecycle_state();
+            return Ok(());
+        }
+        if let cards::GrantedAction::PlacePersonOnCard { worker, card } = action.base_action() {
+            self.require_additional_placement_source(player, source.as_ref())?;
+            self.state
+                .timing_frames
+                .last_mut()
+                .expect("retained timing frame")
+                .suspended_pending = suspended_pending;
+            self.begin_card_person_turn(
+                player,
+                *worker,
+                *card,
+                PendingCompletion::AdditionalTimingPlacement { frame_id, key },
+            )?;
+            self.refresh_lifecycle_state();
+            return Ok(());
+        }
+        if matches!(
+            action.base_action(),
             cards::GrantedAction::RepeatWorkerAction
         ) {
             let original = suspended_pending
@@ -9098,6 +9414,39 @@ impl Game {
         });
         self.refresh_lifecycle_state();
         Ok(())
+    }
+
+    fn require_additional_placement_source(
+        &self,
+        player: usize,
+        receipt: Option<&AbilityReceiptSource>,
+    ) -> Result<(), RuleError> {
+        if receipt.is_some_and(|receipt| {
+            receipt.card() == CardId::NoSonOfMan
+                && receipt.source.user() == player
+                && self.state.card_table.rule_source_live(receipt.source)
+        }) {
+            Ok(())
+        } else {
+            Err(invalid("inactive additional placement source"))
+        }
+    }
+
+    pub(crate) fn resume_additional_card_placement(
+        &mut self,
+        frame_id: u64,
+        key: BoundaryKey,
+    ) -> Result<(), RuleError> {
+        self.state.pending = self
+            .state
+            .timing_frames
+            .last_mut()
+            .filter(|frame| frame.id == frame_id)
+            .ok_or_else(|| invalid("additional card placement lost its timing frame"))?
+            .suspended_pending
+            .take()
+            .map(|pending| *pending);
+        self.resume_granted_timing_effect(frame_id, key)
     }
 
     pub(crate) fn resume_granted_timing_effect(
@@ -11112,6 +11461,16 @@ impl Game {
                 )
             }
             (
+                Effect::DiscardMinorForBuildingMaterial { .. },
+                Some(EffectOption::DiscardMinorForBuildingMaterial { choice }),
+            ) if self.minor_material_choices(player).contains(choice) => (
+                vec![],
+                None,
+                None,
+                Some(TimingChildEffect::DiscardMinorForBuildingMaterial { choice: *choice }),
+                None,
+            ),
+            (
                 Effect::ArchiveHandCard { hand_size, .. },
                 Some(EffectOption::ArchiveHandCard { position }),
             ) if *position < hand_size => (
@@ -11669,22 +12028,44 @@ impl Game {
                 None,
             ),
             (
-                Effect::PayForPointsWithGoods { costs, points, .. },
+                Effect::PayForPointsWithGoods {
+                    costs,
+                    points,
+                    other_receipt,
+                    ..
+                },
                 Some(EffectOption::PayThenReceive {
                     cost,
                     goods: output,
                 }),
-            ) if output.is_empty() && costs.contains(cost) => (
-                vec![],
-                None,
-                None,
-                Some(TimingChildEffect::Convert {
-                    bonus_points: points,
-                    input: cost.clone(),
-                    output: Inventory::new(),
-                }),
-                None,
-            ),
+            ) if output.is_empty() && costs.contains(cost) => {
+                if other_receipt.is_empty() {
+                    (
+                        vec![],
+                        None,
+                        None,
+                        Some(TimingChildEffect::Convert {
+                            bonus_points: points,
+                            input: cost.clone(),
+                            output: Inventory::new(),
+                        }),
+                        None,
+                    )
+                } else {
+                    (
+                        (0..PLAYER_COUNT)
+                            .filter(|&recipient| recipient != player)
+                            .map(|recipient| (recipient, other_receipt.clone()))
+                            .collect(),
+                        Some(cost.clone()),
+                        None,
+                        Some(TimingChildEffect::AwardPoints {
+                            bonus_points: points,
+                        }),
+                        None,
+                    )
+                }
+            }
             (Effect::PayForTwins { .. }, None) => {
                 (vec![], Some(goods(&[(Good::Food, 3)])), None, None, None)
             }
@@ -12612,6 +12993,9 @@ impl Game {
                             "conversion-goods-store"
                         }
                     }
+                    TimingChildEffect::DiscardMinorForBuildingMaterial { .. } => {
+                        "discard-hand-card"
+                    }
                     TimingChildEffect::ArchiveHandCard { .. } => "hand-archive",
                     TimingChildEffect::DiscardBegging { .. } => "begging-discard",
                     TimingChildEffect::RemodelBeforeRenovation { .. } => "house-extend",
@@ -13071,6 +13455,17 @@ impl Game {
                     },
                     workers: workers.clone(),
                 },
+                TimingChildEffect::DiscardMinorForBuildingMaterial { choice } => {
+                    LifecycleEffect::DiscardMinorForBuildingMaterial {
+                        player,
+                        source: AbilityReceiptSource {
+                            key,
+                            source: binding.source,
+                            trigger_event_id: trigger.event_id,
+                        },
+                        choice: *choice,
+                    }
+                }
                 TimingChildEffect::ArchiveHandCard { position } => {
                     LifecycleEffect::ArchiveHandCard {
                         player,
@@ -13559,6 +13954,12 @@ impl Game {
                                 trigger_event_id: trigger.event_id,
                             },
                             goods: goods(&[(Good::Food, workers.len() as u32)]),
+                        }
+                    }
+                    TimingChildEffect::DiscardMinorForBuildingMaterial { choice } => {
+                        LifecycleSubject::MinorDiscard {
+                            source: binding.source,
+                            card: choice.card,
                         }
                     }
                     TimingChildEffect::ArchiveHandCard { .. } => LifecycleSubject::HandArchive {
@@ -14317,6 +14718,13 @@ impl Game {
                             });
                         }
                     }
+                }
+                TimingEffect::DiscardMinorForBuildingMaterial { choices } => {
+                    actions.extend(choices.iter().map(|&discard| Command::ChooseEffectOption {
+                        player: timing.player,
+                        key: choice.key,
+                        option: EffectOption::DiscardMinorForBuildingMaterial { choice: discard },
+                    }));
                 }
                 TimingEffect::ArchiveHandCard { hand_size } => {
                     actions.extend((0..*hand_size).map(|position| Command::ChooseEffectOption {

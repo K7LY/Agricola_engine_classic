@@ -572,6 +572,25 @@ impl CardId {
     pub const Engineer: Self = Self(110017);
     pub const DutchWindmill: Self = Self(111001);
     pub const ClutchDrive: Self = Self(112001);
+    pub const BeggingLetter: Self = Self(112003);
+    pub const BeerTable: Self = Self(112004);
+    pub const BeerParlor: Self = Self(112006);
+    pub const ComicShop: Self = Self(112007);
+    pub const SteamEngine: Self = Self(112008);
+    pub const BowlerHat: Self = Self(112009);
+    pub const FrankiPile: Self = Self(112010);
+    pub const IslandsOfPeace: Self = Self(112011);
+    pub const CastIronOven: Self = Self(112012);
+    pub const IdealLandscape: Self = Self(112013);
+    pub const CatTongue: Self = Self(112014);
+    pub const NoSonOfMan: Self = Self(112015);
+    pub const NoPotato: Self = Self(112016);
+    pub const GreyMatter: Self = Self(112017);
+    pub const LaGraceFountain: Self = Self(112019);
+    pub const MarketFountain: Self = Self(112020);
+    pub const MarlyMachine: Self = Self(112021);
+    pub const MaterneJam: Self = Self(112022);
+    pub const PilgrimageSite: Self = Self(112023);
     pub const CarrotMuseum: Self = Self(112123);
     pub const ServingMaid: Self = Self(114019);
     pub const ClearCutting: Self = Self(108069);
@@ -930,7 +949,7 @@ impl CardId {
     pub const JoyHouse: Self = Self(111057);
     pub const PoppyField: Self = Self(111037);
     pub const GoldenHelmet: Self = Self(111055);
-    pub const IMPLEMENTED: [Self; 771] = [
+    pub const IMPLEMENTED: [Self; 790] = [
         Self::GoldenHelmet,
         Self::PoppyField,
         Self::JoyHouse,
@@ -1652,6 +1671,25 @@ impl CardId {
         Self::Engineer,
         Self::DutchWindmill,
         Self::ClutchDrive,
+        Self::BeggingLetter,
+        Self::BeerTable,
+        Self::BeerParlor,
+        Self::ComicShop,
+        Self::SteamEngine,
+        Self::BowlerHat,
+        Self::FrankiPile,
+        Self::IslandsOfPeace,
+        Self::CastIronOven,
+        Self::IdealLandscape,
+        Self::CatTongue,
+        Self::NoSonOfMan,
+        Self::NoPotato,
+        Self::GreyMatter,
+        Self::LaGraceFountain,
+        Self::MarketFountain,
+        Self::MarlyMachine,
+        Self::MaterneJam,
+        Self::PilgrimageSite,
         Self::CarrotMuseum,
         Self::ServingMaid,
         Self::ClearCutting,
@@ -1800,7 +1838,7 @@ mod tests {
         assert_eq!(counts, [(53, 73), (43, 48), (43, 48)]);
         assert_eq!(Deck::ALL_ACTIVE.len(), 18);
         assert_eq!(all_metadata().len(), 1033);
-        assert_eq!(CardId::IMPLEMENTED.len(), 771);
+        assert_eq!(CardId::IMPLEMENTED.len(), 790);
         assert_eq!(CardId::MAJORS.len(), 10);
         assert_eq!(
             CardId::IMPLEMENTED
@@ -1877,9 +1915,9 @@ mod tests {
                 .iter()
                 .filter(|&&id| metadata(id).kind == CardKind::MinorImprovement)
                 .count(),
-            362
+            381
         );
-        assert_eq!(CardId::IMPLEMENTED.len() - CardId::MAJORS.len(), 761);
+        assert_eq!(CardId::IMPLEMENTED.len() - CardId::MAJORS.len(), 780);
         for id in CardId::MAJORS {
             assert_eq!(metadata(id).kind, CardKind::MajorImprovement);
         }

@@ -2542,6 +2542,7 @@ fn g_harvest_conversion_glass_uses_the_canonical_oven_classification() {
             breeding: false,
             birth_settlement: false,
             forbid_animal_to_food: false,
+            vegetable_food_reduction: 0,
             used_input: 0,
         };
         assert_eq!(
