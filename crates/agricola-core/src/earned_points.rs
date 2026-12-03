@@ -30,6 +30,10 @@ pub(crate) fn earned_card_points(
             continue;
         }
         let points = match event.result.as_ref() {
+            Some(LifecycleResult::DisasterDues {
+                outcome: crate::year_of_disaster::DisasterPayment::NegativePoint,
+                ..
+            }) => -1,
             Some(LifecycleResult::CardWorkerPlacement { bonus_points, .. })
             | Some(LifecycleResult::CardPoints { bonus_points, .. })
             | Some(LifecycleResult::AbilityPoints { bonus_points, .. })

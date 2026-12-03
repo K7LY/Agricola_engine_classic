@@ -1033,6 +1033,7 @@ pub enum CropBonusRule {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum AbilityEffect {
+    CollectDisasterDues,
     ExtraOffspringFromPlantedGrain,
     RewardDairyAnimalLeader,
     ScheduleWine,
@@ -4326,6 +4327,7 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
         CardId::ParkBench => (CardKind::MinorImprovement, goods(&[(Wood, 1)]), 0, 2),
         CardId::GrasshopperBundles => (CardKind::MinorImprovement, Inventory::new(), 0, 0),
         CardId::Parlor => (CardKind::MinorImprovement, goods(&[(Food, 1)]), 2, 0),
+        CardId::YearOfDisaster => (CardKind::MinorImprovement, Inventory::new(), 2, 0),
         CardId::LoveLetter => (CardKind::MinorImprovement, Inventory::new(), 0, 0),
         CardId::GardenWood => (CardKind::MinorImprovement, goods(&[(Food, 1)]), 0, 0),
         CardId::PlentifulFields => (CardKind::MinorImprovement, Inventory::new(), 0, 0),
@@ -4909,6 +4911,13 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
         CardId::FrontGarden => d.modifiers.push(Modifier::EndScore {
             rule: EndScoreRule::UnusedHomeNeighbors,
         }),
+        CardId::YearOfDisaster => {
+            let mut dues = ability(Target::WorkPhase, Selector::Owner, vec![]);
+            dues.trigger.boundary = Boundary::Start;
+            dues.effect = AbilityEffect::CollectDisasterDues;
+            dues.limit = Limit::OncePerRound;
+            d.abilities.push(dues);
+        }
         CardId::GrasshopperBundles => {
             let mut extra = ability(Target::HarvestBreeding, Selector::Owner, vec![]);
             extra.trigger.boundary = Boundary::End;
@@ -12787,6 +12796,7 @@ pub fn evaluate_end_score(
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Effect {
+    CollectDisasterDues,
     ChooseUnusedCellByLeftNeighbor {
         source: CardId,
     },
@@ -14697,6 +14707,7 @@ pub enum WorkerActionRepeat {
 
 #[derive(Clone, Default)]
 pub struct TriggerFacts<'a> {
+    pub disaster_dues_due: bool,
     pub grain_matched_birth: Option<Animal>,
     pub village_school_offer: Option<(Vec<usize>, Vec<Good>, bool)>,
     pub village_school_funds_ability: bool,
@@ -16216,6 +16227,12 @@ pub fn trigger_effect(
         AbilityEffect::HarvestWinterRoom => Effect::HarvestWinterRoom { source: id },
         AbilityEffect::ExtraFieldHarvest => Effect::ExtraFieldHarvest { source: id },
         AbilityEffect::HarvestOtherGrainField => Effect::HarvestOtherGrainField { source: id },
+        AbilityEffect::CollectDisasterDues => {
+            if !ctx.card_facts.disaster_dues_due {
+                return Ok(None);
+            }
+            Effect::CollectDisasterDues
+        }
         AbilityEffect::ExtraOffspringFromPlantedGrain => {
             let Some(animal) = ctx.card_facts.grain_matched_birth else {
                 return Ok(None);

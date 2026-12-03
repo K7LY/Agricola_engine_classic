@@ -101,6 +101,14 @@ impl Game {
             .filter(|event| event.boundary.is_none())
         {
             match &event.result {
+                Some(LifecycleResult::DisasterDues {
+                    outcome: crate::year_of_disaster::DisasterPayment::StoredFood { stock },
+                    ..
+                }) if *stock == source && good == Good::Food => {
+                    balance = balance
+                        .checked_sub(1)
+                        .expect("assessment requires stored food");
+                }
                 Some(LifecycleResult::StoredGoodChange {
                     source: actual,
                     good: actual_good,

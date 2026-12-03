@@ -7,6 +7,8 @@ use crate::cards::{ConversionContext, ConversionQuote, Limit, Target};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CardPlayResult {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub disaster_rounds: Option<std::ops::RangeInclusive<u8>>,
     pub bonus_points: u32,
     pub original_improvements: Option<cards::OriginalImprovementFact>,
     pub card: CardId,
@@ -3103,6 +3105,9 @@ impl Game {
                     )?;
                 }
                 pending.card_result = Some(CardPlayResult {
+                    disaster_rounds: (outcome.quote.card == CardId::YearOfDisaster)
+                        .then(|| self.disaster_rounds())
+                        .flatten(),
                     bonus_points: cards::play_bonus_points(outcome.quote.card, self.state.round)
                         .map_err(card_error)?,
                     original_improvements: self.successful_improvement_fact(pending),
@@ -5410,6 +5415,101 @@ mod tests {
                 .unwrap()
                 .fits([1, 1, 1])
         );
+    }
+
+    #[test]
+    fn year_of_disaster_assesses_each_opponent_between_two_harvests() {
+        let mut game = fixture();
+        let card = CardId::YearOfDisaster;
+        game.state.card_table = CardTable::new([
+            vec![card, CardId::Tutor, CardId::Potter],
+            vec![],
+            vec![],
+            vec![],
+            vec![CardId::BountifulHarvest, CardId::Cook, CardId::Baker],
+        ])
+        .unwrap();
+        for occupation in [CardId::Tutor, CardId::Potter] {
+            activate_from_hand(&mut game, occupation);
+        }
+        acquire(&mut game, card, CostChoice::Resources);
+        for (player, food) in [2, 2, 0, 1, 0].into_iter().enumerate() {
+            game.state.players[player]
+                .inventory
+                .insert(Good::Food, food);
+        }
+        for other in [CardId::Cook, CardId::Baker, CardId::BountifulHarvest] {
+            direct_play(&mut game, 4, other, CostChoice::Resources);
+        }
+        let stock = game
+            .stored_good_source(4, CardId::BountifulHarvest)
+            .unwrap();
+        let deposit = game.operation("goods-transfer", None).unwrap();
+        game.state.lifecycle_trace.push(LifecycleEvent {
+            action_cause: None,
+            operation: deposit,
+            round: 1,
+            actor: Some(4),
+            boundary: None,
+            subject: None,
+            result: Some(LifecycleResult::StoredGoodChange {
+                source: stock,
+                good: Good::Food,
+                amount: 1,
+                change: stored_goods::StoredGoodChange::Deposit,
+            }),
+        });
+        for (round, due) in [(4, false), (5, true), (7, true), (8, false)] {
+            let mut branch = game.clone();
+            branch.state.round = round;
+            let event = LifecycleEvent {
+                action_cause: None,
+                operation: branch.operation("work-phase", None).unwrap(),
+                boundary: Some(Boundary::Start),
+                round,
+                actor: None,
+                subject: None,
+                result: None,
+            };
+            branch
+                .enter_timing(TimingContext::from_lifecycle(&event).unwrap())
+                .unwrap();
+            run_until(&mut branch, |g| {
+                g.state.timing_frames.is_empty() && g.state.lifecycle.is_empty()
+            });
+            let food = |p: usize| {
+                branch.state.players[p]
+                    .inventory
+                    .get(&Good::Food)
+                    .copied()
+                    .unwrap_or(0)
+            };
+            let scores = |p| {
+                crate::earned_points::earned_card_points(
+                    &branch.state.trace,
+                    &branch.state.lifecycle_trace,
+                    p,
+                )
+            };
+            assert_eq!(
+                [food(0), food(1), food(2), food(3), food(4)],
+                [2, 2 - u32::from(due), 0, 1 - u32::from(due), 0]
+            );
+            assert_eq!(
+                [scores(0), scores(1), scores(2), scores(3), scores(4)],
+                [0, 0, -i64::from(due), 0, 0]
+            );
+            assert_eq!(
+                branch.stored_good_remaining(stock, Good::Food),
+                1 - u32::from(due)
+            );
+        }
+        game.state.round = 4;
+        assert_eq!(game.disaster_rounds(), Some(5..=7));
+        enter_harvest(&mut game, 4);
+        assert_eq!(game.disaster_rounds(), Some(8..=9));
+        game.state.round = 14;
+        assert_eq!(game.disaster_rounds(), None);
     }
 
     #[test]

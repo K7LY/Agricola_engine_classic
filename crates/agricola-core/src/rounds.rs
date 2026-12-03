@@ -50,6 +50,10 @@ impl FamilyGrowthFact {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum LifecycleResult {
+    DisasterDues {
+        source: crate::occupation_sources::PhysicalRuleSource,
+        outcome: crate::year_of_disaster::DisasterPayment,
+    },
     MailPurchase {
         lot: MailLot,
     },
@@ -1421,6 +1425,10 @@ pub(crate) enum LifecycleEffect {
         source: AbilityReceiptSource,
         cost: Inventory,
         goods: Inventory,
+    },
+    ResolveDisasterDues {
+        source: crate::occupation_sources::PhysicalRuleSource,
+        payer: usize,
     },
     PayAbility {
         player: usize,
@@ -5088,6 +5096,9 @@ impl Game {
                     source,
                     remaining_before: remaining,
                 });
+            }
+            LifecycleEffect::ResolveDisasterDues { source, payer } => {
+                step.event.result = Some(self.resolve_disaster_dues(source, payer)?);
             }
             LifecycleEffect::PayAbility {
                 player,

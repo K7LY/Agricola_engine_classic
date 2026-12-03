@@ -149,6 +149,7 @@ pub enum EffectOption {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum TimingEffect {
+    CollectDisasterDues,
     ReceiveForPlayer {
         player: usize,
         goods: Inventory,
@@ -1684,6 +1685,7 @@ impl Game {
                 cards::TriggerFacts {
                     completed_placement: None,
                     owner_card_supply_food: 0,
+                    disaster_dues_due: false,
                     grain_matched_birth: None,
                     bountiful_harvest: None,
                     converted_animal_claims: Some(&frame.converted_animal_claims),
@@ -3022,6 +3024,7 @@ impl Game {
                             self.state.players[owner].workers.len() as u32,
                             cards::TriggerFacts {
                                 owner_card_supply_food: 0,
+                                disaster_dues_due: false,
                                 grain_matched_birth: None,
                                 bountiful_harvest: None,
                                 price_markers: self.price_marker_facts(
@@ -3312,6 +3315,16 @@ impl Game {
             })
     }
 
+    fn disaster_dues_due(&self, owner: usize, card: CardId, context: &TimingContext) -> bool {
+        card == CardId::YearOfDisaster
+            && context.target() == Some(Target::WorkPhase)
+            && context.boundary == Boundary::Start
+            && self
+                .state
+                .card_table
+                .physical_rule_source(owner, card)
+                .is_some_and(|source| self.disaster_due(source))
+    }
     fn grain_matched_birth(
         &self,
         player: usize,
@@ -5296,6 +5309,7 @@ impl Game {
                     } else {
                         0
                     },
+                    disaster_dues_due: self.disaster_dues_due(owner, card, context),
                     grain_matched_birth: self.grain_matched_birth(owner, card, context),
                     bountiful_harvest: (card == CardId::BountifulHarvest
                         && (matches!(
@@ -6542,6 +6556,7 @@ impl Game {
                     .expect("a player cannot have more family members than u32"),
                 cards::TriggerFacts {
                     owner_card_supply_food: 0,
+                    disaster_dues_due: false,
                     grain_matched_birth: None,
                     bountiful_harvest: None,
                     occupation_fee_discount_used: self
@@ -7149,6 +7164,7 @@ impl Game {
                         TimingEffect::AdmitReservedAdult { food }
                     }
                     Effect::OfferGrainSale { .. } => TimingEffect::OfferGrainSale,
+                    Effect::CollectDisasterDues => TimingEffect::CollectDisasterDues,
                     Effect::Receive { goods, .. } => TimingEffect::Receive { goods },
                     Effect::ReceiveForPlayer { player, goods, .. } => {
                         TimingEffect::ReceiveForPlayer { player, goods }
@@ -7716,6 +7732,7 @@ impl Game {
                                         family_took_one_accumulated_building_resource: false,
                                         village_school_offer: None,
                                         village_school_funds_ability: false,
+                                        disaster_dues_due: self.disaster_dues_due(binding.owner(), binding.card(), &frame.context),
                                         grain_matched_birth: self.grain_matched_birth(binding.owner(), binding.card(), &frame.context),
                                         bountiful_harvest: None,
                                         occupation_fee_discount_used: frame
@@ -9017,6 +9034,7 @@ impl Game {
             Effect::ClaimMajorFoodMarker { major, .. } => Some(*major),
             _ => None,
         };
+        let disaster_dues = matches!(effect, Effect::CollectDisasterDues);
         let extra_breeding = match &effect {
             Effect::ExtraBreeding { animal, .. } => Some(*animal),
             _ => None,
@@ -9577,7 +9595,9 @@ impl Game {
                 Some(TimingChildEffect::SettleActionAdvance { pay_fee: *pay_fee }),
                 None,
             ),
-            (Effect::ExtraBreeding { .. }, None) => (vec![], None, None, None, None),
+            (Effect::ExtraBreeding { .. } | Effect::CollectDisasterDues, None) => {
+                (vec![], None, None, None, None)
+            }
             (
                 Effect::RemodelBeforeRenovation { .. },
                 Some(EffectOption::RemodelBeforeRenovation { choice }),
@@ -10461,6 +10481,26 @@ impl Game {
                 .map_err(invalid)?;
         }
         let mut steps = VecDeque::new();
+        if disaster_dues {
+            for offset in 0..PLAYER_COUNT {
+                let payer = (self.state.round_starting_player + offset) % PLAYER_COUNT;
+                if payer == player {
+                    continue;
+                }
+                let op = self.operation("goods-pay", Some(trigger.event_id))?;
+                Self::queue_operation(
+                    &mut steps,
+                    self.state.phase,
+                    self.state.round,
+                    &op,
+                    Some(payer),
+                    LifecycleEffect::ResolveDisasterDues {
+                        source: binding.source.physical(),
+                        payer,
+                    },
+                );
+            }
+        }
         if let Some(purchase) = &animal_purchase {
             let operation = self.operation("goods-transfer", Some(trigger.event_id))?;
             let source = AbilityReceiptSource {
@@ -12227,6 +12267,7 @@ impl Game {
                 | TimingEffect::DivertActionSpaceGoods { .. }
                 | TimingEffect::ClaimFishingFood { .. }
                 | TimingEffect::ExtraFieldHarvest
+                | TimingEffect::CollectDisasterDues
                 | TimingEffect::ExtraBreeding { .. }
                 | TimingEffect::CollectGrowthFood { .. }
                 | TimingEffect::TakeFirstWorkTurn { .. }
