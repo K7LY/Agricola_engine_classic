@@ -7565,6 +7565,68 @@ mod tests {
     }
 
     #[test]
+    fn nl_brewer_offers_one_real_grain_exchange_after_non_harvest_rounds() {
+        use crate::rule_actions::TimingEffect;
+
+        let card = CardId::Brewer;
+        let mut game = harvest_card_fixture(card);
+        game.state.round = 6;
+        game.state.players[0].inventory = goods(&[(Good::Grain, 2)]);
+        run_until(&mut game, "brewer-window", |game| {
+            game.timing_observation().is_some()
+        });
+        let window = game.timing_observation().unwrap();
+        assert_eq!(window.operation.target, "round");
+        assert_eq!(window.boundary, Boundary::End);
+        assert_eq!(window.choices.len(), 2);
+        for choice in window.choices {
+            assert_eq!(choice.source_card, card);
+            let TimingEffect::Convert {
+                bonus_points,
+                input,
+                output,
+            } = choice.effect
+            else {
+                panic!("expected an exchange");
+            };
+            assert_eq!(input, goods(&[(Good::Grain, 1)]));
+            let mut branch = game.clone();
+            branch
+                .apply(
+                    "brew",
+                    Command::ChooseEffect {
+                        player: 0,
+                        key: choice.key,
+                    },
+                )
+                .unwrap();
+            run_until(&mut branch, "brewed", |game| {
+                game.state.timing_frames.is_empty()
+            });
+            let food = branch.state.players[0]
+                .inventory
+                .get(&Good::Food)
+                .copied()
+                .unwrap_or(0);
+            assert_eq!(branch.state.players[0].inventory[&Good::Grain], 1);
+            assert_eq!(output.get(&Good::Food).copied().unwrap_or(0), food);
+            assert_eq!(food, if bonus_points > 0 { 0 } else { 3 });
+            assert_eq!(
+                branch.calculate_outcome().scores[0].cards,
+                i64::from(bonus_points)
+            );
+            assert!(branch.timing_observation().is_none());
+            assert!(
+                !branch
+                    .state
+                    .lifecycle_trace
+                    .iter()
+                    .any(|event| event.operation.target == "bread-bake")
+            );
+        }
+    }
+
+    #[test]
     fn cash_crop_sows_either_crop_and_exchanges_only_field_phase_harvests() {
         let cash = CardId::CashCrop;
         let mut game = work_end_fixture(4, 0);

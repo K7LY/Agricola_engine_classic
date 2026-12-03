@@ -3618,6 +3618,7 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
         CardId::SeedMaster => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::VillageFarmer => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::Apprentice => (CardKind::Occupation, Inventory::new(), 0, 0),
+        CardId::Brewer => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::LeftWinger => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::Plumber => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::WellInspector => (CardKind::Occupation, Inventory::new(), 0, 0),
@@ -5536,6 +5537,29 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
             );
             a.trigger.boundary = Boundary::Start;
             d.abilities.push(a);
+        }
+        CardId::Brewer => {
+            for (food, bonus_points) in [(3, 0), (0, 1)] {
+                let mut exchange = ability(Target::Round, Selector::Owner, vec![]);
+                exchange.trigger.boundary = Boundary::End;
+                exchange.condition = Condition::RoundIn {
+                    rounds: (1..=14)
+                        .filter(|&round| !crate::rounds::is_harvest_round(round))
+                        .collect(),
+                };
+                exchange.execution = Execution::Optional;
+                exchange.limit = Limit::OncePerRound;
+                exchange.effect = AbilityEffect::Convert {
+                    bonus_points,
+                    input: goods(&[(Grain, 1)]),
+                    output: if food > 0 {
+                        goods(&[(Food, food)])
+                    } else {
+                        Inventory::new()
+                    },
+                };
+                d.abilities.push(exchange);
+            }
         }
         CardId::LeftWinger => d.abilities.push(ability(
             Target::ActionUse,
