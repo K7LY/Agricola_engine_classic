@@ -520,9 +520,7 @@ pub enum Condition {
     ActualFieldsPlowedExactly {
         amount: u32,
     },
-    NetNewPasturesCoveringThreeSpaces {
-        minimum: u32,
-    },
+    NewlyEnclosedThreeSpacePasture,
     ActualStablesBuiltAtLeast {
         amount: u32,
     },
@@ -6660,18 +6658,14 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
             },
         )),
         CardId::CattleDealer => {
-            for count in 1..=4 {
-                let mut purchase = ability(Target::FenceBuild, Selector::Owner, vec![]);
-                purchase.execution = Execution::Optional;
-                purchase.limit = Limit::OncePerBoundary;
-                purchase.condition =
-                    Condition::NetNewPasturesCoveringThreeSpaces { minimum: count };
-                purchase.effect = AbilityEffect::PayThenReceive {
-                    cost: goods(&[(Reed, count)]),
-                    gains: vec![gain(Cattle, count * 2)],
-                };
-                d.abilities.push(purchase);
-            }
+            let mut purchase = ability(Target::FenceBuild, Selector::Owner, vec![]);
+            purchase.execution = Execution::Optional;
+            purchase.condition = Condition::NewlyEnclosedThreeSpacePasture;
+            purchase.effect = AbilityEffect::PayThenReceive {
+                cost: goods(&[(Reed, 1)]),
+                gains: vec![gain(Cattle, 2)],
+            };
+            d.abilities.push(purchase);
         }
         CardId::ChildCareWorker => {
             for (input, food) in [
@@ -18539,7 +18533,7 @@ pub struct TriggerFacts<'a> {
     pub conversion_harvest_event_id: Option<u64>,
     pub source_resolved_this_window: bool,
     pub newly_fenced_unused_pastures: u32,
-    pub net_new_pastures_covering_three_spaces: u32,
+    pub newly_enclosed_three_space_pasture: bool,
     pub between_actions: bool,
     pub owner_grain_square: bool,
     pub owner_used_family_growth_space: bool,
@@ -19623,8 +19617,8 @@ pub fn trigger_effect(
         {
             return Ok(None);
         }
-        Condition::NetNewPasturesCoveringThreeSpaces { minimum }
-            if ctx.card_facts.net_new_pastures_covering_three_spaces < *minimum =>
+        Condition::NewlyEnclosedThreeSpacePasture
+            if !ctx.card_facts.newly_enclosed_three_space_pasture =>
         {
             return Ok(None);
         }
@@ -20055,7 +20049,7 @@ pub fn trigger_effect(
         | Condition::CompletedSourcePlough
         | Condition::ActualFieldsPlowedAtLeast { .. }
         | Condition::ActualFieldsPlowedExactly { .. }
-        | Condition::NetNewPasturesCoveringThreeSpaces { .. }
+        | Condition::NewlyEnclosedThreeSpacePasture
         | Condition::ActualStablesBuiltAtLeast { .. }
         | Condition::OwnerHasNoEmptyField
         | Condition::OwnerHasEmptyHomeRoom
