@@ -1395,14 +1395,23 @@ impl Farm {
         }
         cells
     }
+    fn adjacent_to_room(&self, cell: CellId) -> bool {
+        cell.neighbors()
+            .into_iter()
+            .any(|neighbor| matches!(self.cell(neighbor), Cell::Room))
+    }
+
+    pub(crate) fn unused_house_neighbors(&self) -> u32 {
+        self.empty_cells()
+            .into_iter()
+            .filter(|&cell| self.adjacent_to_room(cell))
+            .count() as u32
+    }
+
     pub fn legal_room_cells(&self) -> Vec<CellId> {
         self.construction_empty_cells()
             .into_iter()
-            .filter(|c| {
-                c.neighbors()
-                    .iter()
-                    .any(|n| matches!(self.cell(*n), Cell::Room))
-            })
+            .filter(|&cell| self.adjacent_to_room(cell))
             .collect()
     }
     pub fn legal_field_cells(&self) -> Vec<CellId> {
