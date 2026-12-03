@@ -2,7 +2,7 @@
 //!
 //! This is deliberately not a complete Agricola engine. Unsupported action
 //! branches remain visible and reject execution. The trace exposes extension
-//! points. Ten majors and 778 handcards execute through explicit effects;
+//! points. Ten majors and 779 handcards execute through explicit effects;
 //! the remaining physical cards are dealt but reject unsupported play.
 
 use serde::{Deserialize, Serialize};
@@ -1416,6 +1416,8 @@ pub struct WorkerPlacement {
 pub struct Player {
     pub id: usize,
     pub inventory: Inventory,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub gift_sheep: Vec<crate::card_table::CardPlayHistory>,
     pub farm: Farm,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub raspberries: Option<RaspberryPatch>,
@@ -2238,6 +2240,7 @@ impl Game {
                 card_crops: CardCropState::default(),
                 newborns: BTreeSet::new(),
                 guest_workers: Vec::new(),
+                gift_sheep: Vec::new(),
                 reed_hut_resident: None,
                 begging: 0,
                 housing: Vec::new(),

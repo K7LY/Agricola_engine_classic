@@ -8,6 +8,7 @@ use std::collections::VecDeque;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
 pub enum StoredGoodAction {
+    ExchangeGiftSheep,
     Deposit { amount: u32 },
     Withdraw { amount: u32 },
 }
@@ -326,12 +327,23 @@ impl Game {
                 matches!(
                     step.effect,
                     LifecycleEffect::WithdrawStoredGood { .. }
+                        | LifecycleEffect::ExchangeGiftSheep { .. }
                         | LifecycleEffect::ChangeStoredGood { .. }
                 )
             })
         {
             return vec![];
         }
+        let gift = self.state.players[player]
+            .gift_sheep
+            .first()
+            .copied()
+            .filter(|_| !self.vegetarian_animal_food_forbidden(player))
+            .map(|source| Command::UseStoredGood {
+                player,
+                source,
+                action: StoredGoodAction::ExchangeGiftSheep,
+            });
         [
             CardId::Bureaucrat,
             CardId::BountifulHarvest,
@@ -356,6 +368,7 @@ impl Game {
                 action: StoredGoodAction::Withdraw { amount },
             })
         })
+        .chain(gift)
         .collect()
     }
     pub(crate) fn use_stored_good(
@@ -365,17 +378,64 @@ impl Game {
         action: StoredGoodAction,
     ) -> Result<(), RuleError> {
         check_player(player)?;
-        self.require_active_stored_good_source(source)?;
         if player != source.owner {
             return Err(RuleError::WrongPlayer {
                 expected: source.owner,
                 actual: player,
             });
         }
-        let good = ledger_card_stock_good(source.card).expect("validated stored good");
         let mut queue = VecDeque::new();
+        if action != StoredGoodAction::ExchangeGiftSheep {
+            self.require_active_stored_good_source(source)?;
+        }
         match action {
+            StoredGoodAction::ExchangeGiftSheep => {
+                if !self
+                    .stored_good_choices(player)
+                    .contains(&Command::UseStoredGood {
+                        player,
+                        source,
+                        action,
+                    })
+                {
+                    return Err(RuleError::InvalidDecision(
+                        "gift sheep is unavailable".into(),
+                    ));
+                }
+                self.begin_conversion_attempt(player);
+                let action_cause = self.active_action_conversion_cause(player);
+                let operation = self.operation("goods-convert", Some(source.event_id))?;
+                Self::queue_operation(
+                    &mut queue,
+                    self.state.phase,
+                    self.state.round,
+                    &operation,
+                    Some(player),
+                    LifecycleEffect::ExchangeGiftSheep { source },
+                );
+                for step in &mut queue {
+                    step.event.action_cause = action_cause;
+                    step.event.result = Some(LifecycleResult::Conversion {
+                        input: goods(&[(Good::Sheep, 1)]),
+                        output: goods(&[(Good::Food, 2)]),
+                        transfer_target: GoodsSource::GeneralStock,
+                    });
+                }
+                if self.state.lifecycle.is_empty() && self.state.pending.is_none() {
+                    queue.push_back(LifecycleStep::new(
+                        self.state.phase,
+                        self.state.round,
+                        &operation,
+                        None,
+                        None,
+                        LifecycleEffect::RestoreDecisionPlayer {
+                            player: self.state.current_player,
+                        },
+                    ));
+                }
+            }
             StoredGoodAction::Deposit { amount } => {
+                let good = ledger_card_stock_good(source.card).expect("validated stored good");
                 let Some(marker) = self.state.lifecycle.front() else {
                     return Err(RuleError::InvalidDecision(
                         "not awaiting a card deposit".into(),
@@ -442,6 +502,7 @@ impl Game {
                 }
             }
             StoredGoodAction::Withdraw { amount } => {
+                let good = ledger_card_stock_good(source.card).expect("validated stored good");
                 if !self
                     .stored_good_choices(player)
                     .contains(&Command::UseStoredGood {

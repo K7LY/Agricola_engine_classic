@@ -12392,7 +12392,7 @@ impl Game {
                     card: major,
                     source: binding.source.physical(),
                 }
-            } else if card_stock {
+            } else if card_stock || binding.card() == CardId::GiftTable {
                 GoodsSource::CardStock {
                     card: binding.source.stock().card,
                     activation_event_id: binding.source.stock().activation_event_id,
@@ -27324,6 +27324,81 @@ mod tests {
         assert_eq!(game.state.players[1].inventory[&Good::Stone], 23);
     }
 
+    #[test]
+    fn fl_gift_table_buys_in_order_and_keeps_a_scoring_sheep_in_personal_supply() {
+        use crate::stored_goods::StoredGoodAction;
+        let card = CardId::GiftTable;
+        let mut game = fixture(
+            0,
+            [
+                vec![card, CardId::Vegetarian],
+                vec![],
+                vec![],
+                vec![],
+                vec![],
+            ],
+        );
+        game.state.players[0].inventory = goods(&[(Good::Food, 5), (Good::Wood, 1)]);
+        apply(
+            &mut game,
+            Command::Place {
+                player: 0,
+                worker: 0,
+                space: "starting_player".into(),
+            },
+        );
+        extra_card_play_select(&mut game, card);
+        finish_retention_take(&mut game);
+        let next = game.state.current_player;
+        assert_ne!(next, Some(0));
+        let stack = [
+            Good::Grain,
+            Good::Wood,
+            Good::Sheep,
+            Good::Wood,
+            Good::Vegetable,
+        ];
+        for (index, _) in stack.iter().enumerate() {
+            assert_eq!(game.card_stock_observations()[0].goods, stack[index..]);
+            let choice = game
+                .during_ability_choices()
+                .into_iter()
+                .find(|choice| matches!(choice, Command::ChooseEffect { player: 0, .. }))
+                .unwrap();
+            apply(&mut game, choice);
+            finish_selected(&mut game);
+            assert_eq!(game.state.current_player, next);
+            assert_eq!(game.state.players[0].inventory.get(&Good::Sheep), None);
+        }
+        assert_eq!(
+            game.state.players[0].inventory,
+            goods(&[(Good::Grain, 1), (Good::Wood, 2), (Good::Vegetable, 1)])
+        );
+        assert_eq!(
+            game.additional_scoring_animals(0),
+            goods(&[(Good::Sheep, 1)])
+        );
+        game.state.card_table.discard_owned_card(0, card);
+        let source = game.state.players[0].gift_sheep[0];
+        let exchange = Command::UseStoredGood {
+            player: 0,
+            source,
+            action: StoredGoodAction::ExchangeGiftSheep,
+        };
+        assert!(game.legal_actions_for(0).unwrap().contains(&exchange));
+        let mut restricted = game.clone();
+        activate(&mut restricted, 0, CardId::Vegetarian);
+        assert!(!restricted.legal_actions_for(0).unwrap().contains(&exchange));
+        assert!(restricted.apply("vegetarian", exchange.clone()).is_err());
+        let before = game.calculate_outcome().scores[0].clone();
+        apply(&mut game, exchange.clone());
+        finish_selected(&mut game);
+        assert_eq!(game.state.current_player, next);
+        assert_eq!(game.state.players[0].inventory[&Good::Food], 2);
+        assert!(game.additional_scoring_animals(0).is_empty());
+        assert_ne!(before, game.calculate_outcome().scores[0]);
+        assert!(game.apply("already-exchanged", exchange).is_err());
+    }
     #[test]
     fn fl_diamond_trading_post_counts_exchanges_separately_from_stone_withdrawals() {
         use crate::farm::Animal;

@@ -3735,6 +3735,7 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
             0,
             0,
         ),
+        CardId::GiftTable => (CardKind::MinorImprovement, goods(&[(Wood, 1)]), 0, 0),
         CardId::DiamondTradingPost => (
             CardKind::MinorImprovement,
             goods(&[(Wood, 3), (Clay, 3)]),
@@ -5824,8 +5825,12 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
             reward.effect = AbilityEffect::TakeTopCardGood { top_first };
             d.abilities.push(reward);
         }
-        CardId::Grocer => {
-            let top_first = &[Reed, Grain, Stone, Vegetable, Wood, Clay, Reed, Vegetable];
+        CardId::Grocer | CardId::GiftTable => {
+            let top_first: &[Good] = if id == CardId::GiftTable {
+                &[Grain, Wood, Sheep, Wood, Vegetable]
+            } else {
+                &[Reed, Grain, Stone, Vegetable, Wood, Clay, Reed, Vegetable]
+            };
             let mut a = ability(Target::Game, Selector::Owner, vec![]);
             a.trigger.boundary = Boundary::During;
             a.execution = Execution::Optional;

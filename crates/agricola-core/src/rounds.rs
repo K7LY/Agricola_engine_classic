@@ -1233,6 +1233,9 @@ pub(crate) enum LifecycleEffect {
         player: usize,
         person: WorkerIdentity,
     },
+    ExchangeGiftSheep {
+        source: crate::card_table::CardPlayHistory,
+    },
     AwaitStoredGoodDeposit {
         source: crate::card_table::CardPlayHistory,
         maximum: u32,
@@ -3870,6 +3873,24 @@ impl Game {
                     goods,
                 });
             }
+            LifecycleEffect::ExchangeGiftSheep { source } => {
+                let player = source.owner;
+                if self.state.players[player].gift_sheep.first() != Some(&source)
+                    || self.vegetarian_animal_food_forbidden(player)
+                {
+                    return Err(RuleError::InvalidDecision(
+                        "gift sheep is unavailable".into(),
+                    ));
+                }
+                self.state.players[player].gift_sheep.remove(0);
+                let food = self.state.players[player]
+                    .inventory
+                    .entry(Good::Food)
+                    .or_default();
+                *food = food
+                    .checked_add(2)
+                    .ok_or_else(|| RuleError::InvalidDecision("food count overflow".into()))?;
+            }
             LifecycleEffect::AwaitStoredGoodDeposit { .. } => {
                 return Err(RuleError::DecisionRequired);
             }
@@ -5525,7 +5546,25 @@ impl Game {
                 } else {
                     None
                 };
-                add_goods(&mut self.state.players[player].inventory, &goods);
+                let gift_sheep =
+                    source.card() == CardId::GiftTable && goods.get(&Good::Sheep) == Some(&1);
+                if gift_sheep {
+                    let purchase = self
+                        .state
+                        .card_table
+                        .successful_plays()
+                        .find(|play| {
+                            play.card == CardId::GiftTable
+                                && play.owner == player
+                                && play.event_id == source.activation_event_id()
+                        })
+                        .ok_or_else(|| {
+                            RuleError::InvalidDecision("gift sheep purchase lost its source".into())
+                        })?;
+                    self.state.players[player].gift_sheep.push(purchase);
+                } else {
+                    add_goods(&mut self.state.players[player].inventory, &goods);
+                }
                 if source.card() == CardId::AnimalFeed {
                     self.state
                         .round_context
@@ -5533,7 +5572,7 @@ impl Game {
                         .insert(player, goods.clone());
                 }
                 self.record_action_receipt(step.event.action_cause, player, &goods);
-                if crate::animal_actions::has_animals(&goods) {
+                if !gift_sheep && crate::animal_actions::has_animals(&goods) {
                     // The receipt's after boundary remains ahead of this marker;
                     // timing completion stays behind it until housing settles.
                     self.open_housing(
