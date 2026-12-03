@@ -3774,6 +3774,7 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
         CardId::CatTongue => (CardKind::MinorImprovement, goods(&[(Food, 1)]), 0, 0),
         CardId::NoSonOfMan => (CardKind::MinorImprovement, Inventory::new(), 1, 0),
         CardId::NoPotato => (CardKind::MinorImprovement, Inventory::new(), 0, 0),
+        CardId::LaGraceFountain => (CardKind::MinorImprovement, goods(&[(Stone, 2)]), 0, 2),
         CardId::FrankiPile => (CardKind::MinorImprovement, Inventory::new(), 2, 0),
         CardId::BowlerHat => (CardKind::MinorImprovement, goods(&[(Reed, 1)]), 0, 0),
         CardId::SteamEngine => (CardKind::MinorImprovement, goods(&[(Wood, 2)]), 0, 1),
@@ -8318,7 +8319,7 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
                 Target::Game,
                 None,
                 ConversionCondition::NoPlayerOwnsAny {
-                    cards: vec![CardId::Well, CardId::VillageWell, CardId::BackyardWell],
+                    cards: WELL_IMPROVEMENTS.to_vec(),
                 },
             ));
             d.conversions.push(inventory_recipe(
@@ -8327,7 +8328,7 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
                 Target::Game,
                 None,
                 ConversionCondition::AnyPlayerOwnsAny {
-                    cards: vec![CardId::Well, CardId::VillageWell, CardId::BackyardWell],
+                    cards: WELL_IMPROVEMENTS.to_vec(),
                 },
             ));
         }
@@ -10262,6 +10263,7 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
         CardId::Golem
         | CardId::Bureaucrat
         | CardId::Well
+        | CardId::LaGraceFountain
         | CardId::MadonnaStatue
         | CardId::VillageWell
         | CardId::StrawberryPatch
@@ -10900,6 +10902,8 @@ pub struct FarmFacts {
     #[serde(default)]
     pub begging_cards: u32,
     #[serde(default)]
+    pub owned_sheep: u32,
+    #[serde(default)]
     pub back_door_possible: bool,
     #[serde(default)]
     pub pig_wallow_possible: bool,
@@ -10939,6 +10943,7 @@ impl Default for FarmFacts {
     fn default() -> Self {
         Self {
             begging_cards: 0,
+            owned_sheep: 0,
             back_door_possible: false,
             pig_wallow_possible: false,
             remodeling_possible: None,
@@ -14555,6 +14560,12 @@ pub fn on_play_with_facts(
     }
     let (good, start, end, amount) = match id {
         CardId::Well => (Good::Food, round + 1, (round + 5).min(14), 1),
+        CardId::LaGraceFountain => (
+            Good::Food,
+            round + 1,
+            (u32::from(round) + facts.farm.owned_sheep.min(14)).min(14) as u8,
+            1,
+        ),
         CardId::VillageWell => (Good::Food, round + 1, (round + 3).min(14), 1),
         CardId::StrawberryPatch => (Good::Food, round + 1, (round + 3).min(14), 1),
         CardId::HerbGarden => (Good::Food, round + 1, (round + 5).min(14), 1),
@@ -15248,6 +15259,13 @@ pub(crate) fn family_growth_space(space: &str, round: u8) -> bool {
         "family_growth_then_minor" | "family_growth_without_room"
     ) || space == "p5_occupation_or_family_growth" && round >= 5
 }
+const WELL_IMPROVEMENTS: &[CardId] = &[
+    CardId::Well,
+    CardId::VillageWell,
+    CardId::BackyardWell,
+    CardId::LaGraceFountain,
+];
+
 const OVENS: [CardId; 6] = [
     CardId::ClayOven,
     CardId::StoneOven,

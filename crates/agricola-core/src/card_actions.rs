@@ -396,6 +396,7 @@ impl Game {
         });
         cards::FarmFacts {
             begging_cards: 0,
+            owned_sheep: 0,
             back_door_possible: false,
             pig_wallow_possible: false,
             remodeling_possible: None,
@@ -494,6 +495,13 @@ impl Game {
         }
         if card == CardId::NoPotato {
             farm.begging_cards = self.state.players[player].begging;
+        }
+        if card == CardId::LaGraceFountain {
+            farm.owned_sheep = self.state.players[player]
+                .inventory
+                .get(&Good::Sheep)
+                .copied()
+                .unwrap_or(0);
         }
         if card == CardId::Remodeling {
             farm.remodeling_possible = Some(crate::remodeling::has_remodel_choice(
@@ -5578,6 +5586,63 @@ mod tests {
             stores
                 .iter()
                 .any(|s| s.source.card == pond && s.goods == goods(&[(Good::Food, 3)]))
+        );
+    }
+
+    #[test]
+    fn wa_la_grace_fountain_schedules_one_food_per_owned_sheep_through_the_last_round() {
+        let mut game = fixture();
+        game.state.round = 12;
+        let fountain = CardId::LaGraceFountain;
+        let tinsmith = CardId::Tinsmith;
+        game.state.card_table =
+            CardTable::new([vec![fountain, tinsmith], vec![], vec![], vec![], vec![]]).unwrap();
+        let actor = &mut game.state.players[0];
+        actor.inventory = goods(&[(Good::Stone, 2), (Good::Sheep, 3), (Good::Clay, 2)]);
+        let first = c(4, 0).edges();
+        let second = c(4, 1).edges();
+        actor.farm = actor
+            .farm
+            .plan(FarmPlan::Fence {
+                edges: first
+                    .into_iter()
+                    .chain(second)
+                    .filter(|edge| !first.contains(edge) || !second.contains(edge))
+                    .collect(),
+            })
+            .unwrap()
+            .0;
+        actor.housing.push(crate::farm::AnimalPlacement {
+            pen: crate::farm::AnimalPen::Pasture { anchor: c(4, 0) },
+            animal: crate::farm::Animal::Sheep,
+            count: 3,
+        });
+        direct_play(&mut game, 0, tinsmith, CostChoice::Resources);
+        acquire_at(
+            &mut game,
+            "starting_player",
+            fountain,
+            CostChoice::Resources,
+        );
+        let due = game
+            .state
+            .card_table
+            .reservations()
+            .filter(|r| r.source == fountain)
+            .map(|r| {
+                assert_eq!(r.goods, goods(&[(Good::Food, 1)]));
+                r.round
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(due, [13, 14]);
+        game.state.current_player = Some(0);
+        assert!(game.card_conversion_quote(0, tinsmith, 0, 1).is_err());
+        assert_eq!(
+            game.card_conversion_quote(0, tinsmith, 1, 1)
+                .unwrap()
+                .0
+                .output,
+            goods(&[(Good::Food, 3)])
         );
     }
 
