@@ -23932,6 +23932,33 @@ mod tests {
     }
 
     #[test]
+    fn boundary_stones_scores_physical_fields_with_one_orthogonal_neighbor() {
+        let card = CardId::BoundaryStones;
+        let mut game = fixture(0, [vec![card], vec![], vec![], vec![], vec![]]);
+        activate(&mut game, 0, card);
+        for (x, y, points) in [
+            (1, 1, 0),
+            (2, 1, 1),
+            (3, 1, 1),
+            (0, 1, 1),
+            (1, 2, 2),
+            (4, 1, 2),
+            (3, 0, 3),
+            (3, 2, 5),
+        ] {
+            game.state.players[0].farm = game.state.players[0]
+                .farm
+                .plan(farm::FarmPlan::Plow {
+                    cells: vec![farm::CellId::new(x, y).unwrap()],
+                    source: crate::PlowSource::Ordinary,
+                })
+                .unwrap()
+                .0;
+            assert_eq!(game.calculate_outcome().scores[0].cards, points);
+        }
+    }
+
+    #[test]
     fn timed_farm_grants_use_normal_payment_and_farm_operations() {
         let mut game = fixture(
             0,

@@ -1628,6 +1628,7 @@ pub struct ScheduledReceipt {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum EndScoreRule {
+    FieldsWithOneNeighbor,
     EmptyHomeRooms,
     OccupiedHouseAdjacentFields {
         points_per_field: u32,
@@ -4140,6 +4141,7 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
         CardId::Heiress => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::Chef => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::TavernKeeper => (CardKind::Occupation, Inventory::new(), 0, 0),
+        CardId::BoundaryStones => (CardKind::MinorImprovement, goods(&[(Stone, 1)]), 0, 0),
         CardId::LivestockKeeper => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::Remodeler => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::PloughDriver => (CardKind::Occupation, Inventory::new(), 0, 0),
@@ -5553,6 +5555,9 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
                 rule: EndScoreRule::EmptyHomeRooms,
             });
         }
+        CardId::BoundaryStones => d.modifiers.push(Modifier::EndScore {
+            rule: EndScoreRule::FieldsWithOneNeighbor,
+        }),
         CardId::Digger => {
             let mut a = ability(
                 Target::HarvestField,
@@ -11860,6 +11865,26 @@ fn end_score_points(
             HouseMaterial::Clay => *clay,
             HouseMaterial::Stone => *stone,
         },
+        EndScoreRule::FieldsWithOneNeighbor => {
+            let fields = owner.farm.fields();
+            let endpoints = fields
+                .iter()
+                .filter(|cell| {
+                    cell.neighbors()
+                        .into_iter()
+                        .filter(|neighbor| fields.contains(neighbor))
+                        .count()
+                        == 1
+                })
+                .count();
+            match endpoints {
+                0 | 1 => 0,
+                2 => 1,
+                3 => 2,
+                4 => 3,
+                _ => 5,
+            }
+        }
         EndScoreRule::FieldMinimum {
             ordinary_minimum,
             conflicting_cards,
