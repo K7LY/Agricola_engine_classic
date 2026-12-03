@@ -3658,6 +3658,9 @@ impl Game {
         card: CardId,
         context: &TimingContext,
     ) -> Vec<String> {
+        if card == CardId::Absinthe {
+            return self.next_visitor_food_destinations();
+        }
         if card != CardId::Chemist {
             return self.available_action_space_ids();
         }
@@ -4719,6 +4722,7 @@ impl Game {
             if reservation.owner == owner
                 && reservation.source == card
                 && reservation.source_activation_event_id == activation
+                && reservation.resolution != cards::ReservationResolution::PlaceNextVisitorFood
             {
                 candidates.push(Candidate {
                     key: BoundaryKey::Reservation { id: reservation.id },
@@ -6549,6 +6553,14 @@ impl Game {
                         && r.round == frame.context.round
                 })
                 .and_then(|r| match &r.resolution {
+                    cards::ReservationResolution::PlaceNextVisitorFood => {
+                        Some(Effect::PlaceGoodsOnActionSpace {
+                            source: r.source,
+                            goods: r.goods.clone(),
+                            payment: Inventory::new(),
+                            reward: Inventory::new(),
+                        })
+                    }
                     cards::ReservationResolution::MatureWine => {
                         r.goods.get(&Good::Vegetable).copied().map(|vegetables| {
                             Effect::MatureWine {
@@ -7556,10 +7568,15 @@ impl Game {
             }
         }
         if source_pass == SourcePass::Physical
-            && context.operation.target == "round"
+            && matches!(context.operation.target.as_str(), "round" | "work-phase")
             && context.boundary == Boundary::Start
         {
             for reservation in self.state.card_table.due(context.round).map_err(invalid)? {
+                let visitor_food =
+                    reservation.resolution == cards::ReservationResolution::PlaceNextVisitorFood;
+                if visitor_food != (context.operation.target == "work-phase") {
+                    continue;
+                }
                 let key = BoundaryKey::Reservation { id: reservation.id };
                 eligible.push(Candidate {
                     key,
@@ -8568,6 +8585,7 @@ impl Game {
                                             frame.context.ability_action_cause(reservation.source),
                                         ),
                                     cards::ReservationResolution::Receive
+                                    | cards::ReservationResolution::PlaceNextVisitorFood
                                     | cards::ReservationResolution::Auction
                                     | cards::ReservationResolution::MatureWine => false,
                                 }
@@ -13662,6 +13680,16 @@ impl Game {
                     },
                     card: *card,
                 },
+                TimingChildEffect::Place { space, .. } if binding.card() == CardId::Absinthe => {
+                    LifecycleEffect::PlaceReservedVisitorFood {
+                        source: AbilityReceiptSource {
+                            key,
+                            source: binding.source,
+                            trigger_event_id: trigger.event_id,
+                        },
+                        space: space.clone(),
+                    }
+                }
                 TimingChildEffect::Place { goods, space } => {
                     LifecycleEffect::PlaceGoodsOnActionSpace {
                         goods: goods.clone(),

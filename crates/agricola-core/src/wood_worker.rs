@@ -144,6 +144,57 @@ impl Game {
 }
 
 impl Game {
+    pub(crate) fn next_visitor_food_destinations(&self) -> Vec<String> {
+        self.state
+            .spaces
+            .iter()
+            .filter(|space| {
+                space.implementation.usable()
+                    && self.state.next_visitor_food.get(&space.id) != Some(&u32::MAX)
+            })
+            .map(|space| space.id.clone())
+            .collect()
+    }
+
+    pub(crate) fn place_reserved_visitor_food(
+        &mut self,
+        source: &AbilityReceiptSource,
+        space: &str,
+    ) -> Result<(), RuleError> {
+        let BoundaryKey::Reservation { id } = source.key else {
+            return Err(RuleError::InvalidDecision(
+                "visitor food requires a reservation".into(),
+            ));
+        };
+        if source.card() != CardId::Absinthe
+            || self.state.phase != Phase::Work
+            || source.trigger_event_id != self.state.round_context.work_id
+            || !self.ability_payment_active(source.source.user(), source)
+            || !self
+                .next_visitor_food_destinations()
+                .iter()
+                .any(|id| id == space)
+            || !self.state.card_table.reservations().any(|r| {
+                r.id == id && r.resolution == cards::ReservationResolution::PlaceNextVisitorFood
+            })
+        {
+            return Err(RuleError::InvalidDecision(
+                "visitor food reservation changed".into(),
+            ));
+        }
+        self.state
+            .card_table
+            .complete_reservation(id, self.state.round)
+            .map_err(crate::card_actions::card_error)?
+            .ok_or_else(|| RuleError::InvalidDecision("visitor food was already placed".into()))?;
+        *self
+            .state
+            .next_visitor_food
+            .entry(space.into())
+            .or_default() += 1;
+        Ok(())
+    }
+
     pub(crate) fn golden_helmet_spaces(
         &self,
         player: usize,
@@ -177,15 +228,7 @@ impl Game {
         if !placed_on_board && !placed_on_card {
             return vec![];
         }
-        self.state
-            .spaces
-            .iter()
-            .filter(|space| {
-                space.implementation.usable()
-                    && self.state.next_visitor_food.get(&space.id) != Some(&u32::MAX)
-            })
-            .map(|space| space.id.clone())
-            .collect()
+        self.next_visitor_food_destinations()
     }
 
     pub(crate) fn place_golden_helmet_marker(

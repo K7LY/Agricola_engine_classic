@@ -1820,6 +1820,7 @@ pub enum ScheduleRepeat {
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum ReservationResolution {
+    PlaceNextVisitorFood,
     Auction,
     MatureWine,
     Receive,
@@ -1832,6 +1833,7 @@ impl ReservationResolution {
     pub fn execution(&self) -> Execution {
         match self {
             Self::Receive
+            | Self::PlaceNextVisitorFood
             | Self::Auction
             | Self::MatureWine
             | Self::GrantAction {
@@ -4507,6 +4509,7 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
         CardId::CattleMarket => (CardKind::MinorImprovement, goods(&[(Sheep, 1)]), 0, 0),
         CardId::GoosePond => (CardKind::MinorImprovement, Inventory::new(), 3, 1),
         CardId::ChickenCoop => (CardKind::MinorImprovement, Inventory::new(), 0, 1),
+        CardId::Absinthe => (CardKind::MinorImprovement, Inventory::new(), 3, 1),
         CardId::FishPond => (CardKind::MinorImprovement, goods(&[(Clay, 1)]), 0, 0),
         CardId::AbandonedWillow | CardId::PigWallow => {
             (CardKind::MinorImprovement, Inventory::new(), 0, 0)
@@ -11883,6 +11886,7 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
         | CardId::Yoke
         | CardId::OxTeam
         | CardId::AbandonedWillow
+        | CardId::Absinthe
         | CardId::PigWallow
         | CardId::MiniPasture
         | CardId::Lover
@@ -15842,6 +15846,16 @@ pub fn on_play_with_facts(
     }
     if id == CardId::FishPond {
         return Ok(vec![Effect::PlaceFishPond]);
+    }
+    if id == CardId::Absinthe {
+        return Ok(((round + 1)..=(round + 5).min(14))
+            .map(|due| Effect::ScheduleReceive {
+                source: id,
+                round: due,
+                goods: goods(&[(Good::Food, 1)]),
+                resolution: ReservationResolution::PlaceNextVisitorFood,
+            })
+            .collect());
     }
     if id == CardId::AbandonedWillow {
         return Ok(vec![Effect::ReturnEmptyField]);

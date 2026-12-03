@@ -1124,6 +1124,10 @@ pub(crate) enum LifecycleEffect {
         space: String,
         food: u32,
     },
+    PlaceReservedVisitorFood {
+        source: AbilityReceiptSource,
+        space: String,
+    },
     PlaceGoldenHelmetMarker {
         source: AbilityReceiptSource,
         space: String,
@@ -5557,6 +5561,13 @@ impl Game {
                 self.take_next_visitor_food(player, &space, food, step.event.action_cause)?;
                 step.event.result = Some(LifecycleResult::WoodWorkerFood { space, food });
             }
+            LifecycleEffect::PlaceReservedVisitorFood { source, space } => {
+                self.place_reserved_visitor_food(&source, &space)?;
+                step.event.result = Some(LifecycleResult::ActionSpaceGoodsPlacement {
+                    goods: goods(&[(Good::Food, 1)]),
+                    space,
+                });
+            }
             LifecycleEffect::PlaceGoldenHelmetMarker { source, space } => {
                 self.place_golden_helmet_marker(&source, &space)?;
                 step.event.result = Some(LifecycleResult::GoldenHelmetMarker { source, space });
@@ -9111,6 +9122,102 @@ mod tests {
         finish_next_round_start(&mut game, "wa-marly");
         assert_eq!(game.state.players[0].inventory.get(&Good::Food), Some(&4));
         assert_eq!(game.state.players[1].inventory.get(&Good::Food), Some(&1));
+    }
+
+    #[test]
+    fn fr_absinthe_moves_each_reserved_food_to_the_next_visitor_at_work_start() {
+        let mut game = work_end_fixture(1, 1);
+        let card = CardId::Absinthe;
+        let cards = [CardId::BerryPicker, CardId::Woodcutter, CardId::Tutor, card];
+        game.state.card_table =
+            CardTable::new([cards.to_vec(), vec![], vec![], vec![], vec![]]).unwrap();
+        for source in cards {
+            let farm = game.card_farm_facts_for_play(0, source);
+            let prepared = game
+                .state
+                .card_table
+                .prepare_play_with_conditions_and_cost(
+                    0,
+                    source,
+                    &Inventory::new(),
+                    cards::CostChoice::Resources,
+                    crate::card_table::CardPlayConditions {
+                        occupation_food_cost: (source != card).then_some(0),
+                        farm,
+                        owner_on_fishing: false,
+                    },
+                    Inventory::new(),
+                    1,
+                )
+                .unwrap();
+            let activation = game.allocate_id().unwrap();
+            game.state
+                .card_table
+                .commit_play_with_farm(prepared, activation, farm, cards::CardPlayTiming::Ordinary)
+                .unwrap();
+        }
+        assert_eq!(
+            game.state
+                .card_table
+                .reservations()
+                .map(|r| r.round)
+                .collect::<Vec<_>>(),
+            [2, 3, 4, 5, 6]
+        );
+        for actor in &mut game.state.players {
+            actor.workers.fill(None);
+        }
+        game.plan_next_round().unwrap();
+        run_until(&mut game, "absinthe-work-start", |game| {
+            game.timing_observation().is_some()
+        });
+        let timing = game.timing_observation().unwrap();
+        assert_eq!(timing.operation.target, "work-phase");
+        assert_eq!(timing.boundary, Boundary::Start);
+        let choice = timing
+            .choices
+            .iter()
+            .find(|choice| choice.source_card == card)
+            .unwrap();
+        let space = "day_laborer";
+        let food_before = game.state.players[1]
+            .inventory
+            .get(&Good::Food)
+            .copied()
+            .unwrap_or(0);
+        game.apply(
+            "absinthe-place",
+            Command::ChooseEffectOption {
+                player: 0,
+                key: choice.key,
+                option: crate::rule_actions::EffectOption::ActionSpace {
+                    space: space.into(),
+                },
+            },
+        )
+        .unwrap();
+        run_until(&mut game, "absinthe-resume", |game| {
+            game.state.lifecycle.is_empty()
+        });
+        assert_eq!(game.state.next_visitor_food.get(space), Some(&1));
+        assert_eq!(game.state.current_player, Some(1));
+        game.apply(
+            "absinthe-visitor",
+            Command::Place {
+                player: 1,
+                worker: 0,
+                space: space.into(),
+            },
+        )
+        .unwrap();
+        run_until(&mut game, "absinthe-receive", |game| {
+            game.state.pending.is_none()
+        });
+        assert_eq!(
+            game.state.players[1].inventory.get(&Good::Food),
+            Some(&(food_before + 3))
+        );
+        assert_eq!(game.state.next_visitor_food.get(space), None);
     }
 
     #[test]

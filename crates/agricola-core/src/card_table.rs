@@ -8,7 +8,7 @@ use crate::cards::{
     PlayDisposition, PlayPlanContext, PlayQuote, ReservationResolution, ScheduleRepeat,
     ScheduledReceipt,
 };
-use crate::{Inventory, PLAYER_COUNT};
+use crate::{Good, Inventory, PLAYER_COUNT, goods};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
@@ -1658,6 +1658,10 @@ impl CardTable {
         resolution: &ReservationResolution,
     ) -> bool {
         match (source, resolution) {
+            (CardId::Absinthe, ReservationResolution::PlaceNextVisitorFood) => {
+                (played_round + 1..=(played_round + 5).min(14)).contains(&due)
+            }
+            (CardId::Absinthe, _) | (_, ReservationResolution::PlaceNextVisitorFood) => false,
             (CardId::StableDeliveryman, ReservationResolution::GrantAction { action }) => {
                 *action == cards::stable_delivery_action()
                     && cards::stable_delivery_rounds(played_round).any(|round| round == due)
@@ -1760,6 +1764,9 @@ impl CardTable {
         for receipt in &receipts {
             check_round(receipt.round)?;
             let valid_payload = match &receipt.resolution {
+                ReservationResolution::PlaceNextVisitorFood => {
+                    receipt.goods == goods(&[(Good::Food, 1)])
+                }
                 ReservationResolution::Receive | ReservationResolution::Auction => {
                     !receipt.goods.is_empty()
                 }
@@ -2086,6 +2093,9 @@ impl CardTable {
                 || reservation.source_activation_event_id == 0
                 || reservation.source_schedule_ordinal == 0
                 || match &reservation.resolution {
+                    ReservationResolution::PlaceNextVisitorFood => {
+                        reservation.goods != goods(&[(Good::Food, 1)])
+                    }
                     ReservationResolution::Receive | ReservationResolution::Auction => {
                         reservation.goods.is_empty()
                     }

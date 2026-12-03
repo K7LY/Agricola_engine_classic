@@ -322,10 +322,11 @@ impl BoundaryWindow {
             .eligible
             .iter()
             .any(|c| matches!(c.key, BoundaryKey::Reservation { .. }))
-            && !(self.target == "round" && self.boundary == Boundary::Start)
+            && !(matches!(self.target.as_str(), "round" | "work-phase")
+                && self.boundary == Boundary::Start)
         {
             return Err(WindowError::InvalidState(
-                "reservations require round.start",
+                "reservations require a round or work start",
             ));
         }
         for key in &self.resolved {
