@@ -72,6 +72,7 @@ pub enum ImprovementGroup {
     Fireplace,
     Oven,
     Well,
+    AnyWell,
     Pottery,
     Joinery,
     CookingHearth,
@@ -97,6 +98,7 @@ impl ImprovementGroup {
                     | CardId::ErrantOven
             ),
             Self::Well => matches!(card, CardId::Well | CardId::BackyardWell),
+            Self::AnyWell => is_well_improvement(card),
             Self::Pottery => card == CardId::Pottery,
             Self::Joinery => card == CardId::Joinery,
             Self::OvenOrCookingHearth => {
@@ -122,6 +124,9 @@ pub enum Prerequisite {
     ReturnableFieldAndSinglePasture,
     RevealedFamilyGrowthAndAvailablePerson,
     AvailableExtraPersonPlacement,
+    PlacedFamilyMembers {
+        minimum: u32,
+    },
     WoodenHouseAndRemovableStable,
     FamilyMembers {
         minimum: u32,
@@ -3751,6 +3756,9 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
             1,
         ),
         CardId::Towhead => (CardKind::MinorImprovement, goods(&[(Food, 1)]), 0, 0),
+        CardId::StuckCart => (CardKind::MinorImprovement, goods(&[(Food, 2)]), 0, 0),
+        CardId::JeannekePis => (CardKind::MinorImprovement, goods(&[(Stone, 1)]), 0, 1),
+        CardId::LoversTryst => (CardKind::MinorImprovement, Inventory::new(), 0, 0),
         CardId::LoveGarden => (CardKind::MinorImprovement, goods(&[(Food, 2)]), 0, 0),
         CardId::LionsMound => (CardKind::MinorImprovement, goods(&[(Clay, 5)]), 0, 1),
         CardId::CornMaze => (CardKind::MinorImprovement, goods(&[(Food, 2)]), 0, 0),
@@ -4975,6 +4983,9 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
             | CardId::MilkingShed
             | CardId::Rancher
             | CardId::BigBangTheorist => Prerequisite::None,
+            CardId::JeannekePis => Prerequisite::OwnedImprovement {
+                one_of: ImprovementGroup::AnyWell,
+            },
             CardId::VillageWell => Prerequisite::ReturnOwnedImprovement {
                 one_of: ImprovementGroup::Well,
             },
@@ -5089,6 +5100,8 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
                 | CardId::EarlyGrain
                 | CardId::TulipField
                 | CardId::CarriageTrip
+                | CardId::StuckCart
+                | CardId::LoversTryst
                 | CardId::PoppyField
         ) {
             PlayDisposition::PassLeft
@@ -7960,6 +7973,7 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
         CardId::StrawThatchedRoof => d.modifiers.push(Modifier::HouseReedExemption),
         CardId::TulipField => d.prerequisite = Prerequisite::EmptyPhysicalFields { minimum: 1 },
         CardId::CarriageTrip => d.prerequisite = Prerequisite::AvailableExtraPersonPlacement,
+        CardId::StuckCart => d.prerequisite = Prerequisite::PlacedFamilyMembers { minimum: 2 },
         CardId::OxCart => {
             d.prerequisite = Prerequisite::RoundAtLeast { minimum: 11 };
             for (target, selector) in [
@@ -11280,7 +11294,9 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
         | CardId::Governor
         | CardId::Nicholas
         | CardId::Investor
-        | CardId::Towhead => {}
+        | CardId::Towhead
+        | CardId::JeannekePis => {}
+        CardId::LoversTryst => d.prerequisite = Prerequisite::Occupations { minimum: 2 },
         CardId::JackOfAllTrades => {
             for (target, boundary) in [
                 (Target::Game, Boundary::During),
@@ -12044,6 +12060,8 @@ pub struct FarmFacts {
     pub pig_wallow_possible: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub extra_person_placement_possible: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub placed_family_members: Option<u32>,
     pub remodeling_possible: Option<bool>,
     pub built_stables: u32,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -12097,6 +12115,7 @@ impl Default for FarmFacts {
             back_door_possible: false,
             pig_wallow_possible: false,
             extra_person_placement_possible: false,
+            placed_family_members: None,
             remodeling_possible: None,
             built_stables: 0,
             has_bee_stable: false,
@@ -12344,6 +12363,16 @@ pub fn plan_play(
         Prerequisite::ExactFamilyMembersUsingFamily { .. } => None,
         Prerequisite::RevealedFamilyGrowthAndAvailablePerson => {
             if !ctx.farm.back_door_possible {
+                return Err(CardError::PrerequisiteNotMet);
+            }
+            None
+        }
+        Prerequisite::PlacedFamilyMembers { minimum } => {
+            if ctx
+                .farm
+                .placed_family_members
+                .is_none_or(|count| count < minimum)
+            {
                 return Err(CardError::PrerequisiteNotMet);
             }
             None
@@ -14715,7 +14744,9 @@ pub enum Effect {
     ReturnEmptyField,
     DiscountNextFamilyFeeding,
     PlaceBackDoorFamily,
-    ChooseCarriagePlacement,
+    ChooseCarriagePlacement {
+        source: CardId,
+    },
     PopulateWildAnimals,
     PlaceRaspberries {
         source: CardId,
@@ -15075,8 +15106,19 @@ pub fn on_play_with_facts(
     if id == CardId::BackDoor {
         return Ok(vec![Effect::PlaceBackDoorFamily]);
     }
-    if id == CardId::CarriageTrip {
-        return Ok(vec![Effect::ChooseCarriagePlacement]);
+    if id == CardId::LoversTryst {
+        return Ok(vec![Effect::ImmediateAction {
+            source: id,
+            action: GrantedAction::FamilyGrowth {
+                source: id,
+                room_rule: FamilyGrowthRoomRule::VacantRoomsOnly,
+                count: 1,
+            },
+            optional: false,
+        }]);
+    }
+    if matches!(id, CardId::CarriageTrip | CardId::StuckCart) {
+        return Ok(vec![Effect::ChooseCarriagePlacement { source: id }]);
     }
     if id == CardId::WildBreeding {
         return Ok(vec![Effect::PopulateWildAnimals]);
@@ -16039,6 +16081,23 @@ pub fn on_play_with_facts(
             resolution: ReservationResolution::Receive,
         })
         .collect())
+}
+
+pub(crate) fn backyard_well_receipts(round: u8) -> Vec<ScheduledReceipt> {
+    ((round + 1)..=(round + 3).min(14))
+        .map(|round| ScheduledReceipt {
+            round,
+            goods: goods(&[(Good::Food, 1)]),
+            resolution: ReservationResolution::Receive,
+        })
+        .collect()
+}
+
+pub(crate) fn is_well_improvement(card: CardId) -> bool {
+    matches!(
+        card,
+        CardId::Well | CardId::VillageWell | CardId::BackyardWell | CardId::PulleyWell
+    )
 }
 
 fn alternating_crop_receipts(round: u8) -> Vec<ScheduledReceipt> {

@@ -783,8 +783,8 @@ impl CardTable {
         Ok(())
     }
 
-    pub(crate) fn project_carriage_trip_play(&mut self, player: usize) {
-        self.move_hand_card_to_archive(player, CardId::CarriageTrip);
+    pub(crate) fn project_carriage_play(&mut self, player: usize, card: CardId) {
+        self.move_hand_card_to_archive(player, card);
     }
     fn move_hand_card_to_archive(&mut self, player: usize, card: CardId) {
         if self.hands[player].remove(&card) {

@@ -28778,6 +28778,220 @@ mod tests {
     }
 
     #[test]
+    fn fl_lovers_tryst_replaces_the_starting_token_with_room_checked_family_growth() {
+        let card = CardId::LoversTryst;
+        let mut game = fixture(
+            0,
+            [
+                vec![],
+                vec![card, CardId::Fieldsman, CardId::Mason],
+                vec![],
+                vec![],
+                vec![],
+            ],
+        );
+        for occupation in [CardId::Fieldsman, CardId::Mason] {
+            activate(&mut game, 1, occupation);
+        }
+        game.state.current_player = Some(1);
+        let place = Command::Place {
+            player: 1,
+            worker: 0,
+            space: "starting_player".into(),
+        };
+
+        let mut crowded = game.clone();
+        apply(&mut crowded, place.clone());
+        extra_card_play_select(&mut crowded, card);
+        finish_retention_take(&mut crowded);
+        assert_eq!(crowded.state.starting_player, 1);
+        assert_eq!(crowded.state.players[1].family_count(), 2);
+        assert!(crowded.state.card_table.hand(2).unwrap().contains(&card));
+
+        let actor = &mut game.state.players[1];
+        actor.farm = actor
+            .farm
+            .plan(farm::FarmPlan::Build {
+                rooms: vec![farm::CellId::new(2, 0).unwrap()],
+                stables: vec![],
+            })
+            .unwrap()
+            .0;
+        apply(&mut game, place);
+        extra_card_play_until(&mut game, |game| {
+            game.legal_actions()
+                .contains(&Command::FinishAction { player: 1 })
+        });
+        assert_eq!(game.state.starting_player, 0);
+        let mut ordinary = game.clone();
+        apply(&mut ordinary, Command::FinishAction { player: 1 });
+        finish_retention_take(&mut ordinary);
+        assert_eq!(ordinary.state.starting_player, 1);
+        assert!(ordinary.state.card_table.hand(1).unwrap().contains(&card));
+
+        extra_card_play_select(&mut game, card);
+        finish_retention_take(&mut game);
+        assert_eq!(game.state.starting_player, 0);
+        assert_eq!(game.state.players[1].family_count(), 3);
+        assert!(game.state.players[1].newborns.contains(&2));
+        assert_eq!(
+            game.state.players[1].workers[2].as_deref(),
+            Some("starting_player")
+        );
+        assert!(game.state.card_table.hand(2).unwrap().contains(&card));
+        assert!(game.state.trace.iter().any(|event| {
+            event.actor == 1
+                && event.stage == Stage::FamilyGrowBody
+                && event.family.as_ref().is_some_and(|growth| {
+                    growth.requires_room
+                        && growth.origin
+                            == (crate::rounds::FamilyGrowthOrigin::CardEffect { source: card })
+                })
+        }));
+    }
+
+    #[test]
+    fn fl_jeanneke_pis_repeats_each_owned_wells_receipts_through_a_private_visit() {
+        let card = CardId::JeannekePis;
+        let pulley = CardId::PulleyWell;
+        let mut game = fixture(0, [vec![card, pulley], vec![], vec![], vec![], vec![]]);
+        assert!(
+            game.card_choices_for_card_at(0, "starting_player", card)
+                .is_empty()
+        );
+        activate(&mut game, 0, CardId::Well);
+        activate(&mut game, 0, pulley);
+        game.state.players[0].workers.push(None);
+        let place = |player, worker, space: &str| Command::Place {
+            player,
+            worker,
+            space: space.into(),
+        };
+        apply(&mut game, place(0, 0, "starting_player"));
+        extra_card_play_select(&mut game, card);
+        finish_retention_take(&mut game);
+        assert!(!game.legal_actions().contains(&place(1, 0, "visit_well")));
+        assert!(
+            !game
+                .legal_actions()
+                .contains(&place(1, 0, "visit_pulley_well"))
+        );
+
+        for (worker, card, space) in [
+            (1, CardId::Well, "visit_well"),
+            (2, pulley, "visit_pulley_well"),
+        ] {
+            game.state.current_player = Some(0);
+            assert!(game.legal_actions().contains(&place(0, worker, space)));
+            apply(&mut game, place(0, worker, space));
+            finish_retention_take(&mut game);
+            assert_eq!(
+                game.state.players[0].workers[worker].as_deref(),
+                Some(space)
+            );
+            let activation = game.state.card_table.activation(card).unwrap().event_id;
+            let batches: BTreeSet<_> = game
+                .state
+                .card_table
+                .reservations()
+                .filter(|receipt| {
+                    receipt.owner == 0 && receipt.source == card && receipt.round == 2
+                })
+                .map(|receipt| {
+                    assert_eq!(receipt.source_activation_event_id, activation);
+                    assert_eq!(receipt.goods, goods(&[(Good::Food, 1)]));
+                    receipt.cause_event_id
+                })
+                .collect();
+            assert_eq!(batches.len(), 2);
+            assert!(batches.contains(&activation));
+        }
+        assert_eq!(game.state.card_table.due(2).unwrap().len(), 4);
+        assert_eq!(game.state.card_table.due(3).unwrap().len(), 2);
+    }
+
+    #[test]
+    fn fl_stuck_cart_places_every_remaining_family_member_before_passing() {
+        let card = CardId::StuckCart;
+        let singers = CardId::FamilySingers;
+        let mut game = fixture(0, [vec![card, singers], vec![], vec![], vec![], vec![]]);
+        game.state.players[0].workers.extend([None, None]);
+        activate(&mut game, 0, singers);
+        let food = game.state.players[0].inventory[&Good::Food];
+        let place = |worker, space: &str| Command::Place {
+            player: 0,
+            worker,
+            space: space.into(),
+        };
+        let mut too_early = game.clone();
+        apply(&mut too_early, place(0, "starting_player"));
+        extra_card_play_until(&mut too_early, |game| {
+            game.state
+                .pending
+                .as_ref()
+                .is_some_and(|pending| pending.stage == Stage::ActionChoice)
+        });
+        // A newborn can share the action space without having been placed.
+        too_early.state.players[0].newborns.insert(2);
+        too_early.state.players[0].workers[2] = Some("starting_player".into());
+        assert!(
+            too_early
+                .card_choices_for_card_at(0, "starting_player", card)
+                .is_empty()
+        );
+
+        apply(&mut game, place(0, "day_laborer"));
+        finish_retention_take(&mut game);
+        game.state.current_player = Some(0);
+        apply(&mut game, place(1, "starting_player"));
+        extra_card_play_select(&mut game, card);
+        for option in [
+            ImmediateCardOption::CarriageBoardPlacement {
+                worker: WorkerRef::Family { index: 2 },
+                space: "grain_seeds".into(),
+            },
+            ImmediateCardOption::CarriageCardPlacement {
+                worker: WorkerRef::Family { index: 3 },
+                card: singers,
+            },
+        ] {
+            extra_card_play_until(&mut game, |game| {
+                game.immediate_card_choice_observation().is_some()
+            });
+            let observation = game.immediate_card_choice_observation().unwrap();
+            assert_eq!(observation.source_card, card);
+            assert!(
+                observation.options.contains(&option),
+                "{option:?} missing from {:?}",
+                observation.options
+            );
+            assert!(!game.state.card_table.hand(1).unwrap().contains(&card));
+            apply(
+                &mut game,
+                Command::ChooseImmediateCardEffect {
+                    player: 0,
+                    source_card: card,
+                    option,
+                },
+            );
+        }
+        finish_retention_take(&mut game);
+        assert_eq!(game.state.current_player, Some(1));
+        assert_eq!(
+            game.state.players[0].workers[2].as_deref(),
+            Some("grain_seeds")
+        );
+        assert_eq!(
+            game.person_on_card(0, WorkerRef::Family { index: 3 })
+                .unwrap()
+                .card,
+            singers
+        );
+        assert_eq!(game.state.players[0].inventory[&Good::Food], food);
+        assert!(game.state.card_table.hand(1).unwrap().contains(&card));
+    }
+
+    #[test]
     fn tulip_field_harvests_four_field_food_after_the_card_is_passed() {
         let card = CardId::TulipField;
         let mut game = fixture(0, [vec![card], vec![], vec![], vec![], vec![]]);

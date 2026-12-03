@@ -40,6 +40,22 @@ pub(crate) const HOMO_LUDENS_ACTIONS: [AdditionalActionSpaceRule; 6] = [
     },
 ];
 
+fn well_visit_rule(card: CardId) -> Option<AdditionalActionSpaceRule> {
+    let id = match card {
+        CardId::Well => "visit_well",
+        CardId::VillageWell => "visit_village_well",
+        CardId::BackyardWell => "visit_backyard_well",
+        CardId::PulleyWell => "visit_pulley_well",
+        _ => return None,
+    };
+    Some(AdditionalActionSpaceRule {
+        id,
+        name: "Well",
+        reward: AdditionalActionSpaceReward::RepeatWell,
+        other_player_food_fee: 0,
+    })
+}
+
 const fn homo_ludens_accumulation(
     id: &'static str,
     name: &'static str,
@@ -70,6 +86,7 @@ pub struct AdditionalActionSpaceRule {
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum AdditionalActionSpaceReward {
     OccupiedAccessUntilHarvest,
+    RepeatWell,
     ScheduleAlternatingMaterials,
     PlayOccupationWithStandardFee,
     ReceiveBundle {
@@ -248,6 +265,9 @@ impl crate::Game {
         if card == CardId::HomoLudens {
             return Ok(());
         }
+        if card == CardId::JeannekePis || crate::cards::is_well_improvement(card) {
+            self.create_jeanneke_well_spaces(owner)?;
+        }
         let definition = crate::cards::card(card)
             .map_err(|error| crate::RuleError::InvalidDecision(format!("card: {error}")))?;
         for modifier in definition.modifiers {
@@ -282,6 +302,7 @@ impl crate::Game {
         }
         let (accumulation, refill, immediate) = match rule.reward {
             AdditionalActionSpaceReward::OccupiedAccessUntilHarvest
+            | AdditionalActionSpaceReward::RepeatWell
             | AdditionalActionSpaceReward::ScheduleAlternatingMaterials
             | AdditionalActionSpaceReward::ReturnBegging
             | AdditionalActionSpaceReward::PlayOccupationWithStandardFee
@@ -326,6 +347,111 @@ impl crate::Game {
             source: ActionSpaceSource::Card { source },
             implementation: crate::ImplementationStatus::Supported,
         });
+        Ok(())
+    }
+
+    fn create_jeanneke_well_spaces(&mut self, owner: usize) -> Result<(), crate::RuleError> {
+        let table = &self.state.card_table;
+        if table.rule_source(owner, CardId::JeannekePis).is_none() {
+            return Ok(());
+        }
+        let wells: Vec<_> = table
+            .active_owned(owner)
+            .map_err(crate::card_actions::card_error)?
+            .into_iter()
+            .filter_map(|card| {
+                let rule = well_visit_rule(card)?;
+                let source = table.rule_source(owner, card)?.physical();
+                Some((
+                    CardActionSpaceRef {
+                        card,
+                        owner,
+                        activation_event_id: source.activation_event_id,
+                    },
+                    rule,
+                ))
+            })
+            .collect();
+        for (source, rule) in wells {
+            if let Some(space) = self
+                .state
+                .spaces
+                .iter_mut()
+                .find(|space| space.id == rule.id)
+            {
+                space.source = ActionSpaceSource::Card { source };
+            } else {
+                self.add_card_action_space(source, rule)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn jeanneke_well_active(&self, source: CardActionSpaceRef) -> bool {
+        self.validate_owned_action_source(source).is_ok()
+            && self
+                .state
+                .card_table
+                .rule_source(source.owner, CardId::JeannekePis)
+                .is_some()
+    }
+
+    pub(crate) fn repeat_well_on_visit(
+        &mut self,
+        pending: &crate::Pending,
+    ) -> Result<(), crate::RuleError> {
+        let Some(source) = pending
+            .action_use
+            .card_space_visit
+            .map(|visit| visit.source)
+        else {
+            return Ok(());
+        };
+        if !well_visit_rule(source.card).is_some_and(|rule| rule.id == pending.space) {
+            return Ok(());
+        }
+        self.action_space_fee(pending.player, &pending.space)?;
+        let created_round = self.state.round;
+        let receipts = if source.card == CardId::BackyardWell {
+            crate::cards::backyard_well_receipts(created_round)
+        } else {
+            crate::cards::on_play_with_facts(
+                source.card,
+                created_round,
+                crate::cards::OnPlayFacts {
+                    farm: self.card_farm_facts(pending.player),
+                    ..Default::default()
+                },
+            )
+            .map_err(crate::card_actions::card_error)?
+            .into_iter()
+            .filter_map(|effect| match effect {
+                crate::cards::Effect::ScheduleReceive {
+                    round,
+                    goods,
+                    resolution,
+                    ..
+                } => Some(crate::cards::ScheduledReceipt {
+                    round,
+                    goods,
+                    resolution,
+                }),
+                _ => None,
+            })
+            .collect()
+        };
+        self.state
+            .card_table
+            .create_reservations(crate::card_table::ReservationBatch {
+                owner: pending.player,
+                source: source.card,
+                source_activation_event_id: source.activation_event_id,
+                cause_event_id: pending.action_event_id,
+                created_round,
+                receipts,
+                repeat: crate::cards::ScheduleRepeat::PerTrigger,
+            })
+            .map_err(crate::card_actions::card_error)?;
         Ok(())
     }
 
@@ -531,6 +657,19 @@ impl crate::Game {
             }
             ActionSpaceSource::Card { source } => {
                 self.validate_owned_action_source(source)?;
+                if well_visit_rule(source.card).is_some_and(|rule| rule.id == space_id) {
+                    if source.owner != player
+                        || !self.jeanneke_well_active(source)
+                        || source.card == CardId::BackyardWell
+                            && self.state.players[player]
+                                .farm
+                                .card_site(crate::farm::FarmSiteCard::BackyardWell)
+                                .is_none()
+                    {
+                        return Err(crate::RuleError::NoLegalAction(space_id.into()));
+                    }
+                    return Ok(None);
+                }
                 if matches!(
                     source.card,
                     CardId::HomoLudens | CardId::EducationalBuilding | CardId::BobbinTable
@@ -1492,6 +1631,11 @@ impl crate::Game {
         self.state
             .spaces
             .iter()
+            .filter(|space| {
+                !matches!(space.source, ActionSpaceSource::Card { source }
+                    if well_visit_rule(source.card).is_some_and(|rule| rule.id == space.id)
+                        && !self.jeanneke_well_active(source))
+            })
             .map(|space| crate::ActionSpaceObservation {
                 wood_worker_food: self.state.next_visitor_food.get(&space.id).copied(),
                 early_access: self.early_round_access(&space.id),
