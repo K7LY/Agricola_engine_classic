@@ -20649,6 +20649,7 @@ fn k_stone_breaker_definition_is_paid_clay_only_renovation() {
     assert_eq!(
         a.condition,
         cards::Condition::OwnerHouseMaterialBetweenActions {
+            minimum_pastures: 0,
             material: HouseMaterial::Clay
         }
     );

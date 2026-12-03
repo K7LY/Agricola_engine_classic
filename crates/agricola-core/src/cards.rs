@@ -551,6 +551,7 @@ pub enum Condition {
     /// current house, rather than a completed renovation's event facts.
     OwnerHouseMaterialBetweenActions {
         material: HouseMaterial,
+        minimum_pastures: u32,
     },
     OwnerRoomsExactly {
         rooms: u32,
@@ -4239,7 +4240,7 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
         | CardId::MarriageCounselor
         | CardId::WoundedVeteran => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::ShelterInTheField => (CardKind::MinorImprovement, Inventory::new(), 0, 1),
-        CardId::AwardWinner | CardId::Reformer | CardId::MasterCarpenter => {
+        CardId::Benefactor | CardId::AwardWinner | CardId::Reformer | CardId::MasterCarpenter => {
             (CardKind::Occupation, Inventory::new(), 0, 0)
         }
         CardId::MeetingPost => (CardKind::MinorImprovement, Inventory::new(), 0, 1),
@@ -6401,7 +6402,10 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
             };
             let mut a = ability(Target::Game, Selector::Owner, vec![]);
             a.trigger.boundary = Boundary::During;
-            a.condition = Condition::OwnerHouseMaterialBetweenActions { material: from };
+            a.condition = Condition::OwnerHouseMaterialBetweenActions {
+                material: from,
+                minimum_pastures: 0,
+            };
             a.execution = Execution::Optional;
             a.effect = AbilityEffect::GrantAction {
                 action: GrantedAction::RenovateAtOrdinaryCost { from },
@@ -6481,6 +6485,29 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
         CardId::HedgeKeeper => {
             d.modifiers
                 .push(Modifier::FreeAdditionalFences { amount: 3 });
+        }
+        CardId::Benefactor => {
+            let mut room = ability(Target::Game, Selector::Owner, vec![]);
+            room.trigger.boundary = Boundary::During;
+            room.condition = Condition::OwnerHouseMaterialBetweenActions {
+                material: HouseMaterial::Wood,
+                minimum_pastures: 4,
+            };
+            room.limit = Limit::OncePerSource;
+            room.execution = Execution::Optional;
+            room.effect = AbilityEffect::ChooseGrantAction {
+                actions: [Sheep, Boar, Cattle]
+                    .into_iter()
+                    .map(|animal| GrantedAction::AfterPayingSupply {
+                        payment: goods(&[(animal, 1)]),
+                        action: Box::new(GrantedAction::BuildRoom {
+                            cost: Inventory::new(),
+                            forbidden_material: None,
+                        }),
+                    })
+                    .collect(),
+            };
+            d.abilities.push(room);
         }
         CardId::MasterBuilder | CardId::Mason => {
             let mut a = ability(Target::Game, Selector::Owner, vec![]);
@@ -20245,8 +20272,12 @@ pub fn trigger_effect(
         {
             return Ok(None);
         }
-        Condition::OwnerHouseMaterialBetweenActions { material }
-            if !ctx.card_facts.between_actions || ctx.owner_farm.house_material != *material =>
+        Condition::OwnerHouseMaterialBetweenActions {
+            material,
+            minimum_pastures,
+        } if !ctx.card_facts.between_actions
+            || ctx.owner_farm.house_material != *material
+            || ctx.owner_farm.pastures < *minimum_pastures =>
         {
             return Ok(None);
         }

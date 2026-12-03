@@ -3606,6 +3606,16 @@ impl Game {
                 };
                 let definition = cards::card(card).expect("owned card has definition");
                 match &definition.abilities[usize::from(ability_index)].effect {
+                    cards::AbilityEffect::ChooseGrantAction { actions } => actions
+                        .iter()
+                        .filter(|action| self.can_begin_granted_action(player, action, None))
+                        .cloned()
+                        .map(|action| Command::ChooseEffectOption {
+                            player,
+                            key,
+                            option: EffectOption::GrantAction { action },
+                        })
+                        .collect(),
                     cards::AbilityEffect::ExchangeMinorForOccupation => self
                         .state
                         .card_table
@@ -20964,6 +20974,42 @@ mod tests {
             })
         ));
         assert_eq!(game, before);
+    }
+
+    #[test]
+    fn fr_benefactor_returns_one_housed_animal_for_one_free_room() {
+        let card = CardId::Benefactor;
+        let mut game = fixture(1, [vec![card], vec![], vec![], vec![], vec![]]);
+        activate(&mut game, 0, card);
+        let actor = &mut game.state.players[0];
+        actor.inventory = goods(&[(Good::Sheep, 1)]);
+        actor.housing = vec![farm::AnimalPlacement {
+            animal: farm::Animal::Sheep,
+            count: 1,
+            pen: farm::AnimalPen::House {},
+        }];
+        assert!(game.during_ability_choices().is_empty());
+        let edges = [(3, 0), (4, 0), (3, 1), (4, 1)]
+            .into_iter()
+            .flat_map(|(x, y)| farm::CellId::new(x, y).unwrap().edges())
+            .collect::<std::collections::BTreeSet<_>>()
+            .into_iter()
+            .collect();
+        let actor = &mut game.state.players[0];
+        actor.farm = actor.farm.plan(farm::FarmPlan::Fence { edges }).unwrap().0;
+        let choices = game.during_ability_choices();
+        assert_eq!(choices.len(), 1);
+        apply(&mut game, choices.into_iter().next().unwrap());
+        extra_card_play_until(&mut game, |g| {
+            g.legal_actions().iter().any(|command| matches!(command, Command::ChooseFarm { plan: farm::FarmPlan::Build {rooms,..},.. } if rooms.len()==1))
+        });
+        let build = game.legal_actions().into_iter().find(|command| matches!(command, Command::ChooseFarm {plan: farm::FarmPlan::Build {rooms,..},..} if rooms.len()==1)).unwrap();
+        apply(&mut game, build);
+        finish_retention_take(&mut game);
+        assert_eq!(game.state.players[0].farm.room_count(), 3);
+        assert!(game.state.players[0].inventory.is_empty());
+        assert!(game.state.players[0].housing.is_empty());
+        assert!(game.during_ability_choices().is_empty());
     }
 
     #[test]
