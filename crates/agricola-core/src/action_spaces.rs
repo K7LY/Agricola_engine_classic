@@ -126,7 +126,63 @@ pub struct ActionSpaceFee {
     pub goods: Inventory,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct GrandPensionaryMarks {
+    pub(crate) owner: usize,
+    pub(crate) spaces: [String; 3],
+}
+
 impl crate::Game {
+    fn grand_pensionary_reserved(&self, marks: &GrandPensionaryMarks, space: &str) -> bool {
+        if !marks.spaces.iter().any(|marked| marked == space) {
+            return false;
+        }
+        let mut used = [false; 3];
+        for entry in self
+            .state
+            .trace
+            .iter()
+            .skip(self.state.round_context.work_trace_start)
+        {
+            if entry.actor == marks.owner
+                || !matches!(entry.stage, Stage::WorkerPlaceBody | Stage::WorkerMoveBody)
+            {
+                continue;
+            }
+            if let Some(index) = marks
+                .spaces
+                .iter()
+                .position(|marked| marked == &entry.space)
+            {
+                if entry.space == space {
+                    return false;
+                }
+                used[index] = true;
+            }
+        }
+        used.into_iter().filter(|used| *used).count() >= 2
+    }
+
+    pub(crate) fn validate_grand_pensionary_access(
+        &self,
+        player: usize,
+        space: &str,
+    ) -> Result<(), crate::RuleError> {
+        if self
+            .state
+            .round_context
+            .grand_pensionary_marks
+            .iter()
+            .any(|marks| marks.owner != player && self.grand_pensionary_reserved(marks, space))
+        {
+            return Err(crate::RuleError::InvalidDecision(
+                "the remaining marked action space is reserved for Grand Pensionary".into(),
+            ));
+        }
+        Ok(())
+    }
+
     pub(crate) fn create_card_action_space(
         &mut self,
         owner: usize,
@@ -601,12 +657,65 @@ impl crate::Game {
         (self.source_uses(source.use_key()) < 1 + u32::from(early)).then_some(source)
     }
 
+    fn companion_occupied_access(
+        &self,
+        player: usize,
+        space: &str,
+        occupants: &[crate::WorkerPlacement],
+    ) -> Option<crate::occupation_sources::RuleSource> {
+        let source = self
+            .state
+            .card_table
+            .rule_source(player, CardId::Companion)?;
+        if matches!(
+            source,
+            crate::occupation_sources::RuleSource::Physical { .. }
+        ) && self
+            .state
+            .card_table
+            .activation(CardId::Companion)
+            .is_some_and(|activation| activation.round == self.state.round)
+        {
+            return Some(source);
+        }
+        let other_last_placement = self
+            .state
+            .trace
+            .iter()
+            .rev()
+            .take_while(|event| event.work_turn.event_id >= self.state.round_context.round_id)
+            .any(|event| {
+                event.stage == crate::Stage::WorkerPlaceBody
+                    && event.space == space
+                    && event.actor != player
+                    && event
+                        .action_use
+                        .as_ref()
+                        .and_then(|action| action.placement)
+                        .is_some_and(|placement| {
+                            placement.last_person
+                                && occupants.contains(&crate::WorkerPlacement {
+                                    player: event.actor,
+                                    worker: placement.worker,
+                                })
+                        })
+            });
+        other_last_placement.then_some(source)
+    }
+
     pub(crate) fn placement_permission(
         &self,
         player: usize,
         worker: crate::WorkerRef,
         space: &str,
     ) -> Result<Option<crate::stored_goods::PlacementPermission>, crate::RuleError> {
+        self.validate_grand_pensionary_access(player, space)?;
+        if self.oyster_requires_skip_before(player, worker) {
+            return Err(crate::RuleError::InvalidDecision(
+                "a work turn must be skipped before placing the last family member".into(),
+            ));
+        }
+        self.validate_mink_breeder_food(player, worker, space)?;
         let first_person_rule = self
             .state
             .card_table
@@ -741,6 +850,13 @@ impl crate::Game {
         if self.claimed_space_used(player, space) && second_family_source.is_none() {
             return Err(crate::RuleError::OccupiedSpace(space.into()));
         }
+        if !occupants.is_empty()
+            && let Some(source) = self.companion_occupied_access(player, space, &occupants)
+        {
+            return Ok(Some(
+                crate::stored_goods::PlacementPermission::SourceAccess(source),
+            ));
+        }
         let stored_permission = (occupants.len() == 1)
             .then(|| self.bureaucrat_placement_source(player, space))
             .flatten()
@@ -772,13 +888,33 @@ impl crate::Game {
         if resident_source.is_some() {
             return Ok(resident_source.map(crate::stored_goods::PlacementPermission::SourceAccess));
         }
-        let allowed = self.state.card_table.rule_cards(player).expect("known player")
-            .into_iter().find_map(|card| {
+        let allowed = self
+            .state
+            .card_table
+            .rule_cards(player)
+            .expect("known player")
+            .into_iter()
+            .find_map(|card| {
+                let source = self.state.card_table.rule_source(player, card)?;
                 let definition = crate::cards::card(card).ok()?;
-                definition.modifiers.iter().any(|modifier| {
-                    matches!(modifier, crate::cards::Modifier::OccupiedActionSpaces { spaces, minimum_round }
-                        if self.state.round >= *minimum_round && spaces.contains(&space))
-                }).then(|| self.state.card_table.rule_source(player, card)).flatten()
+                definition
+                    .modifiers
+                    .iter()
+                    .any(|modifier| match modifier {
+                        crate::cards::Modifier::OccupiedActionSpaces {
+                            spaces,
+                            minimum_round,
+                        } => self.state.round >= *minimum_round && spaces.contains(&space),
+                        crate::cards::Modifier::OccupiedOtherSpacesUntilNextHarvest => {
+                            !self.state.lifecycle_trace.iter().rev().any(|event| {
+                                event.operation.event_id > source.activation_event_id()
+                                    && event.operation.target == "harvest"
+                                    && event.boundary == Some(crate::Boundary::Before)
+                            })
+                        }
+                        _ => false,
+                    })
+                    .then_some(source)
             });
         allowed
             .or_else(|| {
@@ -1032,6 +1168,22 @@ impl crate::Game {
             .map(|space| crate::ActionSpaceObservation {
                 wood_worker_food: self.state.wood_worker_food.get(&space.id).copied(),
                 early_access: self.early_round_access(&space.id),
+                grand_pensionary_marked_by: self
+                    .state
+                    .round_context
+                    .grand_pensionary_marks
+                    .iter()
+                    .filter(|marks| marks.spaces.contains(&space.id))
+                    .map(|marks| marks.owner)
+                    .collect(),
+                grand_pensionary_reserved_for: self
+                    .state
+                    .round_context
+                    .grand_pensionary_marks
+                    .iter()
+                    .filter(|marks| self.grand_pensionary_reserved(marks, &space.id))
+                    .map(|marks| marks.owner)
+                    .collect(),
                 id: space.id.clone(),
                 name: space.name.clone(),
                 accumulation: space.accumulation.clone(),

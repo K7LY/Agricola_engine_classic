@@ -522,8 +522,14 @@ impl CardId {
     pub const Trickster: Self = Self(108059);
     pub const LampOil: Self = Self(110094);
     pub const MilkJug: Self = Self(111019);
+    pub const Ditch: Self = Self(111014);
+    pub const BeachChair: Self = Self(111020);
     pub const NlCornSheaf: Self = Self(111027);
+    pub const DistantPrincess: Self = Self(111087);
     pub const ClothMerchant: Self = Self(111088);
+    pub const General: Self = Self(111089);
+    pub const WomanWeighingPearls: Self = Self(111090);
+    pub const Harlequin: Self = Self(111091);
     pub const WashWoman: Self = Self(111096);
     pub const WoodGleaner: Self = Self(111110);
     pub const Ministry: Self = Self(112118);
@@ -537,8 +543,26 @@ impl CardId {
     pub const TileMaker: Self = Self(110052);
     pub const Apprentice: Self = Self(108004);
     pub const Architect: Self = Self(108005);
+    pub const Brewer: Self = Self(111065);
+    pub const OysterEater: Self = Self(111066);
+    pub const Schoolmaster: Self = Self(111067);
+    pub const Autodidact: Self = Self(111068);
+    pub const MinkBreeder: Self = Self(111069);
     pub const LeftWinger: Self = Self(111070);
+    pub const Maidservant: Self = Self(111071);
+    pub const SalvationArmyOfficer: Self = Self(111072);
+    pub const Companion: Self = Self(111073);
+    pub const FieldMessenger: Self = Self(111074);
+    pub const KitchenMaid: Self = Self(111077);
     pub const Plumber: Self = Self(111078);
+    pub const FarmersDaughter: Self = Self(111079);
+    pub const WitchOfHaarlem: Self = Self(111080);
+    pub const FreedomFighter: Self = Self(111081);
+    pub const Knight: Self = Self(111082);
+    pub const BasketmakersSon: Self = Self(111083);
+    pub const GrandPensionary: Self = Self(111084);
+    pub const Gauger: Self = Self(111085);
+    pub const Investor: Self = Self(111086);
     pub const WellInspector: Self = Self(112031);
     pub const ArdennesForest: Self = Self(112002);
     pub const AmusementPark: Self = Self(115003);
@@ -557,6 +581,7 @@ impl CardId {
     pub const Doula: Self = Self(112036);
     pub const OldMaster: Self = Self(112131);
     pub const Grafter: Self = Self(108024);
+    pub const GovernorGeneral: Self = Self(111075);
     pub const CheeseCarrier: Self = Self(111076);
     pub const MilkingShed: Self = Self(101093);
     pub const Rancher: Self = Self(101340);
@@ -857,7 +882,7 @@ impl CardId {
     pub const RowBoat: Self = Self(111015);
     pub const WoodenShoes: Self = Self(111032);
     pub const StoneBank: Self = Self(111023);
-    pub const IMPLEMENTED: [Self; 698] = [
+    pub const IMPLEMENTED: [Self; 723] = [
         Self::StoneBank,
         Self::WoodenShoes,
         Self::RowBoat,
@@ -1234,8 +1259,23 @@ impl CardId {
         Self::TileMaker,
         Self::Apprentice,
         Self::Architect,
+        Self::Brewer,
+        Self::OysterEater,
+        Self::Schoolmaster,
+        Self::Autodidact,
+        Self::MinkBreeder,
         Self::LeftWinger,
+        Self::Maidservant,
+        Self::SalvationArmyOfficer,
+        Self::Companion,
+        Self::KitchenMaid,
         Self::Plumber,
+        Self::FarmersDaughter,
+        Self::WitchOfHaarlem,
+        Self::FreedomFighter,
+        Self::Knight,
+        Self::BasketmakersSon,
+        Self::Gauger,
         Self::WellInspector,
         Self::ArdennesForest,
         Self::AmusementPark,
@@ -1247,8 +1287,14 @@ impl CardId {
         Self::Trickster,
         Self::LampOil,
         Self::MilkJug,
+        Self::Ditch,
+        Self::BeachChair,
         Self::NlCornSheaf,
+        Self::DistantPrincess,
         Self::ClothMerchant,
+        Self::General,
+        Self::WomanWeighingPearls,
+        Self::Harlequin,
         Self::WashWoman,
         Self::WoodGleaner,
         Self::Ministry,
@@ -1519,6 +1565,10 @@ impl CardId {
         Self::Doula,
         Self::OldMaster,
         Self::Grafter,
+        Self::FieldMessenger,
+        Self::GovernorGeneral,
+        Self::GrandPensionary,
+        Self::Investor,
         Self::CheeseCarrier,
         Self::MilkingShed,
         Self::Rancher,
@@ -1654,7 +1704,7 @@ mod tests {
         assert_eq!(counts, [(53, 73), (43, 48), (43, 48)]);
         assert_eq!(Deck::ALL_ACTIVE.len(), 18);
         assert_eq!(all_metadata().len(), 1033);
-        assert_eq!(CardId::IMPLEMENTED.len(), 698);
+        assert_eq!(CardId::IMPLEMENTED.len(), 723);
         assert_eq!(CardId::MAJORS.len(), 10);
         assert_eq!(
             CardId::IMPLEMENTED
@@ -1722,16 +1772,16 @@ mod tests {
                 .iter()
                 .filter(|&&id| metadata(id).kind == CardKind::Occupation)
                 .count(),
-            352
+            375
         );
         assert_eq!(
             CardId::IMPLEMENTED
                 .iter()
                 .filter(|&&id| metadata(id).kind == CardKind::MinorImprovement)
                 .count(),
-            336
+            338
         );
-        assert_eq!(CardId::IMPLEMENTED.len() - CardId::MAJORS.len(), 688);
+        assert_eq!(CardId::IMPLEMENTED.len() - CardId::MAJORS.len(), 713);
         for id in CardId::MAJORS {
             assert_eq!(metadata(id).kind, CardKind::MajorImprovement);
         }

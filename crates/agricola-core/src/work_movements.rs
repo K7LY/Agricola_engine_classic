@@ -130,6 +130,12 @@ pub struct WorkerMovementFact {
 
 impl Game {
     pub(crate) fn row_boat_people(&self, owner: usize) -> Vec<WorkerRef> {
+        if self
+            .validate_grand_pensionary_access(owner, "fishing")
+            .is_err()
+        {
+            return Vec::new();
+        }
         let player = &self.state.players[owner];
         player.people().into_iter().filter(|&worker| {
             let Some(space) = player.person_location(worker).and_then(|place| place.as_deref()) else {
@@ -325,6 +331,7 @@ impl Game {
     ) -> Result<Option<crate::stored_goods::PlacementPermission>, RuleError> {
         self.active_work_movement_window()
             .ok_or(RuleError::NoResolutionPending)?;
+        self.validate_grand_pensionary_access(claim.player, destination)?;
         let rule = movement_rule(claim.source.card()).expect("registered movement rule");
         if !self.movement_destination(rule, destination)
             || self.claimed_space_used(claim.player, destination)

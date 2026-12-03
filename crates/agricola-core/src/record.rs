@@ -176,6 +176,9 @@ pub enum RecordDecision {
         action: crate::stored_goods::StoredGoodAction,
         progress: ReplayProgress,
     },
+    SkipOysterTurn {
+        player: usize,
+    },
     SkipWorkTurn {
         player: usize,
         source_card: CardId,
@@ -481,6 +484,9 @@ impl<'de> Deserialize<'de> for RecordDecision {
                 source_card: CardId,
                 action: crate::stored_goods::StoredGoodAction,
                 progress: ReplayProgress,
+            },
+            SkipOysterTurn {
+                player: usize,
             },
             SkipWorkTurn {
                 player: usize,
@@ -805,6 +811,7 @@ impl<'de> Deserialize<'de> for RecordDecision {
                 action,
                 progress,
             },
+            Input::SkipOysterTurn { player } => Self::SkipOysterTurn { player },
             Input::SkipWorkTurn {
                 player,
                 source_card,
@@ -1328,7 +1335,10 @@ impl Game {
             OccupationFeeReference::Physical { source } => source.card,
             OccupationFeeReference::Borrowed { copied, .. } => copied.card,
         };
-        if !matches!(card, CardId::TeacherOfNations | CardId::Headmaster) {
+        if !matches!(
+            card,
+            CardId::TeacherOfNations | CardId::Headmaster | CardId::Investor
+        ) {
             return Err(invalid_record("unsupported occupation payment source"));
         }
         let mut sources = (0..PLAYER_COUNT)
@@ -1547,6 +1557,9 @@ impl Game {
                 action: *action,
                 progress: self.replay_progress(),
             },
+            Command::SkipOysterTurn { player } => {
+                RecordDecision::SkipOysterTurn { player: *player }
+            }
             Command::SkipWorkTurn {
                 player,
                 source,
@@ -2095,6 +2108,7 @@ impl RecordDecision {
                     })
                     .ok_or_else(|| invalid_record("stored-good action is unavailable"))?
             }
+            Self::SkipOysterTurn { player } => Command::SkipOysterTurn { player: *player },
             Self::SkipWorkTurn {
                 player,
                 source_card,

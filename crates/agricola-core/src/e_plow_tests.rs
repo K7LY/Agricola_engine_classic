@@ -124,6 +124,24 @@ fn dwelling_mound_requotes_food_for_every_field_before_plow_use() {
         .unwrap(),
         goods(&[(Good::Food, 3)])
     );
+    let drawn = cards::GrantedAction::DevelopFarmCell {
+        cell: CellId::try_from(2).unwrap(),
+    };
+    assert_eq!(
+        game.quote_farm_cost(
+            0,
+            &game.state.players[0].farm,
+            plan,
+            &[],
+            None,
+            farm_actions::FarmCostContext {
+                grant: Some(&drawn),
+                ..Default::default()
+            }
+        )
+        .unwrap(),
+        goods(&[(Good::Food, 1)])
+    );
     assert!(!game.legal_actions().contains(&multi));
     assert!(game.legal_actions().contains(&ordinary));
     let before = game.clone();

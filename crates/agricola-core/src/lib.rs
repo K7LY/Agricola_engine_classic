@@ -2,7 +2,7 @@
 //!
 //! This is deliberately not a complete Agricola engine. Unsupported action
 //! branches remain visible and reject execution. The trace exposes extension
-//! points. Ten majors and 688 handcards execute through explicit effects;
+//! points. Ten majors and 713 handcards execute through explicit effects;
 //! the remaining physical cards are dealt but reject unsupported play.
 
 use serde::{Deserialize, Serialize};
@@ -309,6 +309,9 @@ pub enum Command {
         source: card_table::CardPlayHistory,
         action: stored_goods::StoredGoodAction,
     },
+    SkipOysterTurn {
+        player: usize,
+    },
     SkipWorkTurn {
         player: usize,
         source: occupation_sources::RuleSource,
@@ -585,6 +588,9 @@ impl<'de> Deserialize<'de> for Command {
                 player: usize,
                 source: card_table::CardPlayHistory,
                 action: stored_goods::StoredGoodAction,
+            },
+            SkipOysterTurn {
+                player: usize,
             },
             SkipWorkTurn {
                 player: usize,
@@ -871,6 +877,7 @@ impl<'de> Deserialize<'de> for Command {
                 good,
                 amount,
             },
+            Input::SkipOysterTurn { player } => Self::SkipOysterTurn { player },
             Input::SkipWorkTurn {
                 player,
                 source,
@@ -1411,6 +1418,10 @@ pub struct ActionSpace {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ActionSpaceObservation {
     pub early_access: Option<future_rounds::EarlyRoundAccess>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub grand_pensionary_marked_by: Vec<usize>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub grand_pensionary_reserved_for: Vec<usize>,
     pub id: String,
     pub name: String,
     pub accumulation: Inventory,
@@ -2364,6 +2375,10 @@ impl Game {
                 self.return_personal_good(*player, *source, *good, *amount)?;
                 Vec::new()
             }
+            Command::SkipOysterTurn { player } => {
+                self.skip_oyster_turn(*player)?;
+                Vec::new()
+            }
             Command::SkipWorkTurn {
                 player,
                 source,
@@ -3085,6 +3100,7 @@ impl Game {
                 Stage::ActionUseBefore
             }
             Stage::WorkerPlaceBefore => {
+                self.pay_mink_breeder_toll(&pending)?;
                 self.queue_placement_stock_payment(&mut pending)?;
                 Stage::WorkerPlaceBody
             }
@@ -3152,7 +3168,10 @@ impl Game {
                 pending.growth_destination = Some(destinations[0]);
                 Stage::FamilyGrowBefore
             }
-            Stage::FamilyGrowBefore => Stage::FamilyGrowBody,
+            Stage::FamilyGrowBefore => {
+                self.pay_schoolmaster_growth_toll(&pending)?;
+                Stage::FamilyGrowBody
+            }
             Stage::FamilyGrowBody => {
                 self.grow_family(&mut pending)?;
                 event = pending.trace();
@@ -3844,6 +3863,10 @@ impl Game {
             .into_iter()
             .chain(self.card_worker_placement_actions(player))
             .chain(self.skip_work_turn_choices(player))
+            .chain(
+                self.can_skip_oyster_turn(player)
+                    .then_some(Command::SkipOysterTurn { player }),
+            )
             .chain(self.raw_conversion_candidates(player))
             .chain(self.card_conversion_candidates(player))
             .chain(self.standalone_housing_candidates(player))

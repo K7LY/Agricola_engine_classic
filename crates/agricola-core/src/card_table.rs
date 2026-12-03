@@ -35,7 +35,7 @@ pub struct Reservation {
     pub cause_event_id: u64,
     /// Original card-play round; this provenance is independent of later ownership.
     pub source_played_round: u8,
-    /// Exact round.start that admitted an immediate Scholar scheduling card.
+    /// Exact round.start that admitted this immediate reservation.
     pub current_round_start_event_id: Option<u64>,
     pub owner: usize,
     pub round: u8,
@@ -744,6 +744,12 @@ impl CardTable {
         check_player(player)?;
         Ok(&self.hands[player])
     }
+    pub(crate) fn archive_hand(&mut self, player: usize) -> Result<(), TableError> {
+        check_player(player)?;
+        self.discarded.append(&mut self.hands[player]);
+        Ok(())
+    }
+
     pub(crate) fn archive_hand_card(
         &mut self,
         player: usize,
@@ -893,6 +899,23 @@ impl CardTable {
         }
         Ok(())
     }
+    fn validate_investor_price_source(
+        &self,
+        player: usize,
+        choice: &CostChoice,
+    ) -> Result<(), TableError> {
+        if choice.uses_investor_price()
+            && !matches!(choice, CostChoice::Investor { source }
+                if self.physical_rule_source(player, CardId::Investor)
+                    .is_some_and(|physical| *source == crate::occupation_sources::RuleSource::Physical { source: physical }))
+        {
+            return Err(TableError::InvalidState(
+                "Investor price requires its active occupation",
+            ));
+        }
+        Ok(())
+    }
+
     pub(crate) fn validate_occupation_fee_discount(
         &self,
         choice: &CostChoice,
@@ -1017,6 +1040,7 @@ impl CardTable {
         } = conditions;
         self.validate_play_source(player, id)?;
         self.validate_occupation_fee_discount(&choice)?;
+        self.validate_investor_price_source(player, &choice)?;
         check_round(round)?;
         if matches!(
             cards::card(id)?.prerequisite,
@@ -1218,11 +1242,9 @@ impl CardTable {
         } = prepared;
         self.validate_play_source(player, id)?;
         self.validate_occupation_fee_discount(&cost_choice)?;
+        self.validate_investor_price_source(player, &cost_choice)?;
         check_round(round)?;
-        if matches!(
-            timing,
-            CardPlayTiming::ScholarRoundStart { round_event_id: 0 }
-        ) {
+        if matches!(timing, CardPlayTiming::RoundStart { round_event_id: 0 }) {
             return Err(TableError::InvalidState(
                 "round.start play requires its operation",
             ));
@@ -1494,7 +1516,7 @@ impl CardTable {
             return false;
         }
         cards::on_play_with_facts(source, round, cards::OnPlayFacts {
-            timing: CardPlayTiming::ScholarRoundStart { round_event_id },
+            timing: CardPlayTiming::RoundStart { round_event_id },
             ..cards::OnPlayFacts::default()
         }).is_ok_and(|effects| effects.into_iter().any(|effect| matches!(
                 effect,
@@ -1577,7 +1599,7 @@ impl CardTable {
                 ReservationResolution::AdmitAdult { food } => *food > 0 && receipt.goods.is_empty(),
             };
             let current_round = match timing {
-                CardPlayTiming::ScholarRoundStart { round_event_id } => {
+                CardPlayTiming::RoundStart { round_event_id } => {
                     round_event_id != 0
                         && cause_event_id == source_activation_event_id
                         && self.activations[&source].round == created_round
@@ -1634,7 +1656,7 @@ impl CardTable {
                     cause_event_id,
                     source_played_round,
                     current_round_start_event_id: match timing {
-                        CardPlayTiming::ScholarRoundStart { round_event_id }
+                        CardPlayTiming::RoundStart { round_event_id }
                             if receipt.round == created_round =>
                         {
                             Some(round_event_id)
@@ -2062,7 +2084,7 @@ mod tests {
                 prepared,
                 100,
                 FarmFacts::default(),
-                CardPlayTiming::ScholarRoundStart { round_event_id: 99 },
+                CardPlayTiming::RoundStart { round_event_id: 99 },
             )
             .unwrap();
         let current = table.due(7).unwrap();

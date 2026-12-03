@@ -242,6 +242,151 @@ impl Game {
         }
         self.state.card_table.rule_source(player, card)
     }
+    fn mink_breeder_tolls(
+        &self,
+        player: usize,
+        worker: WorkerRef,
+        space: &str,
+    ) -> Vec<occupation_sources::RuleSource> {
+        if self.state.round < cards::MINK_BREEDER_FIRST_ROUND {
+            return vec![];
+        }
+        let WorkerRef::Family { index } = worker else {
+            return vec![];
+        };
+        let sources = self
+            .state
+            .players
+            .iter()
+            .filter_map(|owner| {
+                let source = self
+                    .state
+                    .card_table
+                    .rule_source(owner.id, CardId::MinkBreeder)?;
+                (!self.source_used_in_round(source.use_key())).then_some(source)
+            })
+            .collect::<Vec<_>>();
+        if sources.is_empty() {
+            return sources;
+        }
+        let Some((target_board, ..)) = cards::action_space_position(space, &self.round_order, None)
+        else {
+            return vec![];
+        };
+        let mut previous = self.state.trace[self.state.round_context.work_trace_start..]
+            .iter()
+            .filter_map(|entry| {
+                if entry.actor != player || entry.stage != Stage::WorkerPlaceBody {
+                    return None;
+                }
+                let WorkerRef::Family { index } = entry.action_use.as_ref()?.placement?.worker
+                else {
+                    return None;
+                };
+                Some((index, entry.space.as_str()))
+            });
+        let Some((first_worker, first_space)) = previous.next() else {
+            return vec![];
+        };
+        if first_worker == index
+            || previous.any(|(worker, _)| worker != first_worker)
+            || !cards::action_space_position(first_space, &self.round_order, None)
+                .is_some_and(|(board, ..)| board == target_board)
+            || self
+                .state
+                .lifecycle_trace
+                .iter()
+                .rev()
+                .take_while(|event| event.round == self.state.round)
+                .any(|event| {
+                    event.actor == Some(player)
+                        && event.boundary.is_none()
+                        && matches!(
+                            event.result,
+                            Some(LifecycleResult::CardWorkerPlacement {
+                                person: WorkerIdentity::Family { .. },
+                                ..
+                            })
+                        )
+                })
+        {
+            return vec![];
+        }
+        sources
+    }
+
+    fn qualified_mink_breeder_tolls(
+        &self,
+        player: usize,
+        worker: WorkerRef,
+        space: &str,
+    ) -> Result<(Vec<occupation_sources::RuleSource>, u32), RuleError> {
+        let sources = self.mink_breeder_tolls(player, worker, space);
+        if sources.is_empty() {
+            return Ok((sources, 0));
+        }
+        let outgoing = sources
+            .iter()
+            .filter(|source| source.user() != player)
+            .count() as u32;
+        let stock = self.state.players[player]
+            .inventory
+            .get(&Good::Food)
+            .copied()
+            .unwrap_or(0);
+        if stock < outgoing.max(1) {
+            return Err(RuleError::InsufficientGoods);
+        }
+        Ok((sources, outgoing))
+    }
+
+    pub(crate) fn validate_mink_breeder_food(
+        &self,
+        player: usize,
+        worker: WorkerRef,
+        space: &str,
+    ) -> Result<(), RuleError> {
+        self.qualified_mink_breeder_tolls(player, worker, space)
+            .map(|_| ())
+    }
+
+    pub(crate) fn pay_mink_breeder_toll(&mut self, pending: &Pending) -> Result<(), RuleError> {
+        let payer = pending.player;
+        let (sources, outgoing) =
+            self.qualified_mink_breeder_tolls(payer, pending.worker, &pending.space)?;
+        if outgoing > 0 {
+            farm_actions::pay_inventory(
+                &mut self.state.players[payer].inventory,
+                &goods(&[(Good::Food, outgoing)]),
+            )?;
+        }
+        for source in sources {
+            let recipient = source.user();
+            let goods = goods(&[(Good::Food, 1)]);
+            if recipient != payer {
+                shared_conversions::checked_receive(
+                    &mut self.state.players[recipient].inventory,
+                    &goods,
+                )?;
+            }
+            self.record_source_use(source.use_key(), Some(pending.work_turn_event_id))?;
+            let operation = self.operation("goods-transfer", Some(pending.worker_event_id))?;
+            self.state.lifecycle_trace.push(LifecycleEvent {
+                action_cause: pending.action_cause(),
+                operation,
+                boundary: None,
+                round: self.state.round,
+                actor: Some(payer),
+                subject: Some(rounds::LifecycleSubject::PlacementFoodToll {
+                    source,
+                    goods: goods.clone(),
+                }),
+                result: Some(LifecycleResult::PlayerTransfer { recipient, goods }),
+            });
+        }
+        Ok(())
+    }
+
     pub(crate) fn validate_person_pair_source(
         &self,
         source: crate::occupation_sources::RuleSource,

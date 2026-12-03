@@ -10,6 +10,10 @@ impl Game {
         worker: WorkerRef,
         card: CardId,
     ) -> bool {
+        if self.oyster_requires_skip_before(player, worker) {
+            return false;
+        }
+
         if card != CardId::Chef {
             return true;
         }
