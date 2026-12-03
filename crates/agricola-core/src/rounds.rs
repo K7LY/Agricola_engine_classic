@@ -864,6 +864,8 @@ pub(crate) struct RoundContext {
     pub(crate) terminal_animal_receipts: BTreeMap<usize, Inventory>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub(crate) oyster_skip_awards: BTreeMap<usize, Vec<u64>>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(crate) grand_pensionary_marks: Vec<crate::action_spaces::GrandPensionaryMarks>,
     pub(crate) round_id: u64,
     pub(crate) work_id: u64,
     pub(crate) work_trace_start: usize,
@@ -3104,6 +3106,7 @@ impl Game {
             harvest_holding: BTreeMap::new(),
             terminal_animal_receipts: BTreeMap::new(),
             oyster_skip_awards: BTreeMap::new(),
+            grand_pensionary_marks: Vec::new(),
             harvest_id: None,
             harvest_skips: Vec::new(),
         };

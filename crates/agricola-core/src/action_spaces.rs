@@ -126,7 +126,63 @@ pub struct ActionSpaceFee {
     pub goods: Inventory,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct GrandPensionaryMarks {
+    pub(crate) owner: usize,
+    pub(crate) spaces: [String; 3],
+}
+
 impl crate::Game {
+    fn grand_pensionary_reserved(&self, marks: &GrandPensionaryMarks, space: &str) -> bool {
+        if !marks.spaces.iter().any(|marked| marked == space) {
+            return false;
+        }
+        let mut used = [false; 3];
+        for entry in self
+            .state
+            .trace
+            .iter()
+            .skip(self.state.round_context.work_trace_start)
+        {
+            if entry.actor == marks.owner
+                || !matches!(entry.stage, Stage::WorkerPlaceBody | Stage::WorkerMoveBody)
+            {
+                continue;
+            }
+            if let Some(index) = marks
+                .spaces
+                .iter()
+                .position(|marked| marked == &entry.space)
+            {
+                if entry.space == space {
+                    return false;
+                }
+                used[index] = true;
+            }
+        }
+        used.into_iter().filter(|used| *used).count() >= 2
+    }
+
+    pub(crate) fn validate_grand_pensionary_access(
+        &self,
+        player: usize,
+        space: &str,
+    ) -> Result<(), crate::RuleError> {
+        if self
+            .state
+            .round_context
+            .grand_pensionary_marks
+            .iter()
+            .any(|marks| marks.owner != player && self.grand_pensionary_reserved(marks, space))
+        {
+            return Err(crate::RuleError::InvalidDecision(
+                "the remaining marked action space is reserved for Grand Pensionary".into(),
+            ));
+        }
+        Ok(())
+    }
+
     pub(crate) fn create_card_action_space(
         &mut self,
         owner: usize,
@@ -609,6 +665,7 @@ impl crate::Game {
         worker: crate::WorkerRef,
         space: &str,
     ) -> Result<Option<crate::stored_goods::PlacementPermission>, crate::RuleError> {
+        self.validate_grand_pensionary_access(player, space)?;
         if self.oyster_requires_skip_before(player, worker) {
             return Err(crate::RuleError::InvalidDecision(
                 "a work turn must be skipped before placing the last family member".into(),
@@ -1065,6 +1122,22 @@ impl crate::Game {
             .iter()
             .map(|space| crate::ActionSpaceObservation {
                 early_access: self.early_round_access(&space.id),
+                grand_pensionary_marked_by: self
+                    .state
+                    .round_context
+                    .grand_pensionary_marks
+                    .iter()
+                    .filter(|marks| marks.spaces.contains(&space.id))
+                    .map(|marks| marks.owner)
+                    .collect(),
+                grand_pensionary_reserved_for: self
+                    .state
+                    .round_context
+                    .grand_pensionary_marks
+                    .iter()
+                    .filter(|marks| self.grand_pensionary_reserved(marks, &space.id))
+                    .map(|marks| marks.owner)
+                    .collect(),
                 id: space.id.clone(),
                 name: space.name.clone(),
                 accumulation: space.accumulation.clone(),

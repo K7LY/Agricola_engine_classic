@@ -147,6 +147,10 @@ pub enum EffectOption {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum TimingEffect {
+    MarkGrandPensionarySpaces {
+        chosen: Vec<String>,
+        spaces: Vec<String>,
+    },
     AidFoodlessPlayer {
         recipients: Vec<usize>,
         rewards: [Good; 5],
@@ -1349,6 +1353,8 @@ pub(crate) struct TimingFrame {
     #[serde(default)]
     suspended_lifecycle: VecDeque<LifecycleStep>,
     converted_animal_claims: Vec<crate::card_animals::ConvertedAnimalClaim>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    grand_pensionary_selection: Option<(BoundaryKey, Vec<String>)>,
 }
 impl TimingFrame {
     pub(crate) fn suspended_operations(&self) -> impl Iterator<Item = &OperationRef> {
@@ -5550,6 +5556,11 @@ impl Game {
                 {
                     return Ok(None);
                 }
+                if matches!(effect, Some(Effect::MarkGrandPensionarySpaces))
+                    && self.available_action_space_ids().len() < 3
+                {
+                    return Ok(None);
+                }
                 if matches!(effect, Some(Effect::PlaceGoodsOnActionSpace { .. }))
                     && self.available_action_space_ids().is_empty()
                 {
@@ -6584,6 +6595,7 @@ impl Game {
             only_binding,
             suspended_lifecycle: VecDeque::new(),
             converted_animal_claims: Vec::new(),
+            grand_pensionary_selection: None,
             context,
             window,
             bindings,
@@ -7021,6 +7033,17 @@ impl Game {
                         from,
                         destinations,
                     },
+                    Effect::MarkGrandPensionarySpaces => {
+                        let chosen = frame
+                            .grand_pensionary_selection
+                            .as_ref()
+                            .filter(|(key, _)| *key == candidate.key)
+                            .map(|(_, spaces)| spaces.clone())
+                            .unwrap_or_default();
+                        let mut spaces = self.available_action_space_ids();
+                        spaces.retain(|space| !chosen.contains(space));
+                        TimingEffect::MarkGrandPensionarySpaces { chosen, spaces }
+                    }
                     Effect::PlaceGoodsOnActionSpace { goods, .. } => {
                         TimingEffect::PlaceGoodsOnActionSpace {
                             goods,
@@ -8502,6 +8525,51 @@ impl Game {
         let effect = self
             .timing_effect(frame, key)?
             .ok_or_else(|| invalid("effect is not currently applicable"))?;
+        if matches!(effect, Effect::MarkGrandPensionarySpaces) {
+            let Some(EffectOption::ActionSpace { space }) = option else {
+                return Err(invalid("Grand Pensionary requires an action space"));
+            };
+            let mut chosen = frame
+                .grand_pensionary_selection
+                .as_ref()
+                .filter(|(selection, _)| *selection == key)
+                .map(|(_, spaces)| spaces.clone())
+                .unwrap_or_default();
+            if chosen.contains(space) || !self.available_action_space_ids().contains(space) {
+                return Err(invalid("choose a distinct revealed action space"));
+            }
+            chosen.push(space.clone());
+            let frame_id = frame.id;
+            let source = frame
+                .bindings
+                .iter()
+                .find(|binding| binding.key == key)
+                .ok_or_else(|| invalid("Grand Pensionary source missing"))?
+                .source;
+            self.close_foreign_timing_checkpoint(player);
+            let frame = self
+                .state
+                .timing_frames
+                .last_mut()
+                .expect("mark selection frame");
+            if chosen.len() < 3 {
+                frame.grand_pensionary_selection = Some((key, chosen));
+                return Ok(());
+            }
+            frame
+                .window
+                .choose(key, &live, |candidate| applicable.contains(&candidate.key))
+                .map_err(invalid)?;
+            frame.grand_pensionary_selection = None;
+            self.state.round_context.grand_pensionary_marks.push(
+                crate::action_spaces::GrandPensionaryMarks {
+                    owner: player,
+                    spaces: chosen.try_into().expect("three distinct marks"),
+                },
+            );
+            self.record_source_use(source.use_key(), None)?;
+            return self.complete_timing_effect(frame_id, key);
+        }
         if matches!(effect, Effect::Irrigate { .. }) {
             let Some(EffectOption::Irrigate { choice }) = option else {
                 return Err(invalid(
@@ -12024,7 +12092,8 @@ impl Game {
                         key: choice.key,
                     });
                 }
-                TimingEffect::ClaimMinerStone { spaces }
+                TimingEffect::MarkGrandPensionarySpaces { spaces, .. }
+                | TimingEffect::ClaimMinerStone { spaces }
                 | TimingEffect::ClaimActionSpace { spaces }
                 | TimingEffect::PlaceGoodsOnActionSpace { spaces, .. } => {
                     actions.extend(spaces.iter().cloned().map(|space| {
@@ -31053,6 +31122,81 @@ mod record_regression_tests {
         assert!(game.has_unplaced_worker(0));
         assert_eq!(game.state.current_player, Some(4));
         assert_eq!(game.early_work_turn_player(), None);
+    }
+
+    #[test]
+    fn nl_grand_pensionary_reserves_the_third_unused_mark_after_two_foreign_actions() {
+        let card = CardId::GrandPensionary;
+        let mut game = fixture(1, [vec![card], vec![], vec![], vec![], vec![]]);
+        activate(&mut game, 0, card);
+        let operation = game.operation("work-phase", None).unwrap();
+        game.state.lifecycle.push_back(LifecycleStep::new(
+            Phase::Work,
+            game.state.round,
+            &operation,
+            Some(Boundary::Before),
+            None,
+            LifecycleEffect::StartWork,
+        ));
+        game.state.lifecycle.push_back(LifecycleStep::new(
+            Phase::Work,
+            game.state.round,
+            &operation,
+            Some(Boundary::Start),
+            None,
+            LifecycleEffect::StartWork,
+        ));
+        until(&mut game, |game| game.timing_observation().is_some());
+        let choice = &game.timing_observation().unwrap().choices[0];
+        assert_eq!(choice.source_card, card);
+        let key = choice.key;
+        let mark = |space: &str| Command::ChooseEffectOption {
+            player: 0,
+            key,
+            option: EffectOption::ActionSpace {
+                space: space.into(),
+            },
+        };
+        apply(&mut game, mark("forest"));
+        assert!(
+            game.apply("grand-pensionary-duplicate", mark("forest"))
+                .is_err()
+        );
+        assert!(game.state.round_context.grand_pensionary_marks.is_empty());
+        let mut game: Game = serde_json::from_str(&serde_json::to_string(&game).unwrap()).unwrap();
+        apply(&mut game, mark("clay_pit"));
+        apply(&mut game, mark("fishing"));
+        until(&mut game, |game| game.state.lifecycle.is_empty());
+        let place = |player, space: &str| Command::Place {
+            player,
+            worker: 0,
+            space: space.into(),
+        };
+        for (player, space) in [(1, "forest"), (2, "clay_pit")] {
+            assert!(game.legal_actions().contains(&place(player, space)));
+            apply(&mut game, place(player, space));
+            until(&mut game, |game| {
+                game.state.pending.is_none() && game.state.lifecycle.is_empty()
+            });
+        }
+        assert_eq!(game.state.current_player, Some(3));
+        assert!(game.space_occupants("fishing").is_empty());
+        assert!(!game.legal_actions().contains(&place(3, "fishing")));
+        assert!(
+            game.apply("grand-pensionary-third-foreign", place(3, "fishing"))
+                .is_err()
+        );
+        assert!(
+            game.placement_permission(0, WorkerRef::Family { index: 0 }, "fishing")
+                .is_ok()
+        );
+        let fishing = game
+            .action_space_observations()
+            .into_iter()
+            .find(|space| space.id == "fishing")
+            .unwrap();
+        assert_eq!(fishing.grand_pensionary_marked_by, vec![0]);
+        assert_eq!(fishing.grand_pensionary_reserved_for, vec![0]);
     }
 
     #[test]

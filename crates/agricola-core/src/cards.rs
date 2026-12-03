@@ -1060,6 +1060,7 @@ pub enum AbilityEffect {
     AidFoodlessPlayer {
         rewards: [Good; 5],
     },
+    MarkGrandPensionarySpaces,
     ScheduleWine,
     BuyMail,
     VillageSchoolDiscount,
@@ -4261,7 +4262,7 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
         CardId::ParquetSetter => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::OldMaster => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::Grafter => (CardKind::Occupation, Inventory::new(), 0, 0),
-        CardId::FieldMessenger | CardId::GovernorGeneral => {
+        CardId::FieldMessenger | CardId::GovernorGeneral | CardId::GrandPensionary => {
             (CardKind::Occupation, Inventory::new(), 0, 0)
         }
         CardId::CheeseCarrier => (CardKind::Occupation, Inventory::new(), 0, 0),
@@ -8717,6 +8718,14 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
                 amount: 2,
             };
             a.execution = Execution::Mandatory;
+            d.abilities.push(a);
+        }
+        CardId::GrandPensionary => {
+            let mut a = ability(Target::WorkPhase, Selector::AnyPlayer, vec![]);
+            a.trigger.boundary = Boundary::Before;
+            a.execution = Execution::Optional;
+            a.limit = Limit::OncePerRound;
+            a.effect = AbilityEffect::MarkGrandPensionarySpaces;
             d.abilities.push(a);
         }
         CardId::GovernorGeneral => d.modifiers.push(Modifier::EndScore {
@@ -13175,6 +13184,7 @@ pub enum Effect {
         from: String,
         destinations: Vec<String>,
     },
+    MarkGrandPensionarySpaces,
     PlaceGoodsOnActionSpace {
         source: CardId,
         goods: Inventory,
@@ -17118,6 +17128,7 @@ pub fn trigger_effect(
                 output,
             }
         }
+        AbilityEffect::MarkGrandPensionarySpaces => Effect::MarkGrandPensionarySpaces,
         AbilityEffect::DistributeActionSpaceGoods {
             good,
             from,

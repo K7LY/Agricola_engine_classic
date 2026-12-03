@@ -2,7 +2,7 @@
 //!
 //! This is deliberately not a complete Agricola engine. Unsupported action
 //! branches remain visible and reject execution. The trace exposes extension
-//! points. Ten majors and 670 handcards execute through explicit effects;
+//! points. Ten majors and 671 handcards execute through explicit effects;
 //! the remaining physical cards are dealt but reject unsupported play.
 
 use serde::{Deserialize, Serialize};
@@ -1403,6 +1403,10 @@ pub struct ActionSpace {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ActionSpaceObservation {
     pub early_access: Option<future_rounds::EarlyRoundAccess>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub grand_pensionary_marked_by: Vec<usize>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub grand_pensionary_reserved_for: Vec<usize>,
     pub id: String,
     pub name: String,
     pub accumulation: Inventory,
