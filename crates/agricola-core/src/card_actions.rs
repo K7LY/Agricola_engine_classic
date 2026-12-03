@@ -396,6 +396,7 @@ impl Game {
         });
         cards::FarmFacts {
             back_door_possible: false,
+            saxophone_possible: false,
             pig_wallow_possible: false,
             remodeling_possible: None,
             built_stables: player.farm.stables().len() as u32,
@@ -487,6 +488,9 @@ impl Game {
     ) {
         if card == CardId::PigWallow {
             farm.pig_wallow_possible = self.pig_wallow_fields(player).next().is_some();
+        }
+        if card == CardId::Saxophone {
+            farm.saxophone_possible = self.saxophone_first_person_board(player).is_some();
         }
         if card == CardId::BackDoor {
             farm.back_door_possible = !self.back_door_people(player).is_empty();
@@ -1791,7 +1795,12 @@ impl Game {
         costs
             .into_iter()
             .filter(|cost| {
-                let conditions = self.card_play_conditions_for(player, card, occupation_food_cost);
+                let mut conditions =
+                    self.card_play_conditions_for(player, card, occupation_food_cost);
+                if card == CardId::Saxophone && self.state.pending.is_none() {
+                    conditions.farm.saxophone_possible |=
+                        self.saxophone_can_forecast_play(player, space);
+                }
                 self.state
                     .card_table
                     .plan_play_with_conditions_and_cost(
@@ -3043,6 +3052,7 @@ impl Game {
                 });
                 Ok(
                     if outcome.play_disposition != cards::PlayDisposition::Keep
+                        && outcome.quote.card != CardId::Saxophone
                         && !(outcome.play_disposition == cards::PlayDisposition::ReturnOwnHand
                             && self.job_seeker_keeps_occupation(pending))
                     {
@@ -3085,38 +3095,53 @@ impl Game {
                         unreachable!("kept cards have no disposition step")
                     }
                 }
+                let passed_after_reactions = result.card == CardId::Saxophone;
                 self.invalidate_housing(pending.player);
-                Ok(Stage::CardAfter)
+                if passed_after_reactions {
+                    self.finish_card_action(pending)
+                } else {
+                    Ok(Stage::CardAfter)
+                }
             }
             Stage::CardAfter => {
-                if self.state.players[pending.player].housing_pending {
-                    self.open_housing(
-                        pending.player,
-                        OperationRef {
-                            event_id: pending.card_event_id.expect("card activation ID"),
-                            parent_event_id: Some(pending.action_event_id),
-                            target: "card-play".into(),
-                        },
-                        0,
-                        pending.action_cause(),
-                    );
+                if pending.card_result.as_ref().is_some_and(|result| {
+                    result.card == CardId::Saxophone && result.passed_to.is_none()
+                }) {
+                    // Each additional placement resolves while the card is still active.
+                    return Ok(Stage::CardDisposition);
                 }
-                if pending
-                    .granted_action
-                    .as_mut()
-                    .is_some_and(cards::GrantedAction::advance_improvement_sequence)
-                {
-                    Self::return_to_card_choice(pending);
-                    return Ok(Stage::ActionChoice);
-                }
-                Ok(if pending.completion.is_work_turn() {
-                    Stage::ActionUseAfter
-                } else {
-                    Stage::Handoff
-                })
+                self.finish_card_action(pending)
             }
             _ => Err(RuleError::DecisionRequired),
         }
+    }
+
+    fn finish_card_action(&mut self, pending: &mut Pending) -> Result<Stage, RuleError> {
+        if self.state.players[pending.player].housing_pending {
+            self.open_housing(
+                pending.player,
+                OperationRef {
+                    event_id: pending.card_event_id.expect("card activation ID"),
+                    parent_event_id: Some(pending.action_event_id),
+                    target: "card-play".into(),
+                },
+                0,
+                pending.action_cause(),
+            );
+        }
+        if pending
+            .granted_action
+            .as_mut()
+            .is_some_and(cards::GrantedAction::advance_improvement_sequence)
+        {
+            Self::return_to_card_choice(pending);
+            return Ok(Stage::ActionChoice);
+        }
+        Ok(if pending.completion.is_work_turn() {
+            Stage::ActionUseAfter
+        } else {
+            Stage::Handoff
+        })
     }
 
     fn return_to_card_choice(pending: &mut Pending) {

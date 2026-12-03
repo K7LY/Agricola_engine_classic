@@ -2,7 +2,7 @@
 //!
 //! This is deliberately not a complete Agricola engine. Unsupported action
 //! branches remain visible and reject execution. The trace exposes extension
-//! points. Ten majors and 670 handcards execute through explicit effects;
+//! points. Ten majors and 671 handcards execute through explicit effects;
 //! the remaining physical cards are dealt but reject unsupported play.
 
 use serde::{Deserialize, Serialize};
@@ -97,6 +97,7 @@ pub mod worker_availability;
 pub use crop_fields::{
     CardCropState, CropStackRef, HarvestObservation, HarvestReceiptRef, HarvestUse, SowSite,
 };
+pub use saxophone::SaxophonePlacement;
 pub use worker_availability::{GuestWorker, ReedHutResident, WorkerIdentity, WorkerRef};
 pub mod crop_withdrawals;
 mod farm_actions;
@@ -183,6 +184,7 @@ mod o_waltzer_interaction_tests;
 #[cfg(test)]
 mod o_animal_conversion_interaction_tests;
 mod rules_revision;
+mod saxophone;
 mod schoolhouse;
 mod sow_domain;
 pub use schoolhouse::SchoolReplacement;
@@ -1507,6 +1509,10 @@ enum PendingCompletion {
         frame_id: u64,
         key: BoundaryKey,
     },
+    AdditionalTimingPlacement {
+        frame_id: u64,
+        key: BoundaryKey,
+    },
     ImmediateCardEffect {
         optional: bool,
     },
@@ -1521,6 +1527,7 @@ impl PendingCompletion {
                 | Self::PersonPairSecond { .. }
                 | Self::WorkMovement { .. }
                 | Self::RepeatedAction { .. }
+                | Self::AdditionalTimingPlacement { .. }
         )
     }
 }
@@ -2920,7 +2927,12 @@ impl Game {
                 ids
             } else {
                 // The attempt covers the physical person's complete pair of uses.
-                self.begin_attempt(player);
+                if !matches!(
+                    completion,
+                    PendingCompletion::AdditionalTimingPlacement { .. }
+                ) {
+                    self.begin_attempt(player);
+                }
                 (self.allocate_id()?, self.allocate_id()?)
             };
         if existing_placement.is_none() && !matches!(completion, PendingCompletion::BackDoor { .. })
@@ -3351,7 +3363,18 @@ impl Game {
                 }
                 match pending.completion {
                     PendingCompletion::TimingEffect { frame_id, key }
-                    | PendingCompletion::RepeatedAction { frame_id, key } => {
+                    | PendingCompletion::RepeatedAction { frame_id, key }
+                    | PendingCompletion::AdditionalTimingPlacement { frame_id, key } => {
+                        if matches!(
+                            pending.completion,
+                            PendingCompletion::AdditionalTimingPlacement { .. }
+                        ) {
+                            self.state.card_table.expire_occupation_lease(
+                                crate::occupation_sources::LeaseExpiry::WorkTurnEnd {
+                                    event_id: pending.work_turn_event_id,
+                                },
+                            );
+                        }
                         self.state.trace.push(event.clone());
                         // Sibling reactions must see their enclosing action
                         // when grant completion revalidates the timing window.

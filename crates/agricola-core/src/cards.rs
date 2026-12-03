@@ -185,6 +185,7 @@ pub enum Prerequisite {
     },
     /// One of the owner's family members is currently placed on Fishing.
     OwnerFamilyOnFishing,
+    SaxophoneFirstPerson,
     RoundAtMost {
         maximum: u8,
     },
@@ -1091,6 +1092,7 @@ pub enum AbilityEffect {
         points: u32,
     },
     AwardPointsForRemainingRounds,
+    PlaceSaxophoneFamily,
     PayForPoints {
         good: Good,
         cost_per_point: std::num::NonZeroU32,
@@ -4182,6 +4184,7 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
         CardId::MilkingHand => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::Greenhouse => (CardKind::MinorImprovement, goods(&[(Wood, 2)]), 1, 1),
         CardId::Maid => (CardKind::Occupation, Inventory::new(), 0, 0),
+        CardId::Saxophone => (CardKind::MinorImprovement, goods(&[(Food, 1)]), 0, 0),
         CardId::SmokingMantlepiece => (CardKind::MinorImprovement, goods(&[(Stone, 1)]), 0, -3),
         CardId::Honeymoon => (CardKind::MinorImprovement, goods(&[(Food, 2)]), 0, 5),
         CardId::SiloGirl | CardId::Manservant => (CardKind::Occupation, Inventory::new(), 0, 0),
@@ -4532,6 +4535,7 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
             CardId::Hayrick => Prerequisite::Fields { minimum: 1 },
             CardId::EdibleRoots => Prerequisite::Fields { minimum: 3 },
             CardId::Haystack => Prerequisite::TotalAnimals { minimum: 6 },
+            CardId::Saxophone => Prerequisite::SaxophoneFirstPerson,
             CardId::SmokingMantlepiece => Prerequisite::HouseMaterialAtLeast {
                 material: HouseMaterial::Clay,
             },
@@ -6768,6 +6772,12 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
                 amount: 2,
                 house_materials,
             });
+        }
+        CardId::Saxophone => {
+            d.play_disposition = PlayDisposition::PassLeft;
+            let mut placement = ability(Target::CardPlay, Selector::OwnerSourcePlay, vec![]);
+            placement.effect = AbilityEffect::PlaceSaxophoneFamily;
+            d.abilities.push(placement);
         }
         CardId::SmokingMantlepiece => {
             d.modifiers.push(Modifier::NoRenovation);
@@ -10699,6 +10709,8 @@ pub struct PlayPlanContext<'a> {
 pub struct FarmFacts {
     #[serde(default)]
     pub back_door_possible: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub saxophone_possible: bool,
     #[serde(default)]
     pub pig_wallow_possible: bool,
     pub remodeling_possible: Option<bool>,
@@ -10737,6 +10749,7 @@ impl Default for FarmFacts {
     fn default() -> Self {
         Self {
             back_door_possible: false,
+            saxophone_possible: false,
             pig_wallow_possible: false,
             remodeling_possible: None,
             built_stables: 0,
@@ -10971,6 +10984,12 @@ pub fn plan_play(
         }
         Prerequisite::RevealedFamilyGrowthAndAvailablePerson => {
             if !ctx.farm.back_door_possible {
+                return Err(CardError::PrerequisiteNotMet);
+            }
+            None
+        }
+        Prerequisite::SaxophoneFirstPerson => {
+            if !ctx.farm.saxophone_possible {
                 return Err(CardError::PrerequisiteNotMet);
             }
             None
@@ -12814,6 +12833,9 @@ pub enum Effect {
     AwardPoints {
         source: CardId,
         bonus_points: u32,
+    },
+    PlaceSaxophoneFamily {
+        source: CardId,
     },
     PlaceRoomMarker {
         source: CardId,
@@ -14773,7 +14795,7 @@ fn action_space_position(
         _ => return None,
     })
 }
-fn action_space_board(space: &str, rounds: &[String]) -> Option<u8> {
+pub(crate) fn action_space_board(space: &str, rounds: &[String]) -> Option<u8> {
     if crate::board_layout::GREEN_ACTIONS.contains(&space) {
         Some(0)
     } else {
@@ -16679,6 +16701,7 @@ pub fn trigger_effect(
             source: id,
             bonus_points: points,
         },
+        AbilityEffect::PlaceSaxophoneFamily => Effect::PlaceSaxophoneFamily { source: id },
         AbilityEffect::AwardPointsForRemainingRounds => {
             let bonus_points = u32::from(14u8.saturating_sub(ctx.round));
             if bonus_points == 0 {

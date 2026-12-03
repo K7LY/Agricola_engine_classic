@@ -45,6 +45,9 @@ pub enum EffectOption {
     RemodelBeforeRenovation {
         choice: crate::remodeling::RemodelChoice,
     },
+    PlaceSaxophoneFamily {
+        choice: SaxophonePlacement,
+    },
     PlaceRoomMarker {
         room: crate::farm::CellId,
     },
@@ -181,6 +184,9 @@ pub enum TimingEffect {
     PlaceRoomMarker {
         material: Good,
         rooms: Vec<crate::farm::CellId>,
+    },
+    PlaceSaxophoneFamily {
+        choices: Vec<SaxophonePlacement>,
     },
     ScheduleWine {
         first: u8,
@@ -1365,6 +1371,8 @@ pub(crate) struct TimingFrame {
     hand_bindings: Vec<HandBinding>,
     /// A standalone ongoing claim can interrupt a worker-placement decision.
     resume_work_player: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    saxophone: Option<saxophone::SaxophoneSequence>,
     /// A granted child resolves before the interrupted lifecycle can continue.
     #[serde(default)]
     suspended_lifecycle: VecDeque<LifecycleStep>,
@@ -5460,6 +5468,15 @@ impl Game {
                     | Effect::RevealFutureRoundActions { .. }
             )) && self.terminal_effect_available(owner, effect)
                 && match effect {
+                    Effect::PlaceSaxophoneFamily { .. } => {
+                        let current = self
+                            .state
+                            .timing_frames
+                            .last()
+                            .filter(|frame| frame.context.operation.event_id == operation_event_id)
+                            .and_then(|frame| frame.saxophone.as_ref());
+                        self.has_saxophone_placement(owner, current)
+                    }
                     Effect::RevealFutureRoundActions { source } => {
                         activation.is_some_and(|active| {
                             self.quote_future_rounds(
@@ -6828,6 +6845,7 @@ impl Game {
             bindings,
             hand_bindings,
             resume_work_player,
+            saxophone: None,
         });
         self.state.lifecycle.push_front(marker);
         self.advance_empty_timing_owners()?;
@@ -7170,6 +7188,10 @@ impl Game {
                     Effect::AwardPoints { bonus_points, .. } => {
                         TimingEffect::AwardPoints { bonus_points }
                     }
+                    Effect::PlaceSaxophoneFamily { .. } => TimingEffect::PlaceSaxophoneFamily {
+                        choices: self
+                            .saxophone_placements(candidate.owner, frame.saxophone.as_ref()),
+                    },
                     Effect::PayForPoints {
                         good,
                         cost_per_point,
@@ -8769,6 +8791,60 @@ impl Game {
         self.refresh_lifecycle_state();
         Ok(())
     }
+    fn choose_saxophone_placement(
+        &mut self,
+        player: usize,
+        key: BoundaryKey,
+        choice: &SaxophonePlacement,
+    ) -> Result<(), RuleError> {
+        let frame = self.active_timing_frame().expect("Saxophone timing frame");
+        let frame_id = frame.id;
+        let sequence = self.select_saxophone_placement(player, frame.saxophone.as_ref(), choice)?;
+        let action = self
+            .state
+            .spaces
+            .iter()
+            .find(|space| space.id == choice.space)
+            .expect("qualified Saxophone space")
+            .clone();
+        let worker = WorkerRef::Family {
+            index: choice.worker,
+        };
+        let permission = self.placement_permission(player, worker, &action.id)?;
+        let fee = self.action_space_fee(player, &action.id)?;
+        let live = self.live_timing_keys(frame);
+        let applicable = self.applicable_timing_keys(frame)?;
+        self.close_foreign_timing_checkpoint(player);
+        self.state.lifecycle.pop_front();
+        let frame = self
+            .state
+            .timing_frames
+            .last_mut()
+            .expect("Saxophone frame");
+        frame
+            .window
+            .choose(key, &live, |candidate| applicable.contains(&candidate.key))
+            .map_err(invalid)?;
+        frame.saxophone = Some(sequence);
+        frame.suspended_lifecycle = std::mem::take(&mut self.state.lifecycle);
+        let parent = self.state.pending.take().map(Box::new);
+        self.begin_person_action(
+            player,
+            worker,
+            action,
+            permission,
+            fee,
+            PendingCompletion::AdditionalTimingPlacement { frame_id, key },
+        )?;
+        self.state
+            .pending
+            .as_mut()
+            .expect("Saxophone action")
+            .suspended_pending = parent;
+        self.refresh_lifecycle_state();
+        Ok(())
+    }
+
     fn choose_effect_with_option(
         &mut self,
         player: usize,
@@ -8877,6 +8953,12 @@ impl Game {
                 choice.clone(),
             )?;
             return Ok(());
+        }
+        if matches!(effect, Effect::PlaceSaxophoneFamily { .. }) {
+            let Some(EffectOption::PlaceSaxophoneFamily { choice }) = option else {
+                return Err(invalid("select a family person and Saxophone space"));
+            };
+            return self.choose_saxophone_placement(player, key, choice);
         }
         if matches!(effect, Effect::HarvestWinterRoom { .. }) {
             if option.is_some() {
@@ -11824,6 +11906,9 @@ impl Game {
             .find(|binding| binding.key == key)
             .map(Binding::card);
         let remaining = match card {
+            Some(CardId::Saxophone) => frame.saxophone.as_ref().is_some_and(|sequence| {
+                self.has_saxophone_placement(sequence.player, Some(sequence))
+            }),
             Some(CardId::Miner) => matches!(
                 self.timing_effect(frame, key)?,
                 Some(Effect::ClaimMinerStone { .. })
@@ -11994,6 +12079,15 @@ impl Game {
                         player: timing.player,
                         key: choice.key,
                         option: EffectOption::RemodelBeforeRenovation { choice: *remodel },
+                    }));
+                }
+                TimingEffect::PlaceSaxophoneFamily { choices } => {
+                    actions.extend(choices.iter().cloned().map(|placement| {
+                        Command::ChooseEffectOption {
+                            player: timing.player,
+                            key: choice.key,
+                            option: EffectOption::PlaceSaxophoneFamily { choice: placement },
+                        }
                     }));
                 }
                 TimingEffect::PlaceRoomMarker { rooms, .. } => {
@@ -13369,6 +13463,134 @@ mod tests {
                     .collect(),
             },
         }
+    }
+
+    #[test]
+    fn saxophone_places_remaining_family_on_one_different_board_before_handoff() {
+        let card = CardId::Saxophone;
+        let mut game = fixture(0, [vec![card], vec![], vec![], vec![], vec![]]);
+        game.state.players[0].inventory =
+            goods(&[(Good::Food, 2), (Good::Wood, 1), (Good::Reed, 1)]);
+        game.state.players[0].workers.push(None);
+        game.state.round = 12;
+        game.state
+            .spaces
+            .retain(|space| !game.round_order.contains(&space.id));
+        game.state
+            .spaces
+            .push(crate::round_space("family_growth_without_room"));
+        let card_play = Command::ChooseCard {
+            player: 0,
+            card,
+            cost: CostChoice::Resources,
+        };
+        let start = Command::Place {
+            player: 0,
+            worker: 0,
+            space: "starting_player".into(),
+        };
+        let forest_wood = game
+            .state
+            .spaces
+            .iter()
+            .find(|space| space.id == "forest")
+            .unwrap()
+            .accumulation[&Good::Wood];
+        let stock_wood = game.state.players[0].inventory[&Good::Wood];
+        let stock_reed = game.state.players[0].inventory[&Good::Reed];
+
+        let mut later = game.clone();
+        apply(
+            &mut later,
+            Command::Place {
+                player: 0,
+                worker: 1,
+                space: "day_laborer".into(),
+            },
+        );
+        until(&mut later, |g| g.state.pending.is_none());
+        later.state.current_player = Some(0);
+        apply(&mut later, start.clone());
+        until(&mut later, |g| {
+            g.state
+                .pending
+                .as_ref()
+                .is_some_and(|p| p.stage == Stage::ActionChoice)
+        });
+        assert!(!later.legal_actions().contains(&card_play));
+
+        apply(&mut game, start);
+        until(&mut game, |g| g.legal_actions().contains(&card_play));
+        apply(&mut game, card_play);
+        until(&mut game, |g| g.timing_observation().is_some());
+        let window = game.timing_observation().unwrap();
+        let key = window
+            .choices
+            .iter()
+            .find(|choice| choice.source_card == card)
+            .unwrap()
+            .key;
+        let choose = |worker, space: &str| Command::ChooseEffectOption {
+            player: 0,
+            key,
+            option: EffectOption::PlaceSaxophoneFamily {
+                choice: SaxophonePlacement {
+                    worker,
+                    space: space.into(),
+                },
+            },
+        };
+        assert!(game.legal_actions().contains(&choose(1, "forest")));
+        assert!(!game.legal_actions().contains(&choose(1, "day_laborer")));
+        apply(&mut game, choose(1, "forest"));
+        until(&mut game, |g| g.timing_observation().is_some());
+        assert!(!game.legal_actions().contains(&choose(2, "forest")));
+        assert!(
+            !game
+                .legal_actions()
+                .contains(&choose(2, "family_growth_without_room"))
+        );
+        assert!(
+            !game
+                .legal_actions()
+                .contains(&Command::FinishTiming { player: 0 })
+        );
+
+        let take_reed = game
+            .state
+            .spaces
+            .iter()
+            .find(|space| space.id == "reed_bank")
+            .unwrap()
+            .accumulation[&Good::Reed];
+        apply(&mut game, choose(2, "reed_bank"));
+        until(&mut game, |g| g.state.pending.is_none());
+        assert_eq!(
+            game.state.players[0].workers,
+            [
+                Some("starting_player".into()),
+                Some("forest".into()),
+                Some("reed_bank".into()),
+            ]
+        );
+        assert_eq!(
+            game.state.players[0].inventory[&Good::Wood],
+            stock_wood + forest_wood
+        );
+        assert_eq!(
+            game.state.players[0].inventory[&Good::Reed],
+            stock_reed + take_reed
+        );
+        assert!(game.state.card_table.hand(1).unwrap().contains(&card));
+        assert!(
+            !game
+                .state
+                .card_table
+                .active_owned(0)
+                .unwrap()
+                .contains(&card)
+        );
+        assert_eq!(game.state.current_player, Some(1));
     }
 
     #[test]
