@@ -1615,6 +1615,9 @@ pub struct ScheduledReceipt {
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum EndScoreRule {
     EmptyHomeRooms,
+    OneFamilyMemberPerRoom {
+        points: u32,
+    },
     OccupiedHouseAdjacentFields {
         points_per_field: u32,
     },
@@ -4115,6 +4118,7 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
         CardId::HutBuilder => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::Heiress => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::Chef => (CardKind::Occupation, Inventory::new(), 0, 0),
+        CardId::WoodenGable => (CardKind::MinorImprovement, goods(&[(Wood, 2)]), 0, 0),
         CardId::LumberMill => (CardKind::MinorImprovement, goods(&[(Stone, 2)]), 0, 2),
         CardId::TavernKeeper => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::LivestockKeeper => (CardKind::Occupation, Inventory::new(), 0, 0),
@@ -6847,6 +6851,9 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
             }
         }
         CardId::StrawThatchedRoof => d.modifiers.push(Modifier::HouseReedExemption),
+        CardId::WoodenGable => d.modifiers.push(Modifier::EndScore {
+            rule: EndScoreRule::OneFamilyMemberPerRoom { points: 3 },
+        }),
         CardId::LumberMill => d.modifiers.push(Modifier::CostReduction {
             rule: CostReduction {
                 scope: CostReductionScope::AnyImprovement,
@@ -11587,6 +11594,9 @@ fn end_score_points(
         }
         EndScoreRule::EmptyHomeRooms => {
             (owner.farm.room_count() as u32).saturating_sub(owner.family_members)
+        }
+        EndScoreRule::OneFamilyMemberPerRoom { points } => {
+            u32::from(owner.farm.family_room_count() == owner.family_members as usize) * points
         }
         EndScoreRule::RoomMarkers => owner
             .farm

@@ -23013,6 +23013,30 @@ mod tests {
     }
 
     #[test]
+    fn wooden_gable_needs_exact_family_occupancy_including_a_converted_family_room() {
+        let card = CardId::WoodenGable;
+        let mut game = fixture(0, [vec![card], vec![], vec![], vec![], vec![]]);
+        activate(&mut game, 0, card);
+        assert_eq!(game.calculate_outcome().scores[0].cards, 3);
+        game.state.players[0].workers.push(None);
+        assert_eq!(game.calculate_outcome().scores[0].cards, 0);
+        let stable = farm::CellId::new(2, 0).unwrap();
+        game.state.players[0].farm = game.state.players[0]
+            .farm
+            .plan(farm::FarmPlan::Build {
+                rooms: vec![],
+                stables: vec![stable],
+            })
+            .unwrap()
+            .0
+            .convert_stable_to_family_room(stable)
+            .unwrap();
+        assert_eq!(game.calculate_outcome().scores[0].cards, 3);
+        game.state.players[0].workers.pop();
+        assert_eq!(game.calculate_outcome().scores[0].cards, 0);
+    }
+
+    #[test]
     fn tavern_keeper_pays_once_at_harvest_and_scores_each_empty_home_room() {
         let card = CardId::TavernKeeper;
         let mut game = fixture(0, [vec![card], vec![], vec![], vec![], vec![]]);
