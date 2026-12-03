@@ -5248,6 +5248,36 @@ mod tests {
     }
 
     #[test]
+    fn epsilon_clockwork_man_counts_for_tutor_without_triggering_patron() {
+        let mut game = fixture();
+        let man = CardId::ClockworkMan;
+        game.state.card_table = CardTable::new([
+            vec![man, CardId::Tutor, CardId::Patron],
+            vec![],
+            vec![],
+            vec![],
+            vec![],
+        ])
+        .unwrap();
+        for card in [CardId::Tutor, CardId::Patron] {
+            direct_play(&mut game, 0, card, CostChoice::Resources);
+        }
+        assert!(
+            game.card_choices_for_card_at(0, "occupation", man)
+                .is_empty()
+        );
+        let before = game.calculate_outcome().scores[0].cards;
+        let food = game.state.players[0].inventory.get(&Good::Food).copied();
+        acquire_at(&mut game, "starting_player", man, CostChoice::Resources);
+        assert_eq!(game.state.card_table.occupation_count(0).unwrap(), 3);
+        assert_eq!(game.calculate_outcome().scores[0].cards, before + 2);
+        assert_eq!(
+            game.state.players[0].inventory.get(&Good::Food).copied(),
+            food
+        );
+    }
+
+    #[test]
     fn epsilon_brazier_uses_one_food_conversion_across_all_ingredients_per_feeding() {
         let mut game = fixture();
         let card = CardId::Brazier;

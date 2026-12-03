@@ -3916,6 +3916,7 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
         CardId::CattleMarket => (CardKind::MinorImprovement, goods(&[(Sheep, 1)]), 0, 0),
         CardId::GoosePond => (CardKind::MinorImprovement, Inventory::new(), 3, 1),
         CardId::ChickenCoop => (CardKind::MinorImprovement, Inventory::new(), 0, 1),
+        CardId::ClockworkMan => (CardKind::MinorImprovement, goods(&[(Stone, 1)]), 0, 1),
         CardId::Brazier => (
             CardKind::MinorImprovement,
             goods(&[(Wood, 1), (Clay, 1)]),
@@ -4677,7 +4678,8 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
             a.effect = AbilityEffect::ClaimMinerStone;
             d.abilities.push(a);
         }
-        CardId::BackDoor
+        CardId::ClockworkMan
+        | CardId::BackDoor
         | CardId::WildBreeding
         | CardId::Raspberries
         | CardId::GoldMedal
@@ -11685,11 +11687,12 @@ fn threshold_points(value: u32, thresholds: &[(u32, u32)]) -> u32 {
         .unwrap_or(0)
 }
 pub(crate) fn counts_as_occupation(card: CardId) -> bool {
-    card != CardId::JobSeeker && metadata(card).kind == CardKind::Occupation
+    card == CardId::ClockworkMan
+        || (card != CardId::JobSeeker && metadata(card).kind == CardKind::Occupation)
 }
 fn occupation_score_weight(card: CardId, player: &ScorePlayerContext<'_>) -> u32 {
-    if metadata(card).kind != CardKind::Occupation
-        || (card == CardId::JobSeeker && player.owned_cards.contains(&card))
+    if !counts_as_occupation(card)
+        && (card != CardId::JobSeeker || player.owned_cards.contains(&card))
     {
         0
     } else if card == CardId::Academic && player.owned_cards.contains(&card) {
@@ -12237,10 +12240,7 @@ fn end_score_points(
             let occupations = owner
                 .played_cards
                 .iter()
-                .filter(|&&(card, _)| {
-                    metadata(card).kind == CardKind::Occupation
-                        && (card != CardId::JobSeeker || !owner.owned_cards.contains(&card))
-                })
+                .filter(|&&(card, _)| occupation_score_weight(card, owner) > 0)
                 .count() as u32;
             if occupations == *count { *points } else { 0 }
         }
