@@ -1483,6 +1483,7 @@ pub enum GrantedAction {
         cost: Inventory,
     },
     WhiteBrazilianStable,
+    BuildStablesAtOrdinaryCost,
     StableDelivery {
         cost: Inventory,
     },
@@ -3807,6 +3808,7 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
         CardId::Vampire => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::InstituteFounder => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::WhiteBrazilian => (CardKind::Occupation, Inventory::new(), 0, 0),
+        CardId::AppleMan => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::SchlachterChurch => (
             CardKind::MinorImprovement,
             goods(&[(Wood, 1), (Clay, 1), (Stone, 1)]),
@@ -11402,6 +11404,29 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
         }
         CardId::WhiteBrazilian => {
             d.prerequisite = Prerequisite::UnusedTopFarmRowWithAvailableStable
+        }
+        CardId::AppleMan => {
+            let mut work = ability(Target::ReturnHome, Selector::Owner, vec![]);
+            work.trigger.boundary = Boundary::End;
+            work.execution = Execution::Optional;
+            work.limit = Limit::OncePerRound;
+            work.effect = AbilityEffect::ChooseGrantAction {
+                actions: [
+                    GrantedAction::Plow {
+                        maximum_fields: 1,
+                        cost: Inventory::new(),
+                    },
+                    GrantedAction::Fence,
+                    GrantedAction::BuildStablesAtOrdinaryCost,
+                ]
+                .into_iter()
+                .map(|action| GrantedAction::AfterPayingSupply {
+                    payment: goods(&[(Vegetable, 1)]),
+                    action: Box::new(action),
+                })
+                .collect(),
+            };
+            d.abilities.push(work);
         }
         CardId::Alm => {
             d.modifiers.push(Modifier::CardAnimalPen {

@@ -8936,6 +8936,45 @@ mod tests {
         game
     }
     #[test]
+    fn bi_apple_man_buys_a_workerless_ordinary_stable_action_during_return_home() {
+        let card = CardId::AppleMan;
+        let mut game = harvest_card_fixture(card);
+        game.state.players[0].inventory = goods(&[(Good::Vegetable, 1), (Good::Wood, 4)]);
+        run_until(&mut game, "apple-man-offer", |game| {
+            game.timing_observation().is_some_and(|timing| {
+                timing
+                    .choices
+                    .iter()
+                    .any(|choice| choice.source_card == card)
+            })
+        });
+        assert_eq!(game.timing_observation().unwrap().operation.target, "return-home-phase");
+        let action = game.legal_actions().into_iter().find(|command| matches!(command,
+            Command::ChooseEffectOption { player: 0, option: EffectOption::GrantAction { action }, .. }
+                if *action.base_action() == cards::GrantedAction::BuildStablesAtOrdinaryCost
+        )).unwrap();
+        game.apply("apple-man-pay", action).unwrap();
+        let two_stables =
+            |game: &Game| {
+                game.legal_actions().into_iter().find(|command| matches!(command,
+            Command::ChooseFarm { player: 0, plan: FarmPlan::Build { rooms, stables }, .. }
+                if rooms.is_empty() && stables.len() == 2
+        ))
+            };
+        run_until(&mut game, "apple-man-stables", |game| {
+            two_stables(game).is_some()
+        });
+        let plan = two_stables(&game).unwrap();
+        game.apply("apple-man-build", plan).unwrap();
+        run_until(&mut game, "apple-man-harvest", |game| {
+            game.state.phase == Phase::Harvest && game.state.pending.is_none()
+        });
+        assert_eq!(game.state.players[0].farm.stables().len(), 2);
+        assert!(game.state.players[0].inventory.is_empty());
+        assert!(game.state.players[0].workers.iter().all(Option::is_none));
+    }
+
+    #[test]
     fn bi_linen_weaver_rotates_one_physical_occupation_and_restores_its_original_discount() {
         let card = CardId::LinenWeaver;
         let mut game = Game::new(7, 0).unwrap();

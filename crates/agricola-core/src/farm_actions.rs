@@ -283,6 +283,9 @@ impl Game {
             (cards::GrantedAction::WhiteBrazilianStable, FarmPlan::Build { rooms, stables }) => {
                 rooms.is_empty() && matches!(stables.as_slice(), [cell] if self.white_brazilian_stable_sites(player).contains(cell))
             }
+            (cards::GrantedAction::BuildStablesAtOrdinaryCost, FarmPlan::Build { rooms, stables }) => {
+                rooms.is_empty() && !stables.is_empty() && stables.len() <= self.available_stable_pieces(player, &self.state.players[player].farm, Some(action))
+            }
             (cards::GrantedAction::DevelopFarmCell { cell }, plan) => {
                 let farm = &self.state.players[player].farm;
                 match plan {
@@ -1548,6 +1551,7 @@ impl Game {
                         | cards::GrantedAction::BuildStable { .. }
                         | cards::GrantedAction::BuildBeeStable
                         | cards::GrantedAction::StableDelivery { .. }
+                        | cards::GrantedAction::BuildStablesAtOrdinaryCost
                         | cards::GrantedAction::BuildUpToTwoStables { .. }
                         | cards::GrantedAction::BuildRoom { .. }
                         | cards::GrantedAction::BuildRoomAtOrdinaryCost { .. }
@@ -2888,6 +2892,14 @@ impl Game {
                 action,
                 &actor.inventory,
             ));
+        }
+        if granted.is_some_and(|action| {
+            matches!(
+                action.base_action(),
+                cards::GrantedAction::BuildStablesAtOrdinaryCost
+            )
+        }) {
+            choices = self.build_choices(player, &actor.inventory, false, true);
         }
         let choices: Vec<_> = choices
             .into_iter()
