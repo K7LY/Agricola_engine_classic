@@ -1853,6 +1853,10 @@ pub enum EndScoreRule {
     StableCountThresholds {
         thresholds: [(u32, u32); 2],
     },
+    NegativeAnimalCategoryBonus {
+        minimum: u32,
+        points: u32,
+    },
     MissingAnimalTypeBonus {
         points: u32,
     },
@@ -4019,6 +4023,7 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
         CardId::MinimumWage => (CardKind::MinorImprovement, Inventory::new(), 0, 0),
         CardId::RowBoat => (CardKind::MinorImprovement, goods(&[(Wood, 1)]), 1, 1),
         CardId::WoodenShoes => (CardKind::MinorImprovement, goods(&[(Wood, 1)]), 0, 0),
+        CardId::Brabant => (CardKind::MinorImprovement, Inventory::new(), 0, 0),
         CardId::StoneBank => (CardKind::MinorImprovement, Inventory::new(), 1, 0),
         CardId::WaterHouse => (
             CardKind::MinorImprovement,
@@ -6595,6 +6600,12 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
         CardId::Hayloft => d.modifiers.push(Modifier::EndScore {
             rule: EndScoreRule::StableCountThresholds {
                 thresholds: [(3, 1), (4, 2)],
+            },
+        }),
+        CardId::Brabant => d.modifiers.push(Modifier::EndScore {
+            rule: EndScoreRule::NegativeAnimalCategoryBonus {
+                minimum: 2,
+                points: 5,
             },
         }),
         CardId::Horse => d.modifiers.push(Modifier::EndScore {
@@ -12526,10 +12537,10 @@ fn taxidermist_score_count(ctx: &ScoreContext<'_>, player: usize, animal: Animal
         .unwrap_or(0);
     animal_count(owner.inventory, animal).saturating_add(stored)
 }
-fn missing_animal_count(inventory: &Inventory) -> u32 {
+fn missing_animal_count(ctx: &ScoreContext<'_>, player: usize) -> u32 {
     [Animal::Sheep, Animal::Boar, Animal::Cattle]
         .into_iter()
-        .filter(|&animal| animal_count(inventory, animal) == 0)
+        .filter(|&animal| taxidermist_score_count(ctx, player, animal) == 0)
         .count() as u32
 }
 fn highest_road_rank(ctx: &ScoreContext<'_>) -> u8 {
@@ -12596,6 +12607,7 @@ fn end_score_points(
     rule: &EndScoreRule,
     ctx: &ScoreContext<'_>,
     player: usize,
+    ignore_standard_negative_categories: bool,
 ) -> Result<i32, CardError> {
     let owner = ctx
         .players
@@ -12612,6 +12624,14 @@ fn end_score_points(
                 .contains(&(source, state.source.activation_event_id()))
     });
     let points = match rule {
+        EndScoreRule::NegativeAnimalCategoryBonus { minimum, points } => {
+            if !ignore_standard_negative_categories && missing_animal_count(ctx, player) >= *minimum
+            {
+                *points
+            } else {
+                0
+            }
+        }
         EndScoreRule::FishPondFood => {
             let food = state
                 .and_then(|s| match &s.holding {
@@ -12694,7 +12714,7 @@ fn end_score_points(
             })
             .count() as u32,
         EndScoreRule::SheepAndBoarPairsWithAllAnimals => {
-            if missing_animal_count(owner.inventory) == 0 {
+            if missing_animal_count(ctx, player) == 0 {
                 u32::from(animal_count(owner.inventory, Animal::Sheep) >= 2)
                     + u32::from(animal_count(owner.inventory, Animal::Boar) >= 2)
             } else {
@@ -13265,7 +13285,13 @@ fn end_score_provider_points(
             for &source in owner.owned_cards {
                 for modifier in &card(source)?.modifiers {
                     if let Modifier::EndScore { rule } = modifier {
-                        negative_card |= end_score_points(source, rule, ctx, player)? < 0;
+                        negative_card |= end_score_points(
+                            source,
+                            rule,
+                            ctx,
+                            player,
+                            ignore_standard_negative_categories,
+                        )? < 0;
                     }
                 }
             }
@@ -13312,7 +13338,7 @@ pub fn evaluate_end_score(
                 }))
             })
     };
-    let missing_animals = missing_animal_count(owner.inventory);
+    let missing_animals = missing_animal_count(ctx, player);
     let missing_animal_bonus = owner
         .owned_cards
         .iter()
@@ -13507,7 +13533,13 @@ pub fn evaluate_end_score(
                 | Modifier::AdditionalActionSpace { .. }
                 | Modifier::ActionSpaceFoodFee { .. } => Ok(sum),
                 Modifier::EndScore { rule } => sum
-                    .checked_add(adjusted(end_score_points(id, rule, ctx, player)?)?)
+                    .checked_add(adjusted(end_score_points(
+                        id,
+                        rule,
+                        ctx,
+                        player,
+                        ignore_standard_negative_categories,
+                    )?)?)
                     .ok_or(CardError::QuantityOverflow),
                 Modifier::SkipNextFullHarvest
                 | Modifier::SharedFieldConversion { .. }
@@ -19638,6 +19670,47 @@ mod tests {
             let result = evaluate_end_score(&context, 0, base_score(farm, &inventory)).unwrap();
             assert_eq!(result.cards, bonus);
             assert_eq!(farm.score(&inventory).unused_cells, unused);
+        }
+    }
+
+    #[test]
+    fn brabant_uses_the_owners_negative_animal_categories() {
+        let farm = Farm::new();
+        for (animals, owned, bonus) in [
+            (vec![], vec![CardId::Brabant], 5),
+            (vec![Good::Sheep], vec![CardId::Brabant], 5),
+            (vec![Good::Sheep, Good::Boar], vec![CardId::Brabant], 0),
+            (vec![], vec![CardId::Brabant, CardId::YeomanFarmer], 0),
+        ] {
+            let inventory: Inventory = animals.into_iter().map(|g| (g, 1)).collect();
+            let played: Vec<_> = owned
+                .iter()
+                .enumerate()
+                .map(|(i, &c)| (c, i as u64 + 1))
+                .collect();
+            let player = ScorePlayerContext {
+                family_members: 2,
+                worked_people_in_round14: 0,
+                external_crops: Inventory::new(),
+                farm: &farm,
+                inventory: &inventory,
+                housing: &[],
+                owned_cards: &owned,
+                played_cards: &played,
+            };
+            let ctx = ScoreContext {
+                players: &[player],
+                card_animal_states: &[],
+            };
+            let base = base_score(&farm, &inventory);
+            let expected_animals = if owned.contains(&CardId::YeomanFarmer) {
+                0
+            } else {
+                base.animals
+            };
+            let score = evaluate_end_score(&ctx, 0, base).unwrap();
+            assert_eq!(score.cards, bonus);
+            assert_eq!(score.animals, expected_animals);
         }
     }
 
