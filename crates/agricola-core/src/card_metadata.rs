@@ -328,6 +328,7 @@ impl CardId {
     pub const PasteurizationExpert: Self = Self(115098);
     pub const PearPeeler: Self = Self(115099);
     pub const Prefect: Self = Self(115102);
+    pub const Prosecutor: Self = Self(115103);
     pub const SailboatConstructor: Self = Self(115106);
     pub const SculptorsSon: Self = Self(115107);
     pub const StageStar: Self = Self(115109);
@@ -1195,7 +1196,7 @@ impl CardId {
     pub const TurkeyBreeder: Self = Self(115114);
     pub const Boatswain: Self = Self(115066);
     pub const CabbageLover: Self = Self(115067);
-    pub const IMPLEMENTED: [Self; 1006] = [
+    pub const IMPLEMENTED: [Self; 1007] = [
         Self::TurkeyBreeder,
         Self::FencingMaster,
         Self::Miser,
@@ -2115,6 +2116,7 @@ impl CardId {
         Self::Mastermind,
         Self::Prefect,
         Self::SculptorsSon,
+        Self::Prosecutor,
         Self::Harvester,
         Self::HeadOfTheRevolution,
         Self::ImmigrantsSon,

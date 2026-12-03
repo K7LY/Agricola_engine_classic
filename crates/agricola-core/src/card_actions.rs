@@ -444,6 +444,30 @@ impl Game {
             + self.planted_card_field_count(player_index, crop)
     }
 
+    fn opponents_with_more_improvements(&self, player: usize) -> u32 {
+        if self
+            .state
+            .card_table
+            .rule_source(player, CardId::Prosecutor)
+            .is_none()
+        {
+            return 0;
+        }
+        let count = |owner| {
+            self.state
+                .card_table
+                .owned(owner)
+                .expect("valid seat")
+                .iter()
+                .filter(|&&card| cards::metadata(card).kind != cards::CardKind::Occupation)
+                .count()
+        };
+        let own = count(player);
+        (0..PLAYER_COUNT)
+            .filter(|&other| other != player && count(other) > own)
+            .count() as u32
+    }
+
     pub(crate) fn card_farm_facts(&self, player: usize) -> cards::FarmFacts {
         let empty_crop_fields = self.empty_crop_field_count(player);
         let grain_plantings = self.planted_crop_stack_count(player, farm::Crop::Grain);
@@ -490,6 +514,7 @@ impl Game {
             begging_cards: 0,
             owned_sheep: 0,
             opponent_owns_well: false,
+            opponents_with_more_improvements: self.opponents_with_more_improvements(player.id),
             back_door_possible: false,
             saxophone_possible: false,
             pig_wallow_possible: false,
