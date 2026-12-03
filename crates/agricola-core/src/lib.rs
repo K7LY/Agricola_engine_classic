@@ -2,7 +2,7 @@
 //!
 //! This is deliberately not a complete Agricola engine. Unsupported action
 //! branches remain visible and reject execution. The trace exposes extension
-//! points. Ten majors and 782 handcards execute through explicit effects;
+//! points. Ten majors and 783 handcards execute through explicit effects;
 //! the remaining physical cards are dealt but reject unsupported play.
 
 use serde::{Deserialize, Serialize};
@@ -4332,6 +4332,17 @@ impl Game {
             }) {
                 return Err(RuleError::InvalidSnapshot(
                     "retained pasture source is absent from card history".into(),
+                ));
+            }
+            if actor.farm.independent_field_plowing()
+                != self
+                    .state
+                    .card_table
+                    .owned(player)
+                    .is_ok_and(|owned| owned.contains(&CardId::LandscapeDesign))
+            {
+                return Err(RuleError::InvalidSnapshot(
+                    "field plowing rule differs from its improvement".into(),
                 ));
             }
             if actor.farm.shared_wall_source()

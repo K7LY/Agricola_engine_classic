@@ -284,9 +284,18 @@ pub(crate) fn room_marker_material(card: crate::cards::CardId) -> Option<Good> {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum LandscapeFields {
+    IndependentPlowing,
+    ExistingGroups,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct FarmState {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    landscape_fields: Option<LandscapeFields>,
     detached_pastures: Vec<DetachedPasture>,
     material: HouseMaterial,
     cells: [Cell; 15],
@@ -745,6 +754,7 @@ impl Farm {
         cells[0] = Cell::Room;
         cells[1] = Cell::Room;
         Self(FarmState {
+            landscape_fields: None,
             material: HouseMaterial::Wood,
             cells,
             stone_rooms: BTreeSet::new(),
@@ -1433,7 +1443,21 @@ impl Farm {
             .filter(|&cell| self.adjacent_to_room(cell))
             .collect()
     }
+    pub(crate) fn independent_field_plowing(&self) -> bool {
+        self.0.landscape_fields == Some(LandscapeFields::IndependentPlowing)
+    }
+    pub(crate) fn set_independent_field_plowing(&mut self, active: bool) {
+        if active {
+            self.0.landscape_fields = Some(LandscapeFields::IndependentPlowing);
+        } else if self.independent_field_plowing() {
+            self.0.landscape_fields = (!connected(&self.fields().into_iter().collect()))
+                .then_some(LandscapeFields::ExistingGroups);
+        }
+    }
     pub fn legal_field_cells(&self) -> Vec<CellId> {
+        if self.independent_field_plowing() {
+            return self.construction_empty_cells();
+        }
         let fields = self.fields();
         self.construction_empty_cells()
             .into_iter()
@@ -2038,7 +2062,7 @@ impl Farm {
                 }
                 unique(&cells)?;
                 let empty = self.empty_cells();
-                for cell in cells {
+                for &cell in &cells {
                     if !empty.contains(&cell) {
                         return Err(invalid(
                             "field requires an empty unfenced cell without a stable",
@@ -2052,8 +2076,17 @@ impl Farm {
                         .ok_or_else(|| invalid("field IDs exhausted"))?;
                     next.0.cells[cell.index()] = Cell::Field { id, stacks: vec![] };
                 }
-                if !connected(&next.fields().into_iter().collect()) {
-                    return Err(invalid("all fields must be orthogonally connected"));
+                let legal = match self.0.landscape_fields {
+                    Some(LandscapeFields::IndependentPlowing) => {
+                        connected(&cells.into_iter().collect())
+                    }
+                    Some(LandscapeFields::ExistingGroups) if !self.fields().is_empty() => {
+                        connected_from(&next.fields().into_iter().collect(), self.fields())
+                    }
+                    _ => connected(&next.fields().into_iter().collect()),
+                };
+                if !legal {
+                    return Err(invalid("new fields must satisfy field adjacency"));
                 }
             }
             FarmPlan::ReplaceStablesWithFields { stables, cells } => {
@@ -2594,7 +2627,7 @@ impl Farm {
                 "house must contain the two original rooms and remain connected".into(),
             ));
         }
-        if !connected(&self.fields().into_iter().collect()) {
+        if self.0.landscape_fields.is_none() && !connected(&self.fields().into_iter().collect()) {
             return Err(FarmError::InvalidState(
                 "fields must remain connected".into(),
             ));
@@ -2791,8 +2824,10 @@ fn connected(cells: &BTreeSet<CellId>) -> bool {
     let Some(first) = cells.first() else {
         return true;
     };
-    let mut pending = vec![*first];
-    let mut seen = BTreeSet::from([*first]);
+    connected_from(cells, vec![*first])
+}
+fn connected_from(cells: &BTreeSet<CellId>, mut pending: Vec<CellId>) -> bool {
+    let mut seen = pending.iter().copied().collect::<BTreeSet<_>>();
     while let Some(cell) = pending.pop() {
         for next in cell.neighbors() {
             if cells.contains(&next) && seen.insert(next) {

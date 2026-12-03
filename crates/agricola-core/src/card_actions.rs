@@ -2711,6 +2711,18 @@ impl Game {
                             .map_err(|error| RuleError::InvalidFarmPlan(error.to_string()))?;
                     }
                 }
+                if outcome.quote.card == CardId::LandscapeDesign
+                    || outcome
+                        .quote
+                        .return_cards
+                        .contains(&CardId::LandscapeDesign)
+                {
+                    self.state.players[pending.player]
+                        .farm
+                        .set_independent_field_plowing(
+                            outcome.quote.card == CardId::LandscapeDesign,
+                        );
+                }
                 let wall_source = self
                     .state
                     .card_table

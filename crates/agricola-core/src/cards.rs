@@ -1803,6 +1803,7 @@ pub struct ScheduledReceipt {
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum EndScoreRule {
     FieldsWithOneNeighbor,
+    IsolatedFields,
     GovernorGeneral,
     UnusedRectangle,
     EmptyHomeRooms,
@@ -3738,6 +3739,7 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
             0,
             0,
         ),
+        CardId::LandscapeDesign => (CardKind::MinorImprovement, Inventory::new(), 0, 0),
         CardId::WoundedVeteran => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::FishingPier => (CardKind::MinorImprovement, goods(&[(Wood, 2)]), 1, 1),
         CardId::WoodenDraisine => (CardKind::MinorImprovement, goods(&[(Wood, 2)]), 0, 0),
@@ -7690,6 +7692,9 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
         CardId::Cypress => {
             d.prerequisite = Prerequisite::ExactFamilyMembersUsingFamily { count: 3 }
         }
+        CardId::LandscapeDesign => d.modifiers.push(Modifier::EndScore {
+            rule: EndScoreRule::IsolatedFields,
+        }),
         CardId::WoundedVeteran => {
             let mut food = ability(Target::Round, Selector::Owner, vec![gain(Food, 2)]);
             food.trigger.boundary = Boundary::Start;
@@ -13607,6 +13612,14 @@ fn end_score_points(
             HouseMaterial::Clay => *clay,
             HouseMaterial::Stone => *stone,
         },
+        EndScoreRule::IsolatedFields => {
+            let fields = owner.farm.fields();
+            let isolated = fields
+                .iter()
+                .filter(|cell| cell.neighbors().iter().all(|n| !fields.contains(n)))
+                .count() as u32;
+            isolated.saturating_sub(2).min(3)
+        }
         EndScoreRule::FieldsWithOneNeighbor => {
             let fields = owner.farm.fields();
             let endpoints = fields

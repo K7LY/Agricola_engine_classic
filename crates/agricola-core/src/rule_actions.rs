@@ -27706,6 +27706,97 @@ mod tests {
     }
 
     #[test]
+    fn pi_landscape_design_scores_isolated_fields_and_preserves_them_after_a_return() {
+        use crate::farm::{CellId, FarmPlan};
+        let card = CardId::LandscapeDesign;
+        let cell = |i| CellId::try_from(i).unwrap();
+        let plow = |ids: &[u8]| FarmPlan::Plow {
+            source: PlowSource::Ordinary,
+            cells: ids.iter().copied().map(cell).collect(),
+        };
+        let mut game = fixture(
+            0,
+            [
+                vec![card, CardId::FishingRod, CardId::MadonnaStatue],
+                vec![],
+                vec![],
+                vec![],
+                vec![],
+            ],
+        );
+        activate(&mut game, 0, CardId::FishingRod);
+        let original = game.state.players[0].farm.plan(plow(&[2])).unwrap().0;
+        assert!(original.plan(plow(&[14])).is_err());
+        game.state.players[0].farm = original;
+        apply(
+            &mut game,
+            Command::Place {
+                player: 0,
+                worker: 0,
+                space: "starting_player".into(),
+            },
+        );
+        extra_card_play_select(&mut game, card);
+        finish_retention_take(&mut game);
+        let farm = &game.state.players[0].farm;
+        assert!(farm.plan(plow(&[3, 14])).is_err());
+        assert!(farm.plan(plow(&[13, 14])).is_ok());
+        game.state.current_player = Some(0);
+        apply(
+            &mut game,
+            Command::Place {
+                player: 0,
+                worker: 1,
+                space: "plow_field".into(),
+            },
+        );
+        until(&mut game, |g| {
+            g.state
+                .pending
+                .as_ref()
+                .is_some_and(|p| p.stage == Stage::ActionChoice)
+        });
+        let choice = game
+            .legal_actions()
+            .into_iter()
+            .find(|c| matches!(c,Command::ChooseFarm{plan,..} if *plan==plow(&[14])))
+            .unwrap();
+        apply(&mut game, choice);
+        finish_retention_take(&mut game);
+        for (n, points) in [(10, 1), (4, 2), (6, 3)] {
+            game.state.players[0].farm = game.state.players[0].farm.plan(plow(&[n])).unwrap().0;
+            assert_eq!(game.calculate_outcome().scores[0].cards, points);
+        }
+        game.state.players[0].workers[0] = None;
+        game.state.current_player = Some(0);
+        apply(
+            &mut game,
+            Command::Place {
+                player: 0,
+                worker: 0,
+                space: "starting_player".into(),
+            },
+        );
+        let take = Command::ChooseCard {
+            player: 0,
+            card: CardId::MadonnaStatue,
+            cost: CostChoice::ReturnImprovements {
+                cards: vec![CardId::FishingRod, card],
+            },
+        };
+        until(&mut game, |g| g.legal_actions().contains(&take));
+        apply(&mut game, take);
+        finish_retention_take(&mut game);
+        let farm = &game.state.players[0].farm;
+        assert_eq!(farm.fields().len(), 5);
+        assert!(farm.validate().is_ok());
+        assert!(!farm.legal_field_cells().contains(&cell(8)));
+        assert!(farm.plan(plow(&[8])).is_err());
+        assert!(farm.plan(plow(&[3])).is_ok());
+        let restored: Game = serde_json::from_slice(&serde_json::to_vec(&game).unwrap()).unwrap();
+        assert_eq!(&restored.state.players[0].farm, farm);
+    }
+    #[test]
     fn pi_wounded_veteran_changes_the_take_before_gem_hunter_and_gets_round_food() {
         let veteran = CardId::WoundedVeteran;
         let mut game = take_retention_fixture(
