@@ -3948,7 +3948,8 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
         | CardId::VegetableSeller
         | CardId::Cosmographer
         | CardId::FarmLawyer
-        | CardId::SchoolDropout => (CardKind::Occupation, Inventory::new(), 0, 0),
+        | CardId::SchoolDropout
+        | CardId::Chaplain => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::FlemishPatriot => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::TrappistBeer => (CardKind::MinorImprovement, Inventory::new(), 0, 0),
         CardId::GoldWeigher => (CardKind::Occupation, Inventory::new(), 0, 0),
@@ -7756,6 +7757,12 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
             let mut reward = ability(Target::ActionUse, Selector::Owner, vec![]);
             reward.effect = AbilityEffect::ExtraAccumulationOnPlacement { ordinal: 2 };
             d.abilities.push(reward);
+        }
+        CardId::Chaplain => {
+            let mut extra = ability(Target::FamilyGrowth, Selector::OtherPlayer, vec![]);
+            extra.execution = Execution::Optional;
+            extra.effect = AbilityEffect::AdditionalPersonPlacement;
+            d.abilities.push(extra);
         }
         CardId::SchoolDropout => {
             for (target, boundary) in [

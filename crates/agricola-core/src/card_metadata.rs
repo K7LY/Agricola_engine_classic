@@ -959,7 +959,9 @@ impl CardId {
     pub const Cosmographer: Self = Self(112139);
     pub const FarmLawyer: Self = Self(112147);
     pub const SchoolDropout: Self = Self(112145);
-    pub const IMPLEMENTED: [Self; 800] = [
+    pub const Chaplain: Self = Self(112157);
+    pub const IMPLEMENTED: [Self; 801] = [
+        Self::Chaplain,
         Self::SchoolDropout,
         Self::FarmLawyer,
         Self::Cosmographer,
