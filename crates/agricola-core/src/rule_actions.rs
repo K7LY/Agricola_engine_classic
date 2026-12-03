@@ -4078,11 +4078,18 @@ impl Game {
         payer: usize,
         source: &AbilityReceiptSource,
     ) -> bool {
-        source.card() == CardId::ConArtist
-            && source.source.user() != payer
+        source.card() == CardId::ConArtist && self.other_traveling_action_active(payer, source)
+    }
+
+    pub(crate) fn other_traveling_action_active(
+        &self,
+        actor: usize,
+        source: &AbilityReceiptSource,
+    ) -> bool {
+        source.source.user() != actor
             && self.ability_payment_active(source.source.user(), source)
             && self.state.timing_frames.last().is_some_and(|frame| {
-                frame.context.actor == Some(payer)
+                frame.context.actor == Some(actor)
                     && frame.context.target() == Some(Target::ActionUse)
                     && frame.context.boundary == Boundary::After
                     && (frame.context.action_space.as_deref() == Some("traveling_players")
@@ -14063,6 +14070,10 @@ impl Game {
             let receipt_from = if let Some(purchase) = &animal_purchase {
                 GoodsSource::PlayerStock {
                     player: purchase.seller,
+                }
+            } else if binding.card() == CardId::StageStar {
+                GoodsSource::PlayerStock {
+                    player: binding.source.user(),
                 }
             } else if let Some(major) = chronicle_marker {
                 GoodsSource::MajorImprovementMarker {
@@ -34199,6 +34210,75 @@ mod tests {
                 .any(|candidate| candidate.id == reservation
                     && candidate.status == ReservationStatus::Completed)
         );
+    }
+
+    #[test]
+    fn fr_stage_star_transfers_personal_wood_only_for_another_traveling_players_use() {
+        let card = CardId::StageStar;
+        let mut game = fixture(0, [vec![card], vec![], vec![], vec![], vec![]]);
+        let play = |game: &mut Game| {
+            apply(
+                game,
+                Command::Place {
+                    player: 0,
+                    worker: 0,
+                    space: "occupation".into(),
+                },
+            );
+            extra_card_play_select(game, card);
+            finish_retention_take(game);
+        };
+        let wood = game.state.players[0].inventory[&Good::Wood];
+        let mut late = game.clone();
+        late.state.round = 5;
+        play(&mut late);
+        assert_eq!(late.state.players[0].inventory[&Good::Wood], wood);
+        game.state.round = 4;
+        play(&mut game);
+        assert_eq!(game.state.players[0].inventory[&Good::Wood], wood + 6);
+
+        let space = "p5_build_room_or_traveling_players";
+        game.state.current_player = Some(1);
+        apply(
+            &mut game,
+            Command::Place {
+                player: 1,
+                worker: 0,
+                space: space.into(),
+            },
+        );
+        until(&mut game, |game| {
+            game.state
+                .pending
+                .as_ref()
+                .is_some_and(|pending| pending.stage == Stage::ActionChoice)
+        });
+
+        let mut room = game.clone();
+        let build = room.legal_actions().into_iter().find(|command| matches!(command,
+            Command::ChooseFarm { plan: farm::FarmPlan::Build { rooms, .. }, .. } if rooms.len() == 1
+        )).unwrap();
+        apply(&mut room, build);
+        finish_retention_take(&mut room);
+        assert_eq!(room.state.players[0].inventory[&Good::Wood], wood + 6);
+
+        let mut empty = game.clone();
+        empty.state.players[0].inventory.remove(&Good::Wood);
+        let actor_wood = game.state.players[1].inventory[&Good::Wood];
+        apply(&mut empty, Command::ChooseTravelingPlayers { player: 1 });
+        finish_retention_take(&mut empty);
+        assert_eq!(empty.state.players[1].inventory[&Good::Wood], actor_wood);
+
+        apply(&mut game, Command::ChooseTravelingPlayers { player: 1 });
+        finish_retention_take(&mut game);
+        assert_eq!(game.state.players[0].inventory[&Good::Wood], wood + 5);
+        assert_eq!(game.state.players[1].inventory[&Good::Wood], actor_wood + 1);
+        assert!(game.state.lifecycle_trace.iter().any(|event| matches!(
+            &event.result,
+            Some(LifecycleResult::AbilityReceipt {
+                source, from: GoodsSource::PlayerStock { player: 0 }, goods: received, ..
+            }) if source.card() == card && received == &goods(&[(Good::Wood, 1)])
+        )));
     }
 
     #[test]

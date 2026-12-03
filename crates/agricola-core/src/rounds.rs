@@ -5957,6 +5957,18 @@ impl Game {
                             RuleError::InvalidDecision("receipt count overflow".into())
                         })?;
                 }
+                if source.card() == CardId::StageStar {
+                    let payer = source.source.user();
+                    if receipt_from != (GoodsSource::PlayerStock { player: payer })
+                        || goods != crate::goods(&[(Good::Wood, 1)])
+                        || !self.other_traveling_action_active(player, &source)
+                    {
+                        return Err(RuleError::InvalidDecision(
+                            "Stage Star requires another player's Traveling Players action".into(),
+                        ));
+                    }
+                    farm_actions::pay_inventory(&mut self.state.players[payer].inventory, &goods)?;
+                }
                 let from = if claimed_food {
                     if source.card() == CardId::FishHook
                         && (!self.ability_payment_active(player, &source)

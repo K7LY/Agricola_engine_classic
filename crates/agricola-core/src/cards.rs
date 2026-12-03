@@ -5157,7 +5157,8 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
         | CardId::Harvester
         | CardId::Workaholic
         | CardId::GoodFriend
-        | CardId::SailboatConstructor => (CardKind::Occupation, Inventory::new(), 0, 0),
+        | CardId::SailboatConstructor
+        | CardId::StageStar => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::DoveHunter
         | CardId::HeadOfTheRevolution
         | CardId::ParquetSetter
@@ -7278,6 +7279,26 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
             a.execution = Execution::Optional;
             a.effect = AbilityEffect::BuyActionAnimals;
             d.abilities.push(a);
+        }
+        CardId::StageStar => {
+            for selector in [
+                Selector::OtherPlayerActionSpace {
+                    space: "traveling_players",
+                },
+                Selector::OtherPlayerActionBranch {
+                    space: "p5_build_room_or_traveling_players",
+                    branch: ActionBranch::TravelingPlayers,
+                },
+            ] {
+                let mut reward = ability(Target::ActionUse, selector, vec![]);
+                reward.condition = Condition::OwnerHoldsGoods {
+                    goods: goods(&[(Wood, 1)]),
+                };
+                reward.effect = AbilityEffect::ReceiveTriggerActor {
+                    gains: vec![gain(Wood, 1)],
+                };
+                d.abilities.push(reward);
+            }
         }
         CardId::ConArtist => {
             for selector in [
@@ -17178,6 +17199,15 @@ pub fn on_play_with_facts(
                 .filter(|&round| round <= 14)
                 .collect(),
         }]);
+    }
+    if id == CardId::StageStar {
+        return Ok((round <= 4)
+            .then(|| Effect::Receive {
+                source: id,
+                goods: goods(&[(Good::Wood, 6)]),
+            })
+            .into_iter()
+            .collect());
     }
     if id == CardId::SailboatConstructor {
         return Ok(vec![Effect::ReserveConstructionMaterials {
