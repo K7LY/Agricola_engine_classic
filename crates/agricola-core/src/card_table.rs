@@ -98,6 +98,8 @@ pub struct PreparedPlay {
     occupation_food_cost: Option<u32>,
     #[serde(default)]
     contextual_play_cost: Inventory,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    gold_weigher_sources: Vec<crate::occupation_sources::RuleSource>,
     quote: PlayQuote,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     village_school_discount: Option<crate::Good>,
@@ -118,6 +120,9 @@ impl PreparedPlay {
     }
     pub fn occupation_food_cost(&self) -> Option<u32> {
         self.occupation_food_cost
+    }
+    pub(crate) fn gold_weigher_sources(&self) -> &[crate::occupation_sources::RuleSource] {
+        &self.gold_weigher_sources
     }
     pub fn contextual_play_cost(&self) -> &Inventory {
         &self.contextual_play_cost
@@ -959,12 +964,31 @@ impl CardTable {
         Ok(quote)
     }
 
+    fn gold_weigher_sources(
+        &self,
+        player: usize,
+        card: CardId,
+    ) -> Vec<crate::occupation_sources::RuleSource> {
+        if self.activation(CardId::GoldWeigher).is_none()
+            || !cards::card(card).is_ok_and(|definition| {
+                definition.kind != cards::CardKind::Occupation && definition.printed_points >= 2
+            })
+        {
+            return Vec::new();
+        }
+        (0..PLAYER_COUNT)
+            .filter(|&owner| owner != player)
+            .filter_map(|owner| self.rule_source(owner, CardId::GoldWeigher))
+            .collect()
+    }
+
     fn quote_with_context(
         &self,
         id: CardId,
         ctx: &PlayPlanContext<'_>,
         choice: CostChoice,
         contextual_cost: &Inventory,
+        improvement_fee: u32,
     ) -> Result<PlayQuote, TableError> {
         let (base, payment) = match choice {
             CostChoice::OccupationCardFood { budget, base } => (*base, Some(budget)),
@@ -972,6 +996,14 @@ impl CardTable {
         };
         let quote =
             Self::with_contextual_play_cost(cards::plan_play(id, ctx, base)?, contextual_cost)?;
+        let quote = if improvement_fee > 0 {
+            Self::with_contextual_play_cost(
+                quote,
+                &crate::goods(&[(crate::Good::Food, improvement_fee)]),
+            )?
+        } else {
+            quote
+        };
         if quote
             .return_cards
             .iter()
@@ -1054,6 +1086,7 @@ impl CardTable {
         }
         let owned_cards: Vec<_> = self.rule_cards(player)?.into_iter().collect();
         let other_player_occupations = self.other_player_minor_occupation_counts(player);
+        let gold_weigher_sources = self.gold_weigher_sources(player, id);
         let quote = self.quote_with_context(
             id,
             &PlayPlanContext {
@@ -1066,6 +1099,7 @@ impl CardTable {
             },
             choice.clone(),
             &contextual_play_cost,
+            gold_weigher_sources.len() as u32,
         )?;
         let resource_reduction_sources =
             self.chosen_resource_reduction_sources(player, id, &choice, farm)?;
@@ -1077,6 +1111,7 @@ impl CardTable {
             cost_choice: choice,
             occupation_food_cost,
             contextual_play_cost,
+            gold_weigher_sources,
             quote,
             village_school_discount: None,
         })
@@ -1240,6 +1275,7 @@ impl CardTable {
             cost_choice,
             occupation_food_cost,
             contextual_play_cost,
+            gold_weigher_sources,
             quote,
             village_school_discount,
         } = prepared;
@@ -1276,6 +1312,7 @@ impl CardTable {
             },
             cost_choice,
             &contextual_play_cost,
+            gold_weigher_sources.len() as u32,
         )?;
         if let Some(resource) = village_school_discount
             && !crate::village_school::reduce(&mut current.pay, resource)

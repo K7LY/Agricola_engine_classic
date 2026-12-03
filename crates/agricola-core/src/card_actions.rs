@@ -2558,6 +2558,21 @@ impl Game {
                     &mut self.state.players[pending.player].inventory,
                     &personal,
                 )?;
+                for source in prepared.gold_weigher_sources().iter().rev() {
+                    self.queue_card_receipts_from(
+                        CardId::GoldWeigher,
+                        source.activation_event_id(),
+                        pending.card_payment_event_id.expect("paid improvement fee"),
+                        [(
+                            source.user(),
+                            goods(&[(Good::Food, 1)]),
+                            GoodsSource::PlayerStock {
+                                player: pending.player,
+                            },
+                        )],
+                        pending.action_cause(),
+                    )?;
+                }
                 if animal_actions::has_animals(&prepared.quote().pay) {
                     self.invalidate_housing(pending.player);
                 }

@@ -5151,7 +5151,7 @@ impl Game {
                 activation_event_id,
                 goods,
             } => {
-                if card != CardId::Returnee
+                if !matches!(card, CardId::Returnee | CardId::GoldWeigher)
                     && self
                         .state
                         .card_table
@@ -5177,6 +5177,30 @@ impl Game {
                         &step.event.operation,
                         &goods,
                     )?
+                } else if card == CardId::GoldWeigher {
+                    let payer = self
+                        .state
+                        .pending
+                        .as_ref()
+                        .filter(|pending| {
+                            goods == crate::goods(&[(Good::Food, 1)])
+                                && pending.card_payment_event_id
+                                    == step.event.operation.parent_event_id
+                                && pending.stage == Stage::CardPaymentAfter
+                                && pending.card_play.as_ref().is_some_and(|play| {
+                                    play.gold_weigher_sources().iter().any(|source| {
+                                        source.user() == player
+                                            && source.activation_event_id() == activation_event_id
+                                    })
+                                })
+                        })
+                        .map(|pending| pending.player)
+                        .ok_or_else(|| {
+                            RuleError::InvalidDecision(
+                                "improvement fee has no settled payment".into(),
+                            )
+                        })?;
+                    GoodsSource::PlayerStock { player: payer }
                 } else if card == CardId::Spittoon {
                     let payer = self.spittoon_neighbor(player, activation_event_id)?;
                     if !matches!(&step.event.subject, Some(LifecycleSubject::ImmediateCardReceipt { from: GoodsSource::PlayerStock { player }, .. }) if *player == payer)

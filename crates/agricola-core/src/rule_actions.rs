@@ -28825,6 +28825,52 @@ mod tests {
     }
 
     #[test]
+    fn fl_gold_weigher_requires_actual_food_to_play_another_players_printed_point_improvement() {
+        let card = CardId::GoldWeigher;
+        let oven = CardId::ClayOven;
+        let bonus_only = CardId::Brakelhuhner;
+        let mut game = fixture(0, [vec![bonus_only], vec![card], vec![], vec![], vec![]]);
+        activate(&mut game, 1, card);
+        let space = "major_or_minor";
+        crate::set_current_round_space_for_test(&mut game, space);
+        game.state.players[0].inventory.insert(Good::Food, 2);
+        assert!(
+            !game
+                .card_choices_for_card_at(0, space, bonus_only)
+                .is_empty()
+        );
+        game.state.players[0].inventory.remove(&Good::Food);
+        assert!(game.card_choices_for_card_at(0, space, oven).is_empty());
+        game.state.players[0].inventory.insert(Good::Food, 1);
+        assert!(!game.card_choices_for_card_at(0, space, oven).is_empty());
+
+        let food_before = game.state.players[1].inventory[&Good::Food];
+        apply(
+            &mut game,
+            Command::Place {
+                player: 0,
+                worker: 0,
+                space: space.into(),
+            },
+        );
+        extra_card_play_select(&mut game, oven);
+        until(&mut game, |game| {
+            game.state.players[1].inventory[&Good::Food] == food_before + 1
+        });
+        assert!(!game.state.card_table.owned(0).unwrap().contains(&oven));
+        assert!(!game.state.players[0].inventory.contains_key(&Good::Food));
+        finish_retention_take(&mut game);
+        assert!(game.state.card_table.owned(0).unwrap().contains(&oven));
+        assert_eq!(
+            game.state.players[1].inventory[&Good::Food],
+            food_before + 1
+        );
+        assert!(game.state.lifecycle_trace.iter().any(|event| matches!(&event.result,
+            Some(LifecycleResult::ImmediateCardReceipt { card: source, goods: paid, from: GoodsSource::PlayerStock { player: 0 }, .. })
+                if *source == card && *paid == goods(&[(Good::Food, 1)]))));
+    }
+
+    #[test]
     fn fl_returnee_reserves_grain_from_the_last_space_until_the_next_round() {
         let card = CardId::Returnee;
         let space = "grain_seeds";
