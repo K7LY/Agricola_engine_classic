@@ -31396,6 +31396,102 @@ mod tests {
     }
 
     #[test]
+    fn tenant_farmer_order_changes_pasteurization_expert_withdrawals() {
+        let tenant = CardId::TenantFarmer;
+        let expert = CardId::PasteurizationExpert;
+        let mut game = fixture(0, [vec![tenant, expert], vec![], vec![], vec![], vec![]]);
+        activate(&mut game, 0, expert);
+        apply(
+            &mut game,
+            Command::Place {
+                player: 0,
+                worker: 0,
+                space: "occupation".into(),
+            },
+        );
+        extra_card_play_select(&mut game, tenant);
+        until(&mut game, |game| {
+            game.immediate_card_choice_observation().is_some()
+        });
+
+        let test_order = |mut game: Game, first, second, expected| {
+            let choose = |game: &mut Game, good| {
+                apply(
+                    game,
+                    Command::ChooseImmediateCardEffect {
+                        player: 0,
+                        source_card: tenant,
+                        option: ImmediateCardOption::Receive {
+                            goods: goods(&[(good, 1)]),
+                        },
+                    },
+                );
+            };
+            choose(&mut game, first);
+            for _ in 0..100 {
+                if game.immediate_card_choice_observation().is_some() {
+                    break;
+                }
+                let command = game.recommend().expect("settle first animal");
+                apply(&mut game, command);
+            }
+            assert_eq!(
+                game.immediate_card_choice_observation()
+                    .unwrap()
+                    .options
+                    .len(),
+                2
+            );
+            choose(&mut game, second);
+            finish_retention_take(&mut game);
+            let receipts: Vec<_> = game
+                .state
+                .lifecycle_trace
+                .iter()
+                .filter(|event| event.boundary.is_none())
+                .filter_map(|event| match &event.result {
+                    Some(LifecycleResult::ImmediateCardReceipt { card, goods, .. })
+                        if *card == tenant =>
+                    {
+                        Some((event.operation.event_id, goods.clone()))
+                    }
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(receipts.len(), 3);
+            assert_eq!(receipts[0].1, goods(&[(first, 1)]));
+            assert_eq!(receipts[1].1, goods(&[(second, 1)]));
+            assert_eq!(
+                receipts
+                    .iter()
+                    .map(|(id, _)| id)
+                    .collect::<BTreeSet<_>>()
+                    .len(),
+                3
+            );
+            let stock = game
+                .card_stock_observations()
+                .into_iter()
+                .find(|stock| stock.card == expert)
+                .unwrap();
+            assert_eq!(stock.goods, expected);
+        };
+
+        test_order(
+            game.clone(),
+            Good::Boar,
+            Good::Sheep,
+            vec![Good::Boar, Good::Sheep, Good::Cattle],
+        );
+        test_order(
+            game,
+            Good::Sheep,
+            Good::Boar,
+            vec![Good::Sheep, Good::Cattle],
+        );
+    }
+
+    #[test]
     fn fr_pasteurization_expert_uses_completed_receipt_and_a_second_animal_receipt() {
         let card = CardId::PasteurizationExpert;
         let mut game = fixture(0, [vec![card], vec![], vec![], vec![], vec![]]);

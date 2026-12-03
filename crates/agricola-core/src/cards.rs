@@ -16586,6 +16586,7 @@ pub enum Effect {
     PlaceFishPond,
     PlaceCosmography,
     PrepareStrollerStock,
+    ChooseTenantAnimalReceiptOrder,
     ReturnEmptyField,
     DiscountNextFamilyFeeding,
     PlaceBackDoorFamily,
@@ -17300,10 +17301,7 @@ pub fn on_play_with_facts(
         }]);
     }
     if id == CardId::TenantFarmer {
-        return Ok(vec![Effect::Receive {
-            source: id,
-            goods: goods(&[(Good::Sheep, 1), (Good::Boar, 1), (Good::Cattle, 1)]),
-        }]);
+        return Ok(vec![Effect::ChooseTenantAnimalReceiptOrder]);
     }
     if id == CardId::Hammer {
         return Ok(vec![
