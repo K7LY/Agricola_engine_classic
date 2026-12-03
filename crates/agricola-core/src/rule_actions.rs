@@ -23013,6 +23013,53 @@ mod tests {
     }
 
     #[test]
+    fn early_grain_harvests_one_per_grain_field_without_a_full_harvest_and_passes_left() {
+        let card = CardId::EarlyGrain;
+        let mut game = fixture(0, [vec![card], vec![], vec![], vec![], vec![]]);
+        let cells = [2, 3, 4].map(|x| farm::CellId::new(x, 0).unwrap());
+        let actor = &mut game.state.players[0];
+        actor.inventory.clear();
+        actor.farm = actor
+            .farm
+            .plan(farm::FarmPlan::Plow {
+                source: PlowSource::Ordinary,
+                cells: cells.to_vec(),
+            })
+            .unwrap()
+            .0
+            .plan(farm::FarmPlan::Sow {
+                plantings: [farm::Crop::Grain, farm::Crop::Vegetable, farm::Crop::Grain]
+                    .into_iter()
+                    .zip(cells)
+                    .map(|(crop, cell)| farm::Planting {
+                        crop,
+                        site: cell.into(),
+                    })
+                    .collect(),
+            })
+            .unwrap()
+            .0;
+        apply(
+            &mut game,
+            Command::Place {
+                player: 0,
+                worker: 0,
+                space: "starting_player".into(),
+            },
+        );
+        extra_card_play_select(&mut game, card);
+        finish_retention_take(&mut game);
+        let actor = &game.state.players[0];
+        assert_eq!(actor.inventory, goods(&[(Good::Grain, 2)]));
+        assert_eq!(
+            cells.map(|cell| actor.farm.field_stacks(cell)[0].count),
+            [2, 2, 2]
+        );
+        assert!(game.state.card_table.hand(1).unwrap().contains(&card));
+        assert_eq!(game.state.phase, Phase::Work);
+    }
+
+    #[test]
     fn employer_guests_are_available_only_on_the_reserved_round_and_do_not_join_the_household() {
         let card = CardId::Employer;
         let mut game = fixture(0, [vec![card], vec![], vec![], vec![], vec![]]);

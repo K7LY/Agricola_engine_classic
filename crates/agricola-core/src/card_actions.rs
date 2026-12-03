@@ -2570,6 +2570,17 @@ impl Game {
                                 pending.action_cause(),
                             )?;
                         }
+                        cards::Effect::HarvestOwnerGrainFields { .. } => {
+                            self.queue_early_grain(
+                                pending.player,
+                                &OperationRef {
+                                    event_id: source_activation_event_id,
+                                    parent_event_id: Some(pending.action_event_id),
+                                    target: "card-play".into(),
+                                },
+                                pending.action_cause(),
+                            )?;
+                        }
                         cards::Effect::HarvestOwnerFieldAndBreeding { source } => {
                             self.queue_owner_field_and_breeding_harvest(
                                 crate::card_table::CardPlayHistory {

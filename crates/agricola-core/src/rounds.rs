@@ -2609,13 +2609,27 @@ impl Game {
         player: usize,
         harvest_reed: bool,
     ) -> Result<(), RuleError> {
-        for source in self.harvest_sources(player) {
-            // Manure does not treat Reed Nursery's crop as grain.
-            if !harvest_reed && self.crop_good(player, source) == Ok(Good::Reed) {
-                continue;
-            }
+        // Manure does not treat Reed Nursery's crop as grain.
+        let sources = self
+            .harvest_sources(player)
+            .into_iter()
+            .filter(|&source| harvest_reed || self.crop_good(player, source) != Ok(Good::Reed))
+            .collect::<Vec<_>>();
+        self.queue_crop_harvest_sources(queue, phase, round, field_phase, player, sources)
+    }
+
+    fn queue_crop_harvest_sources(
+        &mut self,
+        queue: &mut VecDeque<LifecycleStep>,
+        phase: Phase,
+        round: u8,
+        origin: &OperationRef,
+        player: usize,
+        sources: Vec<CropStackRef>,
+    ) -> Result<(), RuleError> {
+        for source in sources {
             let first = queue.len();
-            let crop = self.operation("crop-harvest", Some(field_phase.event_id))?;
+            let crop = self.operation("crop-harvest", Some(origin.event_id))?;
             if matches!(
                 source,
                 CropStackRef::Card {
@@ -2684,6 +2698,39 @@ impl Game {
                 step.event.subject = Some(LifecycleSubject::CropStack { source });
             }
         }
+        Ok(())
+    }
+    pub(crate) fn queue_early_grain(
+        &mut self,
+        player: usize,
+        origin: &OperationRef,
+        action_cause: Option<ActionUseCause>,
+    ) -> Result<(), RuleError> {
+        let mut sites = BTreeSet::new();
+        let sources = self
+            .harvest_sources(player)
+            .into_iter()
+            .filter(|&source| {
+                self.crop_good(player, source) == Ok(Good::Grain)
+                    && self
+                        .crop_site(player, source)
+                        .is_some_and(|site| sites.insert(site))
+            })
+            .collect();
+        let mut steps = VecDeque::new();
+        self.queue_crop_harvest_sources(
+            &mut steps,
+            self.state.phase,
+            self.state.round,
+            origin,
+            player,
+            sources,
+        )?;
+        for step in &mut steps {
+            step.event.action_cause = action_cause;
+        }
+        steps.append(&mut self.state.lifecycle);
+        self.state.lifecycle = steps;
         Ok(())
     }
     pub(crate) fn queue_owner_field_and_breeding_harvest(

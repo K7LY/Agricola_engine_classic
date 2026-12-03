@@ -4135,6 +4135,7 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
         CardId::Heiress => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::Chef => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::WoodenGable => (CardKind::MinorImprovement, goods(&[(Wood, 2)]), 0, 0),
+        CardId::EarlyGrain => (CardKind::MinorImprovement, Inventory::new(), 0, 0),
         CardId::Employer => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::Canal => (CardKind::MinorImprovement, Inventory::new(), 2, 0),
         CardId::Bottles => (CardKind::MinorImprovement, Inventory::new(), 0, 4),
@@ -4592,6 +4593,7 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
                 | CardId::WoodenHutExtension
                 | CardId::ClayHutExtension
                 | CardId::HolidayPresent
+                | CardId::EarlyGrain
         ) {
             PlayDisposition::PassLeft
         } else {
@@ -9932,7 +9934,8 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
         | CardId::ParForceHunting
         | CardId::Schoolhouse
         | CardId::Businesswoman
-        | CardId::Employer => {}
+        | CardId::Employer
+        | CardId::EarlyGrain => {}
         CardId::ClayStarter => {}
         _ => unreachable!("definition match above rejects unsupported identities"),
     }
@@ -12515,6 +12518,9 @@ pub enum Effect {
     PayFencedOpponents {
         source: CardId,
     },
+    HarvestOwnerGrainFields {
+        source: CardId,
+    },
     HarvestOwnerFieldAndBreeding {
         source: CardId,
     },
@@ -13249,6 +13255,9 @@ pub fn on_play_with_facts(
             source: id,
             round: round + 1,
         }]);
+    }
+    if id == CardId::EarlyGrain {
+        return Ok(vec![Effect::HarvestOwnerGrainFields { source: id }]);
     }
     if id == CardId::Employer {
         return Ok(vec![Effect::ReserveGuests {
