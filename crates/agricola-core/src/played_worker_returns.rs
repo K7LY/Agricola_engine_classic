@@ -274,17 +274,19 @@ impl Game {
                         })
             });
         let actual_play = match source.card {
-            CardId::Bagpiper => std::iter::successors(self.state.pending.as_ref(), |action| {
-                action.suspended_pending.as_deref()
-            })
-            .any(|action| {
-                action.card_event_id == Some(source.event_id)
-                    && action
-                        .card_result
-                        .as_ref()
-                        .is_some_and(|result| result.card == source.card)
-                    && self.playing_family_return(source, action).as_ref() == Some(returned)
-            }),
+            CardId::Bagpiper | CardId::Discoverer => {
+                std::iter::successors(self.state.pending.as_ref(), |action| {
+                    action.suspended_pending.as_deref()
+                })
+                .any(|action| {
+                    action.card_event_id == Some(source.event_id)
+                        && action
+                            .card_result
+                            .as_ref()
+                            .is_some_and(|result| result.card == source.card)
+                        && self.playing_family_return(source, action).as_ref() == Some(returned)
+                })
+            }
             CardId::SlapdashRenovation => {
                 self.state
                     .pending
