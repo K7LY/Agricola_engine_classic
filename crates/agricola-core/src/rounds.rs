@@ -3321,6 +3321,14 @@ impl Game {
         player: usize,
         completion: PendingCompletion,
     ) -> Result<(), RuleError> {
+        if let PendingCompletion::AdditionalTimingPlacement { frame_id, key } = completion {
+            self.state.card_table.expire_occupation_lease(
+                crate::occupation_sources::LeaseExpiry::WorkTurnEnd {
+                    event_id: step.event.operation.event_id,
+                },
+            );
+            return self.resume_additional_card_placement(frame_id, key);
+        }
         if let Some((guest_owner, guest)) = self.delayed_guest_after_person_turn(player) {
             self.state.lifecycle.push_front(step.clone());
             self.open_delayed_guest_offer(guest_owner, guest)?;

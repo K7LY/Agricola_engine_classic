@@ -3143,6 +3143,7 @@ impl Game {
                 });
                 Ok(
                     if outcome.play_disposition != cards::PlayDisposition::Keep
+                        && !passes_after_card_reactions(outcome.quote.card)
                         && !(outcome.play_disposition == cards::PlayDisposition::ReturnOwnHand
                             && self.job_seeker_keeps_occupation(pending))
                     {
@@ -3185,38 +3186,52 @@ impl Game {
                         unreachable!("kept cards have no disposition step")
                     }
                 }
+                let passed_after_reactions = passes_after_card_reactions(result.card);
                 self.invalidate_housing(pending.player);
-                Ok(Stage::CardAfter)
+                if passed_after_reactions {
+                    self.finish_card_action(pending)
+                } else {
+                    Ok(Stage::CardAfter)
+                }
             }
             Stage::CardAfter => {
-                if self.state.players[pending.player].housing_pending {
-                    self.open_housing(
-                        pending.player,
-                        OperationRef {
-                            event_id: pending.card_event_id.expect("card activation ID"),
-                            parent_event_id: Some(pending.action_event_id),
-                            target: "card-play".into(),
-                        },
-                        0,
-                        pending.action_cause(),
-                    );
+                if pending.card_result.as_ref().is_some_and(|result| {
+                    passes_after_card_reactions(result.card) && result.passed_to.is_none()
+                }) {
+                    return Ok(Stage::CardDisposition);
                 }
-                if pending
-                    .granted_action
-                    .as_mut()
-                    .is_some_and(cards::GrantedAction::advance_improvement_sequence)
-                {
-                    Self::return_to_card_choice(pending);
-                    return Ok(Stage::ActionChoice);
-                }
-                Ok(if pending.completion.is_work_turn() {
-                    Stage::ActionUseAfter
-                } else {
-                    Stage::Handoff
-                })
+                self.finish_card_action(pending)
             }
             _ => Err(RuleError::DecisionRequired),
         }
+    }
+
+    fn finish_card_action(&mut self, pending: &mut Pending) -> Result<Stage, RuleError> {
+        if self.state.players[pending.player].housing_pending {
+            self.open_housing(
+                pending.player,
+                OperationRef {
+                    event_id: pending.card_event_id.expect("card activation ID"),
+                    parent_event_id: Some(pending.action_event_id),
+                    target: "card-play".into(),
+                },
+                0,
+                pending.action_cause(),
+            );
+        }
+        if pending
+            .granted_action
+            .as_mut()
+            .is_some_and(cards::GrantedAction::advance_improvement_sequence)
+        {
+            Self::return_to_card_choice(pending);
+            return Ok(Stage::ActionChoice);
+        }
+        Ok(if pending.completion.is_work_turn() {
+            Stage::ActionUseAfter
+        } else {
+            Stage::Handoff
+        })
     }
 
     fn return_to_card_choice(pending: &mut Pending) {
@@ -3610,6 +3625,10 @@ impl Game {
         Ok((owner_cards, cards_in_play))
     }
 }
+fn passes_after_card_reactions(card: CardId) -> bool {
+    card == CardId::NoSonOfMan
+}
+
 pub(crate) fn card_error(error: impl std::fmt::Display) -> RuleError {
     RuleError::InvalidDecision(format!("card: {error}"))
 }
@@ -5541,6 +5560,95 @@ mod tests {
                 .iter()
                 .any(|s| s.source.card == pond && s.goods == goods(&[(Good::Food, 3)]))
         );
+    }
+
+    #[test]
+    fn wa_no_son_of_man_finishes_the_extra_board_or_card_placement_before_passing() {
+        let mut game = fixture();
+        let source = CardId::NoSonOfMan;
+        let singers = CardId::FamilySingers;
+        game.state.card_table =
+            CardTable::new([vec![source, singers], vec![], vec![], vec![], vec![]]).unwrap();
+        game.state.players[0].inventory.clear();
+        direct_play(&mut game, 0, singers, CostChoice::Resources);
+        apply(
+            &mut game,
+            Command::Place {
+                player: 0,
+                worker: 0,
+                space: "starting_player".into(),
+            },
+        );
+        let play = Command::ChooseCard {
+            player: 0,
+            card: source,
+            cost: CostChoice::Resources,
+        };
+        run_until(&mut game, |game| game.legal_actions().contains(&play));
+        apply(&mut game, play);
+        let placement = |game: &Game| {
+            game.timing_observation()?
+                .choices
+                .into_iter()
+                .find(|choice| choice.source_card == source)
+        };
+        run_until(&mut game, |game| placement(game).is_some());
+        let key = placement(&game).unwrap().key;
+        assert_eq!(game.state.players[0].inventory, goods(&[(Good::Wood, 1)]));
+        assert!(!game.state.card_table.hand(1).unwrap().contains(&source));
+
+        let worker = WorkerRef::Family { index: 1 };
+        for (destination, on_card) in [
+            (
+                cards::GrantedAction::PlacePersonOnBoard {
+                    worker,
+                    space: "day_laborer".into(),
+                },
+                false,
+            ),
+            (
+                cards::GrantedAction::PlacePersonOnCard {
+                    worker,
+                    card: singers,
+                },
+                true,
+            ),
+        ] {
+            let mut branch = game.clone();
+            let command = Command::ChooseEffectOption {
+                player: 0,
+                key,
+                option: crate::rule_actions::EffectOption::GrantAction {
+                    action: destination,
+                },
+            };
+            assert!(branch.legal_actions().contains(&command));
+            apply(&mut branch, command);
+            let mut restored: Game =
+                serde_json::from_slice(&serde_json::to_vec(&branch).unwrap()).unwrap();
+            run_until(&mut branch, |game| {
+                game.state.pending.is_none() && game.state.lifecycle.is_empty()
+            });
+            run_until(&mut restored, |game| {
+                game.state.pending.is_none() && game.state.lifecycle.is_empty()
+            });
+            assert_eq!(restored, branch);
+            assert_eq!(branch.state.current_player, Some(1));
+            assert!(branch.state.card_table.hand(1).unwrap().contains(&source));
+            if on_card {
+                assert_eq!(branch.person_on_card(0, worker).unwrap().card, singers);
+                assert_eq!(branch.calculate_outcome().scores[0].cards, 1);
+            } else {
+                assert_eq!(
+                    branch.state.players[0].workers[1].as_deref(),
+                    Some("day_laborer")
+                );
+                assert_eq!(
+                    branch.state.players[0].inventory,
+                    goods(&[(Good::Food, 2), (Good::Wood, 1)])
+                );
+            }
+        }
     }
 
     #[test]

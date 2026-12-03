@@ -1370,6 +1370,8 @@ pub(crate) struct TimingFrame {
     /// A granted child resolves before the interrupted lifecycle can continue.
     #[serde(default)]
     suspended_lifecycle: VecDeque<LifecycleStep>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    suspended_pending: Option<Box<Pending>>,
     converted_animal_claims: Vec<crate::card_animals::ConvertedAnimalClaim>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     resource_loan: Option<crate::resource_lender::ResourceLoanDraft>,
@@ -5795,6 +5797,13 @@ impl Game {
                     {
                         None
                     }
+                    Effect::ChooseAdditionalPlacement { source } => {
+                        let actions = self.additional_person_placements(binding.owner());
+                        (!actions.is_empty()).then_some(Effect::ChooseGrantAction {
+                            source: *source,
+                            actions,
+                        })
+                    }
                     Effect::ChooseGrantAction { source, actions } => {
                         let actions: Vec<_> = actions
                             .iter()
@@ -6846,6 +6855,7 @@ impl Game {
             source_pass,
             only_binding,
             suspended_lifecycle: VecDeque::new(),
+            suspended_pending: None,
             converted_animal_claims: Vec::new(),
             resource_loan: None,
             context,
@@ -7881,6 +7891,63 @@ impl Game {
             .is_none_or(|_| trigger_actor.is_some_and(|actor| actor != player))
     }
 
+    fn additional_person_placements(&self, player: usize) -> Vec<cards::GrantedAction> {
+        if self.state.phase != Phase::Work {
+            return vec![];
+        }
+        let cards = self
+            .state
+            .card_table
+            .rule_cards(player)
+            .expect("known player");
+        self.state.players[player]
+            .people()
+            .into_iter()
+            .filter(|&worker| self.require_available_person(player, worker).is_ok())
+            .flat_map(|worker| {
+                let board = self
+                    .state
+                    .spaces
+                    .iter()
+                    .filter(move |space| {
+                        self.additional_placement_available(player, worker, &space.id)
+                    })
+                    .map(move |space| cards::GrantedAction::PlacePersonOnBoard {
+                        worker,
+                        space: space.id.clone(),
+                    });
+                let card = cards
+                    .iter()
+                    .copied()
+                    .filter(move |&card| {
+                        self.card_worker_quote(player, card).is_ok()
+                            && self.card_person_eligible(player, worker, card)
+                    })
+                    .map(move |card| cards::GrantedAction::PlacePersonOnCard { worker, card });
+                board.chain(card)
+            })
+            .collect()
+    }
+
+    fn additional_placement_available(
+        &self,
+        player: usize,
+        worker: WorkerRef,
+        space: &str,
+    ) -> bool {
+        if self.quote_board_placement(player, worker, space).is_err() {
+            return false;
+        }
+        if self.repeat_projection.is_some() || self.golem_first_repeat(player, worker).is_none() {
+            return true;
+        }
+        let mut projection = self.clone();
+        projection.state.current_player = Some(player);
+        projection.state.pending = None;
+        projection.state.lifecycle.clear();
+        projection.golem_placement_is_legal(player, worker, space)
+    }
+
     fn cat_tongue_placement(
         &self,
         player: usize,
@@ -7967,6 +8034,17 @@ impl Game {
             }
             cards::GrantedAction::Barbecue { .. } => true,
             cards::GrantedAction::PlaceFishingGuest => self.cat_tongue_placement(player).is_ok(),
+            cards::GrantedAction::PlacePersonOnBoard { worker, space } => {
+                self.state.phase == Phase::Work
+                    && self.require_available_person(player, *worker).is_ok()
+                    && self.additional_placement_available(player, *worker, space)
+            }
+            cards::GrantedAction::PlacePersonOnCard { worker, card } => {
+                self.state.phase == Phase::Work
+                    && self.require_available_person(player, *worker).is_ok()
+                    && self.card_worker_quote(player, *card).is_ok()
+                    && self.card_person_eligible(player, *worker, *card)
+            }
             cards::GrantedAction::SowFiveYearPlan => {
                 self.state.players[player].farm.claimed_field().is_some()
                     && !self
@@ -8309,6 +8387,41 @@ impl Game {
             self.refresh_lifecycle_state();
             return Ok(());
         }
+        if let cards::GrantedAction::PlacePersonOnBoard { worker, space } = action.base_action() {
+            self.require_additional_placement_source(player, source.as_ref())?;
+            let placement = self.quote_board_placement(player, *worker, space)?;
+            self.begin_person_action(
+                player,
+                *worker,
+                placement.space,
+                placement.permission,
+                placement.fee,
+                PendingCompletion::AdditionalTimingPlacement { frame_id, key },
+            )?;
+            self.state
+                .pending
+                .as_mut()
+                .expect("started additional placement")
+                .suspended_pending = suspended_pending;
+            self.refresh_lifecycle_state();
+            return Ok(());
+        }
+        if let cards::GrantedAction::PlacePersonOnCard { worker, card } = action.base_action() {
+            self.require_additional_placement_source(player, source.as_ref())?;
+            self.state
+                .timing_frames
+                .last_mut()
+                .expect("retained timing frame")
+                .suspended_pending = suspended_pending;
+            self.begin_card_person_turn(
+                player,
+                *worker,
+                *card,
+                PendingCompletion::AdditionalTimingPlacement { frame_id, key },
+            )?;
+            self.refresh_lifecycle_state();
+            return Ok(());
+        }
         if matches!(
             action.base_action(),
             cards::GrantedAction::RepeatWorkerAction
@@ -8422,6 +8535,39 @@ impl Game {
         });
         self.refresh_lifecycle_state();
         Ok(())
+    }
+
+    fn require_additional_placement_source(
+        &self,
+        player: usize,
+        receipt: Option<&AbilityReceiptSource>,
+    ) -> Result<(), RuleError> {
+        if receipt.is_some_and(|receipt| {
+            receipt.card() == CardId::NoSonOfMan
+                && receipt.source.user() == player
+                && self.state.card_table.rule_source_live(receipt.source)
+        }) {
+            Ok(())
+        } else {
+            Err(invalid("inactive additional placement source"))
+        }
+    }
+
+    pub(crate) fn resume_additional_card_placement(
+        &mut self,
+        frame_id: u64,
+        key: BoundaryKey,
+    ) -> Result<(), RuleError> {
+        self.state.pending = self
+            .state
+            .timing_frames
+            .last_mut()
+            .filter(|frame| frame.id == frame_id)
+            .ok_or_else(|| invalid("additional card placement lost its timing frame"))?
+            .suspended_pending
+            .take()
+            .map(|pending| *pending);
+        self.resume_granted_timing_effect(frame_id, key)
     }
 
     pub(crate) fn resume_granted_timing_effect(

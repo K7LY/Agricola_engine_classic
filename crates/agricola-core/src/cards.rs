@@ -1267,6 +1267,7 @@ pub enum AbilityEffect {
     GrantAction {
         action: GrantedAction,
     },
+    ChooseAdditionalPlacement,
     ChooseGrantAction {
         actions: Vec<GrantedAction>,
     },
@@ -1377,6 +1378,14 @@ pub enum GrantedAction {
     SowFiveYearPlan,
     Fence,
     PlaceFishingGuest,
+    PlacePersonOnBoard {
+        worker: crate::WorkerRef,
+        space: String,
+    },
+    PlacePersonOnCard {
+        worker: crate::WorkerRef,
+        card: CardId,
+    },
     /// A separate ordinary fence action after the completed marked action.
     FenceAfterAction,
     SplitPastures {
@@ -3759,6 +3768,7 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
         CardId::CastIronOven => (CardKind::MinorImprovement, goods(&[(Clay, 3)]), 0, 2),
         CardId::IdealLandscape => (CardKind::MinorImprovement, Inventory::new(), 0, -1),
         CardId::CatTongue => (CardKind::MinorImprovement, goods(&[(Food, 1)]), 0, 0),
+        CardId::NoSonOfMan => (CardKind::MinorImprovement, Inventory::new(), 1, 0),
         CardId::FrankiPile => (CardKind::MinorImprovement, Inventory::new(), 2, 0),
         CardId::BowlerHat => (CardKind::MinorImprovement, goods(&[(Reed, 1)]), 0, 0),
         CardId::SteamEngine => (CardKind::MinorImprovement, goods(&[(Wood, 2)]), 0, 1),
@@ -4777,6 +4787,7 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
                 | CardId::WoodenHutExtension
                 | CardId::ClayHutExtension
                 | CardId::HolidayPresent
+                | CardId::NoSonOfMan
         ) {
             PlayDisposition::PassLeft
         } else {
@@ -6723,6 +6734,12 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
             Selector::OwnerVegetableReceiptFromActionOrMinor,
             vec![gain(Grain, 2)],
         )),
+        CardId::NoSonOfMan => {
+            let mut placement = ability(Target::CardPlay, Selector::OwnerSourcePlay, vec![]);
+            placement.execution = Execution::Optional;
+            placement.effect = AbilityEffect::ChooseAdditionalPlacement;
+            d.abilities.push(placement);
+        }
         CardId::CatTongue => d.abilities.push(granted_action_ability(
             Target::FamilyGrowth,
             Boundary::After,
@@ -13359,6 +13376,9 @@ pub enum Effect {
         source: CardId,
         action: GrantedAction,
     },
+    ChooseAdditionalPlacement {
+        source: CardId,
+    },
     ChooseGrantAction {
         source: CardId,
         actions: Vec<GrantedAction>,
@@ -13985,7 +14005,7 @@ pub fn on_play_with_facts(
         CardId::Underbrush => Some(goods(&[(Good::Wood, 2)])),
         CardId::DutchMountain => Some(goods(&[(Good::Stone, 1)])),
         CardId::Game => Some(goods(&[(Good::Food, 5)])),
-        CardId::WoodCutter => Some(goods(&[(Good::Wood, 1)])),
+        CardId::WoodCutter | CardId::NoSonOfMan => Some(goods(&[(Good::Wood, 1)])),
         CardId::Winterer => Some(goods(&[(Good::Grain, 1)])),
         CardId::PotatoHarvester => Some(goods(&[(Good::Food, 3)])),
         CardId::GrainHarvester => Some(goods(&[(Good::Grain, 1)])),
@@ -17572,6 +17592,9 @@ pub fn trigger_effect(
                 return Ok(None);
             }
             Effect::TakeMatchedAccumulation { source: id }
+        }
+        AbilityEffect::ChooseAdditionalPlacement => {
+            Effect::ChooseAdditionalPlacement { source: id }
         }
         AbilityEffect::ChooseGrantAction { actions } => Effect::ChooseGrantAction {
             source: id,

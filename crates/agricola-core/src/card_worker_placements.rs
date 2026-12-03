@@ -129,16 +129,23 @@ impl Game {
                 "card placement requires ordinary work".into(),
             ));
         }
-        let expected = self.state.current_player.ok_or(RuleError::SliceComplete)?;
-        if expected != player {
-            return Err(RuleError::WrongPlayer {
-                expected,
-                actual: player,
-            });
+        let additional = matches!(
+            completion,
+            PendingCompletion::AdditionalTimingPlacement { .. }
+        );
+        if !additional {
+            let expected = self.state.current_player.ok_or(RuleError::SliceComplete)?;
+            if expected != player {
+                return Err(RuleError::WrongPlayer {
+                    expected,
+                    actual: player,
+                });
+            }
         }
         self.require_available_person(player, worker)?;
         // The next queued early permission belongs to a later turn, after this pair.
-        if !matches!(completion, PendingCompletion::PersonPairSecond { .. })
+        if !additional
+            && !matches!(completion, PendingCompletion::PersonPairSecond { .. })
             && !self.early_work_worker_allowed(player, worker)
         {
             return Err(RuleError::InvalidDecision(
@@ -154,7 +161,9 @@ impl Game {
         let person = self
             .worker_identity(player, worker)
             .expect("qualified person has an identity");
-        self.begin_attempt(player);
+        if !additional {
+            self.begin_attempt(player);
+        }
         let turn = self.operation("work-turn", None)?;
         self.state.card_table.bind_occupation_lease_turn(
             self.state.round_context.work_id,
