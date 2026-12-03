@@ -2198,6 +2198,34 @@ impl Game {
         ordinary + immediate
     }
 
+    fn card_worker_timing_source(
+        &self,
+        context: &TimingContext,
+    ) -> Option<crate::occupation_sources::RuleSource> {
+        if context.target() != Some(Target::WorkerPlace)
+            || context.boundary != Boundary::After
+            || context.action_cause.is_some()
+            || !self.state.card_table.effect_is_active(CardId::CanalBoatman)
+        {
+            return None;
+        }
+        self.state
+            .lifecycle_trace
+            .iter()
+            .rev()
+            .take_while(|event| event.round == context.round)
+            .find_map(|event| {
+                if event.operation.event_id != context.operation.event_id
+                    || event.boundary.is_some()
+                {
+                    return None;
+                }
+                match event.result.as_ref()? {
+                    LifecycleResult::CardWorkerPlacement { source, .. } => Some(*source),
+                    _ => None,
+                }
+            })
+    }
     fn round_card_players(&self, context: &TimingContext) -> [bool; PLAYER_COUNT] {
         let mut players = [false; PLAYER_COUNT];
         if context.target() == Some(Target::ReturnHome) && context.boundary == Boundary::End {
@@ -4899,6 +4927,11 @@ impl Game {
                 u32::try_from(self.state.players[owner].workers.len())
                     .expect("a player cannot have more family members than u32"),
                 cards::TriggerFacts {
+                    card_worker_source: if card == CardId::CanalBoatman {
+                        self.card_worker_timing_source(context)
+                    } else {
+                        None
+                    },
                     round_card_players: if card == CardId::ProlificWriter {
                         self.round_card_players(context)
                     } else {
@@ -6108,6 +6141,7 @@ impl Game {
             });
         let players = self.player_boundary_facts(needs_occupations);
         let round_card_players = self.round_card_players(&context);
+        let card_worker_source = self.card_worker_timing_source(&context);
         for owner in 0..PLAYER_COUNT {
             let opportunist_facts = self.opportunist_trigger_facts(owner, &context);
             let owner_cards: Vec<_> = self
@@ -6126,6 +6160,7 @@ impl Game {
                     .expect("a player cannot have more family members than u32"),
                 cards::TriggerFacts {
                     round_card_players,
+                    card_worker_source,
                     owner_card_supply_food: 0,
                     bountiful_harvest: None,
                     occupation_fee_discount_used: self
@@ -7272,6 +7307,7 @@ impl Game {
                                     )
                                     .expect("a player cannot have more family members than u32"),
                                     cards::TriggerFacts {
+                                        card_worker_source: None,
                                         round_card_players: if binding.card() == CardId::ProlificWriter {
                                             self.round_card_players(&frame.context)
                                         } else {
@@ -24348,6 +24384,76 @@ mod tests {
                     .as_ref()
                     .is_some_and(|operation| operation.target == "crop-sow")
         }));
+    }
+
+    #[test]
+    fn canal_boatman_uses_a_prior_fishing_receipt_and_pays_before_placing() {
+        let card = CardId::CanalBoatman;
+        let mut game = fixture(0, [vec![card], vec![], vec![], vec![], vec![]]);
+        activate(&mut game, 0, card);
+        game.state.players[0].inventory.clear();
+        let visit = Command::PlacePersonOnCard {
+            player: 0,
+            worker: WorkerRef::Family { index: 1 },
+            card,
+        };
+        assert!(!game.legal_actions().contains(&visit));
+        apply(
+            &mut game,
+            Command::Place {
+                player: 0,
+                worker: 0,
+                space: "fishing".into(),
+            },
+        );
+        finish_retention_take(&mut game);
+        game.state.current_player = Some(0);
+        let food = game.state.players[0].inventory[&Good::Food];
+        assert!(game.legal_actions().contains(&visit));
+        let mut next_round = game.clone();
+        next_round.state.round += 1;
+        next_round.state.round_context.work_trace_start = next_round.state.trace.len();
+        assert!(!next_round.legal_actions().contains(&visit));
+        apply(&mut game, visit);
+        until(&mut game, |game| game.timing_observation().is_some());
+        let window = game.timing_observation().unwrap();
+        assert_eq!(window.operation.target, "worker-place");
+        assert_eq!(window.boundary, Boundary::After);
+        let choice = &window.choices[0];
+        assert_eq!(choice.source_card, card);
+        assert_eq!(
+            game.state.players[0]
+                .inventory
+                .get(&Good::Food)
+                .copied()
+                .unwrap_or(0),
+            food - 1
+        );
+        assert_eq!(
+            choice.effect,
+            TimingEffect::ChooseReceive {
+                options: vec![
+                    goods(&[(Good::Stone, 3)]),
+                    goods(&[(Good::Grain, 1), (Good::Vegetable, 1)])
+                ],
+            }
+        );
+        assert!(
+            game.person_on_card(0, WorkerRef::Family { index: 1 })
+                .is_some()
+        );
+        apply(
+            &mut game,
+            Command::ChooseEffectOption {
+                player: 0,
+                key: choice.key,
+                option: EffectOption::Receive {
+                    goods: goods(&[(Good::Stone, 3)]),
+                },
+            },
+        );
+        finish_retention_take(&mut game);
+        assert_eq!(game.state.players[0].inventory.get(&Good::Stone), Some(&3));
     }
 
     #[test]

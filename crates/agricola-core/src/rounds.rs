@@ -1096,6 +1096,10 @@ pub(crate) enum LifecycleEffect {
     ArrangeBoardActions {
         source: crate::card_table::CardPlayHistory,
     },
+    PayCardWorkerFood {
+        source: RuleSource,
+        person: WorkerIdentity,
+    },
     PlacePersonOnCard {
         source: RuleSource,
         person: WorkerIdentity,
@@ -3445,6 +3449,11 @@ impl Game {
             LifecycleEffect::ArrangeBoardActions { source } => {
                 step.event.result = Some(self.draw_green_action_layout(source)?);
             }
+            LifecycleEffect::PayCardWorkerFood { source, person } => {
+                step.event.result = Some(LifecycleResult::Payment {
+                    goods: self.pay_card_worker_food(source, person)?,
+                });
+            }
             LifecycleEffect::PlacePersonOnCard {
                 source,
                 person,
@@ -3468,10 +3477,15 @@ impl Game {
                         "card placement source changed".into(),
                     ));
                 }
+                if !self.card_person_eligible(source.user(), worker, source.card())
+                    || !self.card_worker_food_paid(source, person, step.event.operation.event_id)
+                {
+                    return Err(RuleError::InvalidDecision(
+                        "card placement eligibility or payment changed".into(),
+                    ));
+                }
                 if source.card() == CardId::Chef {
-                    if pair_source.is_some()
-                        || !self.card_person_eligible(source.user(), worker, source.card())
-                    {
+                    if pair_source.is_some() {
                         return Err(RuleError::InvalidDecision(
                             "Chef requires the first Family member and a separate turn".into(),
                         ));

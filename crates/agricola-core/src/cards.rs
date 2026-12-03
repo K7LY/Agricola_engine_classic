@@ -265,6 +265,7 @@ pub enum Selector {
     /// Only Junk Room may join its own completed card-play.after window.
     OwnerImprovementPlayIncludingSelf,
     OwnerSourcePlay,
+    OwnerCardWorkerPlacement,
     OwnerPositiveGrainHarvest,
     OwnerEmptiedCropFields,
     OwnerFamilyGrowthSpace,
@@ -1786,6 +1787,8 @@ pub enum Modifier {
     SameBoardPersonPair,
     CardWorkerPlacement {
         points: u32,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        food_cost: Option<std::num::NonZeroU32>,
     },
     ImprovementResourceSubstitution {
         from: &'static [Good],
@@ -3542,9 +3545,11 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
         CardId::Mailman => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::Politician => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::BargainingBaker => (CardKind::Occupation, Inventory::new(), 0, 0),
-        CardId::GemHunter | CardId::Rationalist | CardId::ProlificWriter | CardId::Thresher => {
-            (CardKind::Occupation, Inventory::new(), 0, 0)
-        }
+        CardId::GemHunter
+        | CardId::Rationalist
+        | CardId::ProlificWriter
+        | CardId::Thresher
+        | CardId::CanalBoatman => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::ClearCutting => (CardKind::MinorImprovement, goods(&[(Wood, 1)]), 1, 0),
         CardId::DebrisDealer => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::HillFarmer
@@ -6249,9 +6254,10 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
             },
         }),
         CardId::Waltzer => d.modifiers.push(Modifier::SameBoardPersonPair),
-        CardId::FamilySingers => d
-            .modifiers
-            .push(Modifier::CardWorkerPlacement { points: 1 }),
+        CardId::FamilySingers => d.modifiers.push(Modifier::CardWorkerPlacement {
+            points: 1,
+            food_cost: None,
+        }),
         CardId::Neutrality => {}
         CardId::CoffeeHouse => d.modifiers.push(Modifier::AdditionalActionSpace {
             rule: crate::action_spaces::AdditionalActionSpaceRule {
@@ -7504,6 +7510,26 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
             };
             d.abilities.push(a);
         }
+        CardId::CanalBoatman => {
+            d.modifiers.push(Modifier::CardWorkerPlacement {
+                points: 0,
+                food_cost: Some(std::num::NonZeroU32::MIN),
+            });
+            d.abilities.push(receive_choice_ability(
+                Target::WorkerPlace,
+                Selector::OwnerCardWorkerPlacement,
+                vec![
+                    GainOption {
+                        condition: GainOptionCondition::Always,
+                        gains: vec![gain(Stone, 3)],
+                    },
+                    GainOption {
+                        condition: GainOptionCondition::Always,
+                        gains: vec![gain(Grain, 1), gain(Vegetable, 1)],
+                    },
+                ],
+            ));
+        }
         CardId::Thresher => {
             let mut purchase = ability(
                 Target::ActionUse,
@@ -7614,9 +7640,10 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
                 allow_minor: true,
             },
         )),
-        CardId::Chef => d
-            .modifiers
-            .push(Modifier::CardWorkerPlacement { points: 0 }),
+        CardId::Chef => d.modifiers.push(Modifier::CardWorkerPlacement {
+            points: 0,
+            food_cost: None,
+        }),
         CardId::LivestockKeeper => {}
         CardId::HutBuilder => {
             let mut a = ability(Target::Round, Selector::Owner, vec![]);
@@ -14374,6 +14401,7 @@ pub enum WorkerActionRepeat {
 #[derive(Clone, Default)]
 pub struct TriggerFacts<'a> {
     pub round_card_players: [bool; crate::PLAYER_COUNT],
+    pub card_worker_source: Option<crate::occupation_sources::RuleSource>,
     pub village_school_offer: Option<(Vec<usize>, Vec<Good>, bool)>,
     pub village_school_funds_ability: bool,
     pub owner_renovated_this_round: bool,
@@ -14729,6 +14757,12 @@ fn matches_trigger(id: CardId, a: &Ability, ctx: &TriggerContext<'_>) -> bool {
                     && ctx.action_space == ctx.card_facts.owner_fence_marker
             }
             Selector::OwnerSourcePlay => ctx.actor_is_owner && ctx.played_card == Some(id),
+            Selector::OwnerCardWorkerPlacement => {
+                ctx.actor_is_owner
+                    && ctx.card_facts.card_worker_source.is_some_and(|source| {
+                        source.card() == id && source.user() == ctx.card_facts.owner
+                    })
+            }
             Selector::OwnerPositiveGrainHarvest => {
                 ctx.actor_is_owner && ctx.card_facts.owner_grain_harvested_in_phase > 0
             }
