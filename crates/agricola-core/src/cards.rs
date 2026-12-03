@@ -181,6 +181,7 @@ pub enum Prerequisite {
         material: HouseMaterial,
     },
     /// One of the owner's family members is currently placed on Fishing.
+    NonHarvestRound,
     OwnerFamilyOnFishing,
     RoundAtMost {
         maximum: u8,
@@ -3306,6 +3307,7 @@ pub enum PlayDisposition {
     ReturnOwnHand,
     Keep,
     PassLeft,
+    PassToChosenNeighbor,
 }
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -3866,6 +3868,7 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
         CardId::Acreage => (CardKind::MinorImprovement, Inventory::new(), 1, 0),
         CardId::TurnipField => (CardKind::MinorImprovement, Inventory::new(), 3, 1),
         CardId::DutchClaypipe => (CardKind::MinorImprovement, goods(&[(Clay, 1)]), 0, 0),
+        CardId::Spittoon => (CardKind::MinorImprovement, goods(&[(Wood, 1)]), 0, 0),
         CardId::WaterHouse => (
             CardKind::MinorImprovement,
             goods(&[(Stone, 1), (Clay, 1)]),
@@ -4644,6 +4647,7 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
                 improvements: 2,
             },
             CardId::Brook => Prerequisite::OwnerFamilyOnFishing,
+            CardId::Spittoon => Prerequisite::NonHarvestRound,
             CardId::DwellingMound => Prerequisite::RoundAtMost { maximum: 2 },
             CardId::Maypole => Prerequisite::RoundAtMost { maximum: 4 },
             CardId::Honeymoon | CardId::HolidayHouse => Prerequisite::RoundAtMost { maximum: 13 },
@@ -5171,6 +5175,7 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
         CardId::MailCoachDriver => d.modifiers.push(Modifier::DelayOtherActionGoods),
         CardId::DanceInstructor => d.play_disposition = PlayDisposition::ReturnOwnHand,
         CardId::Portrait => d.play_disposition = PlayDisposition::PassLeft,
+        CardId::Spittoon => d.play_disposition = PlayDisposition::PassToChosenNeighbor,
         CardId::Ranch => d.prerequisite = Prerequisite::UnusedFarmCells { maximum: 0 },
         CardId::GameDesigner => {
             let mut conversion = inventory_recipe(
@@ -11225,6 +11230,9 @@ pub fn plan_play(
         Prerequisite::HouseMaterial { material } if ctx.farm.house_material != material => {
             return Err(CardError::PrerequisiteNotMet);
         }
+        Prerequisite::NonHarvestRound if crate::rounds::is_harvest_round(ctx.round) => {
+            return Err(CardError::PrerequisiteNotMet);
+        }
         Prerequisite::RoundAtMost { maximum } if ctx.round > maximum => {
             return Err(CardError::PrerequisiteNotMet);
         }
@@ -11263,6 +11271,7 @@ pub fn plan_play(
         | Prerequisite::AnimalSpecies { .. }
         | Prerequisite::TotalAnimals { .. }
         | Prerequisite::HouseMaterial { .. }
+        | Prerequisite::NonHarvestRound
         | Prerequisite::RoundAtMost { .. }
         | Prerequisite::UnusedFarmCells { .. }
         | Prerequisite::MinimumUnusedFarmCells { .. }
@@ -12814,6 +12823,7 @@ pub fn evaluate_end_score(
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Effect {
     CollectDisasterDues,
+    ChooseSpittoonNeighbor,
     ChooseUnusedCellByLeftNeighbor {
         source: CardId,
     },
@@ -13484,6 +13494,9 @@ pub fn on_play_with_facts(
     }
     if id == CardId::Parlor {
         return Ok(vec![Effect::ChooseParlorRoom]);
+    }
+    if id == CardId::Spittoon {
+        return Ok(vec![Effect::ChooseSpittoonNeighbor]);
     }
     if id == CardId::ParkBench {
         return Ok(vec![Effect::ChooseUnusedCellByLeftNeighbor { source: id }]);

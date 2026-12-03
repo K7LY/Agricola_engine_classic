@@ -5070,6 +5070,15 @@ fn all_supported_handcards_activate_and_keep_scores_and_reservations() {
         let reservations_before = game.state.card_table.reservations().count();
         play(&mut game, space, card);
         match definition.play_disposition {
+            cards::PlayDisposition::PassToChosenNeighbor => {
+                assert!(crate::spittoon::neighbors(0).into_iter().any(|neighbor| {
+                    game.state
+                        .card_table
+                        .hand(neighbor)
+                        .unwrap()
+                        .contains(&card)
+                }));
+            }
             cards::PlayDisposition::PassLeft => {
                 assert!(game.state.card_table.hand(1).unwrap().contains(&card));
             }

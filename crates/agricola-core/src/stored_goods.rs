@@ -101,6 +101,18 @@ impl Game {
             .filter(|event| event.boundary.is_none())
         {
             match &event.result {
+                Some(LifecycleResult::ImmediateCardReceipt {
+                    stored_food: Some(payment),
+                    ..
+                }) if good == Good::Food
+                    && payment.source.physical().card == source.card
+                    && payment.source.physical().owner == source.owner
+                    && payment.source.physical().activation_event_id == source.event_id =>
+                {
+                    balance = balance
+                        .checked_sub(payment.amount.get())
+                        .expect("payment requires stored food");
+                }
                 Some(LifecycleResult::DisasterDues {
                     outcome: crate::year_of_disaster::DisasterPayment::StoredFood { stock },
                     ..

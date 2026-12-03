@@ -596,6 +596,7 @@ impl Game {
             .into_iter()
             .filter(|option| match option {
                 ImmediateCardOption::ParlorRoom { .. }
+                | ImmediateCardOption::SpittoonNeighbor { .. }
                 | ImmediateCardOption::MarkNeighborCell { .. }
                 | ImmediateCardOption::FishPondSite { .. }
                 | ImmediateCardOption::ReturnEmptyField { .. }
@@ -785,6 +786,28 @@ impl Game {
                     parent_event_id.expect("immediate choice parent"),
                     action_cause,
                 );
+            }
+            ImmediateCardOption::SpittoonNeighbor { player: neighbor } => {
+                let payer = self.spittoon_neighbor(player, activation_event_id)?;
+                if source_card != CardId::Spittoon || payer != neighbor {
+                    return Err(RuleError::InvalidDecision(
+                        "invalid Spittoon neighbor".into(),
+                    ));
+                }
+                let available = self.spittoon_food(neighbor);
+                if available > 0 {
+                    self.queue_card_receipts_from(
+                        source_card,
+                        activation_event_id,
+                        activation_event_id,
+                        [(
+                            player,
+                            goods(&[(Good::Food, available)]),
+                            GoodsSource::PlayerStock { player: neighbor },
+                        )],
+                        action_cause,
+                    )?;
+                }
             }
             ImmediateCardOption::ParlorRoom { cell } => {
                 if source_card != CardId::Parlor {
@@ -2914,6 +2937,10 @@ impl Game {
                                 self.queue_immediate_card_choice(pending.player, CardId::Parlor, source_activation_event_id, options, pending.action_event_id, pending.action_cause());
                             }
                         }
+                        cards::Effect::ChooseSpittoonNeighbor => {
+                            let options = crate::spittoon::neighbors(pending.player).map(|player| ImmediateCardOption::SpittoonNeighbor {player}).to_vec();
+                            self.queue_immediate_card_choice(pending.player, CardId::Spittoon, source_activation_event_id, options, pending.action_event_id, pending.action_cause());
+                        }
                         cards::Effect::ChooseUnusedCellByLeftNeighbor { source } => {
                             let owner = pending.player;
                             let options = self.state.players[owner].farm.empty_cells().into_iter()
@@ -3134,6 +3161,22 @@ impl Game {
                     .map_err(card_error)?
                     .play_disposition
                 {
+                    cards::PlayDisposition::PassToChosenNeighbor => {
+                        let activation = pending.card_event_id.expect("card activation ID");
+                        let recipient = self.spittoon_neighbor(pending.player, activation)?;
+                        result.passed_to = Some(
+                            self.state
+                                .card_table
+                                .return_active_to_hand(
+                                    pending.player,
+                                    result.card,
+                                    activation,
+                                    cards::PlayDisposition::PassToChosenNeighbor,
+                                    Some(recipient),
+                                )
+                                .map_err(card_error)?,
+                        );
+                    }
                     cards::PlayDisposition::PassLeft => {
                         result.passed_to = Some(
                             self.state
@@ -5604,6 +5647,80 @@ mod tests {
             (stone.material(), stone.score(&Inventory::new()).rooms),
             (HouseMaterial::Stone, 6)
         );
+    }
+
+    #[test]
+    fn spittoon_steals_available_food_and_passes_to_the_same_neighbor() {
+        let card = CardId::Spittoon;
+        let mut game = fixture();
+        game.state.card_table =
+            CardTable::new([vec![card], vec![], vec![], vec![], vec![]]).unwrap();
+        game.state.players[1].inventory = goods(&[(Good::Food, 3)]);
+        game.state.players[4].inventory = goods(&[(Good::Food, 1)]);
+        let play = Command::ChooseCard {
+            player: 0,
+            card,
+            cost: CostChoice::Resources,
+        };
+        apply(
+            &mut game,
+            Command::Place {
+                player: 0,
+                worker: 0,
+                space: "starting_player".into(),
+            },
+        );
+        run_until(&mut game, |g| g.legal_actions().contains(&play));
+        let mut harvest = game.clone();
+        harvest.state.round = 4;
+        assert!(!harvest.legal_actions().contains(&play));
+        assert!(harvest.apply("harvest-spittoon", play.clone()).is_err());
+        apply(&mut game, play);
+        run_until(&mut game, |g| {
+            g.immediate_card_choice_observation().is_some()
+        });
+        let choose = |player| Command::ChooseImmediateCardEffect {
+            player: 0,
+            source_card: card,
+            option: ImmediateCardOption::SpittoonNeighbor { player },
+        };
+        assert!(!game.legal_actions().contains(&choose(2)));
+        for (neighbor, paid, remaining) in [(1, 2, 1), (4, 1, 0), (4, 0, 0)] {
+            let mut branch: Game =
+                serde_json::from_value(serde_json::to_value(&game).unwrap()).unwrap();
+            if paid == 0 {
+                branch.state.players[neighbor].inventory.clear();
+            }
+            apply(&mut branch, choose(neighbor));
+            run_until(&mut branch, |g| {
+                g.state.pending.is_none() && g.state.lifecycle.is_empty()
+            });
+            assert!(
+                branch
+                    .state
+                    .card_table
+                    .hand(neighbor)
+                    .unwrap()
+                    .contains(&card)
+            );
+            assert_eq!(
+                branch.state.players[0]
+                    .inventory
+                    .get(&Good::Food)
+                    .copied()
+                    .unwrap_or(0),
+                paid
+            );
+            assert_eq!(
+                branch.state.players[neighbor]
+                    .inventory
+                    .get(&Good::Food)
+                    .copied()
+                    .unwrap_or(0),
+                remaining
+            );
+            assert_eq!(paid > 0, branch.state.lifecycle_trace.iter().any(|e| e.boundary.is_none() && matches!(&e.result,Some(LifecycleResult::ImmediateCardReceipt {card: CardId::Spittoon, from: GoodsSource::PlayerStock {player}, goods, .. }) if *player==neighbor && goods.get(&Good::Food)==Some(&paid))));
+        }
     }
 
     #[test]

@@ -378,6 +378,8 @@ pub enum LifecycleResult {
         option: ImmediateCardOption,
     },
     ImmediateCardReceipt {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        stored_food: Option<cards::CardFoodPayment>,
         bundle_id: u64,
         card: CardId,
         activation_event_id: u64,
@@ -3453,6 +3455,7 @@ impl Game {
             } => {
                 self.withdraw_stored_good_body(source, good, amount)?;
                 step.event.result = Some(LifecycleResult::ImmediateCardReceipt {
+                    stored_food: None,
                     bundle_id,
                     card: source.card,
                     activation_event_id: source.event_id,
@@ -4280,6 +4283,7 @@ impl Game {
                 add_goods(&mut self.state.players[recipient].inventory, &goods);
                 self.record_action_receipt(step.event.action_cause, recipient, &goods);
                 step.event.result = Some(LifecycleResult::ImmediateCardReceipt {
+                    stored_food: None,
                     card: source.card,
                     activation_event_id: source.event_id,
                     from: GoodsSource::PlayerStock {
@@ -4412,7 +4416,18 @@ impl Game {
                         &goods,
                     )?;
                 }
-                let from = if card == CardId::WildBreeding {
+                let mut stored_food = None;
+                let from = if card == CardId::Spittoon {
+                    let payer = self.spittoon_neighbor(player, activation_event_id)?;
+                    if !matches!(&step.event.subject, Some(LifecycleSubject::ImmediateCardReceipt { from: GoodsSource::PlayerStock { player }, .. }) if *player == payer)
+                    {
+                        return Err(RuleError::InvalidDecision(
+                            "Spittoon payment changed neighbor".into(),
+                        ));
+                    }
+                    stored_food = self.take_spittoon_food(payer, &goods)?;
+                    GoodsSource::PlayerStock { player: payer }
+                } else if card == CardId::WildBreeding {
                     let Some(LifecycleSubject::ImmediateCardReceipt {
                         from: GoodsSource::ActionSpace { space },
                         ..
@@ -4461,6 +4476,7 @@ impl Game {
                     );
                 }
                 step.event.result = Some(LifecycleResult::ImmediateCardReceipt {
+                    stored_food,
                     bundle_id,
                     card,
                     activation_event_id,

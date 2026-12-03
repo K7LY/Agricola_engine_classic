@@ -1384,7 +1384,13 @@ impl CardTable {
         id: CardId,
         activation_event_id: u64,
     ) -> Result<usize, TableError> {
-        self.return_active_to_hand(player, id, activation_event_id, PlayDisposition::PassLeft)
+        self.return_active_to_hand(
+            player,
+            id,
+            activation_event_id,
+            PlayDisposition::PassLeft,
+            None,
+        )
     }
     pub fn return_own_hand(
         &mut self,
@@ -1397,19 +1403,26 @@ impl CardTable {
             id,
             activation_event_id,
             PlayDisposition::ReturnOwnHand,
+            None,
         )
         .map(|_| ())
     }
-    fn return_active_to_hand(
+    pub(crate) fn return_active_to_hand(
         &mut self,
         player: usize,
         id: CardId,
         activation_event_id: u64,
         disposition: PlayDisposition,
+        chosen_neighbor: Option<usize>,
     ) -> Result<usize, TableError> {
         check_player(player)?;
         let recipient = match disposition {
             PlayDisposition::PassLeft => (player + 1) % PLAYER_COUNT,
+            PlayDisposition::PassToChosenNeighbor => chosen_neighbor
+                .filter(|seat| crate::spittoon::neighbors(player).contains(seat))
+                .ok_or(TableError::InvalidState(
+                    "card recipient must be a neighbor",
+                ))?,
             PlayDisposition::ReturnOwnHand => player,
             PlayDisposition::Keep => {
                 return Err(TableError::InvalidState("card does not return to a hand"));
