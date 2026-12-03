@@ -18,6 +18,7 @@ pub fn command_player(command: &Command) -> Option<usize> {
         | Command::GrowAdultFamily { player, .. }
         | Command::ReturnPersonalGood { player, .. }
         | Command::UseStoredGood { player, .. }
+        | Command::SkipOysterTurn { player }
         | Command::SkipWorkTurn { player, .. }
         | Command::PlacePersonOnCard { player, .. }
         | Command::Place { player, .. }

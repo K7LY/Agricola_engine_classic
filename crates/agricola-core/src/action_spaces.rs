@@ -609,6 +609,11 @@ impl crate::Game {
         worker: crate::WorkerRef,
         space: &str,
     ) -> Result<Option<crate::stored_goods::PlacementPermission>, crate::RuleError> {
+        if self.oyster_requires_skip_before(player, worker) {
+            return Err(crate::RuleError::InvalidDecision(
+                "a work turn must be skipped before placing the last family member".into(),
+            ));
+        }
         self.validate_mink_breeder_food(player, worker, space)?;
         let first_person_rule = self
             .state

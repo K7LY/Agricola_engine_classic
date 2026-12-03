@@ -123,6 +123,13 @@ enum Action {
     Show,
     /// List executable commands at the current decision or continuation.
     Actions,
+    /// Skip a work turn owed to Oyster Eater, retaining the family member for later.
+    SkipOysterTurn {
+        #[arg(long)]
+        player: usize,
+        #[arg(long)]
+        id: String,
+    },
     /// Skip a real work turn through an active source card and receive one food or wood.
     SkipWorkTurn {
         #[arg(long)]
@@ -1053,6 +1060,9 @@ fn run(cli: Cli) -> Result<Option<Value>> {
         Action::Replay { record: Some(_) } => unreachable!("handled before opening a save"),
         Action::Actions => serde_json::to_value(session.game.legal_actions_for(cli.viewer)?)?,
         Action::Recommend => serde_json::to_value(session.game.recommend_for(cli.viewer)?)?,
+        Action::SkipOysterTurn { player, id } => {
+            session.apply(&store, &id, Command::SkipOysterTurn { player }, cli.viewer)?
+        }
         Action::SkipWorkTurn {
             player,
             source,

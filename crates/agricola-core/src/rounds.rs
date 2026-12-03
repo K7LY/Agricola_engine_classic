@@ -258,6 +258,14 @@ pub enum LifecycleResult {
         source: AbilityReceiptSource,
         bonus_points: u32,
     },
+    OysterEaterPoint {
+        source: AbilityReceiptSource,
+        bonus_points: u32,
+        skip_owed: bool,
+    },
+    OysterEaterSkip {
+        award_event_id: u64,
+    },
     PlayerFoodForPoints {
         source: AbilityReceiptSource,
         trade: cards::FoodPointTrade,
@@ -851,6 +859,8 @@ pub(crate) struct RoundContext {
     pub(crate) deferred_action_receipts: Vec<crate::mail_coach::DeferredActionReceipt>,
     pub(crate) early_work_turns: VecDeque<crate::early_work_turns::EarlyWorkTurn>,
     pub(crate) terminal_animal_receipts: BTreeMap<usize, Inventory>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub(crate) oyster_skip_awards: BTreeMap<usize, Vec<u64>>,
     pub(crate) round_id: u64,
     pub(crate) work_id: u64,
     pub(crate) work_trace_start: usize,
@@ -1096,6 +1106,10 @@ pub(crate) enum LifecycleEffect {
     },
     EndSkippedWorkTurn {
         player: usize,
+    },
+    HonorOysterSkip {
+        player: usize,
+        award_event_id: u64,
     },
     AwardAbilityPoints {
         source: AbilityReceiptSource,
@@ -3085,6 +3099,7 @@ impl Game {
             work_movements: Default::default(),
             harvest_holding: BTreeMap::new(),
             terminal_animal_receipts: BTreeMap::new(),
+            oyster_skip_awards: BTreeMap::new(),
             harvest_id: None,
             harvest_skips: Vec::new(),
         };
@@ -3467,6 +3482,20 @@ impl Game {
                     goods,
                 });
             }
+            LifecycleEffect::HonorOysterSkip {
+                player,
+                award_event_id,
+            } => {
+                if !self.has_available_family(player)
+                    || self.owed_oyster_skip(player) != Some(award_event_id)
+                {
+                    return Err(RuleError::InvalidDecision(
+                        "oyster work-turn skip is unavailable".into(),
+                    ));
+                }
+                self.honor_oyster_skip(player, award_event_id)?;
+                step.event.result = Some(LifecycleResult::OysterEaterSkip { award_event_id });
+            }
             LifecycleEffect::EndSkippedWorkTurn { player } => {
                 self.finish_lifecycle_work_turn(&step, player, PendingCompletion::WorkHandoff)?;
                 emit = false;
@@ -3687,9 +3716,27 @@ impl Game {
                         "point award lost its active ability source".into(),
                     ));
                 }
-                step.event.result = Some(LifecycleResult::AbilityPoints {
-                    source,
-                    bonus_points,
+                let player = source.source.user();
+                step.event.result = Some(if source.card() == CardId::OysterEater {
+                    let skip_owed = self.has_available_family(player);
+                    if skip_owed {
+                        self.state
+                            .round_context
+                            .oyster_skip_awards
+                            .entry(player)
+                            .or_default()
+                            .push(step.event.operation.event_id);
+                    }
+                    LifecycleResult::OysterEaterPoint {
+                        source,
+                        bonus_points,
+                        skip_owed,
+                    }
+                } else {
+                    LifecycleResult::AbilityPoints {
+                        source,
+                        bonus_points,
+                    }
                 });
             }
             LifecycleEffect::CollectGrowthFood {

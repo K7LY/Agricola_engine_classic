@@ -33,6 +33,7 @@ pub(crate) fn earned_card_points(
             Some(LifecycleResult::CardWorkerPlacement { bonus_points, .. })
             | Some(LifecycleResult::CardPoints { bonus_points, .. })
             | Some(LifecycleResult::AbilityPoints { bonus_points, .. })
+            | Some(LifecycleResult::OysterEaterPoint { bonus_points, .. })
             | Some(LifecycleResult::PlayerFoodForPoints {
                 trade: crate::cards::FoodPointTrade { bonus_points, .. },
                 ..

@@ -3681,6 +3681,7 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
         CardId::VillageFarmer => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::Apprentice => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::Brewer => (CardKind::Occupation, Inventory::new(), 0, 0),
+        CardId::OysterEater => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::Schoolmaster => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::Autodidact => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::MinkBreeder => (CardKind::Occupation, Inventory::new(), 0, 0),
@@ -5641,6 +5642,15 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
                 };
                 d.abilities.push(exchange);
             }
+        }
+        CardId::OysterEater => {
+            let mut point = ability(
+                Target::ActionUse,
+                Selector::AnyPlayerActionSpace { space: "fishing" },
+                vec![],
+            );
+            point.effect = AbilityEffect::AwardPoints { points: 1 };
+            d.abilities.push(point);
         }
         CardId::Schoolmaster => d.modifiers.push(Modifier::FamilyGrowthFoodToll),
         CardId::Autodidact => d.abilities.push(granted_action_ability(

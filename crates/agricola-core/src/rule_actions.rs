@@ -31056,6 +31056,58 @@ mod record_regression_tests {
     }
 
     #[test]
+    fn nl_oyster_eater_awards_points_and_retains_the_family_disc_for_a_later_turn() {
+        let card = CardId::OysterEater;
+        let mut game = fixture(1, [vec![card], vec![], vec![], vec![], vec![]]);
+        activate(&mut game, 0, card);
+        game.state.players[0].workers[0] = Some("day_laborer".into());
+        apply(
+            &mut game,
+            Command::Place {
+                player: 1,
+                worker: 0,
+                space: "fishing".into(),
+            },
+        );
+        until(&mut game, |game| game.timing_observation().is_some());
+        let timing = game.timing_observation().unwrap();
+        assert_eq!(timing.choices[0].source_card, card);
+        apply(
+            &mut game,
+            Command::ChooseEffect {
+                player: 0,
+                key: timing.choices[0].key,
+            },
+        );
+        until(&mut game, |game| game.state.pending.is_none());
+        assert_eq!(game.calculate_outcome().scores[0].cards, 1);
+        game.state.current_player = Some(0);
+        let place = Command::Place {
+            player: 0,
+            worker: 1,
+            space: "forest".into(),
+        };
+        assert!(!game.legal_actions().contains(&place));
+        assert!(game.apply("premature-place", place.clone()).is_err());
+        let skip = Command::SkipOysterTurn { player: 0 };
+        assert!(game.legal_actions().contains(&skip));
+        assert_eq!(
+            game.record_decision(&skip).unwrap(),
+            Some(crate::record::RecordDecision::SkipOysterTurn { player: 0 })
+        );
+        apply(&mut game, skip);
+        until(&mut game, |game| game.state.lifecycle.is_empty());
+        assert_eq!(game.state.players[0].workers[1], None);
+        assert_eq!(game.owed_oyster_skip(0), None);
+        game.state.current_player = Some(0);
+        assert!(game.legal_actions().contains(&place));
+        apply(&mut game, place);
+        until(&mut game, |game| game.state.pending.is_none());
+        assert_eq!(game.state.players[0].workers[1].as_deref(), Some("forest"));
+        assert_eq!(game.calculate_outcome().scores[0].cards, 1);
+    }
+
+    #[test]
     fn nl_gauger_is_shared_and_the_owner_receives_once_per_actual_foreign_conversion() {
         let card = CardId::Gauger;
         for actor in [0, 1] {

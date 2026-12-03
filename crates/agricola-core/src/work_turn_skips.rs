@@ -4,6 +4,94 @@ use crate::rounds::LifecycleEffect;
 use crate::*;
 
 impl Game {
+    pub(crate) fn owed_oyster_skip(&self, player: usize) -> Option<u64> {
+        self.state
+            .round_context
+            .oyster_skip_awards
+            .get(&player)?
+            .last()
+            .copied()
+    }
+
+    pub(crate) fn honor_oyster_skip(
+        &mut self,
+        player: usize,
+        award_event_id: u64,
+    ) -> Result<(), RuleError> {
+        let awards = &mut self.state.round_context.oyster_skip_awards;
+        let owed = awards
+            .get_mut(&player)
+            .filter(|owed| owed.last().copied() == Some(award_event_id))
+            .ok_or_else(|| RuleError::InvalidDecision("missing oyster work-turn skip".into()))?;
+        owed.pop();
+        if owed.is_empty() {
+            awards.remove(&player);
+        }
+        Ok(())
+    }
+
+    pub(crate) fn oyster_requires_skip_before(&self, player: usize, worker: WorkerRef) -> bool {
+        matches!(worker, WorkerRef::Family { .. })
+            && self.state.phase == Phase::Work
+            && self.owed_oyster_skip(player).is_some()
+            && (0..self.state.players[player].workers.len())
+                .filter(|&index| {
+                    self.person_availability(player, WorkerRef::Family { index })
+                        .is_ok_and(|availability| availability.is_available())
+                })
+                .take(2)
+                .count()
+                == 1
+    }
+
+    pub(crate) fn can_skip_oyster_turn(&self, player: usize) -> bool {
+        self.state.phase == Phase::Work
+            && self.state.current_player == Some(player)
+            && self.state.pending.is_none()
+            && self.state.lifecycle.is_empty()
+            && self.active_work_movement_window().is_none()
+            && self.owed_oyster_skip(player).is_some()
+            && self.has_available_family(player)
+    }
+
+    pub(crate) fn skip_oyster_turn(&mut self, player: usize) -> Result<(), RuleError> {
+        check_player(player)?;
+        let award_event_id = self
+            .owed_oyster_skip(player)
+            .filter(|_| self.can_skip_oyster_turn(player))
+            .ok_or_else(|| {
+                RuleError::InvalidDecision("oyster work-turn skip is unavailable".into())
+            })?;
+        self.begin_attempt(player);
+        let turn = self.operation("work-turn", None)?;
+        self.state.card_table.bind_occupation_lease_turn(
+            self.state.round_context.work_id,
+            player,
+            turn.event_id,
+        );
+        let operation = self.operation("work-turn-skip", Some(turn.event_id))?;
+        Self::queue_operation(
+            &mut self.state.lifecycle,
+            Phase::Work,
+            self.state.round,
+            &operation,
+            Some(player),
+            LifecycleEffect::HonorOysterSkip {
+                player,
+                award_event_id,
+            },
+        );
+        self.state.lifecycle.push_back(LifecycleStep::new(
+            Phase::Work,
+            self.state.round,
+            &turn,
+            None,
+            Some(player),
+            LifecycleEffect::EndSkippedWorkTurn { player },
+        ));
+        Ok(())
+    }
+
     fn skip_turn_source(&self, player: usize) -> Option<RuleSource> {
         self.state
             .card_table
@@ -148,6 +236,19 @@ impl Game {
             });
         }
         self.record_source_use(source.use_key(), operation.parent_event_id)?;
+        if let Some(award_event_id) = self.owed_oyster_skip(player) {
+            self.honor_oyster_skip(player, award_event_id)?;
+            let fulfilled = self.operation("work-turn-skip", Some(operation.event_id))?;
+            self.state.lifecycle_trace.push(LifecycleEvent {
+                action_cause: None,
+                operation: fulfilled,
+                boundary: None,
+                round: self.state.round,
+                actor: Some(player),
+                subject: None,
+                result: Some(LifecycleResult::OysterEaterSkip { award_event_id }),
+            });
+        }
         steps.append(&mut self.state.lifecycle);
         self.state.lifecycle = steps;
         Ok(LifecycleResult::WorkTurnSkipped { source, good })
