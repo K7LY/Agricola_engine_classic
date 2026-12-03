@@ -7958,6 +7958,66 @@ mod tests {
     }
 
     #[test]
+    fn fr_evening_prayer_finishes_each_paid_occupation_before_the_next_offer() {
+        let card = CardId::EveningPrayer;
+        let jobs = [CardId::Tutor, CardId::Woodcutter];
+        let mut game = fixture();
+        game.state.card_table = CardTable::new([
+            jobs.into_iter().chain([card]).collect(),
+            vec![],
+            vec![],
+            vec![],
+            vec![],
+        ])
+        .unwrap();
+        game.state.players[0].farm = game.state.players[0]
+            .farm
+            .plan(FarmPlan::Plow {
+                cells: vec![CellId::new(0, 1).unwrap(), CellId::new(1, 1).unwrap()],
+                source: crate::PlowSource::Ordinary,
+            })
+            .unwrap()
+            .0;
+        game.state.players[0].inventory = goods(&[(Good::Food, 4)]);
+        apply(
+            &mut game,
+            Command::Place {
+                player: 0,
+                worker: 0,
+                space: "starting_player".into(),
+            },
+        );
+        let play = Command::ChooseCard {
+            player: 0,
+            card,
+            cost: CostChoice::Resources,
+        };
+        run_until(&mut game, |g| g.legal_actions().contains(&play));
+        let food = game.state.players[0].inventory[&Good::Food];
+        apply(&mut game, play);
+        for job in jobs {
+            let choice = Command::ChooseCard {
+                player: 0,
+                card: job,
+                cost: CostChoice::Resources,
+            };
+            run_until(&mut game, |g| g.legal_actions().contains(&choice));
+            assert!(
+                !game
+                    .legal_actions()
+                    .contains(&Command::FinishAction { player: 0 })
+            );
+            apply(&mut game, choice);
+        }
+        run_until(&mut game, |g| {
+            g.state.pending.is_none() && g.state.lifecycle.is_empty()
+        });
+        assert_eq!(game.state.players[0].inventory[&Good::Food], food - 2);
+        assert_eq!(game.state.card_table.occupation_count(0).unwrap(), 2);
+        assert_eq!(game.state.current_player, Some(1));
+    }
+
+    #[test]
     fn fr_encircling_wall_optionally_fences_exactly_one_cell_without_wood() {
         let card = CardId::EncirclingWall;
         let mut game = fixture();

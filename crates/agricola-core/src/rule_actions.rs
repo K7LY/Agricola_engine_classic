@@ -9262,7 +9262,7 @@ impl Game {
             original_improvements: None,
             granted_action: Some(action),
             suspended_pending: Some(Box::new(parent)),
-            suspended_lifecycle: Default::default(),
+            suspended_lifecycle: std::mem::take(&mut self.state.lifecycle),
         });
         Ok(())
     }

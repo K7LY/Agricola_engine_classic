@@ -4557,7 +4557,9 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
         CardId::Camembert => (CardKind::MinorImprovement, Inventory::new(), 2, 1),
         CardId::CoffeeBreak => (CardKind::MinorImprovement, goods(&[(Clay, 1)]), 0, 1),
         CardId::EncirclingWall => (CardKind::MinorImprovement, goods(&[(Stone, 4)]), 0, 2),
-        CardId::Chocolade => (CardKind::MinorImprovement, Inventory::new(), 0, 0),
+        CardId::Chocolade | CardId::EveningPrayer => {
+            (CardKind::MinorImprovement, Inventory::new(), 0, 0)
+        }
         CardId::Chameleon => (CardKind::MinorImprovement, goods(&[(Sheep, 1)]), 0, 0),
         CardId::FishPond => (CardKind::MinorImprovement, goods(&[(Clay, 1)]), 0, 0),
         CardId::AbandonedWillow | CardId::PigWallow => {
@@ -5203,6 +5205,7 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
             CardId::AbandonedWillow => Prerequisite::EmptyPhysicalFields { minimum: 1 },
             CardId::Bathroom => Prerequisite::PhysicalFields { minimum: 1 },
             CardId::Chocolade => Prerequisite::OwnedMajorImprovements { minimum: 1 },
+            CardId::EveningPrayer => Prerequisite::NoOccupations,
             CardId::PigWallow => Prerequisite::ReturnableFieldAndSinglePasture,
             CardId::BackDoor => Prerequisite::RevealedFamilyGrowthAndAvailablePerson,
             CardId::Remodeling => Prerequisite::WoodenHouseAndRemovableStable,
@@ -12006,6 +12009,7 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
         | CardId::Chocolade
         | CardId::CoffeeBreak
         | CardId::EncirclingWall
+        | CardId::EveningPrayer
         | CardId::PigWallow
         | CardId::MiniPasture
         | CardId::Lover
@@ -16010,6 +16014,19 @@ pub fn on_play_with_facts(
                 round: due,
                 goods: goods(&[(Good::Food, 1)]),
                 resolution: ReservationResolution::PlaceNextVisitorFood,
+            })
+            .collect());
+    }
+    if id == CardId::EveningPrayer {
+        return Ok((0..facts.farm.fields.min(2))
+            .map(|_| Effect::ImmediateAction {
+                source: id,
+                action: GrantedAction::PlayCard {
+                    occupation_food_cost: 1,
+                    allow_occupation: true,
+                    allow_minor: false,
+                },
+                optional: false,
             })
             .collect());
     }
