@@ -515,6 +515,9 @@ pub enum TimingEffect {
         can_return: bool,
     },
     BakeOpportunity,
+    PayToBake {
+        cost: Inventory,
+    },
     Receive {
         goods: Inventory,
     },
@@ -1356,6 +1359,9 @@ impl HandBinding {
 }
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum TimingChildEffect {
+    OfferPaidBake {
+        cost: Inventory,
+    },
     MoveBadgerMarker {
         space: String,
     },
@@ -6219,6 +6225,10 @@ impl Game {
                         .stored_crop_conversion_quotes(owner, *source)
                         .is_empty(),
                     Effect::ReturnAnimals { .. } => !self.resolving_breeding(),
+                    Effect::PayToBake { cost } => {
+                        self.action_food_ability_payment_available(owner, cost)
+                            && !self.begin_bake_candidates(owner).is_empty()
+                    }
                     Effect::PayThenReceive { cost, .. } => {
                         village_school_funds_ability
                             || self.action_food_ability_payment_available(owner, cost)
@@ -8304,6 +8314,7 @@ impl Game {
                         TimingEffect::LeaveGoodsOnActionSpace { left, reward }
                     }
                     Effect::BakeOpportunity { .. } => TimingEffect::BakeOpportunity,
+                    Effect::PayToBake { cost } => TimingEffect::PayToBake { cost },
                     Effect::ReturnAnimals { available, .. } => {
                         TimingEffect::ReturnAnimals { available }
                     }
@@ -11879,6 +11890,13 @@ impl Game {
                 None,
             ),
             (Effect::BakeOpportunity { .. }, None) => (vec![], None, None, None, None),
+            (Effect::PayToBake { cost }, None) => (
+                vec![],
+                Some(cost.clone()),
+                None,
+                Some(TimingChildEffect::OfferPaidBake { cost }),
+                None,
+            ),
             (
                 Effect::ReceiveForPlayer {
                     player: recipient,
@@ -13217,6 +13235,7 @@ impl Game {
                     TimingChildEffect::TakeFirstWorkTurn { .. } => "goods-transfer",
                     TimingChildEffect::HarvestOneField { .. } => "harvest-one-field",
                     TimingChildEffect::MoveBadgerMarker { .. } => "action-space-marker-move",
+                    TimingChildEffect::OfferPaidBake { .. } => "paid-bake-offer",
                     TimingChildEffect::RevealNextRoundForOwner => "round-card-reveal",
                     TimingChildEffect::RevealFutureRounds => "round-cards-request",
                     TimingChildEffect::PlaceCrops { .. } => "crop-place",
@@ -13606,6 +13625,14 @@ impl Game {
                         space: space.clone(),
                     }
                 }
+                TimingChildEffect::OfferPaidBake { cost } => LifecycleEffect::OfferPaidBake {
+                    source: AbilityReceiptSource {
+                        key,
+                        source: binding.source,
+                        trigger_event_id: trigger.event_id,
+                    },
+                    cost: cost.clone(),
+                },
                 TimingChildEffect::RevealNextRoundForOwner => {
                     LifecycleEffect::RevealNextRoundForOwner {
                         source: AbilityReceiptSource {
@@ -14252,6 +14279,14 @@ impl Game {
                             space: space.clone(),
                         }
                     }
+                    TimingChildEffect::OfferPaidBake { cost } => LifecycleSubject::AbilityPayment {
+                        source: AbilityReceiptSource {
+                            key,
+                            source: binding.source,
+                            trigger_event_id: trigger.event_id,
+                        },
+                        goods: cost.clone(),
+                    },
                     TimingChildEffect::PawnImprovement { card } => {
                         LifecycleSubject::PawnImprovement {
                             source: AbilityReceiptSource {
@@ -15062,6 +15097,7 @@ impl Game {
                 | TimingEffect::RemoveFromCardStock { .. }
                 | TimingEffect::DepositBountifulHarvest { .. }
                 | TimingEffect::WithdrawPlantedCrops
+                | TimingEffect::PayToBake { .. }
                 | TimingEffect::BakeOpportunity => actions.push(Command::ChooseEffect {
                     player: timing.player,
                     key: choice.key,

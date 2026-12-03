@@ -1686,6 +1686,10 @@ pub(crate) enum LifecycleEffect {
         source: AbilityReceiptSource,
         goods: Inventory,
     },
+    OfferPaidBake {
+        source: AbilityReceiptSource,
+        cost: Inventory,
+    },
     AwaitBake {
         player: usize,
     },
@@ -5827,6 +5831,26 @@ impl Game {
                 )?;
                 emit = false;
             }
+            LifecycleEffect::OfferPaidBake { source, cost } => {
+                let player = source.source.user();
+                let paid = self.state.lifecycle_trace.iter().rev().take_while(|e| e.round == self.state.round)
+                    .any(|event| event.boundary.is_none()
+                        && event.actor == Some(player)
+                        && event.operation.parent_event_id == Some(source.trigger_event_id)
+                        && matches!(&event.subject, Some(LifecycleSubject::AbilityPayment { source: actual, .. }) if *actual == source)
+                        && matches!(&event.result, Some(LifecycleResult::Payment { goods }) if *goods == cost));
+                if !paid || !self.ability_payment_active(player, &source) {
+                    return Err(RuleError::InvalidDecision(
+                        "baking requires its completed payment".into(),
+                    ));
+                }
+                self.offer_oven_bake(
+                    player,
+                    source.card(),
+                    step.event.operation.clone(),
+                    step.event.action_cause,
+                )?;
+            }
             LifecycleEffect::CompleteBake { player } => self.complete_bake(player),
             LifecycleEffect::PayAnimal { player } => {
                 farm_actions::pay_inventory(
@@ -9184,6 +9208,64 @@ mod tests {
         finish_next_round_start(&mut game, "wa-marly");
         assert_eq!(game.state.players[0].inventory.get(&Good::Food), Some(&4));
         assert_eq!(game.state.players[1].inventory.get(&Good::Food), Some(&1));
+    }
+
+    #[test]
+    fn fr_baguette_pays_wood_for_a_real_bake_at_the_start_of_feeding() {
+        let card = CardId::Baguette;
+        let oven = CardId::Fireplace2;
+        let mut game = work_end_fixture(4, 0);
+        game.state.card_table =
+            CardTable::new([vec![card], vec![], vec![], vec![], vec![]]).unwrap();
+        for (source, stock) in [(card, Inventory::new()), (oven, goods(&[(Good::Clay, 2)]))] {
+            let prepared = game
+                .state
+                .card_table
+                .prepare_play(0, source, &stock, cards::CostChoice::Resources, None, 4)
+                .unwrap();
+            let activation = game.allocate_id().unwrap();
+            game.state
+                .card_table
+                .commit_play(prepared, activation)
+                .unwrap();
+        }
+        game.state.players[0].inventory = goods(&[(Good::Wood, 1), (Good::Grain, 1)]);
+        run_until(&mut game, "baguette-feeding-start", |g| {
+            g.timing_observation().is_some()
+        });
+        let timing = game.timing_observation().unwrap();
+        assert_eq!(timing.operation.target, "harvest-feeding");
+        assert_eq!(timing.boundary, Boundary::Start);
+        let choice = timing
+            .choices
+            .iter()
+            .find(|choice| choice.source_card == card)
+            .unwrap();
+        game.apply(
+            "baguette-pay",
+            Command::ChooseEffect {
+                player: 0,
+                key: choice.key,
+            },
+        )
+        .unwrap();
+        run_until(&mut game, "baguette-bake-offer", |g| {
+            g.baking_observation().is_some()
+        });
+        assert_eq!(game.state.players[0].inventory.get(&Good::Wood), None);
+        let bake = game
+            .legal_actions()
+            .into_iter()
+            .find(|command| {
+                matches!(command,
+            Command::BeginBake { player: 0, card, units: 1, .. } if *card == oven)
+            })
+            .unwrap();
+        game.apply("baguette-bake", bake).unwrap();
+        run_until(&mut game, "baguette-bread", |g| {
+            g.state.players[0].inventory.get(&Good::Food) == Some(&2)
+        });
+        assert_eq!(game.state.players[0].inventory.get(&Good::Grain), None);
     }
 
     #[test]

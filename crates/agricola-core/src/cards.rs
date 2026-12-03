@@ -1358,6 +1358,9 @@ pub enum AbilityEffect {
         reward: Inventory,
     },
     BakeOpportunity,
+    PayToBake {
+        cost: Inventory,
+    },
     Receive {
         gains: Vec<Gain>,
     },
@@ -4517,6 +4520,7 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
         CardId::Absinthe | CardId::ArtistsGarden => {
             (CardKind::MinorImprovement, Inventory::new(), 3, 1)
         }
+        CardId::Baguette => (CardKind::MinorImprovement, Inventory::new(), 0, 0),
         CardId::Badger => (CardKind::MinorImprovement, goods(&[(Clay, 1)]), 0, 0),
         CardId::FishPond => (CardKind::MinorImprovement, goods(&[(Clay, 1)]), 0, 0),
         CardId::AbandonedWillow | CardId::PigWallow => {
@@ -10861,6 +10865,16 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
                 vec![gain(Food, 1)],
             ));
         }
+        CardId::Baguette => {
+            let mut a = ability(Target::HarvestFeeding, Selector::Owner, vec![]);
+            a.trigger.boundary = Boundary::Start;
+            a.condition = Condition::OwnerHasBreadIconImprovement;
+            a.effect = AbilityEffect::PayToBake {
+                cost: goods(&[(Wood, 1)]),
+            };
+            a.execution = Execution::Optional;
+            d.abilities.push(a);
+        }
         CardId::Baker => {
             let mut a = ability(Target::HarvestFeeding, Selector::Owner, vec![]);
             a.trigger.boundary = Boundary::Start;
@@ -15609,6 +15623,9 @@ pub enum Effect {
     BakeOpportunity {
         source: CardId,
     },
+    PayToBake {
+        cost: Inventory,
+    },
 }
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct OwnedCardReward {
@@ -19340,6 +19357,7 @@ pub fn trigger_effect(
             amount,
         },
         AbilityEffect::BakeOpportunity => Effect::BakeOpportunity { source: id },
+        AbilityEffect::PayToBake { cost } => Effect::PayToBake { cost: cost.clone() },
         AbilityEffect::AdvanceActionStone => Effect::AdvanceActionStone { source: id },
         AbilityEffect::SettleActionAdvance => {
             let advance = ctx
