@@ -4,6 +4,64 @@ use crate::rounds::LifecycleEffect;
 use crate::*;
 
 impl Game {
+    fn due_docker_work_deferral(&self, player: usize) -> Option<RuleSource> {
+        let mut first_turn_elapsed = self.has_placed_person_this_round(player);
+        for event in self
+            .state
+            .lifecycle_trace
+            .iter()
+            .rev()
+            .take_while(|event| event.round == self.state.round)
+        {
+            if event.actor != Some(player) || event.boundary.is_some() {
+                continue;
+            }
+            match &event.result {
+                Some(LifecycleResult::DockerTurnSkipped { .. }) => return None,
+                Some(LifecycleResult::WorkTurnSkipped { .. }) => first_turn_elapsed = true,
+                Some(LifecycleResult::AbilityReceipt { source, goods, .. })
+                    if source.card() == CardId::Docker
+                        && source.trigger_event_id == self.state.round_context.work_id =>
+                {
+                    let next_is_second =
+                        matches!(goods.keys().next(), Some(Good::Wood | Good::Clay));
+                    return (next_is_second == first_turn_elapsed).then_some(source.source);
+                }
+                _ => {}
+            }
+        }
+        None
+    }
+
+    pub(crate) fn resolve_docker_work_deferrals(&mut self) -> Result<(), RuleError> {
+        if self.state.phase != Phase::Work
+            || self.state.pending.is_some()
+            || !self.state.lifecycle.is_empty()
+            || !self.state.timing_frames.is_empty()
+            || self.active_work_movement_window().is_some()
+        {
+            return Ok(());
+        }
+        while let Some(player) = self.state.current_player {
+            let Some(source) = self.due_docker_work_deferral(player) else {
+                break;
+            };
+            let operation =
+                self.operation("work-turn-skip", Some(self.state.round_context.work_id))?;
+            self.state.lifecycle_trace.push(rounds::LifecycleEvent {
+                action_cause: None,
+                operation,
+                boundary: None,
+                round: self.state.round,
+                actor: Some(player),
+                subject: None,
+                result: Some(LifecycleResult::DockerTurnSkipped { source }),
+            });
+            self.handoff_person_turn(player);
+        }
+        Ok(())
+    }
+
     fn skip_turn_source(&self, player: usize) -> Option<RuleSource> {
         self.state
             .card_table

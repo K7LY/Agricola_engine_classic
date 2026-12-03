@@ -4227,7 +4227,9 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
         CardId::MilkingHand => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::Greenhouse => (CardKind::MinorImprovement, goods(&[(Wood, 2)]), 1, 1),
         CardId::Maid => (CardKind::Occupation, Inventory::new(), 0, 0),
-        CardId::JourneymanThatcher => (CardKind::Occupation, Inventory::new(), 0, 0),
+        CardId::JourneymanThatcher | CardId::Docker => {
+            (CardKind::Occupation, Inventory::new(), 0, 0)
+        }
         CardId::SixthSenseAcademy => (CardKind::MinorImprovement, goods(&[(Food, 2)]), 1, 0),
         CardId::Archway => (CardKind::MinorImprovement, goods(&[(Clay, 2)]), 0, 4),
         CardId::RiverPort => (CardKind::MinorImprovement, goods(&[(Food, 1)]), 0, 1),
@@ -6845,6 +6847,19 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
             a.execution = Execution::Optional;
             a.limit = Limit::OncePerRound;
             a.effect = AbilityEffect::BuyLargestActionSpaceGood;
+            d.abilities.push(a);
+        }
+        CardId::Docker => {
+            let mut a = receive_choice_ability(
+                Target::WorkPhase,
+                Selector::Owner,
+                [Stone, Reed, Wood, Clay]
+                    .into_iter()
+                    .map(|good| gain_option(good, GainOptionCondition::Always))
+                    .collect(),
+            );
+            a.trigger.boundary = Boundary::Start;
+            a.limit = Limit::OncePerRound;
             d.abilities.push(a);
         }
         CardId::FoieGras => d.modifiers.push(Modifier::FoieGrasPairedActions),

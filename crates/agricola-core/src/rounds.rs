@@ -214,6 +214,9 @@ pub enum LifecycleResult {
         source: RuleSource,
         good: Good,
     },
+    DockerTurnSkipped {
+        source: RuleSource,
+    },
     WorkTurnSkipReceipt {
         bundle_id: u64,
         source: RuleSource,

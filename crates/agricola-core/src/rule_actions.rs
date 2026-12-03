@@ -21514,6 +21514,76 @@ mod tests {
     }
 
     #[test]
+    fn docker_defers_the_owed_work_turn_without_spending_a_person() {
+        let card = CardId::Docker;
+        let mut initial = fixture(0, [vec![card], vec![], vec![], vec![], vec![]]);
+        activate(&mut initial, 0, card);
+        for player in &mut initial.state.players[2..] {
+            player.workers.fill(Some(format!("fixture-{}", player.id)));
+        }
+        enter_work_phase_start(&mut initial);
+        let key = initial
+            .timing_observation()
+            .unwrap()
+            .choices
+            .into_iter()
+            .find(|choice| choice.source_card == card)
+            .unwrap()
+            .key;
+        let place = |game: &mut Game, player, space: &str| {
+            apply(
+                game,
+                Command::Place {
+                    player,
+                    worker: 0,
+                    space: space.into(),
+                },
+            );
+            until(game, |g| {
+                g.state.pending.is_none() && g.state.lifecycle.is_empty()
+            });
+        };
+        for (good, first) in [(Good::Reed, 1), (Good::Wood, 0)] {
+            let mut game = initial.clone();
+            apply(
+                &mut game,
+                Command::ChooseEffectOption {
+                    player: 0,
+                    key,
+                    option: EffectOption::Receive {
+                        goods: goods(&[(good, 1)]),
+                    },
+                },
+            );
+            finish_selected(&mut game);
+            assert_eq!(game.state.players[0].inventory[&good], 21);
+            assert_eq!(game.state.current_player, Some(first));
+            place(&mut game, first, "fishing");
+            assert_eq!(game.state.current_player, Some(1 - first));
+            place(&mut game, 1 - first, "day_laborer");
+            assert_eq!(game.state.current_player, Some(1));
+            assert_eq!(
+                game.state.players[0]
+                    .workers
+                    .iter()
+                    .filter(|worker| worker.is_some())
+                    .count(),
+                1
+            );
+            assert_eq!(
+                game.state
+                    .lifecycle_trace
+                    .iter()
+                    .filter(|event| matches!(event.result,
+                        Some(LifecycleResult::DockerTurnSkipped { source }) if source.card() == card
+                    ))
+                    .count(),
+                1
+            );
+        }
+    }
+
+    #[test]
     fn river_port_purchases_a_type_tied_for_the_largest_individual_pile() {
         let card = CardId::RiverPort;
         let mut game = fixture(0, [vec![card], vec![], vec![], vec![], vec![]]);
