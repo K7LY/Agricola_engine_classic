@@ -2,7 +2,7 @@
 //!
 //! This is deliberately not a complete Agricola engine. Unsupported action
 //! branches remain visible and reject execution. The trace exposes extension
-//! points. Ten majors and 789 handcards execute through explicit effects;
+//! points. Ten majors and 790 handcards execute through explicit effects;
 //! the remaining physical cards are dealt but reject unsupported play.
 
 use serde::{Deserialize, Serialize};
@@ -26,6 +26,7 @@ mod mailman;
 pub mod year_of_disaster;
 pub use mailman::MailLot;
 pub mod card_random;
+pub mod chisel_maker;
 pub use begging::BeggingOrigin;
 mod card_resource_storage;
 mod conversion_batches;
@@ -248,6 +249,7 @@ pub const WORKERS_PER_PLAYER: usize = 2;
 pub enum ImmediateCardOption {
     StoreFutureFood { target: card_table::FutureFood },
     KeepFutureFood,
+    PlaceChiselArrow { space: String },
     SpittoonNeighbor { player: usize },
     ParlorRoom { cell: Option<farm::CellId> },
     MarkNeighborCell { owner: usize, cell: farm::CellId },
@@ -1478,6 +1480,8 @@ pub struct ActionSpaceObservation {
     pub early_access: Option<future_rounds::EarlyRoundAccess>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub grand_pensionary_marked_by: Vec<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub chisel_arrow: Option<chisel_maker::ChiselArrow>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub grand_pensionary_reserved_for: Vec<usize>,
     pub id: String,
@@ -1908,6 +1912,8 @@ struct State {
     timing_frames: Vec<rule_actions::TimingFrame>,
     outcome: Option<GameOutcome>,
     card_table: CardTable,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    chisel_arrow: Option<chisel_maker::ChiselArrow>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     mail_lots: Vec<mailman::MailLot>,
     card_random: card_random::CardRandomStream,
@@ -1946,6 +1952,8 @@ struct StateWire {
     timing_frames: Vec<rule_actions::TimingFrame>,
     outcome: Option<GameOutcome>,
     card_table: CardTable,
+    #[serde(default)]
+    chisel_arrow: Option<chisel_maker::ChiselArrow>,
     #[serde(default)]
     mail_lots: Vec<mailman::MailLot>,
     card_random: card_random::CardRandomStream,
@@ -1989,6 +1997,7 @@ impl From<StateWire> for State {
             timing_frames: wire.timing_frames,
             outcome: wire.outcome,
             card_table: wire.card_table,
+            chisel_arrow: wire.chisel_arrow,
             mail_lots: wire.mail_lots,
             card_random: wire.card_random,
             conversion_usage: wire.conversion_usage,
@@ -2269,6 +2278,7 @@ impl Game {
                 outcome: None,
                 card_table: CardTable::from_deal(dealt)
                     .map_err(|error| RuleError::InvalidSetup(error.to_string()))?,
+                chisel_arrow: None,
                 mail_lots: Vec::new(),
                 card_random: card_random::CardRandomStream::new(seed),
                 conversion_usage: Vec::new(),
@@ -3299,6 +3309,7 @@ impl Game {
             }
             Stage::WorkerPlaceAfter => Stage::ActionUseBefore,
             Stage::ActionUseBefore => {
+                self.point_chisel_arrow(&pending)?;
                 self.queue_next_visitor_food(&pending)?;
                 self.queue_action_space_fee(&mut pending)?;
                 self.queue_marked_action_choice(&pending)?;

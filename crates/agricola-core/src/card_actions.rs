@@ -702,7 +702,8 @@ impl Game {
         let options: Vec<_> = options
             .into_iter()
             .filter(|option| match option {
-                ImmediateCardOption::ParlorRoom { .. }
+                ImmediateCardOption::PlaceChiselArrow { .. }
+                | ImmediateCardOption::ParlorRoom { .. }
                 | ImmediateCardOption::StoreFutureFood { .. }
                 | ImmediateCardOption::KeepFutureFood
                 | ImmediateCardOption::SpittoonNeighbor { .. }
@@ -880,6 +881,9 @@ impl Game {
         let parent_event_id = marker.event.operation.parent_event_id;
         self.state.lifecycle_trace.push(marker.event);
         match option {
+            ImmediateCardOption::PlaceChiselArrow { space } => {
+                self.place_chisel_arrow(player, activation_event_id, space)?;
+            }
             ImmediateCardOption::KeepFutureFood => {}
             ImmediateCardOption::StoreFutureFood { target } => {
                 let source = self
@@ -2024,7 +2028,7 @@ impl Game {
                     })
             })
             || self
-                .next_visitor_food_projection(player, space)
+                .next_visitor_projection(player, space)
                 .is_some_and(|projected| projected.has_card_opportunity_at(player, space))
     }
     pub(crate) fn card_choices_at(&self, player: usize, space: &str) -> Vec<Command> {
@@ -3295,6 +3299,14 @@ impl Game {
                             pending.action_event_id,
                             pending.action_cause(),
                         ),
+                        cards::Effect::PlaceChiselArrow => {
+                            let options: Vec<_> = self.state.spaces.iter()
+                                .filter(|s| self.scheduled_space_round(&s.id).is_some())
+                                .map(|s| ImmediateCardOption::PlaceChiselArrow { space: s.id.clone() }).collect();
+                            if !options.is_empty() {
+                                self.queue_immediate_card_choice(pending.player, CardId::ChiselMaker, source_activation_event_id, options, pending.action_event_id, pending.action_cause());
+                            }
+                        }
                         cards::Effect::ChooseParlorRoom => {
                             let farm = &self.state.players[pending.player].farm;
                             let mut options: Vec<_> = farm::CellId::all()
@@ -4775,6 +4787,120 @@ mod tests {
             (Good::Vegetable, 3),
         ]);
         game
+    }
+
+    #[test]
+    fn pi_chisel_maker_first_visitor_spends_the_stone_then_the_arrow_pays_wood_to_its_latest_visitor()
+     {
+        let mut game = fixture();
+        let space = "major_or_minor";
+        let card = CardId::ChiselMaker;
+        game.state.card_table = CardTable::new([
+            vec![card],
+            vec![CardId::HandMill],
+            vec![CardId::Millstone],
+            vec![],
+            vec![],
+        ])
+        .unwrap();
+        game.state.players[1].inventory.clear();
+        assert!(!game.has_card_opportunity_at(1, space));
+        apply(
+            &mut game,
+            Command::Place {
+                player: 0,
+                worker: 0,
+                space: "occupation".into(),
+            },
+        );
+        run_until(&mut game, |g| {
+            g.legal_actions()
+                .iter()
+                .any(|cmd| matches!(cmd, Command::ChooseCard { card: c, .. } if *c == card))
+        });
+        apply(
+            &mut game,
+            Command::ChooseCard {
+                player: 0,
+                card,
+                cost: CostChoice::Resources,
+            },
+        );
+        run_until(&mut game, |g| {
+            g.immediate_card_choice_observation().is_some()
+        });
+        let mark = |target: &str| Command::ChooseImmediateCardEffect {
+            player: 0,
+            source_card: card,
+            option: ImmediateCardOption::PlaceChiselArrow {
+                space: target.into(),
+            },
+        };
+        assert!(!game.legal_actions().contains(&mark("fishing")));
+        assert!(!game.legal_actions().contains(&mark("cattle")));
+        apply(&mut game, mark(space));
+        run_until(&mut game, |g| g.state.pending.is_none());
+        assert!(game.has_card_opportunity_at(1, space));
+        apply(
+            &mut game,
+            Command::Place {
+                player: 1,
+                worker: 0,
+                space: space.into(),
+            },
+        );
+        run_until(&mut game, |g| {
+            g.legal_actions().contains(&Command::ChooseCard {
+                player: 1,
+                card: CardId::HandMill,
+                cost: CostChoice::Resources,
+            })
+        });
+        apply(
+            &mut game,
+            Command::ChooseCard {
+                player: 1,
+                card: CardId::HandMill,
+                cost: CostChoice::Resources,
+            },
+        );
+        run_until(&mut game, |g| g.state.pending.is_none());
+        assert_eq!(game.state.players[1].inventory.get(&Good::Stone), None);
+        assert!(
+            game.state
+                .card_table
+                .owned(1)
+                .unwrap()
+                .contains(&CardId::HandMill)
+        );
+        let mut game: Game = serde_json::from_slice(&serde_json::to_vec(&game).unwrap()).unwrap();
+        assert_eq!(game.live_chisel_arrow().unwrap().facing, Some(1));
+        run_until(&mut game, |g| {
+            g.state.round == 2 && g.state.phase == Phase::Work && g.state.lifecycle.is_empty()
+        });
+        assert!(game.state.lifecycle_trace.iter().any(|event| event.round == 2 && event.actor == Some(1)
+            && matches!(&event.result, Some(LifecycleResult::AbilityReceipt { source, goods: bundle, .. }) if source.card() == card && bundle == &goods(&[(Good::Wood, 1)]))));
+        game.state.current_player = Some(2);
+        game.state.players[2].inventory.clear();
+        assert!(!game.has_card_opportunity_at(2, space));
+        game.state.players[2].inventory.insert(Good::Stone, 1);
+        apply(
+            &mut game,
+            Command::Place {
+                player: 2,
+                worker: 0,
+                space: space.into(),
+            },
+        );
+        run_until(&mut game, |g| {
+            g.state
+                .pending
+                .as_ref()
+                .is_some_and(|p| p.stage == Stage::ActionChoice)
+                && g.state.lifecycle.is_empty()
+        });
+        assert_eq!(game.live_chisel_arrow().unwrap().facing, Some(2));
+        assert_eq!(game.state.players[2].inventory.get(&Good::Stone), Some(&1));
     }
 
     fn stale_improvement_source(game: &Game, card: CardId, reactivate: bool) -> Game {

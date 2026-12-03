@@ -1127,6 +1127,7 @@ pub enum AbilityEffect {
     ExtraOffspringFromPlantedGrain,
     RewardDairyAnimalLeader,
     KnightHarvest,
+    RewardChiselArrow,
     RewardWoodenRenovation,
     AidFoodlessPlayer {
         rewards: [Good; 5],
@@ -3750,7 +3751,8 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
         CardId::AngryDuck | CardId::LandscapeDesign => {
             (CardKind::MinorImprovement, Inventory::new(), 0, 0)
         }
-        CardId::Altruist
+        CardId::ChiselMaker
+        | CardId::Altruist
         | CardId::Professor
         | CardId::PestExterminator
         | CardId::MarriageCounselor
@@ -7709,6 +7711,12 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
         CardId::LandscapeDesign => d.modifiers.push(Modifier::EndScore {
             rule: EndScoreRule::IsolatedFields,
         }),
+        CardId::ChiselMaker => {
+            let mut wood = ability(Target::Round, Selector::Owner, vec![]);
+            wood.trigger.boundary = Boundary::Start;
+            wood.effect = AbilityEffect::RewardChiselArrow;
+            d.abilities.push(wood);
+        }
         CardId::Altruist => {
             let mut reward = ability(Target::HouseRenovate, Selector::Owner, vec![]);
             reward.condition = Condition::HouseMaterialChanged {
@@ -14832,6 +14840,7 @@ pub enum Effect {
         cost: Inventory,
         options: Vec<Inventory>,
     },
+    PlaceChiselArrow,
     ChooseParlorRoom,
     PlaceFishPond,
     ReturnEmptyField,
@@ -15165,6 +15174,9 @@ pub fn on_play_with_facts(
     }
     if id == CardId::Nicholas {
         return Ok(vec![Effect::OffspringGifts { source: id }]);
+    }
+    if id == CardId::ChiselMaker {
+        return Ok(vec![Effect::PlaceChiselArrow]);
     }
     if id == CardId::Parlor {
         return Ok(vec![Effect::ChooseParlorRoom]);
@@ -16503,6 +16515,7 @@ pub enum WorkerActionRepeat {
 #[derive(Clone, Default)]
 pub struct TriggerFacts<'a> {
     pub divertible_pile: Option<&'a Inventory>,
+    pub chisel_arrow_recipient: Option<usize>,
     pub disaster_dues_due: bool,
     pub grain_matched_birth: Option<Animal>,
     pub remaining_full_harvests: u32,
@@ -18881,6 +18894,16 @@ pub fn trigger_effect(
                 source: id,
                 recipients,
                 rewards,
+            }
+        }
+        AbilityEffect::RewardChiselArrow => {
+            let Some(player) = ctx.card_facts.chisel_arrow_recipient else {
+                return Ok(None);
+            };
+            Effect::ReceiveForPlayer {
+                source: id,
+                player,
+                goods: goods(&[(Good::Wood, 1)]),
             }
         }
         AbilityEffect::RewardWoodenRenovation => Effect::ReceiveAndAwardPoints {

@@ -65,23 +65,31 @@ impl Game {
         Ok(())
     }
 
-    pub(crate) fn next_visitor_food_projection(&self, player: usize, space: &str) -> Option<Self> {
-        let food = self.state.next_visitor_food.get(space).copied()?;
-        if food == 0 {
+    pub(crate) fn next_visitor_projection(&self, player: usize, space: &str) -> Option<Self> {
+        let food = self
+            .state
+            .next_visitor_food
+            .get(space)
+            .copied()
+            .unwrap_or(0);
+        let stone = self
+            .live_chisel_arrow()
+            .is_some_and(|arrow| arrow.space == space && arrow.facing.is_none());
+        if food == 0 && !stone {
             return None;
         }
-        self.state.players[player]
-            .inventory
-            .get(&Good::Food)
-            .copied()
-            .unwrap_or(0)
-            .checked_add(food)?;
         let mut projected = self.clone();
-        projected.state.next_visitor_food.remove(space);
-        add_goods(
-            &mut projected.state.players[player].inventory,
-            &goods(&[(Good::Food, food)]),
-        );
+        let stock = &mut projected.state.players[player].inventory;
+        if food > 0 {
+            let amount = stock.entry(Good::Food).or_default();
+            *amount = amount.checked_add(food)?;
+            projected.state.next_visitor_food.remove(space);
+        }
+        if stone {
+            let amount = stock.entry(Good::Stone).or_default();
+            *amount = amount.checked_add(1)?;
+            projected.state.chisel_arrow.as_mut()?.facing = Some(player);
+        }
         Some(projected)
     }
 

@@ -1493,6 +1493,10 @@ impl crate::Game {
             .spaces
             .iter()
             .map(|space| crate::ActionSpaceObservation {
+                chisel_arrow: self
+                    .live_chisel_arrow()
+                    .filter(|arrow| arrow.space == space.id)
+                    .cloned(),
                 wood_worker_food: self.state.next_visitor_food.get(&space.id).copied(),
                 early_access: self.early_round_access(&space.id),
                 grand_pensionary_marked_by: self

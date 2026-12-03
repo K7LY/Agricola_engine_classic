@@ -1848,6 +1848,7 @@ impl Game {
                     completed_placement: None,
                     owner_card_supply_food: 0,
                     divertible_pile: None,
+                    chisel_arrow_recipient: None,
                     disaster_dues_due: false,
                     grain_matched_birth: None,
                     bountiful_harvest: None,
@@ -3238,6 +3239,7 @@ impl Game {
                             cards::TriggerFacts {
                                 owner_card_supply_food: 0,
                                 divertible_pile: None,
+                                chisel_arrow_recipient: None,
                                 disaster_dues_due: false,
                                 grain_matched_birth: None,
                                 bountiful_harvest: None,
@@ -5655,6 +5657,7 @@ impl Game {
                         0
                     },
                     divertible_pile: self.divertible_pile(owner, card),
+                    chisel_arrow_recipient: self.chisel_arrow_recipient(owner, card),
                     disaster_dues_due: self.disaster_dues_due(owner, card, context),
                     grain_matched_birth: self.grain_matched_birth(owner, card, context),
                     bountiful_harvest: (card == CardId::BountifulHarvest
@@ -7152,6 +7155,7 @@ impl Game {
                     card_worker_source,
                     owner_card_supply_food: 0,
                     divertible_pile: None,
+                    chisel_arrow_recipient: None,
                     disaster_dues_due: false,
                     grain_matched_birth: None,
                     bountiful_harvest: None,
@@ -8536,6 +8540,7 @@ impl Game {
                                         from_accumulation_space: false,
                                         can_pay_willow_wood: false,
                                         divertible_pile: self.divertible_pile(binding.owner(), binding.card()),
+                                        chisel_arrow_recipient: self.chisel_arrow_recipient(binding.owner(), binding.card()),
                                         disaster_dues_due: self.disaster_dues_due(binding.owner(), binding.card(), &frame.context),
                                         grain_matched_birth: self.grain_matched_birth(binding.owner(), binding.card(), &frame.context),
                                         bountiful_harvest: None,
