@@ -4576,6 +4576,12 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
         CardId::Goblet => (CardKind::MinorImprovement, goods(&[(Wood, 1)]), 0, 0),
         CardId::GoldenRose => (CardKind::MinorImprovement, Inventory::new(), 0, 1),
         CardId::Grotto => (CardKind::MinorImprovement, Inventory::new(), 2, 0),
+        CardId::Homework => (
+            CardKind::MinorImprovement,
+            goods(&[(Reed, 2), (Food, 2)]),
+            0,
+            1,
+        ),
         CardId::HayRake => (CardKind::MinorImprovement, goods(&[(Wood, 1)]), 0, 0),
         CardId::Hammock => (
             CardKind::MinorImprovement,
@@ -12085,6 +12091,7 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
         | CardId::CoffeeBreak
         | CardId::EncirclingWall
         | CardId::EveningPrayer
+        | CardId::Homework
         | CardId::FiveRings
         | CardId::HayRake
         | CardId::FlatHill
@@ -16183,16 +16190,21 @@ pub fn on_play_with_facts(
     if id == CardId::FiveRings {
         return Ok(vec![Effect::PlaceFiveRingsMarker]);
     }
-    if id == CardId::EveningPrayer {
-        return Ok((0..facts.farm.fields.min(2))
+    if matches!(id, CardId::EveningPrayer | CardId::Homework) {
+        let (count, occupation_food_cost, optional) = if id == CardId::Homework {
+            (2, 0, true)
+        } else {
+            (facts.farm.fields.min(2), 1, false)
+        };
+        return Ok((0..count)
             .map(|_| Effect::ImmediateAction {
                 source: id,
                 action: GrantedAction::PlayCard {
-                    occupation_food_cost: 1,
+                    occupation_food_cost,
                     allow_occupation: true,
                     allow_minor: false,
                 },
-                optional: false,
+                optional,
             })
             .collect());
     }
