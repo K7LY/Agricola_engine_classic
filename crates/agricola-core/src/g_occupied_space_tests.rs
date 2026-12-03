@@ -168,6 +168,112 @@ fn cowboy_takes_one_animal_from_supply_and_keeps_one_single_species_unused_cell(
 }
 
 #[test]
+fn love_messenger_reserves_only_the_first_person_and_keeps_the_shared_occupation_open() {
+    use crate::farm::{CellId, FarmPlan};
+    let card = CardId::LoveMessenger;
+    let tutor = CardId::FieldWorker;
+    let mut game = Game::new(23, 1).unwrap();
+    game.state.card_table =
+        CardTable::new([vec![card], vec![tutor], vec![], vec![], vec![]]).unwrap();
+    let prepared = game
+        .state
+        .card_table
+        .prepare_play(
+            0,
+            card,
+            &Inventory::new(),
+            CostChoice::Resources,
+            Some(0),
+            1,
+        )
+        .unwrap();
+    let activation = game.allocate_id().unwrap();
+    game.state
+        .card_table
+        .commit_play(prepared, activation)
+        .unwrap();
+    for actor in &mut game.state.players[..2] {
+        actor.farm = actor
+            .farm
+            .plan(FarmPlan::Build {
+                rooms: vec![CellId::new(2, 0).unwrap()],
+                stables: vec![],
+            })
+            .unwrap()
+            .0;
+    }
+    game.state.players[1].inventory = goods(&[(Good::Food, 4)]);
+    let space = "family_growth_then_minor";
+    let player = 1;
+    let worker = WorkerRef::Family { index: 0 };
+    game.state.round = 3;
+    assert!(game.can_grow_family_with_person(player, space, worker));
+
+    game.state.round = 2;
+    crate::set_current_round_space_for_test(&mut game, space);
+    assert!(game.can_grow_family_with_person(0, space, worker));
+    let first = Command::Place {
+        player,
+        worker: 0,
+        space: space.into(),
+    };
+    assert!(!game.legal_actions().contains(&first));
+    assert!(game.apply("reserved-growth", first).is_err());
+    let mut late = game.clone();
+    late.state.round = 13;
+    let shared = "p5_occupation_or_family_growth";
+    let place = Command::Place {
+        player,
+        worker: 0,
+        space: shared.into(),
+    };
+    assert!(late.legal_actions().contains(&place));
+    apply(&mut late, place);
+    until(&mut late, |game| {
+        game.state
+            .pending
+            .as_ref()
+            .is_some_and(|pending| pending.stage == Stage::ActionChoice)
+    });
+    assert!(late.legal_actions().iter().any(|command| matches!(command,
+        Command::ChooseCard { card, .. } if *card == tutor
+    )));
+    assert!(
+        !late
+            .legal_actions()
+            .contains(&Command::ChooseFamilyGrowth { player })
+    );
+    assert!(
+        late.apply(
+            "reserved-shared-growth",
+            Command::ChooseFamilyGrowth { player }
+        )
+        .is_err()
+    );
+
+    apply(
+        &mut game,
+        Command::Place {
+            player,
+            worker: 0,
+            space: "day_laborer".into(),
+        },
+    );
+    until(&mut game, settled);
+    game.state.current_player = Some(player);
+    let second = Command::Place {
+        player,
+        worker: 1,
+        space: space.into(),
+    };
+    assert!(game.legal_actions().contains(&second));
+    apply(&mut game, second);
+    until(&mut game, |game| {
+        game.state.players[player].workers.len() == 3
+    });
+}
+
+#[test]
 fn lawyer_receives_distinct_materials_and_uses_the_actual_round_thirteen_space() {
     let card = CardId::Lawyer;
     let mut game = Game::new(23, 0).unwrap();

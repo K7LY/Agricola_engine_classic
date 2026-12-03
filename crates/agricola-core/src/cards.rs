@@ -1855,6 +1855,7 @@ pub enum Modifier {
     OccupiedRoundSpace {
         round: u8,
     },
+    FirstPersonFamilyGrowthReservation,
     AdditionalActionSpace {
         rule: crate::action_spaces::AdditionalActionSpaceRule,
     },
@@ -3927,9 +3928,11 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
         CardId::Swineherd => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::Stableman => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::Stockman => (CardKind::Occupation, Inventory::new(), 0, 0),
-        CardId::FieldWorker | CardId::Navvy | CardId::CheeseSeller | CardId::GrainReaper => {
-            (CardKind::Occupation, Inventory::new(), 0, 0)
-        }
+        CardId::FieldWorker
+        | CardId::Navvy
+        | CardId::CheeseSeller
+        | CardId::GrainReaper
+        | CardId::LoveMessenger => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::CornProfiteer => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::Sycophant => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::Layabout => (CardKind::Occupation, Inventory::new(), 0, 0),
@@ -6158,6 +6161,9 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
             minimum_round: 1,
         }),
         CardId::Lawyer => d.modifiers.push(Modifier::OccupiedRoundSpace { round: 13 }),
+        CardId::LoveMessenger => d
+            .modifiers
+            .push(Modifier::FirstPersonFamilyGrowthReservation),
         CardId::Keys => d.modifiers.push(Modifier::OccupiedActionSpaces {
             spaces: &["build_rooms_or_stables"],
             minimum_round: 1,
@@ -12449,6 +12455,7 @@ pub fn evaluate_end_score(
                 | Modifier::FirstPersonOccupiedAccess { .. }
                 | Modifier::OccupiedActionSpaces { .. }
                 | Modifier::OccupiedRoundSpace { .. }
+                | Modifier::FirstPersonFamilyGrowthReservation
                 | Modifier::AdditionalActionSpace { .. }
                 | Modifier::ActionSpaceFoodFee { .. } => Ok(sum),
                 Modifier::EndScore { rule } => sum

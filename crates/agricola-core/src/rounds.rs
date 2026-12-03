@@ -1995,13 +1995,39 @@ impl Game {
             })
             .unwrap_or(0)
     }
+    fn family_growth_reservation_allows(&self, player: usize, action: Option<u64>) -> bool {
+        let card = CardId::LoveMessenger;
+        let Some(activation) =
+            self.state.card_table.activation(card).filter(|activation| {
+                activation.status == card_table::OccupationEffectStatus::Active
+            })
+        else {
+            return true;
+        };
+        let round = self.state.round;
+        !(matches!(round, 13 | 14) || activation.round.checked_add(1) == Some(round))
+            || self
+                .state
+                .card_table
+                .owned(player)
+                .is_ok_and(|cards| cards.contains(&card))
+            || self.has_placed_person_before_action(player, action)
+    }
+
     pub(crate) fn can_grow_family_with_person(
         &self,
         player: usize,
         space: &str,
         person: WorkerRef,
     ) -> bool {
-        (space != "p5_occupation_or_family_growth" || self.state.round >= 5)
+        let action = self
+            .state
+            .pending
+            .as_ref()
+            .filter(|pending| pending.player == player && pending.space == space)
+            .map(|pending| pending.work_turn_event_id);
+        self.family_growth_reservation_allows(player, action)
+            && (space != "p5_occupation_or_family_growth" || self.state.round >= 5)
             && !self
                 .family_growth_destinations(
                     player,
@@ -2037,14 +2063,24 @@ impl Game {
                 }
                 (*room_rule, *count)
             }
-            _ => (
-                if pending.space == "family_growth_without_room" {
-                    cards::FamilyGrowthRoomRule::WithoutRoom
-                } else {
-                    cards::FamilyGrowthRoomRule::Ordinary
-                },
-                1,
-            ),
+            _ => {
+                if Self::family_space(&pending.space)
+                    && !self.family_growth_reservation_allows(
+                        pending.player,
+                        Some(pending.work_turn_event_id),
+                    )
+                {
+                    return vec![];
+                }
+                (
+                    if pending.space == "family_growth_without_room" {
+                        cards::FamilyGrowthRoomRule::WithoutRoom
+                    } else {
+                        cards::FamilyGrowthRoomRule::Ordinary
+                    },
+                    1,
+                )
+            }
         };
         self.growth_destinations_with_room_quota(
             pending.player,

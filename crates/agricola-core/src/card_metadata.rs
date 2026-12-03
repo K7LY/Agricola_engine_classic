@@ -823,7 +823,9 @@ impl CardId {
     pub const GrainReaper: Self = Self(111104);
     pub const Rationalist: Self = Self(111108);
     pub const ProlificWriter: Self = Self(111099);
-    pub const IMPLEMENTED: [Self; 664] = [
+    pub const LoveMessenger: Self = Self(111106);
+    pub const IMPLEMENTED: [Self; 665] = [
+        Self::LoveMessenger,
         Self::ProlificWriter,
         Self::Rationalist,
         Self::GrainReaper,
@@ -1586,7 +1588,7 @@ mod tests {
         assert_eq!(counts, [(53, 73), (43, 48), (43, 48)]);
         assert_eq!(Deck::ALL_ACTIVE.len(), 18);
         assert_eq!(all_metadata().len(), 1033);
-        assert_eq!(CardId::IMPLEMENTED.len(), 664);
+        assert_eq!(CardId::IMPLEMENTED.len(), 665);
         assert_eq!(CardId::MAJORS.len(), 10);
         assert_eq!(
             CardId::IMPLEMENTED
@@ -1654,7 +1656,7 @@ mod tests {
                 .iter()
                 .filter(|&&id| metadata(id).kind == CardKind::Occupation)
                 .count(),
-            348
+            349
         );
         assert_eq!(
             CardId::IMPLEMENTED
@@ -1663,7 +1665,7 @@ mod tests {
                 .count(),
             306
         );
-        assert_eq!(CardId::IMPLEMENTED.len() - CardId::MAJORS.len(), 654);
+        assert_eq!(CardId::IMPLEMENTED.len() - CardId::MAJORS.len(), 655);
         for id in CardId::MAJORS {
             assert_eq!(metadata(id).kind, CardKind::MajorImprovement);
         }

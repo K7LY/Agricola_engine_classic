@@ -537,9 +537,18 @@ impl crate::Game {
     }
 
     pub(crate) fn has_placed_person_this_round(&self, player: usize) -> bool {
+        self.has_placed_person_before_action(player, None)
+    }
+
+    pub(crate) fn has_placed_person_before_action(
+        &self,
+        player: usize,
+        action: Option<u64>,
+    ) -> bool {
         self.state.trace.iter().any(|entry| {
             entry.actor == player
                 && entry.stage == Stage::WorkerPlaceBody
+                && Some(entry.work_turn.event_id) != action
                 && entry.work_turn.event_id >= self.state.round_context.round_id
                 && entry.action_use.as_ref().is_some_and(|action| action.placement.is_some())
         }) || self.state.lifecycle_trace.iter().any(|event| {
