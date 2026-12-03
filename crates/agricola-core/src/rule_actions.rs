@@ -27018,7 +27018,10 @@ mod tests {
         });
         let option = ImmediateCardOption::PlaceTulipFood { cell: field };
         let observation = game.immediate_card_choice_observation().unwrap();
-        assert_eq!(observation.options, [option.clone()]);
+        assert_eq!(
+            observation.options.as_slice(),
+            std::slice::from_ref(&option)
+        );
         apply(
             &mut game,
             Command::ChooseImmediateCardEffect {
@@ -27206,7 +27209,7 @@ mod tests {
             assert!(game.legal_actions().contains(&earring));
             apply(&mut game, earring.clone());
             finish_retention_take(&mut game);
-            assert!(game.state.players[0].inventory.get(&Good::Grain).is_none());
+            assert!(!game.state.players[0].inventory.contains_key(&Good::Grain));
             assert_eq!(
                 game.calculate_outcome().scores[0].cards,
                 if round == 2 { 7 } else { 0 }

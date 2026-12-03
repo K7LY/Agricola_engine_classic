@@ -706,14 +706,19 @@ impl Game {
                     *projected.state.players[moved.player]
                         .person_location_mut(moved.worker)
                         .expect("occupied origin") = Some(original.space.clone());
-                    choices.extend(replacements.iter().filter_map(|&worker| {
-                        projected
-                            .traveling_players_replacement_permitted(player, worker, space)
-                            .then(|| TravelingPlayersMovement {
+                    choices.extend(
+                        replacements
+                            .iter()
+                            .copied()
+                            .filter(|&worker| {
+                                projected
+                                    .traveling_players_replacement_permitted(player, worker, space)
+                            })
+                            .map(|worker| TravelingPlayersMovement {
                                 from: space.id.clone(),
                                 replacement: Some(worker),
-                            })
-                    }));
+                            }),
+                    );
                 }
                 choices
             })

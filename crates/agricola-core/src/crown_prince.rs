@@ -79,13 +79,14 @@ impl Game {
             .take(4)
             .filter(|&space| tour.is_none_or(|tour| !tour.visited.contains(space)))
             .flat_map(|space| {
-                workers.iter().copied().filter_map(move |worker| {
-                    self.crown_prince_space_permitted(player, worker, space)
-                        .then(|| CrownPrinceChoice {
-                            worker,
-                            space: space.clone(),
-                        })
-                })
+                workers
+                    .iter()
+                    .copied()
+                    .filter(move |&worker| self.crown_prince_space_permitted(player, worker, space))
+                    .map(move |worker| CrownPrinceChoice {
+                        worker,
+                        space: space.clone(),
+                    })
             })
             .collect()
     }
