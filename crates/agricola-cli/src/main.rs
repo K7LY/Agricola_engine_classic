@@ -175,11 +175,11 @@ enum Action {
         #[arg(long)]
         id: String,
     },
-    /// Choose a supply disc, Reed Hut resident, or Backyard site for family growth.
+    /// Choose a family growth destination and any card permission to use.
     FamilyGrowthDestination {
         #[arg(long)]
         player: usize,
-        #[arg(long, value_parser = ["supply", "reed-hut-resident", "backyard", "backyard-reed-hut"])]
+        #[arg(long, value_parser = ["supply", "reed-hut-resident", "backyard", "backyard-reed-hut", "country-doctor", "country-doctor-reed-hut"])]
         destination: String,
         /// Row-major upper-left cell of the Backyard area.
         #[arg(long, required_if_eq_any([("destination", "backyard"), ("destination", "backyard-reed-hut")]), value_parser = clap::value_parser!(u8).range(0..=14))]
@@ -1117,6 +1117,11 @@ fn run(cli: Cli) -> Result<Option<Value>> {
             let destination = match destination.as_str() {
                 "supply" => FamilyGrowthDestination::Supply,
                 "reed-hut-resident" => FamilyGrowthDestination::ReedHutResident,
+                "country-doctor" | "country-doctor-reed-hut" => {
+                    FamilyGrowthDestination::CountryDoctor {
+                        reed_hut: destination == "country-doctor-reed-hut",
+                    }
+                }
                 _ => FamilyGrowthDestination::Backyard {
                     corner: agricola_core::farm::CellId::try_from(
                         corner.ok_or("a Backyard corner is required")?,
@@ -2573,7 +2578,12 @@ mod tests {
                 ..
             }
         ));
-        for destination in ["supply", "reed-hut-resident"] {
+        for destination in [
+            "supply",
+            "reed-hut-resident",
+            "country-doctor",
+            "country-doctor-reed-hut",
+        ] {
             let cli = Cli::try_parse_from([
                 "agricola",
                 "family-growth-destination",
