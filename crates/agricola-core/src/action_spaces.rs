@@ -609,6 +609,7 @@ impl crate::Game {
         worker: crate::WorkerRef,
         space: &str,
     ) -> Result<Option<crate::stored_goods::PlacementPermission>, crate::RuleError> {
+        self.validate_mink_breeder_food(player, worker, space)?;
         let first_person_rule = self
             .state
             .card_table

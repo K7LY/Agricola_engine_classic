@@ -13,6 +13,7 @@ use std::collections::BTreeSet;
 use std::fmt;
 
 pub(crate) const DISTANT_PRINCESS_POINTS: u32 = 2;
+pub(crate) const MINK_BREEDER_FIRST_ROUND: u8 = 5;
 pub(crate) const FISHING_NEIGHBORHOOD: [&str; 3] = ["fishing", "day_laborer", "reed_bank"];
 
 pub use crate::card_metadata::{
@@ -1839,6 +1840,9 @@ pub enum Modifier {
     PrivateRoundOrder,
     SkipWorkTurn,
     FamilyGrowthFoodToll,
+    SameBoardSecondPlacementToll {
+        minimum_round: u8,
+    },
     LastFifthFamilyBonus {
         points: u32,
     },
@@ -3671,6 +3675,7 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
         CardId::Brewer => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::Schoolmaster => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::Autodidact => (CardKind::Occupation, Inventory::new(), 0, 0),
+        CardId::MinkBreeder => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::LeftWinger => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::Maidservant => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::Companion => (CardKind::Occupation, Inventory::new(), 0, 0),
@@ -5639,6 +5644,9 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
                 allow_minor: false,
             },
         )),
+        CardId::MinkBreeder => d.modifiers.push(Modifier::SameBoardSecondPlacementToll {
+            minimum_round: MINK_BREEDER_FIRST_ROUND,
+        }),
         CardId::LeftWinger => d.abilities.push(ability(
             Target::ActionUse,
             Selector::OwnerActionSpaceAny {
@@ -12559,6 +12567,7 @@ pub fn evaluate_end_score(
                 | Modifier::PrivateRoundOrder
                 | Modifier::SkipWorkTurn
                 | Modifier::FamilyGrowthFoodToll
+                | Modifier::SameBoardSecondPlacementToll { .. }
                 | Modifier::LastFifthFamilyBonus { .. }
                 | Modifier::PrivateNextRound
                 | Modifier::OtherPlayerWorkerRestriction { .. }
@@ -14671,7 +14680,7 @@ fn work_player<'a>(ctx: &'a TriggerContext<'_>) -> Option<&'a WorkPhasePlayerFac
 /// printed spaces represented by this ruleset; unlisted spaces cannot create a
 /// false adjacency/column result.  The Fishing column is source-confirmed:
 /// forest, clay pit, reed bank, Fishing.
-fn action_space_position(
+pub(crate) fn action_space_position(
     space: &str,
     rounds: &[String],
     green: Option<&[String; 6]>,

@@ -615,6 +615,10 @@ pub enum LifecycleSubject {
         source: RuleSource,
         goods: Inventory,
     },
+    PlacementFoodToll {
+        source: RuleSource,
+        goods: Inventory,
+    },
     ActionSpaceClaim {
         source: AbilityReceiptSource,
         space: String,

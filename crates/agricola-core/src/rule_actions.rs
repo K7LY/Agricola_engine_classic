@@ -30970,6 +30970,53 @@ mod record_regression_tests {
     }
 
     #[test]
+    fn nl_mink_breeder_charges_only_the_first_second_family_placement_on_the_same_board() {
+        let card = CardId::MinkBreeder;
+        let mut game = fixture(1, [vec![card], vec![], vec![], vec![], vec![]]);
+        activate(&mut game, 0, card);
+        game.state.round = 5;
+        for (player, first, second, toll) in
+            [(1, "forest", "reed_bank", 1), (2, "clay_pit", "fishing", 0)]
+        {
+            game.state.current_player = Some(player);
+            apply(
+                &mut game,
+                Command::Place {
+                    player,
+                    worker: 0,
+                    space: first.into(),
+                },
+            );
+            until(&mut game, |game| game.state.pending.is_none());
+            game.state.current_player = Some(player);
+            let place = Command::Place {
+                player,
+                worker: 1,
+                space: second.into(),
+            };
+            let mut empty = game.clone();
+            empty.state.players[player].inventory.remove(&Good::Food);
+            assert_eq!(empty.legal_actions().contains(&place), toll == 0);
+            assert!(
+                empty
+                    .placement_permission(player, WorkerRef::Family { index: 1 }, "day_laborer")
+                    .is_ok()
+            );
+            apply(&mut game, place);
+            until(&mut game, |game| {
+                game.state
+                    .pending
+                    .as_ref()
+                    .is_some_and(|action| action.stage == Stage::WorkerPlaceBody)
+            });
+            assert!(game.state.players[player].workers[1].is_none());
+            assert_eq!(game.state.players[player].inventory[&Good::Food], 20 - toll);
+            assert_eq!(game.state.players[0].inventory[&Good::Food], 21);
+            until(&mut game, |game| game.state.pending.is_none());
+        }
+    }
+
+    #[test]
     fn nl_companion_access_changes_from_all_occupied_spaces_to_other_last_placements() {
         let card = CardId::Companion;
         let mut game = fixture(1, [vec![card], vec![], vec![], vec![], vec![]]);
