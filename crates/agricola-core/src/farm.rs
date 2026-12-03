@@ -1392,15 +1392,17 @@ impl Farm {
     pub fn fences(&self) -> &BTreeSet<EdgeId> {
         &self.0.fences
     }
+    fn unused_cell_iter(&self) -> impl Iterator<Item = CellId> + '_ {
+        let pastures = self.pastures();
+        CellId::all().filter(move |cell| {
+            matches!(self.cell(*cell), Cell::Empty)
+                && !self.0.stables.contains(cell)
+                && !self.0.purpose_markers.contains_key(cell)
+                && !pastures.iter().any(|pasture| pasture.cells.contains(cell))
+        })
+    }
     pub fn empty_cells(&self) -> Vec<CellId> {
-        CellId::all()
-            .filter(|c| {
-                matches!(self.cell(*c), Cell::Empty)
-                    && !self.0.stables.contains(c)
-                    && !self.0.purpose_markers.contains_key(c)
-                    && !self.is_pasture_cell(*c)
-            })
-            .collect()
+        self.unused_cell_iter().collect()
     }
     pub(crate) fn construction_empty_cells(&self) -> Vec<CellId> {
         let mut cells = self.empty_cells();
@@ -2305,6 +2307,9 @@ impl Farm {
         result
     }
     pub fn pastures(&self) -> Vec<Pasture> {
+        if self.0.fences.is_empty() && self.0.shared_wall_source.is_none() {
+            return Vec::new();
+        }
         let ordinary_stables = self.stables();
         let mut unseen: BTreeSet<_> = CellId::all()
             .filter(|cell| {
@@ -2396,7 +2401,7 @@ impl Farm {
         self.pastures().iter().any(|p| p.cells.contains(&cell))
     }
     pub fn unused_cells(&self) -> BTreeSet<CellId> {
-        self.empty_cells().into_iter().collect()
+        self.unused_cell_iter().collect()
     }
     pub fn pasture_change(&self, after: &Farm) -> PastureChange {
         let before = self.pastures();
