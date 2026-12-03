@@ -137,6 +137,18 @@ impl Game {
         });
     }
 
+    pub(crate) fn stored_goods_for_source(&self, source: RuleSource) -> Option<&Inventory> {
+        let state = self
+            .state
+            .card_animal_states
+            .iter()
+            .find(|state| state.source == source)?;
+        match &state.holding {
+            card_animals::CardAnimalHolding::StoredGoods { goods } => Some(goods),
+            _ => None,
+        }
+    }
+
     pub(crate) fn queue_follow_up_receipt(
         &mut self,
         player: usize,
@@ -162,7 +174,11 @@ impl Game {
                 goods: goods.clone(),
             },
         );
+        let action_cause = self.active_action_conversion_cause(player).filter(|cause| {
+            cause.action_event_id == source.trigger_event_id && cause.player == player
+        });
         for step in &mut steps {
+            step.event.action_cause = action_cause;
             step.event.subject = Some(rounds::LifecycleSubject::AbilityReceipt {
                 bundle_id,
                 source: source.clone(),

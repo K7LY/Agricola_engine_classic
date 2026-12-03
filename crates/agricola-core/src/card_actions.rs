@@ -702,7 +702,8 @@ impl Game {
         let options: Vec<_> = options
             .into_iter()
             .filter(|option| match option {
-                ImmediateCardOption::PlaceChiselArrow { .. }
+                ImmediateCardOption::KeepDrawnResource { .. }
+                | ImmediateCardOption::PlaceChiselArrow { .. }
                 | ImmediateCardOption::ParlorRoom { .. }
                 | ImmediateCardOption::StoreFutureFood { .. }
                 | ImmediateCardOption::KeepFutureFood
@@ -879,8 +880,12 @@ impl Game {
         });
         let action_cause = marker.event.action_cause;
         let parent_event_id = marker.event.operation.parent_event_id;
+        let operation = marker.event.operation.clone();
         self.state.lifecycle_trace.push(marker.event);
         match option {
+            ImmediateCardOption::KeepDrawnResource { good } => {
+                self.keep_contortionist_resource(player, &operation, good)?
+            }
             ImmediateCardOption::PlaceChiselArrow { space } => {
                 self.place_chisel_arrow(player, activation_event_id, space)?;
             }
@@ -2839,6 +2844,14 @@ impl Game {
                             .card_table
                             .rule_source(pending.player, outcome.quote.card)
                             .expect("just played East India Company source"),
+                    );
+                }
+                if outcome.quote.card == CardId::Contortionist {
+                    self.initialize_contortionist(
+                        self.state
+                            .card_table
+                            .rule_source(pending.player, outcome.quote.card)
+                            .expect("played occupation"),
                     );
                 }
                 if outcome.quote.card == CardId::Veterinarian {

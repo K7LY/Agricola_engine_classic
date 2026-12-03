@@ -21,18 +21,6 @@ impl Game {
         });
     }
 
-    pub(crate) fn east_india_company_stock(&self, source: RuleSource) -> Option<&Inventory> {
-        let state = self
-            .state
-            .card_animal_states
-            .iter()
-            .find(|state| state.source == source)?;
-        match &state.holding {
-            card_animals::CardAnimalHolding::StoredGoods { goods } => Some(goods),
-            _ => None,
-        }
-    }
-
     pub(crate) fn draw_east_india_company(
         &mut self,
         source: &AbilityReceiptSource,
@@ -50,7 +38,7 @@ impl Game {
         }
         let mut random = self.state.card_random;
         let stock = self
-            .east_india_company_stock(source.source)
+            .stored_goods_for_source(source.source)
             .ok_or_else(invalid)?;
         let index = random.draw_indices(stock.len() as u32, 1)?[0];
         let good = *stock.keys().nth(index as usize).ok_or_else(invalid)?;

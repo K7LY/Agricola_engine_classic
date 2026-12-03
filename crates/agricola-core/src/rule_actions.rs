@@ -235,6 +235,7 @@ pub enum TimingEffect {
     CollectTravelingFood {
         payer: usize,
     },
+    DrawContortionistResources,
     EastIndiaCompanyDraw {
         remaining: Inventory,
     },
@@ -1370,6 +1371,7 @@ enum TimingChildEffect {
     CollectTravelingFood {
         payer: usize,
     },
+    DrawContortionistResources,
     EastIndiaCompanyDraw,
     PoorhouseDraw,
     BuyMail {
@@ -4394,6 +4396,7 @@ impl Game {
         self.record_source_use(source.use_key(), work_turn)?;
         self.state.players[user].inventory = inventory;
         self.initialize_veterinarian(lease.rule_source());
+        self.initialize_contortionist(lease.rule_source());
         Ok(lease)
     }
     pub(crate) fn completed_grant_repeat_source(
@@ -6191,9 +6194,9 @@ impl Game {
                     {
                         None
                     }
-                    Effect::EastIndiaCompanyDraw
+                    Effect::DrawContortionistResources | Effect::EastIndiaCompanyDraw
                         if self
-                            .east_india_company_stock(binding.source)
+                            .stored_goods_for_source(binding.source)
                             .is_none_or(Inventory::is_empty) =>
                     {
                         None
@@ -7835,9 +7838,10 @@ impl Game {
                     Effect::FarmCardAction { action, .. } => TimingEffect::FarmCardMovements {
                         movements: self.farm_card_movements(candidate.owner, action),
                     },
+                    Effect::DrawContortionistResources => TimingEffect::DrawContortionistResources,
                     Effect::EastIndiaCompanyDraw => TimingEffect::EastIndiaCompanyDraw {
                         remaining: self
-                            .east_india_company_stock(
+                            .stored_goods_for_source(
                                 self.state
                                     .card_table
                                     .rule_source(candidate.owner, source_card)
@@ -10851,6 +10855,13 @@ impl Game {
                     None,
                 )
             }
+            (Effect::DrawContortionistResources, None) => (
+                vec![],
+                None,
+                None,
+                Some(TimingChildEffect::DrawContortionistResources),
+                None,
+            ),
             (Effect::EastIndiaCompanyDraw, None) => (
                 vec![],
                 None,
@@ -12803,7 +12814,8 @@ impl Game {
                     {
                         "poorhouse-selection"
                     }
-                    TimingChildEffect::EastIndiaCompanyDraw
+                    TimingChildEffect::DrawContortionistResources
+                    | TimingChildEffect::EastIndiaCompanyDraw
                     | TimingChildEffect::PoorhouseDraw
                     | TimingChildEffect::DrawAnimals => "card-random-draw",
                     TimingChildEffect::CollectTravelingFood { .. }
@@ -13148,6 +13160,15 @@ impl Game {
                             trigger_event_id: trigger.event_id,
                         },
                         remaining: *remaining,
+                    }
+                }
+                TimingChildEffect::DrawContortionistResources => {
+                    LifecycleEffect::DrawContortionistResources {
+                        source: AbilityReceiptSource {
+                            key,
+                            source: binding.source,
+                            trigger_event_id: trigger.event_id,
+                        },
                     }
                 }
                 TimingChildEffect::EastIndiaCompanyDraw => LifecycleEffect::EastIndiaCompanyDraw {
@@ -13613,6 +13634,11 @@ impl Game {
                                 trigger_event_id: trigger.event_id,
                             },
                             movement: movement.clone(),
+                        }
+                    }
+                    TimingChildEffect::DrawContortionistResources => {
+                        LifecycleSubject::ContortionistDraw {
+                            source: binding.source,
                         }
                     }
                     TimingChildEffect::EastIndiaCompanyDraw => {
@@ -14363,7 +14389,8 @@ impl Game {
                         },
                     }))
                 }
-                TimingEffect::EastIndiaCompanyDraw { .. }
+                TimingEffect::DrawContortionistResources
+                | TimingEffect::EastIndiaCompanyDraw { .. }
                 | TimingEffect::PoorhouseDraw { .. }
                 | TimingEffect::DrawAnimals => actions.push(Command::ChooseEffect {
                     player: timing.player,
@@ -30265,6 +30292,132 @@ mod tests {
     }
 
     #[test]
+    fn pi_contortionist_draws_once_per_show_and_keeps_only_the_chosen_resources() {
+        let card = CardId::Contortionist;
+        let mut base = fixture(0, [vec![card], vec![], vec![], vec![], vec![]]);
+        apply(
+            &mut base,
+            Command::Place {
+                player: 0,
+                worker: 0,
+                space: "occupation".into(),
+            },
+        );
+        let play = Command::ChooseCard {
+            player: 0,
+            card,
+            cost: CostChoice::Resources,
+        };
+        until(&mut base, |g| g.legal_actions().contains(&play));
+        apply(&mut base, play);
+        finish_retention_take(&mut base);
+        let source = base.state.card_table.rule_source(0, card).unwrap();
+        assert_eq!(
+            base.stored_goods_for_source(source),
+            Some(&goods(&[
+                (Good::Wood, 4),
+                (Good::Clay, 3),
+                (Good::Reed, 2),
+                (Good::Stone, 2)
+            ]))
+        );
+        for (bag, mixed) in [
+            (
+                goods(&[(Good::Wood, 1), (Good::Clay, 1), (Good::Stone, 1)]),
+                true,
+            ),
+            (goods(&[(Good::Clay, 3)]), false),
+            (goods(&[(Good::Reed, 1)]), false),
+        ] {
+            let mut game = base.clone();
+            game.state
+                .card_animal_states
+                .iter_mut()
+                .find(|s| s.source == source)
+                .unwrap()
+                .holding =
+                crate::card_animals::CardAnimalHolding::StoredGoods { goods: bag.clone() };
+            game.state.players[0].inventory.clear();
+            game.state.current_player = Some(0);
+            apply(
+                &mut game,
+                Command::Place {
+                    player: 0,
+                    worker: 1,
+                    space: "p5_build_room_or_traveling_players".into(),
+                },
+            );
+            until(&mut game, |g| {
+                g.legal_actions()
+                    .contains(&Command::ChooseTravelingPlayers { player: 0 })
+            });
+            apply(&mut game, Command::ChooseTravelingPlayers { player: 0 });
+            let mut kept = None;
+            for _ in 0..160 {
+                if game.state.pending.is_none() && game.state.lifecycle.is_empty() {
+                    break;
+                }
+                if let Some(choice) = game.immediate_card_choice_observation() {
+                    assert!(mixed && kept.is_none());
+                    assert_eq!(choice.source_card, card);
+                    assert_eq!(choice.options.len(), 2);
+                    assert!(game.undo.is_none());
+                    let option = choice.options.last().unwrap().clone();
+                    let ImmediateCardOption::KeepDrawnResource { good } = option else {
+                        panic!("keep one drawn resource");
+                    };
+                    kept = Some(good);
+                    game = serde_json::from_slice(&serde_json::to_vec(&game).unwrap()).unwrap();
+                    let forged = Command::ChooseImmediateCardEffect {
+                        player: 0,
+                        source_card: card,
+                        option: ImmediateCardOption::KeepDrawnResource { good: Good::Food },
+                    };
+                    assert!(!game.legal_actions().contains(&forged));
+                    apply(
+                        &mut game,
+                        Command::ChooseImmediateCardEffect {
+                            player: 0,
+                            source_card: card,
+                            option,
+                        },
+                    );
+                } else {
+                    let command = game.recommend().expect("show continues");
+                    apply(&mut game, command);
+                }
+            }
+            assert!(game.state.pending.is_none());
+            let draws: Vec<_> = game
+                .state
+                .lifecycle_trace
+                .iter()
+                .filter(|e| e.boundary.is_none())
+                .filter_map(|e| match &e.result {
+                    Some(LifecycleResult::ContortionistDraw { drawn, .. }) => Some(drawn),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(draws.len(), 1);
+            let drawn = draws[0];
+            assert_eq!(
+                drawn.values().sum::<u32>(),
+                bag.values().sum::<u32>().min(2)
+            );
+            let mut remaining = bag;
+            crate::farm_actions::pay_inventory(&mut remaining, drawn).unwrap();
+            assert_eq!(game.stored_goods_for_source(source), Some(&remaining));
+            let expected = kept.map_or_else(|| drawn.clone(), |good| goods(&[(good, 1)]));
+            let mut received = game.state.players[0].inventory.clone();
+            received.remove(&Good::Food);
+            assert_eq!(received, expected);
+            assert!(game.state.lifecycle_trace.iter().any(|e|
+                matches!(&e.result,Some(LifecycleResult::AbilityReceipt {source: from, goods, from:GoodsSource::CardStock {card: origin, ..}, ..}) if from.card()==card && *origin==card && goods==&expected)
+                && e.action_cause.is_some()));
+        }
+    }
+
+    #[test]
     fn east_india_company_draws_its_own_stock_without_replacement_before_phase_one() {
         let card = CardId::EastIndiaCompany;
         let mut game = fixture(0, [vec![card], vec![], vec![], vec![], vec![]]);
@@ -30279,7 +30432,7 @@ mod tests {
         extra_card_play_select(&mut game, card);
         finish_retention_take(&mut game);
         let source = game.state.card_table.rule_source(0, card).unwrap();
-        assert_eq!(game.east_india_company_stock(source).unwrap().len(), 9);
+        assert_eq!(game.stored_goods_for_source(source).unwrap().len(), 9);
         game.state.players[0].farm = game.state.players[0]
             .farm
             .plan(farm::FarmPlan::Build {
@@ -30325,12 +30478,12 @@ mod tests {
                 .unwrap();
             assert!(seen.insert(drawn));
             assert_eq!(
-                game.east_india_company_stock(source).unwrap().len(),
+                game.stored_goods_for_source(source).unwrap().len(),
                 10 - round as usize
             );
             assert!(
                 !game
-                    .east_india_company_stock(source)
+                    .stored_goods_for_source(source)
                     .unwrap()
                     .contains_key(&drawn)
             );

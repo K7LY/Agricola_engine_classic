@@ -92,6 +92,10 @@ pub enum LifecycleResult {
         source: crate::occupation_sources::PhysicalRuleSource,
         outcome: crate::year_of_disaster::DisasterPayment,
     },
+    ContortionistDraw {
+        source: AbilityReceiptSource,
+        drawn: Inventory,
+    },
     EastIndiaCompanyDraw {
         source: AbilityReceiptSource,
         good: Good,
@@ -652,6 +656,9 @@ pub enum LifecycleSubject {
         payer: usize,
         source: AbilityReceiptSource,
     },
+    ContortionistDraw {
+        source: RuleSource,
+    },
     EastIndiaCompanyDraw {
         source: RuleSource,
     },
@@ -1075,6 +1082,9 @@ pub(crate) enum LifecycleEffect {
         payer: usize,
         source: AbilityReceiptSource,
         bundle_id: u64,
+    },
+    DrawContortionistResources {
+        source: AbilityReceiptSource,
     },
     EastIndiaCompanyDraw {
         source: AbilityReceiptSource,
@@ -4594,6 +4604,14 @@ impl Game {
                     after.event.result = Some(result.clone());
                 }
                 step.event.result = Some(result);
+            }
+            LifecycleEffect::DrawContortionistResources { source } => {
+                let drawn = self.draw_contortionist_resources(
+                    &source,
+                    &step.event.operation,
+                    step.event.action_cause,
+                )?;
+                step.event.result = Some(LifecycleResult::ContortionistDraw { source, drawn });
             }
             LifecycleEffect::EastIndiaCompanyDraw { source } => {
                 let good = self.draw_east_india_company(&source, &step.event.operation)?;
