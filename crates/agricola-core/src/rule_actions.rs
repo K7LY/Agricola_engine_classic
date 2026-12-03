@@ -5272,19 +5272,12 @@ impl Game {
                             })
                         })
                         .flatten(),
-                    borrowed_source_played_round: source
-                        .filter(|source| {
-                            matches!(
-                                source,
-                                crate::occupation_sources::RuleSource::Borrowed { .. }
-                            )
-                        })
-                        .and_then(|source| {
-                            self.state
-                                .card_table
-                                .activation(source.card())
-                                .map(|a| a.round)
-                        }),
+                    source_play: source.and_then(|source| {
+                        self.state
+                            .card_table
+                            .activation(source.card())
+                            .map(|play| (source, play.round))
+                    }),
                     price_markers: self.price_marker_facts(owner, card, activation),
                     completed_placement: None,
                     twins_eligible: self.can_have_twins(owner),
@@ -7683,17 +7676,7 @@ impl Game {
                                             && frame.context.tax_collector_window(binding.owner()))
                                             .then(|| self.first_paid_resource_claim(binding.source, frame.context.operation.event_id))
                                             .flatten(),
-                                        borrowed_source_played_round: matches!(
-                                            binding.source,
-                                            crate::occupation_sources::RuleSource::Borrowed { .. }
-                                        )
-                                        .then(|| {
-                                            self.state
-                                                .card_table
-                                                .activation(binding.card())
-                                                .expect("live source")
-                                                .round
-                                        }),
+                                        source_play: self.state.card_table.activation(binding.card()).map(|play| (binding.source, play.round)),
                                         school_replacement: frame.context.school_replacement,
                                         price_markers: None,
                                         completed_placement: None,

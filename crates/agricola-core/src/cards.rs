@@ -353,6 +353,7 @@ pub enum Condition {
         due_round: u8,
     },
     FamilyGrowthFromActionSpace,
+    FamilyGrowthAction,
     OwnerLastPersonPlacement,
     OwnerFinalPlacementAction,
     OwnerFinalMovementAction,
@@ -615,6 +616,9 @@ pub enum Quantity {
     },
     /// Stone reward for the first three distinct successful renovators.
     ByRenovationRank,
+    ByRoundsAfterPlay {
+        first_three: [u32; 3],
+    },
     BySourceUses {
         first: u32,
         later: u32,
@@ -713,6 +717,12 @@ impl Quantity {
     fn resolve(self, ctx: &TriggerContext<'_>) -> u32 {
         match self {
             Self::Fixed { amount } => amount,
+            Self::ByRoundsAfterPlay { first_three } => ctx
+                .card_facts
+                .source_play
+                .and_then(|(_, played)| ctx.round.checked_sub(played)?.checked_sub(1))
+                .and_then(|offset| first_three.get(usize::from(offset)).copied())
+                .unwrap_or(0),
             Self::ByRenovationRank => ctx
                 .card_facts
                 .renovation_rank
@@ -4308,6 +4318,7 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
         CardId::GardeningTools => (CardKind::MinorImprovement, goods(&[(Wood, 2)]), 0, 0),
         CardId::FenceHelper => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::BuildingTycoon => (CardKind::Occupation, Inventory::new(), 0, 0),
+        CardId::LoveLetter => (CardKind::MinorImprovement, Inventory::new(), 0, 0),
         CardId::GardenWood => (CardKind::MinorImprovement, goods(&[(Food, 1)]), 0, 0),
         CardId::PlentifulFields => (CardKind::MinorImprovement, Inventory::new(), 0, 0),
         CardId::Field => (CardKind::MinorImprovement, goods(&[(Food, 1)]), 0, 0),
@@ -4598,6 +4609,10 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
             CardId::HerbGarden => Prerequisite::VegetableFields { minimum: 1 },
             CardId::WritingDesk => Prerequisite::Occupations { minimum: 2 },
             CardId::Bookshelf => Prerequisite::Occupations { minimum: 3 },
+            CardId::LoveLetter => Prerequisite::OccupationsAndImprovements {
+                occupations: 0,
+                improvements: 2,
+            },
             CardId::CarpPond => Prerequisite::OccupationsAndImprovements {
                 occupations: 1,
                 improvements: 2,
@@ -4883,6 +4898,20 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
         CardId::FrontGarden => d.modifiers.push(Modifier::EndScore {
             rule: EndScoreRule::UnusedHomeNeighbors,
         }),
+        CardId::LoveLetter => {
+            let mut reward = ability(
+                Target::FamilyGrowth,
+                Selector::Owner,
+                vec![Gain {
+                    good: Food,
+                    quantity: Quantity::ByRoundsAfterPlay {
+                        first_three: [2, 3, 5],
+                    },
+                }],
+            );
+            reward.condition = Condition::FamilyGrowthAction;
+            d.abilities.push(reward);
+        }
         CardId::Caravan => d.modifiers.push(Modifier::FamilyRoomCapacity {
             materials: &[
                 HouseMaterial::Wood,
@@ -14635,7 +14664,7 @@ pub struct TriggerFacts<'a> {
     /// Actual Food retained on cards whose stock is part of personal supply.
     pub owner_card_supply_food: u32,
     pub bountiful_harvest: Option<crate::bountiful_harvest::BountifulHarvestFacts>,
-    pub borrowed_source_played_round: Option<u8>,
+    pub source_play: Option<(crate::occupation_sources::RuleSource, u8)>,
     pub occupation_fee_discount_used: bool,
     pub twins_eligible: bool,
     pub final_placement_food: Option<u32>,
@@ -15433,10 +15462,12 @@ pub fn trigger_effect(
             played_by,
             due_round,
         } if ctx.round != *due_round
-            || !ctx
-                .card_facts
-                .borrowed_source_played_round
-                .is_some_and(|round| round <= *played_by) =>
+            || !ctx.card_facts.source_play.is_some_and(|(source, round)| {
+                matches!(
+                    source,
+                    crate::occupation_sources::RuleSource::Borrowed { .. }
+                ) && round <= *played_by
+            }) =>
         {
             return Ok(None);
         }
@@ -15525,6 +15556,17 @@ pub fn trigger_effect(
         Condition::BakingOnOwnerMarkedActionSpace => {
             if ctx.action_space.is_none() || ctx.action_space != ctx.card_facts.owner_baking_marker
             {
+                return Ok(None);
+            }
+        }
+        Condition::FamilyGrowthAction => {
+            if !ctx.card_facts.family_growth.is_some_and(|fact| {
+                matches!(
+                    fact.origin,
+                    crate::rounds::FamilyGrowthOrigin::ActionSpace
+                        | crate::rounds::FamilyGrowthOrigin::CardEffect { .. }
+                ) && fact.after_count > fact.before_count
+            }) {
                 return Ok(None);
             }
         }
@@ -19292,6 +19334,65 @@ mod k_clapper_tests {
             trigger_effect(CardId::MarketWoman, 0, &ctx)
                 .unwrap()
                 .is_none()
+        );
+    }
+
+    #[test]
+    fn love_letter_uses_the_play_round_for_each_later_growth_action() {
+        use crate::rounds::{FamilyGrowthFact, FamilyGrowthOrigin};
+        let empty = Inventory::new();
+        let mut ctx = test_take_trigger(&empty, &empty, &empty, &empty, 4);
+        let source = crate::occupation_sources::RuleSource::Physical {
+            source: crate::occupation_sources::PhysicalRuleSource {
+                card: CardId::LoveLetter,
+                owner: 0,
+                activation_event_id: 1,
+            },
+        };
+        ctx.target = Target::FamilyGrowth;
+        ctx.boundary = Boundary::After;
+        ctx.card_facts.source_play = Some((source, 4));
+        let growth = FamilyGrowthFact {
+            origin: FamilyGrowthOrigin::ActionSpace,
+            reed_hut_admission: None,
+            before_count: 2,
+            after_count: 3,
+            requires_room: true,
+            newborn_workers: vec![2],
+        };
+        ctx.card_facts.family_growth = Some(&growth);
+        for (round, amount) in [(4, 0), (5, 2), (6, 3), (7, 5), (8, 0)] {
+            ctx.round = round;
+            assert_eq!(
+                trigger_effect(CardId::LoveLetter, 0, &ctx).unwrap(),
+                (amount > 0).then(|| Effect::Receive {
+                    source: CardId::LoveLetter,
+                    goods: goods(&[(Good::Food, amount)])
+                })
+            );
+        }
+        ctx.round = 5;
+        let adult = FamilyGrowthFact {
+            origin: FamilyGrowthOrigin::ImmediateAdult { source },
+            ..growth.clone()
+        };
+        ctx.card_facts.family_growth = Some(&adult);
+        assert!(
+            trigger_effect(CardId::LoveLetter, 0, &ctx)
+                .unwrap()
+                .is_none()
+        );
+        let granted_growth = FamilyGrowthFact {
+            origin: FamilyGrowthOrigin::CardEffect {
+                source: CardId::WetNurse,
+            },
+            ..growth.clone()
+        };
+        ctx.card_facts.family_growth = Some(&granted_growth);
+        assert!(
+            trigger_effect(CardId::LoveLetter, 0, &ctx)
+                .unwrap()
+                .is_some()
         );
     }
 
