@@ -1402,6 +1402,7 @@ pub enum AbilityEffect {
     CollectPaidMajorResource {
         additional: bool,
     },
+    ReceiveSingleRoundBuildingType,
     BuyLargestActionSpaceGood,
     ExtraAccumulationOnPlacement {
         ordinal: u32,
@@ -5089,7 +5090,8 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
         | CardId::DrinkerOfAbsinthe
         | CardId::LemonTrader
         | CardId::Journeyman
-        | CardId::Fiddler => (CardKind::Occupation, Inventory::new(), 0, 0),
+        | CardId::Fiddler
+        | CardId::ManualLabourer => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::DoveHunter
         | CardId::HeadOfTheRevolution
         | CardId::ParquetSetter
@@ -6538,6 +6540,12 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
                 rounds: vec![5, 8, 10, 12, 14],
             };
             d.abilities.push(a);
+        }
+        CardId::ManualLabourer => {
+            let mut reward = ability(Target::Round, Selector::Owner, vec![]);
+            reward.trigger.boundary = Boundary::End;
+            reward.effect = AbilityEffect::ReceiveSingleRoundBuildingType;
+            d.abilities.push(reward);
         }
         CardId::Fiddler => {
             for (rounds, gains) in [
@@ -18171,6 +18179,7 @@ pub struct TriggerFacts<'a> {
     pub owner_unused_people_at_home: usize,
     pub first_paid_resource_claim: Option<Good>,
     pub largest_action_space_goods: Vec<Good>,
+    pub only_round_building_material: Option<Good>,
     /// Actual Food retained on cards whose stock is part of personal supply.
     pub owner_card_supply_food: u32,
     pub bountiful_harvest: Option<crate::bountiful_harvest::BountifulHarvestFacts>,
@@ -20351,6 +20360,15 @@ pub fn trigger_effect(
                     .iter()
                     .map(|&good| goods(&[(good, 1)]))
                     .collect(),
+            }
+        }
+        AbilityEffect::ReceiveSingleRoundBuildingType => {
+            let Some(material) = ctx.card_facts.only_round_building_material else {
+                return Ok(None);
+            };
+            Effect::Receive {
+                source: id,
+                goods: goods(&[(material, 1)]),
             }
         }
         AbilityEffect::CollectPaidMajorResource { additional } => {

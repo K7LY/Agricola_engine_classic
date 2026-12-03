@@ -6072,6 +6072,12 @@ impl Game {
                     } else {
                         0
                     },
+                    only_round_building_material: if card == CardId::ManualLabourer {
+                        let materials = self.round_building_receipts(owner);
+                        (materials.len() == 1).then(|| *materials.first().expect("one received material"))
+                    } else {
+                        None
+                    },
                     largest_action_space_goods: if card == CardId::RiverPort
                         && context.target() == Some(Target::WorkPhase)
                         && context.boundary == Boundary::Start
@@ -9131,6 +9137,7 @@ impl Game {
                                             .then(|| self.completed_card_payment(frame.context.operation.event_id))
                                             .flatten(),
                                         largest_action_space_goods: vec![],
+                                        only_round_building_material: None,
                                         owner_unused_people_at_home: 0,
                                         first_paid_resource_claim: (binding.card() == CardId::TaxCollector
                                             && frame.context.tax_collector_window(binding.owner()))
@@ -30575,6 +30582,62 @@ mod tests {
                 .card_choices_for_card_at(0, "starting_player", broom)
                 .is_empty()
         );
+    }
+
+    #[test]
+    fn fr_manual_labourer_counts_fiddlers_wood_when_it_is_the_only_building_receipt() {
+        let fiddler = CardId::Fiddler;
+        let labourer = CardId::ManualLabourer;
+        let mut game = fixture(0, [vec![fiddler, labourer], vec![], vec![], vec![], vec![]]);
+        activate(&mut game, 0, fiddler);
+        activate(&mut game, 0, labourer);
+        game.state.round = 2;
+        let mut mixed = game.clone();
+        let before = game.state.players[0].inventory.clone();
+        mixed
+            .state
+            .spaces
+            .iter_mut()
+            .find(|space| space.id == "forest")
+            .unwrap()
+            .accumulation = goods(&[(Good::Wood, 2), (Good::Clay, 1)]);
+        apply(
+            &mut mixed,
+            Command::Place {
+                player: 0,
+                worker: 0,
+                space: "forest".into(),
+            },
+        );
+        finish_retention_take(&mut mixed);
+        let after_mixed_receipt = mixed.state.players[0].inventory.clone();
+
+        for state in [&mut game, &mut mixed] {
+            state.state.phase = Phase::RoundEnd;
+            let op = state.operation("round", None).unwrap();
+            let event = LifecycleStep::new(
+                Phase::RoundEnd,
+                2,
+                &op,
+                Some(Boundary::End),
+                None,
+                LifecycleEffect::None,
+            )
+            .event;
+            state
+                .enter_timing(TimingContext::from_lifecycle(&event).unwrap())
+                .unwrap();
+            finish_retention_take(state);
+        }
+        assert_eq!(
+            game.state.players[0].inventory[&Good::Wood],
+            before[&Good::Wood] + 2
+        );
+        assert_eq!(
+            game.state.players[0].inventory[&Good::Food],
+            before[&Good::Food] + 1
+        );
+        assert_eq!(mixed.state.players[0].inventory, after_mixed_receipt);
     }
 
     #[test]
