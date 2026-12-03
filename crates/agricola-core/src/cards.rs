@@ -3916,6 +3916,12 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
         CardId::CattleMarket => (CardKind::MinorImprovement, goods(&[(Sheep, 1)]), 0, 0),
         CardId::GoosePond => (CardKind::MinorImprovement, Inventory::new(), 3, 1),
         CardId::ChickenCoop => (CardKind::MinorImprovement, Inventory::new(), 0, 1),
+        CardId::Brazier => (
+            CardKind::MinorImprovement,
+            goods(&[(Wood, 1), (Clay, 1)]),
+            0,
+            1,
+        ),
         CardId::CookingCorner => (CardKind::MinorImprovement, Inventory::new(), 0, 3),
         CardId::Flagon => (CardKind::MinorImprovement, goods(&[(Clay, 1)]), 0, 0),
         CardId::SeedSeller => (CardKind::Occupation, Inventory::new(), 0, 0),
@@ -7996,6 +8002,13 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
             }
             d.conversions
                 .push(recipe(Grain, 2, Target::BreadBake, None));
+        }
+        CardId::Brazier => {
+            for (input, food) in [(Vegetable, 3), (Sheep, 2), (Boar, 3), (Cattle, 4)] {
+                let mut conversion = recipe(input, food, Target::HarvestFeeding, None);
+                conversion.limit = Limit::InputPerCardOpportunity { maximum: 1 };
+                d.conversions.push(conversion);
+            }
         }
         CardId::CookingCorner => {
             for (input, rate) in [(Vegetable, 4), (Sheep, 2), (Boar, 3), (Cattle, 4)] {

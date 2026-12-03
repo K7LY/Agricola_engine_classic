@@ -5248,6 +5248,35 @@ mod tests {
     }
 
     #[test]
+    fn epsilon_brazier_uses_one_food_conversion_across_all_ingredients_per_feeding() {
+        let mut game = fixture();
+        let card = CardId::Brazier;
+        game.state.card_table =
+            CardTable::new([vec![card], vec![], vec![], vec![], vec![]]).unwrap();
+        direct_play(&mut game, 0, card, CostChoice::Resources);
+        game.state.players[0].inventory.insert(Good::Boar, 1);
+        let cook = |recipe_index| Command::ConvertCard {
+            player: 0,
+            card,
+            recipe_index,
+            units: 1,
+        };
+        assert!(!game.legal_actions().contains(&cook(0)));
+        enter_harvest(&mut game, 4);
+        run_until(&mut game, |g| g.legal_actions().contains(&cook(0)));
+        assert!(game.legal_actions().contains(&cook(2)));
+        let before = game.state.players[0]
+            .inventory
+            .get(&Good::Food)
+            .copied()
+            .unwrap_or(0);
+        apply(&mut game, cook(0));
+        run_until(&mut game, |g| g.feeding_observation().is_some());
+        assert_eq!(game.state.players[0].inventory[&Good::Food], before + 3);
+        assert!(!game.legal_actions().contains(&cook(2)));
+    }
+
+    #[test]
     fn gamma_back_door_uses_a_second_person_on_the_revealed_occupied_growth_space() {
         let mut game = fixture();
         let door = CardId::BackDoor;
