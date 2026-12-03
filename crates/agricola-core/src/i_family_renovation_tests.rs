@@ -351,6 +351,7 @@ fn arrival(player: usize, event_id: u64, from: HouseMaterial, direct: bool) -> T
         family: None,
         card: None,
         farm: Some(FarmFact {
+            rooms_before_remodeler: None,
             stored_reed: None,
             stable_discount: None,
             construction_payment: None,

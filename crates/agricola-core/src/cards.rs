@@ -1009,6 +1009,7 @@ pub enum CropBonusRule {
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum AbilityEffect {
     GemHunter,
+    RemodelBeforeRenovation,
     ChooseMoochPeer,
     ClaimMinerStone,
     SeekOccupation,
@@ -3974,6 +3975,7 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
         CardId::Chef => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::TavernKeeper => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::LivestockKeeper => (CardKind::Occupation, Inventory::new(), 0, 0),
+        CardId::Remodeler => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::PloughDriver => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::FieldWatchman => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::Groom => (CardKind::Occupation, Inventory::new(), 0, 0),
@@ -6159,6 +6161,16 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
             d.abilities.push(harvest);
         }
         CardId::Remodeling => {}
+        CardId::Remodeler => {
+            let mut a = ability(Target::HouseRenovate, Selector::Owner, vec![]);
+            a.trigger.boundary = Boundary::Before;
+            a.condition = Condition::OwnerHouseMaterial {
+                material: HouseMaterial::Wood,
+            };
+            a.execution = Execution::Optional;
+            a.effect = AbilityEffect::RemodelBeforeRenovation;
+            d.abilities.push(a);
+        }
         CardId::BountifulHarvest => {
             for target in [Target::HarvestField, Target::HarvestBreeding] {
                 let mut reward = ability(target, Selector::Owner, vec![]);
@@ -12045,6 +12057,9 @@ pub fn evaluate_end_score(
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Effect {
+    RemodelBeforeRenovation {
+        source: CardId,
+    },
     ReceiveAnimalOrAlternate {
         source: CardId,
         primary: Animal,
@@ -15180,6 +15195,7 @@ pub fn trigger_effect(
         AbilityEffect::ExtraFieldHarvest => Effect::ExtraFieldHarvest { source: id },
         AbilityEffect::HarvestOtherGrainField => Effect::HarvestOtherGrainField { source: id },
         AbilityEffect::ExtraBreeding { animal } => Effect::ExtraBreeding { source: id, animal },
+        AbilityEffect::RemodelBeforeRenovation => Effect::RemodelBeforeRenovation { source: id },
         AbilityEffect::DrawAnimals => Effect::DrawAnimals { source: id },
         AbilityEffect::BuyReceivedAnimal => {
             let Some(receipt) = ctx.card_facts.goods_receipt else {

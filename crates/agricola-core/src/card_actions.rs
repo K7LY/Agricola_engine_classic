@@ -7907,6 +7907,138 @@ mod tests {
     }
 
     #[test]
+    fn remodeler_requotes_normal_renovation_and_preserves_clay_starters_fixed_payment() {
+        let card = CardId::Remodeler;
+        let stable = farm::CellId::new(2, 0).unwrap();
+        let choice = crate::remodeling::RemodelChoice {
+            stable,
+            room: stable,
+        };
+        for clay_starter in [false, true] {
+            let mut game = fixture();
+            let mut hand = vec![card];
+            if clay_starter {
+                hand.push(CardId::ClayStarter);
+            }
+            game.state.card_table = CardTable::new([hand, vec![], vec![], vec![], vec![]]).unwrap();
+            activate_from_hand(&mut game, card);
+            game.state.players[0].farm = Farm::new()
+                .plan(farm::FarmPlan::Build {
+                    rooms: vec![],
+                    stables: vec![stable],
+                })
+                .unwrap()
+                .0;
+            game.state.players[0].inventory = if clay_starter {
+                goods(&[(Good::Food, 3)])
+            } else {
+                goods(&[(Good::Clay, 3), (Good::Reed, 1)])
+            };
+            let space = if clay_starter {
+                "occupation"
+            } else {
+                "renovate_then_improvement"
+            };
+            if !clay_starter {
+                crate::schedule_round_space_for_test(&mut game, space);
+                game.state.spaces.push(round_space(space));
+            }
+            apply(
+                &mut game,
+                Command::Place {
+                    player: 0,
+                    worker: 0,
+                    space: space.into(),
+                },
+            );
+            run_until(&mut game, |game| {
+                game.state
+                    .pending
+                    .as_ref()
+                    .is_some_and(|p| p.stage == Stage::ActionChoice)
+            });
+            if clay_starter {
+                apply(
+                    &mut game,
+                    Command::ChooseCard {
+                        player: 0,
+                        card: CardId::ClayStarter,
+                        cost: CostChoice::Resources,
+                    },
+                );
+                run_until(&mut game, |game| {
+                    game.state.pending.as_ref().is_some_and(|p| {
+                        p.stage == Stage::ActionChoice
+                            && matches!(
+                                p.granted_action,
+                                Some(cards::GrantedAction::RenovateAtFixedCost { .. })
+                            )
+                    })
+                });
+            }
+            let renovate = game
+                .legal_actions()
+                .into_iter()
+                .find(|command| {
+                    matches!(
+                        command,
+                        Command::ChooseFarm {
+                            plan: farm::FarmPlan::Renovate { .. },
+                            ..
+                        }
+                    )
+                })
+                .unwrap();
+            if !clay_starter {
+                let mut unaffordable = game.clone();
+                unaffordable.state.players[0]
+                    .inventory
+                    .insert(Good::Clay, 2);
+                apply(&mut unaffordable, renovate.clone());
+                run_until(&mut unaffordable, |game| {
+                    game.state.players[0].farm.material() == farm::HouseMaterial::Clay
+                });
+                assert!(
+                    unaffordable.state.players[0]
+                        .farm
+                        .stables()
+                        .contains(&stable)
+                );
+            }
+
+            let food_before = game.state.players[0]
+                .inventory
+                .get(&Good::Food)
+                .copied()
+                .unwrap_or(0);
+            apply(&mut game, renovate);
+            run_until(&mut game, |game| game.timing_observation().is_some());
+            let timing = game.timing_observation().unwrap();
+            assert_eq!(timing.operation.target, "house-renovate");
+            assert_eq!(timing.boundary, Boundary::Before);
+            apply(
+                &mut game,
+                Command::ChooseEffectOption {
+                    player: 0,
+                    key: timing.choices[0].key,
+                    option: EffectOption::RemodelBeforeRenovation { choice },
+                },
+            );
+            run_until(&mut game, |game| {
+                game.state.players[0].farm.material() == farm::HouseMaterial::Clay
+            });
+            assert_eq!(game.state.players[0].farm.room_count(), 3);
+            assert!(game.state.players[0].farm.stables().is_empty());
+            let expected = if clay_starter {
+                goods(&[(Good::Food, food_before - 1)])
+            } else {
+                Inventory::new()
+            };
+            assert_eq!(game.state.players[0].inventory, expected);
+        }
+    }
+
+    #[test]
     fn livestock_keeper_live_stock_selects_the_play_receipt() {
         let card = CardId::LivestockKeeper;
         for (boar, received) in [(0, Good::Boar), (1, Good::Cattle)] {

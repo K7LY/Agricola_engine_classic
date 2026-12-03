@@ -32,6 +32,9 @@ pub enum EffectOption {
     ConversionOutput {
         goods: Inventory,
     },
+    RemodelBeforeRenovation {
+        choice: crate::remodeling::RemodelChoice,
+    },
     PlaceRoomMarker {
         room: crate::farm::CellId,
     },
@@ -136,6 +139,9 @@ pub enum TimingEffect {
     ChooseConversionOutput {
         input: Inventory,
         outputs: Vec<Inventory>,
+    },
+    RemodelBeforeRenovation {
+        choices: Vec<crate::remodeling::RemodelChoice>,
     },
     PlaceRoomMarker {
         material: Good,
@@ -1085,6 +1091,9 @@ impl HandBinding {
 enum TimingChildEffect {
     ExchangeNurseryReed {
         payment: ReedNurseryPayment,
+    },
+    RemodelBeforeRenovation {
+        choice: crate::remodeling::RemodelChoice,
     },
     PlaceRoomMarker {
         room: crate::farm::CellId,
@@ -5072,6 +5081,16 @@ impl Game {
                     {
                         None
                     }
+                    Effect::RemodelBeforeRenovation { .. }
+                        if self
+                            .renovation_remodel_choices(
+                                binding.owner(),
+                                frame.context.operation.event_id,
+                            )
+                            .is_empty() =>
+                    {
+                        None
+                    }
                     Effect::CreateReservations {
                         source,
                         repeat: cards::ScheduleRepeat::OncePerSource,
@@ -6262,6 +6281,14 @@ impl Game {
                     Effect::Irrigate { .. } => TimingEffect::Irrigate {
                         choices: self.irrigation_choices(candidate.owner, &frame.context.operation),
                     },
+                    Effect::RemodelBeforeRenovation { .. } => {
+                        TimingEffect::RemodelBeforeRenovation {
+                            choices: self.renovation_remodel_choices(
+                                candidate.owner,
+                                frame.context.operation.event_id,
+                            ),
+                        }
+                    }
                     Effect::HarvestWinterRoom { .. } => TimingEffect::HarvestWinterRoom,
                     Effect::CollectGrowthFood { .. } => TimingEffect::CollectGrowthFood {
                         payer: frame.context.actor.expect("successful growth actor"),
@@ -8582,6 +8609,21 @@ impl Game {
                 None,
             ),
             (Effect::ExtraBreeding { .. }, None) => (vec![], None, None, None, None),
+            (
+                Effect::RemodelBeforeRenovation { .. },
+                Some(EffectOption::RemodelBeforeRenovation { choice }),
+            ) if self
+                .renovation_remodel_choices(player, frame.context.operation.event_id)
+                .contains(choice) =>
+            {
+                (
+                    vec![],
+                    None,
+                    None,
+                    Some(TimingChildEffect::RemodelBeforeRenovation { choice: *choice }),
+                    None,
+                )
+            }
             (Effect::ClaimMajorFoodMarker { .. }, None) => (
                 vec![(player, goods(&[(Good::Food, 1)]))],
                 None,
@@ -9729,6 +9771,7 @@ impl Game {
                     }
                     TimingChildEffect::ArchiveHandCard { .. } => "hand-archive",
                     TimingChildEffect::DiscardBegging { .. } => "begging-discard",
+                    TimingChildEffect::RemodelBeforeRenovation { .. } => "house-extend",
                 },
                 Some(trigger.event_id),
             )?;
@@ -10022,6 +10065,17 @@ impl Game {
                     },
                     amount: *amount,
                 },
+                TimingChildEffect::RemodelBeforeRenovation { choice } => {
+                    LifecycleEffect::BuildRenovationRemodel {
+                        player,
+                        source: AbilityReceiptSource {
+                            key,
+                            source: binding.source,
+                            trigger_event_id: trigger.event_id,
+                        },
+                        choice: *choice,
+                    }
+                }
                 TimingChildEffect::ReplaceOccupation => {
                     LifecycleEffect::BeginOccupationReplacement {
                         owner: player,
@@ -10345,6 +10399,16 @@ impl Game {
                     TimingChildEffect::ArchiveHandCard { .. } => LifecycleSubject::HandArchive {
                         source: binding.source,
                     },
+                    TimingChildEffect::RemodelBeforeRenovation { choice } => {
+                        LifecycleSubject::RenovationRemodel {
+                            source: AbilityReceiptSource {
+                                key,
+                                source: binding.source,
+                                trigger_event_id: trigger.event_id,
+                            },
+                            choice: *choice,
+                        }
+                    }
                     TimingChildEffect::DiscardBegging { amount } => {
                         LifecycleSubject::BeggingDiscard {
                             source: AbilityReceiptSource {
@@ -10627,6 +10691,13 @@ impl Game {
                         },
                     },
                 )),
+                TimingEffect::RemodelBeforeRenovation { choices } => {
+                    actions.extend(choices.iter().map(|remodel| Command::ChooseEffectOption {
+                        player: timing.player,
+                        key: choice.key,
+                        option: EffectOption::RemodelBeforeRenovation { choice: *remodel },
+                    }));
+                }
                 TimingEffect::PlaceRoomMarker { rooms, .. } => {
                     actions.extend(rooms.iter().map(|&room| Command::ChooseEffectOption {
                         player: timing.player,

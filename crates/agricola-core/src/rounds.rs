@@ -493,6 +493,10 @@ pub enum LifecycleResult {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum LifecycleSubject {
+    RenovationRemodel {
+        source: AbilityReceiptSource,
+        choice: crate::remodeling::RemodelChoice,
+    },
     LivestockBreedingFee {
         source: RuleSource,
         animal: Good,
@@ -847,6 +851,11 @@ pub(crate) struct PastureReceiptPlacement {
 }
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) enum LifecycleEffect {
+    BuildRenovationRemodel {
+        player: usize,
+        source: AbilityReceiptSource,
+        choice: crate::remodeling::RemodelChoice,
+    },
     PayLivestockBreeding {
         player: usize,
         paid: crate::animal_actions::PaidOffspring,
@@ -4004,6 +4013,28 @@ impl Game {
                 if self.state.players[source.owner].housing_pending {
                     self.open_housing(
                         source.owner,
+                        step.event.operation.clone(),
+                        0,
+                        step.event.action_cause,
+                    );
+                }
+                step.event.result = Some(result);
+            }
+            LifecycleEffect::BuildRenovationRemodel {
+                player,
+                source,
+                choice,
+            } => {
+                let result = self.build_renovation_remodel(player, &source, choice)?;
+                for queued in &mut self.state.lifecycle {
+                    if queued.event.operation == step.event.operation {
+                        queued.event.result = Some(result.clone());
+                    }
+                }
+                self.invalidate_housing(player);
+                if self.state.players[player].housing_pending {
+                    self.open_housing(
+                        player,
                         step.event.operation.clone(),
                         0,
                         step.event.action_cause,
