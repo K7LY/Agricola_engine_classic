@@ -4111,7 +4111,7 @@ impl Game {
             ));
         }
         let (target, opportunity_id) = match recipe.trigger.target {
-            Target::Game if card == CardId::Politician => {
+            Target::Game if matches!(card, CardId::Politician | CardId::LemonTrader) => {
                 (Target::Game, Some(self.state.round_context.round_id))
             }
             Target::CardPlay if card == CardId::Barbecue => (
@@ -11891,6 +11891,69 @@ mod tests {
                 .contains(&CardId::Outrider)
         );
         assert_eq!(game.state.players[0].inventory[&Good::Food], 4);
+    }
+
+    #[test]
+    fn fr_lemon_trader_uses_two_exchanges_across_both_crops_with_distinct_vegetable_outputs() {
+        let mut game = fixture();
+        let card = CardId::LemonTrader;
+        game.state.card_table =
+            CardTable::new([vec![card], vec![], vec![], vec![], vec![]]).unwrap();
+        direct_play(&mut game, 0, card, CostChoice::Resources);
+        game.state.players[0].inventory = goods(&[(Good::Grain, 2), (Good::Vegetable, 2)]);
+
+        let definition = cards::card(card).unwrap();
+        let exchange = |in_good, expected: Inventory| {
+            let recipe_index = definition
+                .conversions
+                .iter()
+                .position(|recipe| {
+                    recipe.input_per_unit == goods(&[(in_good, 1)])
+                        && recipe.output_per_unit == expected
+                })
+                .unwrap();
+            Command::ConvertCard {
+                player: 0,
+                card,
+                recipe_index,
+                units: 1,
+            }
+        };
+        assert_eq!(
+            definition
+                .conversions
+                .iter()
+                .filter(|recipe| {
+                    recipe.input_per_unit.contains_key(&Good::Vegetable)
+                        && recipe.output_per_unit.len() == 2
+                        && recipe
+                            .output_per_unit
+                            .values()
+                            .all(|&quantity| quantity == 1)
+                })
+                .count(),
+            6
+        );
+        let grain_exchange = exchange(Good::Grain, goods(&[(Good::Wood, 1)]));
+        let vegetable_exchange =
+            exchange(Good::Vegetable, goods(&[(Good::Clay, 1), (Good::Stone, 1)]));
+        for command in [grain_exchange.clone(), vegetable_exchange.clone()] {
+            assert!(game.legal_actions().contains(&command));
+            apply(&mut game, command);
+            run_until(&mut game, |game| game.state.lifecycle.is_empty());
+        }
+        assert_eq!(
+            game.state.players[0].inventory,
+            goods(&[
+                (Good::Grain, 1),
+                (Good::Vegetable, 1),
+                (Good::Wood, 1),
+                (Good::Clay, 1),
+                (Good::Stone, 1),
+            ])
+        );
+        assert!(!game.legal_actions().contains(&grain_exchange));
+        assert!(!game.legal_actions().contains(&vegetable_exchange));
     }
 
     #[test]

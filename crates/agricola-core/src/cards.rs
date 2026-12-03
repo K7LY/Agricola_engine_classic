@@ -5081,7 +5081,7 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
         CardId::Priest => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::Recluse => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::Necklace => (CardKind::MinorImprovement, goods(&[(Stone, 1)]), 1, 0),
-        CardId::AnimalWelfarist | CardId::DrinkerOfAbsinthe => {
+        CardId::AnimalWelfarist | CardId::DrinkerOfAbsinthe | CardId::LemonTrader => {
             (CardKind::Occupation, Inventory::new(), 0, 0)
         }
         CardId::DoveHunter | CardId::HeadOfTheRevolution | CardId::ParquetSetter => {
@@ -6399,6 +6399,31 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
             a.execution = Execution::Optional;
             a.effect = AbilityEffect::BuyMail;
             d.abilities.push(a);
+        }
+        CardId::LemonTrader => {
+            let materials = [Wood, Clay, Reed, Stone];
+            for (index, material) in materials.into_iter().enumerate() {
+                let mut grain_sale = inventory_recipe(
+                    goods(&[(Grain, 1)]),
+                    goods(&[(material, 1)]),
+                    Target::Game,
+                    None,
+                    ConversionCondition::Always,
+                );
+                grain_sale.limit = Limit::InputPerCardOpportunity { maximum: 2 };
+                d.conversions.push(grain_sale);
+                for &other in &materials[index + 1..] {
+                    let mut vegetable_sale = inventory_recipe(
+                        goods(&[(Vegetable, 1)]),
+                        goods(&[(material, 1), (other, 1)]),
+                        Target::Game,
+                        None,
+                        ConversionCondition::Always,
+                    );
+                    vegetable_sale.limit = Limit::InputPerCardOpportunity { maximum: 2 };
+                    d.conversions.push(vegetable_sale);
+                }
+            }
         }
         CardId::Politician => {
             for (input, output) in [(Reed, Stone), (Stone, Reed)] {
