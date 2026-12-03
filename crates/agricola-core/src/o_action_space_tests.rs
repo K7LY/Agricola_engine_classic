@@ -1381,7 +1381,10 @@ fn o_family_singers_printed_definition_is_executable() {
     assert_eq!(definition.printed_points, 0);
     assert_eq!(
         definition.modifiers,
-        vec![cards::Modifier::CardWorkerPlacement { points: 1 }]
+        vec![cards::Modifier::CardWorkerPlacement {
+            points: 1,
+            food_cost: None
+        }]
     );
 }
 

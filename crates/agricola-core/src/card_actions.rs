@@ -416,7 +416,7 @@ impl Game {
                         && !player.farm.is_pasture_cell(cell)
                 })
                 .count() as u32,
-            family_members: player.workers.len() as u32,
+            family_members: player.family_count() as u32,
             vacant_family_rooms: player
                 .farm
                 .family_room_count()
@@ -583,7 +583,7 @@ impl Game {
         Ok(())
     }
 
-    fn queue_immediate_card_choice(
+    pub(crate) fn queue_immediate_card_choice(
         &mut self,
         player: usize,
         source_card: CardId,
@@ -618,7 +618,8 @@ impl Game {
                 | ImmediateCardOption::Receive { .. }
                 | ImmediateCardOption::ScheduleGoods { .. }
                 | ImmediateCardOption::HarvestCropRotatorField { .. }
-                | ImmediateCardOption::PlaceMail { .. } => true,
+                | ImmediateCardOption::PlaceMail { .. }
+                | ImmediateCardOption::RetireFamily { .. } => true,
                 ImmediateCardOption::ReserveStableDeliveries { rounds } => {
                     available_stables.is_some_and(|pieces| rounds.len() <= pieces)
                 }
@@ -938,6 +939,14 @@ impl Game {
                     source,
                     action_cause,
                 )?;
+            }
+            ImmediateCardOption::RetireFamily { worker } => {
+                if source_card != CardId::Matchmaker {
+                    return Err(RuleError::InvalidDecision(
+                        "invalid retirement card source".into(),
+                    ));
+                }
+                self.retire_matchmaker_family(player, worker, activation_event_id)?;
             }
             ImmediateCardOption::Receive { goods } => self.queue_card_receipts(
                 source_card,
@@ -2879,7 +2888,8 @@ impl Game {
                                 pending.action_cause(),
                             )?;
                         }
-                        cards::Effect::ReturnPlayingFamily { source } => {
+                        cards::Effect::ReturnPlayingFamily { source }
+                        | cards::Effect::SendPlayingFamily { source } => {
                             let source = self.state.card_table.successful_plays()
                                 .find(|play| play.card == source && play.owner == pending.player
                                     && play.event_id == source_activation_event_id)

@@ -39,7 +39,7 @@ impl Game {
                 .players
                 .iter()
                 .filter(|other| other.id != player)
-                .all(|other| self.state.players[player].workers.len() < other.workers.len())
+                .all(|other| self.state.players[player].family_count() < other.family_count())
             && self.vacant_family_rooms(player) > 0
             && self
                 .family_growth_destinations(player, None, true, 1)
@@ -161,7 +161,7 @@ impl Game {
             self.record_source_use(instructor.use_key(), None)?;
         }
         let actor = &mut self.state.players[player];
-        let before_count = actor.workers.len();
+        let before_count = actor.family_count();
         actor.workers.push(None);
         Ok(FamilyGrowthFact {
             before_count,

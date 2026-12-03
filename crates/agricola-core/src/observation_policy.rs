@@ -17,6 +17,7 @@ pub fn command_player(command: &Command) -> Option<usize> {
         | Command::ChooseMarkedAction { player, .. }
         | Command::GrowAdultFamily { player, .. }
         | Command::ReturnPersonalGood { player, .. }
+        | Command::ReturnChoirBoyResource { player, .. }
         | Command::UseStoredGood { player, .. }
         | Command::SkipOysterTurn { player }
         | Command::SkipWorkTurn { player, .. }
@@ -165,7 +166,9 @@ impl Game {
                 .and_then(|facts| facts.advance)
                 .is_some_and(crate::ActionReceiptAdvance::fee_due);
         let optional_command = actions.iter().any(|action| match action {
-            Command::Advance | Command::ReturnPersonalGood { .. } => false,
+            Command::Advance
+            | Command::ReturnPersonalGood { .. }
+            | Command::ReturnChoirBoyResource { .. } => false,
             Command::ChooseEffectOption {
                 option: crate::EffectOption::SettleActionAdvance { .. },
                 ..

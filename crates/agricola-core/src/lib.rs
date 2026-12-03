@@ -2,7 +2,7 @@
 //!
 //! This is deliberately not a complete Agricola engine. Unsupported action
 //! branches remain visible and reject execution. The trace exposes extension
-//! points. Ten majors and 733 handcards execute through explicit effects;
+//! points. Ten majors and 754 handcards execute through explicit effects;
 //! the remaining physical cards are dealt but reject unsupported play.
 
 use serde::{Deserialize, Serialize};
@@ -47,6 +47,9 @@ mod personal_returns;
 mod poorhouse;
 pub use personal_returns::PersonalReturnDomain;
 mod played_worker_returns;
+pub use crown_prince::CrownPrinceChoice;
+pub use played_worker_returns::FamilyAbsence;
+pub use work_movements::TravelingPlayersMovement;
 mod random_occupation;
 pub mod veterinarian;
 #[cfg(test)]
@@ -81,6 +84,7 @@ mod card_worker_placements;
 pub mod cards;
 mod carriage_trip;
 pub mod crop_fields;
+mod crown_prince;
 pub mod deferred_conversions;
 mod early_work_turns;
 mod earned_points;
@@ -254,6 +258,7 @@ pub enum ImmediateCardOption {
     PlaceMail { good: Good, space: String },
     ReserveStableDeliveries { rounds: Vec<u8> },
     HarvestCropRotatorField { source: CropStackRef },
+    RetireFamily { worker: usize },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
@@ -292,6 +297,11 @@ pub enum Command {
     GrowAdultFamily {
         player: usize,
         source: crate::occupation_sources::RuleSource,
+    },
+    ReturnChoirBoyResource {
+        player: usize,
+        good: Good,
+        amount: u32,
     },
     ReturnPersonalGood {
         player: usize,
@@ -572,6 +582,11 @@ impl<'de> Deserialize<'de> for Command {
             GrowAdultFamily {
                 player: usize,
                 source: crate::occupation_sources::RuleSource,
+            },
+            ReturnChoirBoyResource {
+                player: usize,
+                good: Good,
+                amount: u32,
             },
             ReturnPersonalGood {
                 player: usize,
@@ -873,6 +888,15 @@ impl<'de> Deserialize<'de> for Command {
                 Self::CommitTemporaryGuest { player, card }
             }
             Input::PassOptionalGuestTurn { player } => Self::PassOptionalGuestTurn { player },
+            Input::ReturnChoirBoyResource {
+                player,
+                good,
+                amount,
+            } => Self::ReturnChoirBoyResource {
+                player,
+                good,
+                amount,
+            },
             Input::ReturnPersonalGood {
                 player,
                 source,
@@ -1384,6 +1408,8 @@ pub struct Player {
     /// Board locations; successful card-placement bodies separately qualify placed families.
     /// Newborn indexes cannot act until next round.
     pub workers: Vec<Option<String>>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub family_absences: BTreeMap<usize, FamilyAbsence>,
     pub newborns: BTreeSet<usize>,
     pub guest_workers: Vec<GuestWorker>,
     pub reed_hut_resident: Option<ReedHutResident>,
@@ -1546,6 +1572,24 @@ enum PendingCompletion {
         guest_index: usize,
         phase_event_id: u64,
     },
+    MovedAction {
+        frame_id: u64,
+        key: BoundaryKey,
+        source: occupation_sources::RuleSource,
+    },
+    WorkerlessAction {
+        frame_id: u64,
+        key: BoundaryKey,
+    },
+    AdditionalTimingPlacement {
+        frame_id: u64,
+        key: BoundaryKey,
+    },
+    CrownPrinceAction {
+        frame_id: u64,
+        key: BoundaryKey,
+        source: occupation_sources::RuleSource,
+    },
     ImmediateCardEffect {
         optional: bool,
     },
@@ -1571,6 +1615,10 @@ impl PendingCompletion {
                 | Self::WorkMovement { .. }
                 | Self::RepeatedAction { .. }
                 | Self::PhaseGuestAction { .. }
+                | Self::MovedAction { .. }
+                | Self::WorkerlessAction { .. }
+                | Self::AdditionalTimingPlacement { .. }
+                | Self::CrownPrinceAction { .. }
         )
     }
 }
@@ -2156,6 +2204,7 @@ impl Game {
                 id,
                 inventory: goods(&[(Good::Food, if id == starting_player { 2 } else { 3 })]),
                 workers: vec![None; WORKERS_PER_PLAYER],
+                family_absences: BTreeMap::new(),
                 farm: Farm::new(),
                 raspberries: None,
                 fruitcake_harvest: None,
@@ -2400,6 +2449,14 @@ impl Game {
             }
             Command::PassOptionalGuestTurn { player } => {
                 self.pass_optional_guest_turn(*player)?;
+                Vec::new()
+            }
+            Command::ReturnChoirBoyResource {
+                player,
+                good,
+                amount,
+            } => {
+                self.return_choir_boy_resource(*player, *good, *amount)?;
                 Vec::new()
             }
             Command::ReturnPersonalGood {
@@ -2984,8 +3041,13 @@ impl Game {
             } else if let Some(ids) = existing_placement {
                 ids
             } else {
-                // A phase guest belongs to the attempt that accepted the card effect.
-                if !matches!(completion, PendingCompletion::PhaseGuestAction { .. }) {
+                // The attempt covers the physical person's complete pair of uses.
+                if !matches!(
+                    completion,
+                    PendingCompletion::PhaseGuestAction { .. }
+                        | PendingCompletion::AdditionalTimingPlacement { .. }
+                        | PendingCompletion::CrownPrinceAction { .. }
+                ) {
                     self.begin_attempt(player);
                 }
                 (self.allocate_id()?, self.allocate_id()?)
@@ -3102,7 +3164,7 @@ impl Game {
             random_occupation: None,
             occupation_replacement: None,
             forced_occupation_payment: None,
-            progress: ActionProgress::initial(&space_id),
+            progress: self.initial_action_progress(player, &space_id),
             marked_bake: None,
             action_use,
             action_cause: Some(ActionUseCause {
@@ -3121,6 +3183,16 @@ impl Game {
         Ok(())
     }
 
+    fn record_diplomat_entry(&mut self, pending: &Pending) -> Result<(), RuleError> {
+        if let Some(stored_goods::PlacementPermission::SourceAccess(source)) =
+            pending.placement_permission
+            && source.card() == CardId::Diplomat
+        {
+            self.record_source_use(source.use_key(), Some(pending.work_turn_event_id))?;
+        }
+        Ok(())
+    }
+
     fn advance(&mut self) -> Result<TraceEntry, RuleError> {
         let mut pending = self
             .state
@@ -3134,6 +3206,7 @@ impl Game {
         let next = match pending.stage {
             Stage::WorkerMoveBody => {
                 self.move_family_body(&mut pending)?;
+                self.record_diplomat_entry(&pending)?;
                 event = pending.trace();
                 Stage::ActionUseBefore
             }
@@ -3151,15 +3224,15 @@ impl Game {
                         ));
                     }
                     self.validate_person_pair_source(source)?;
+                    if !self.suffragette_pair_has_paid(source, pending.worker_event_id) {
+                        return Err(RuleError::InvalidDecision(
+                            "consecutive placement requires its food payment".into(),
+                        ));
+                    }
                 }
                 self.validate_early_round_permission(&pending)?;
                 self.validate_placement_permission(&pending)?;
-                if let Some(stored_goods::PlacementPermission::SourceAccess(source)) =
-                    pending.placement_permission
-                    && source.card() == CardId::Diplomat
-                {
-                    self.record_source_use(source.use_key(), Some(pending.work_turn_event_id))?;
-                }
+                self.record_diplomat_entry(&pending)?;
                 *self.state.players[pending.player]
                     .person_location_mut(pending.worker)
                     .expect("qualified person") = Some(pending.space.clone());
@@ -3433,7 +3506,26 @@ impl Game {
                 }
                 match pending.completion {
                     PendingCompletion::TimingEffect { frame_id, key }
-                    | PendingCompletion::RepeatedAction { frame_id, key } => {
+                    | PendingCompletion::RepeatedAction { frame_id, key }
+                    | PendingCompletion::MovedAction { frame_id, key, .. }
+                    | PendingCompletion::WorkerlessAction { frame_id, key }
+                    | PendingCompletion::AdditionalTimingPlacement { frame_id, key }
+                    | PendingCompletion::CrownPrinceAction { frame_id, key, .. } => {
+                        if let PendingCompletion::CrownPrinceAction { source, .. } =
+                            pending.completion
+                        {
+                            self.complete_crown_prince_action(&pending, source)?;
+                        }
+                        if matches!(
+                            pending.completion,
+                            PendingCompletion::AdditionalTimingPlacement { .. }
+                        ) {
+                            self.state.card_table.expire_occupation_lease(
+                                crate::occupation_sources::LeaseExpiry::WorkTurnEnd {
+                                    event_id: pending.work_turn_event_id,
+                                },
+                            );
+                        }
                         self.state.trace.push(event.clone());
                         // Sibling reactions must see their enclosing action
                         // when grant completion revalidates the timing window.
@@ -3688,6 +3780,7 @@ impl Game {
         actions.extend(self.temporary_guest_choices());
         for player in 0..PLAYER_COUNT {
             actions.extend(self.personal_return_choices(player, return_window));
+            actions.extend(self.choir_boy_return_choices(player, return_window));
             actions.extend(self.adult_family_growth_choices(player));
         }
         if let Some(player) = self.state.current_player {
@@ -3778,7 +3871,12 @@ impl Game {
                 if self.chapel_source(&pending.space).is_some() {
                     return self.chapel_choices(pending.player, &pending.space);
                 }
-                if Self::compound_space(&pending.space) {
+                if Self::compound_space(&pending.space)
+                    || matches!(
+                        pending.progress,
+                        ActionProgress::RenovateOrBuildThenStables { .. }
+                    )
+                {
                     return self.compound_choices(pending.player);
                 }
                 if pending.space == "p5_take_animals" {
@@ -4028,7 +4126,8 @@ impl Game {
         };
         match destination {
             ActionSpace(space) => {
-                self.begin_board_person_turn(player, worker, space, completion)?
+                self.begin_board_person_turn(player, worker, space, completion)?;
+                self.queue_suffragette_pair_payment(source)?;
             }
             Card(card) => self.begin_card_person_turn(player, worker, card, completion)?,
         }
@@ -4154,6 +4253,7 @@ impl Game {
                     "invalid Fruitcake harvest".into(),
                 ));
             }
+            self.validate_family_absences(player)?;
             if let Some(patch) = &actor.raspberries {
                 patch.validate(self, player)?;
             }

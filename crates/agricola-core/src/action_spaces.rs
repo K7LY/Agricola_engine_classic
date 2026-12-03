@@ -17,6 +17,45 @@ pub const SPIELEFEST_SPACE: &str = "spielefest";
 pub const COFFEE_HOUSE_SPACE: &str = "coffee_house";
 pub const PRIVATE_SCHOOL_SPACE: &str = "private_school";
 
+pub(crate) const HOMO_LUDENS_ACTIONS: [AdditionalActionSpaceRule; 6] = [
+    homo_ludens_accumulation("homo_ludens_wood_1", "Wood accumulation", Good::Wood, 1),
+    homo_ludens_accumulation("homo_ludens_wood_2", "Wood accumulation", Good::Wood, 2),
+    homo_ludens_accumulation("homo_ludens_clay_2", "Clay accumulation", Good::Clay, 2),
+    homo_ludens_accumulation("traveling_players", "Traveling players", Good::Food, 1),
+    AdditionalActionSpaceRule {
+        id: "homo_ludens_market",
+        name: "Resource market",
+        reward: AdditionalActionSpaceReward::ReceiveBundle {
+            goods: &[(Good::Reed, 1), (Good::Stone, 1), (Good::Food, 1)],
+        },
+        other_player_food_fee: 0,
+    },
+    AdditionalActionSpaceRule {
+        id: "homo_ludens_occupation",
+        name: "Occupation",
+        reward: AdditionalActionSpaceReward::PlayOccupationWithStandardFee,
+        other_player_food_fee: 0,
+    },
+];
+
+const fn homo_ludens_accumulation(
+    id: &'static str,
+    name: &'static str,
+    good: Good,
+    amount: u32,
+) -> AdditionalActionSpaceRule {
+    AdditionalActionSpaceRule {
+        id,
+        name,
+        reward: AdditionalActionSpaceReward::Accumulate {
+            good,
+            amount,
+            initial_amount: 0,
+        },
+        other_player_food_fee: 0,
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 pub struct AdditionalActionSpaceRule {
     pub id: &'static str,
@@ -28,6 +67,10 @@ pub struct AdditionalActionSpaceRule {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum AdditionalActionSpaceReward {
+    PlayOccupationWithStandardFee,
+    ReceiveBundle {
+        goods: &'static [(Good, u32)],
+    },
     PlayOccupation {
         occupation_food_cost: u32,
     },
@@ -198,68 +241,135 @@ impl crate::Game {
         card: CardId,
         activation_event_id: u64,
     ) -> Result<(), crate::RuleError> {
+        if card == CardId::HomoLudens {
+            return Ok(());
+        }
         let definition = crate::cards::card(card)
             .map_err(|error| crate::RuleError::InvalidDecision(format!("card: {error}")))?;
         for modifier in definition.modifiers {
             let crate::cards::Modifier::AdditionalActionSpace { rule } = modifier else {
                 continue;
             };
-            let source = CardActionSpaceRef {
-                card,
-                owner,
-                activation_event_id,
-            };
-            self.validate_owned_action_source(source)?;
-            if let Some(existing) = self.state.spaces.iter().find(|space| space.id == rule.id) {
-                if existing.source != (ActionSpaceSource::Card { source }) {
-                    return Err(crate::RuleError::InvalidDecision(
-                        "additional space already has another source".into(),
-                    ));
-                }
-                continue;
-            }
-            let (accumulation, refill, immediate) = match rule.reward {
-                AdditionalActionSpaceReward::ReturnBegging
-                | AdditionalActionSpaceReward::PlayOccupation { .. }
-                | AdditionalActionSpaceReward::BonusPoints { .. } => {
-                    (Inventory::new(), Inventory::new(), Inventory::new())
-                }
-                AdditionalActionSpaceReward::Accumulate {
-                    good,
-                    amount,
-                    initial_amount,
-                } => (
-                    if initial_amount == 0 {
-                        Inventory::new()
-                    } else {
-                        crate::goods(&[(good, initial_amount)])
-                    },
-                    crate::goods(&[(good, amount)]),
-                    Inventory::new(),
-                ),
-                AdditionalActionSpaceReward::AccumulateWithSupplyFee { good, amount, .. } => (
-                    Inventory::new(),
-                    crate::goods(&[(good, amount)]),
-                    Inventory::new(),
-                ),
-                AdditionalActionSpaceReward::Receive { good, amount, .. }
-                | AdditionalActionSpaceReward::ReceiveForUserAndOwner { good, amount } => (
-                    Inventory::new(),
-                    Inventory::new(),
-                    crate::goods(&[(good, amount)]),
-                ),
-            };
-            self.state.spaces.push(crate::ActionSpace {
-                id: rule.id.into(),
-                name: rule.name.into(),
-                accumulation,
-                refill,
-                immediate,
-                source: ActionSpaceSource::Card { source },
-                implementation: crate::ImplementationStatus::Supported,
-            });
+            self.add_card_action_space(
+                CardActionSpaceRef {
+                    card,
+                    owner,
+                    activation_event_id,
+                },
+                rule,
+            )?;
         }
         Ok(())
+    }
+
+    fn add_card_action_space(
+        &mut self,
+        source: CardActionSpaceRef,
+        rule: AdditionalActionSpaceRule,
+    ) -> Result<(), crate::RuleError> {
+        self.validate_owned_action_source(source)?;
+        if let Some(existing) = self.state.spaces.iter().find(|space| space.id == rule.id) {
+            if existing.source != (ActionSpaceSource::Card { source }) {
+                return Err(crate::RuleError::InvalidDecision(
+                    "additional space already has another source".into(),
+                ));
+            }
+            return Ok(());
+        }
+        let (accumulation, refill, immediate) = match rule.reward {
+            AdditionalActionSpaceReward::ReturnBegging
+            | AdditionalActionSpaceReward::PlayOccupationWithStandardFee
+            | AdditionalActionSpaceReward::PlayOccupation { .. }
+            | AdditionalActionSpaceReward::BonusPoints { .. } => {
+                (Inventory::new(), Inventory::new(), Inventory::new())
+            }
+            AdditionalActionSpaceReward::Accumulate {
+                good,
+                amount,
+                initial_amount,
+            } => (
+                if initial_amount == 0 {
+                    Inventory::new()
+                } else {
+                    crate::goods(&[(good, initial_amount)])
+                },
+                crate::goods(&[(good, amount)]),
+                Inventory::new(),
+            ),
+            AdditionalActionSpaceReward::AccumulateWithSupplyFee { good, amount, .. } => (
+                Inventory::new(),
+                crate::goods(&[(good, amount)]),
+                Inventory::new(),
+            ),
+            AdditionalActionSpaceReward::Receive { good, amount, .. }
+            | AdditionalActionSpaceReward::ReceiveForUserAndOwner { good, amount } => (
+                Inventory::new(),
+                Inventory::new(),
+                crate::goods(&[(good, amount)]),
+            ),
+            AdditionalActionSpaceReward::ReceiveBundle { goods } => {
+                (Inventory::new(), Inventory::new(), crate::goods(goods))
+            }
+        };
+        self.state.spaces.push(crate::ActionSpace {
+            id: rule.id.into(),
+            name: rule.name.into(),
+            accumulation,
+            refill,
+            immediate,
+            source: ActionSpaceSource::Card { source },
+            implementation: crate::ImplementationStatus::Supported,
+        });
+        Ok(())
+    }
+
+    pub(crate) fn homo_ludens_source(&self) -> Option<CardActionSpaceRef> {
+        let card = CardId::HomoLudens;
+        let activation = self.state.card_table.activation(card)?;
+        if !self.state.card_table.effect_is_active(card) {
+            return None;
+        }
+        let history = self
+            .state
+            .card_table
+            .successful_plays()
+            .find(|play| play.card == card && play.event_id == activation.event_id)?;
+        Some(CardActionSpaceRef {
+            card,
+            owner: history.owner,
+            activation_event_id: activation.event_id,
+        })
+    }
+
+    pub(crate) fn draw_homo_ludens_space(
+        &mut self,
+        source: CardActionSpaceRef,
+    ) -> Result<String, crate::RuleError> {
+        if self.homo_ludens_source() != Some(source)
+            || self
+                .state
+                .spaces
+                .iter()
+                .any(|space| space.source == (ActionSpaceSource::Card { source }))
+        {
+            return Err(crate::RuleError::InvalidDecision(
+                "stale alternate action-space draw".into(),
+            ));
+        }
+        let draw = self
+            .state
+            .card_random
+            .draw_indices(HOMO_LUDENS_ACTIONS.len() as u32, 1)?[0] as usize;
+        let rule = HOMO_LUDENS_ACTIONS[draw];
+        self.add_card_action_space(source, rule)?;
+        self.undo = None;
+        Ok(rule.id.into())
+    }
+
+    pub(crate) fn expire_homo_ludens_space(&mut self) {
+        self.state.spaces.retain(|space| {
+            !matches!(space.source, ActionSpaceSource::Card { source } if source.card == CardId::HomoLudens)
+        });
     }
 
     pub(crate) fn validate_owned_action_source(
@@ -329,6 +439,11 @@ impl crate::Game {
                         AdditionalActionSpaceReward::PlayOccupation {
                             occupation_food_cost,
                         } => Some(occupation_food_cost),
+                        AdditionalActionSpaceReward::PlayOccupationWithStandardFee => {
+                            let occupations =
+                                self.state.card_table.occupation_count(source.owner).ok()?;
+                            Some(if occupations < 2 { 1 } else { 2 })
+                        }
                         _ => None,
                     }
                 }
@@ -410,6 +525,9 @@ impl crate::Game {
             }
             ActionSpaceSource::Card { source } => {
                 self.validate_owned_action_source(source)?;
+                if source.card == CardId::HomoLudens && source.owner != player {
+                    return Err(crate::RuleError::NoLegalAction(space_id.into()));
+                }
                 let definition = crate::cards::card(source.card)
                     .map_err(|error| crate::RuleError::InvalidDecision(format!("card: {error}")))?;
                 let rule = definition
@@ -624,10 +742,14 @@ impl crate::Game {
             .collect()
     }
 
-    pub(crate) fn current_round_placements(&self, player: usize) -> impl Iterator<Item = ()> + '_ {
+    fn round_placements_before(
+        &self,
+        player: usize,
+        action: Option<u64>,
+    ) -> impl Iterator<Item = ()> + '_ {
         self.state.trace.iter().filter(move |entry| {
             entry.actor == player
-                && entry.stage == Stage::WorkerPlaceBody
+                && entry.stage == Stage::WorkerPlaceBody && Some(entry.work_turn.event_id) != action
                 && entry.work_turn.event_id >= self.state.round_context.round_id
                 && entry.action_use.as_ref().is_some_and(|action| action.placement.is_some())
         }).map(|_| ()).chain(self.state.lifecycle_trace.iter().filter(move |event| {
@@ -636,8 +758,20 @@ impl crate::Game {
                 && matches!(event.result, Some(LifecycleResult::CardWorkerPlacement { source, .. }) if source.user() == player)
         }).map(|_| ()))
     }
+    pub(crate) fn current_round_placements(&self, player: usize) -> impl Iterator<Item = ()> + '_ {
+        self.round_placements_before(player, None)
+    }
     pub(crate) fn has_placed_person_this_round(&self, player: usize) -> bool {
-        self.current_round_placements(player).next().is_some()
+        self.has_placed_person_before_action(player, None)
+    }
+    pub(crate) fn has_placed_person_before_action(
+        &self,
+        player: usize,
+        action: Option<u64>,
+    ) -> bool {
+        self.round_placements_before(player, action)
+            .next()
+            .is_some()
     }
     pub(crate) fn cowboy_animal(space: &str) -> Option<Good> {
         match space {
@@ -946,6 +1080,10 @@ impl crate::Game {
                                     && event.operation.target == "harvest"
                                     && event.boundary == Some(crate::Boundary::Before)
                             })
+                        }
+                        crate::cards::Modifier::OccupiedRoundSpace { round } => {
+                            self.state.round >= *round
+                                && self.scheduled_space_round(space) == Some(*round)
                         }
                         _ => false,
                     })

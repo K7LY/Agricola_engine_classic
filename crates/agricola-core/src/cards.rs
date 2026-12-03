@@ -216,6 +216,10 @@ pub enum Prerequisite {
     RoundAtLeast {
         minimum: u8,
     },
+    ResourceStockAndRound {
+        maximum_resources: u32,
+        maximum_round: u8,
+    },
     OwnedImprovement {
         one_of: ImprovementGroup,
     },
@@ -300,6 +304,7 @@ pub enum Selector {
     /// Only Junk Room may join its own completed card-play.after window.
     OwnerImprovementPlayIncludingSelf,
     OwnerSourcePlay,
+    OwnerCardWorkerPlacement,
     OwnerPositiveGrainHarvest,
     OwnerEmptiedCropFields,
     OwnerFamilyGrowthSpace,
@@ -518,6 +523,7 @@ pub enum Condition {
         sheep_per: u32,
         cattle_per: u32,
     },
+    OwnerCheeseHerdMeetsRound,
     RoundAtLeastAndSharedCardNotPlayed {
         minimum: u8,
         card: CardId,
@@ -1124,6 +1130,14 @@ pub enum AbilityEffect {
     StablemanBeforeAnimalTake,
     RotateCrops,
     ChooseMoochPeer,
+    RewardRoundCardPlayer,
+    CollectDistinctGoods,
+    MoveAfterFamilyGrowth,
+    MoveToTravelingPlayers,
+    CrownPrinceActions,
+    UseSpaceAfterHarvest {
+        cost: Inventory,
+    },
     ClaimMinerStone,
     SeekOccupation,
     ChooseNewActionResource,
@@ -1810,6 +1824,7 @@ pub enum EndScoreRule {
         count: u32,
         points: u32,
     },
+    FamilyMemberCount,
     StandingMaypole {
         points: u32,
     },
@@ -1950,19 +1965,27 @@ pub enum Modifier {
     ForbidAnimalToFoodConversion,
     WoodConstructionSubstitution,
     BibleFeedingDiscount,
+    VegetableFeedingDiscount,
     StoredResourceEndBonus {
         good: Good,
         resources_per_point: u32,
     },
     SameBoardPersonPair,
+    FirstTurnDifferentBoardPair {
+        food_cost: u32,
+    },
     CardWorkerPlacement {
         points: u32,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        food_cost: Option<std::num::NonZeroU32>,
     },
     ImprovementResourceSubstitution {
         from: &'static [Good],
         to: &'static [Good],
         #[serde(skip_serializing_if = "Option::is_none")]
         kind: Option<CardKind>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        whole_resource_food_cost: Option<u32>,
     },
     DelayOtherActionGoods,
     PrivateRoundOrder,
@@ -2033,6 +2056,10 @@ pub enum Modifier {
         minimum_round: u8,
     },
     FinalRoundForeignFamilyAccess,
+    OccupiedRoundSpace {
+        round: u8,
+    },
+    FirstPersonFamilyGrowthReservation,
     AdditionalActionSpace {
         rule: crate::action_spaces::AdditionalActionSpaceRule,
     },
@@ -2099,6 +2126,7 @@ pub enum Modifier {
     HouseReedExemption,
     ReplaceOriginalImprovementOpportunity,
     WholeReedForWood,
+    ExchangeRoomConstructionAndRenovation,
     FrameMaterialSubstitution {
         room_material: u32,
         renovation_material: u32,
@@ -2979,7 +3007,7 @@ fn quote_house_cost(
         if !owned.contains(&CardId::Contractor) || !is_building_resource(resource) {
             return Err(CardError::InvalidCostChoice);
         }
-        cost = substitute_one_resource(cost, resource, Good::Food)?;
+        cost = substitute_inventory_resource(cost, resource, Good::Food, None)?;
     }
     if plan
         .is_some_and(|plan| plan.reed.stored_reed() > cost.get(&Good::Reed).copied().unwrap_or(0))
@@ -3748,14 +3776,33 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
         CardId::Mailman => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::Politician => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::BargainingBaker => (CardKind::Occupation, Inventory::new(), 0, 0),
-        CardId::Chemist | CardId::CovetousFarmer | CardId::CropRotator | CardId::GemHunter => {
-            (CardKind::Occupation, Inventory::new(), 0, 0)
-        }
+        CardId::Chemist
+        | CardId::CovetousFarmer
+        | CardId::CropRotator
+        | CardId::GemHunter
+        | CardId::Rationalist
+        | CardId::ProlificWriter
+        | CardId::Thresher
+        | CardId::CanalBoatman
+        | CardId::Collector
+        | CardId::Suffragette
+        | CardId::FlyingHousewife
+        | CardId::IceSkateSharpener
+        | CardId::GlassesMaker
+        | CardId::HomoLudens
+        | CardId::Discoverer
+        | CardId::Matchmaker
+        | CardId::ChoirBoy
+        | CardId::PotatoEater
+        | CardId::DancerAndSpy
+        | CardId::CrownPrince => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::ClearCutting => (CardKind::MinorImprovement, goods(&[(Wood, 1)]), 1, 0),
         CardId::DebrisDealer | CardId::Diplomat => (CardKind::Occupation, Inventory::new(), 0, 0),
-        CardId::HillFarmer | CardId::BeeKeeper | CardId::Cowboy | CardId::FenceDealer => {
-            (CardKind::Occupation, Inventory::new(), 0, 0)
-        }
+        CardId::HillFarmer
+        | CardId::BeeKeeper
+        | CardId::Cowboy
+        | CardId::FenceDealer
+        | CardId::Lawyer => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::JunkRoom => (
             CardKind::MinorImprovement,
             goods(&[(Wood, 1), (Clay, 1)]),
@@ -4184,7 +4231,11 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
         CardId::Swineherd => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::Stableman => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::Stockman => (CardKind::Occupation, Inventory::new(), 0, 0),
-        CardId::FieldWorker => (CardKind::Occupation, Inventory::new(), 0, 0),
+        CardId::FieldWorker
+        | CardId::Navvy
+        | CardId::CheeseSeller
+        | CardId::GrainReaper
+        | CardId::LoveMessenger => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::CornProfiteer => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::Sycophant => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::Layabout => (CardKind::Occupation, Inventory::new(), 0, 0),
@@ -4716,7 +4767,7 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
         cost,
         self_before_payment_receipt: if id == CardId::DanceInstructor {
             goods(&[(Food, 4)])
-        } else if id == CardId::Pilgrim {
+        } else if matches!(id, CardId::Pilgrim | CardId::ProlificWriter) {
             goods(&[(Food, 2)])
         } else {
             Inventory::new()
@@ -4847,6 +4898,10 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
             CardId::Spittoon => Prerequisite::NonHarvestRound,
             CardId::DwellingMound => Prerequisite::RoundAtMost { maximum: 2 },
             CardId::Maypole | CardId::MinimumWage => Prerequisite::RoundAtMost { maximum: 4 },
+            CardId::ChoirBoy => Prerequisite::ResourceStockAndRound {
+                maximum_resources: 3,
+                maximum_round: 11,
+            },
             CardId::Honeymoon | CardId::HolidayHouse => Prerequisite::RoundAtMost { maximum: 13 },
             CardId::Ratcatcher => Prerequisite::RoundAtMost { maximum: 9 },
             CardId::GoldMedal | CardId::CarrotMuseum => Prerequisite::RoundAtMost { maximum: 7 },
@@ -4960,6 +5015,12 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
             a.limit = Limit::OncePerSource;
             a.effect = AbilityEffect::ChooseMoochPeer;
             d.abilities.push(a);
+        }
+        CardId::ProlificWriter => {
+            let mut reward = ability(Target::ReturnHome, Selector::Owner, vec![]);
+            reward.trigger.boundary = Boundary::End;
+            reward.effect = AbilityEffect::RewardRoundCardPlayer;
+            d.abilities.push(reward);
         }
         CardId::Miner => {
             let mut a = ability(Target::ReturnHome, Selector::Owner, vec![]);
@@ -6822,6 +6883,10 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
             ],
             minimum_round: 1,
         }),
+        CardId::Lawyer => d.modifiers.push(Modifier::OccupiedRoundSpace { round: 13 }),
+        CardId::LoveMessenger => d
+            .modifiers
+            .push(Modifier::FirstPersonFamilyGrowthReservation),
         CardId::Keys => d.modifiers.push(Modifier::OccupiedActionSpaces {
             spaces: &["build_rooms_or_stables"],
             minimum_round: 1,
@@ -6907,9 +6972,13 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
             },
         }),
         CardId::Waltzer => d.modifiers.push(Modifier::SameBoardPersonPair),
-        CardId::FamilySingers => d
+        CardId::Suffragette => d
             .modifiers
-            .push(Modifier::CardWorkerPlacement { points: 1 }),
+            .push(Modifier::FirstTurnDifferentBoardPair { food_cost: 2 }),
+        CardId::FamilySingers => d.modifiers.push(Modifier::CardWorkerPlacement {
+            points: 1,
+            food_cost: None,
+        }),
         CardId::Neutrality => {}
         CardId::CoffeeHouse => d.modifiers.push(Modifier::AdditionalActionSpace {
             rule: crate::action_spaces::AdditionalActionSpaceRule {
@@ -7047,6 +7116,19 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
                 other_player_food_fee: (id == CardId::Harrow).then_some(2),
             },
         }),
+        CardId::GrainReaper => {
+            let mut harvest = ability(
+                Target::ActionUse,
+                Selector::OwnerActionSpaceAny {
+                    spaces: vec!["plow_field", "plow_and_sow"],
+                },
+                vec![],
+            );
+            harvest.trigger.boundary = Boundary::Before;
+            harvest.execution = Execution::Optional;
+            harvest.effect = AbilityEffect::ExtraFieldHarvest;
+            d.abilities.push(harvest);
+        }
         CardId::Manure => {
             d.prerequisite = Prerequisite::TotalAnimals { minimum: 2 };
             let mut a = ability(Target::Round, Selector::Owner, vec![]);
@@ -7501,6 +7583,9 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
             maximum: 2,
         }),
         CardId::BrushwoodCollector => d.modifiers.push(Modifier::WholeReedForWood),
+        CardId::GlassesMaker => d
+            .modifiers
+            .push(Modifier::ExchangeRoomConstructionAndRenovation),
         CardId::FrameBuilder => d.modifiers.push(Modifier::FrameMaterialSubstitution {
             room_material: 2,
             renovation_material: 1,
@@ -7585,7 +7670,10 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
         CardId::GoldenEarring => {
             d.prerequisite = Prerequisite::RoundAtMost { maximum: 7 };
             d.modifiers.extend([
-                Modifier::CardWorkerPlacement { points: 0 },
+                Modifier::CardWorkerPlacement {
+                    points: 0,
+                    food_cost: None,
+                },
                 Modifier::EndScore {
                     rule: EndScoreRule::ExactStoredGoods {
                         good: Grain,
@@ -7680,16 +7768,25 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
             from: &[Wood, Clay, Reed, Stone],
             to: &[Wood, Clay, Reed, Stone],
             kind: None,
+            whole_resource_food_cost: None,
         }),
         CardId::Environmentalist => d.modifiers.push(Modifier::ImprovementResourceSubstitution {
             from: &[Clay, Reed, Stone],
             to: &[Wood],
             kind: None,
+            whole_resource_food_cost: None,
         }),
         CardId::Contractor => d.modifiers.push(Modifier::ImprovementResourceSubstitution {
             from: &[Wood, Clay, Reed, Stone],
             to: &[Food],
             kind: Some(CardKind::MajorImprovement),
+            whole_resource_food_cost: None,
+        }),
+        CardId::Rationalist => d.modifiers.push(Modifier::ImprovementResourceSubstitution {
+            from: &[Stone],
+            to: &[Clay],
+            kind: None,
+            whole_resource_food_cost: Some(1),
         }),
         CardId::Magnate => d.modifiers.push(Modifier::EndScoreProvider {
             rule: EndScoreProviderRule::Most {
@@ -8253,6 +8350,116 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
             };
             d.abilities.push(a);
         }
+        CardId::Collector => {
+            d.modifiers.push(Modifier::CardWorkerPlacement {
+                points: 0,
+                food_cost: None,
+            });
+            let mut reward = ability(
+                Target::WorkerPlace,
+                Selector::OwnerCardWorkerPlacement,
+                vec![],
+            );
+            reward.effect = AbilityEffect::CollectDistinctGoods;
+            d.abilities.push(reward);
+        }
+        CardId::IceSkateSharpener => {
+            let mut activity = ability(Target::Harvest, Selector::Owner, vec![]);
+            activity.trigger.boundary = Boundary::End;
+            activity.execution = Execution::Optional;
+            activity.effect = AbilityEffect::UseSpaceAfterHarvest {
+                cost: goods(&[(Wood, 1), (Food, 1)]),
+            };
+            d.abilities.push(activity);
+        }
+        CardId::FlyingHousewife => {
+            let mut movement = ability(
+                Target::ActionUse,
+                Selector::OwnerActionSpace {
+                    space: "family_growth_then_minor",
+                },
+                vec![],
+            );
+            movement.execution = Execution::Optional;
+            movement.effect = AbilityEffect::MoveAfterFamilyGrowth;
+            d.abilities.push(movement);
+        }
+        CardId::CrownPrince => {
+            let mut sequence = ability(Target::WorkPhase, Selector::Owner, vec![]);
+            sequence.trigger.boundary = Boundary::Start;
+            sequence.execution = Execution::Optional;
+            sequence.effect = AbilityEffect::CrownPrinceActions;
+            d.abilities.push(sequence);
+        }
+        CardId::DancerAndSpy => {
+            for selector in [
+                Selector::OwnerActionSpace {
+                    space: "traveling_players",
+                },
+                Selector::OwnerActionBranch {
+                    space: "p5_build_room_or_traveling_players",
+                    branch: ActionBranch::TravelingPlayers,
+                },
+            ] {
+                let mut movement = ability(Target::ActionUse, selector, vec![]);
+                movement.execution = Execution::Optional;
+                movement.effect = AbilityEffect::MoveToTravelingPlayers;
+                d.abilities.push(movement);
+            }
+        }
+        CardId::PotatoEater => d.modifiers.push(Modifier::VegetableFeedingDiscount),
+        CardId::ChoirBoy => d.modifiers.extend([
+            Modifier::ReturnPersonalResources,
+            Modifier::EndScore {
+                rule: EndScoreRule::FamilyMemberCount,
+            },
+        ]),
+        CardId::Matchmaker => {
+            let mut bonus = ability(Target::CardPlay, Selector::OwnerSourcePlay, vec![]);
+            bonus.execution = Execution::Optional;
+            bonus.effect = AbilityEffect::AwardPoints { points: 2 };
+            d.abilities.push(bonus);
+        }
+        CardId::HomoLudens => d.modifiers.extend(
+            crate::action_spaces::HOMO_LUDENS_ACTIONS
+                .map(|rule| Modifier::AdditionalActionSpace { rule }),
+        ),
+        CardId::CanalBoatman => {
+            d.modifiers.push(Modifier::CardWorkerPlacement {
+                points: 0,
+                food_cost: Some(std::num::NonZeroU32::MIN),
+            });
+            d.abilities.push(receive_choice_ability(
+                Target::WorkerPlace,
+                Selector::OwnerCardWorkerPlacement,
+                vec![
+                    GainOption {
+                        condition: GainOptionCondition::Always,
+                        gains: vec![gain(Stone, 3)],
+                    },
+                    GainOption {
+                        condition: GainOptionCondition::Always,
+                        gains: vec![gain(Grain, 1), gain(Vegetable, 1)],
+                    },
+                ],
+            ));
+        }
+        CardId::Thresher => {
+            let mut purchase = ability(
+                Target::ActionUse,
+                Selector::OwnerActionSpaceAny {
+                    spaces: vec!["sow_and_bake", "plow_field", "plow_and_sow"],
+                },
+                vec![],
+            );
+            purchase.trigger.boundary = Boundary::Before;
+            purchase.execution = Execution::Optional;
+            purchase.effect = AbilityEffect::PayThenReceive {
+                cost: goods(&[(Food, 1)]),
+                gains: vec![gain(Grain, 1)],
+            };
+            d.abilities.push(purchase);
+        }
         CardId::Serf => {
             let mut a = ability(
                 Target::ActionUse,
@@ -8347,9 +8554,10 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
                 allow_minor: true,
             },
         )),
-        CardId::Chef => d
-            .modifiers
-            .push(Modifier::CardWorkerPlacement { points: 0 }),
+        CardId::Chef => d.modifiers.push(Modifier::CardWorkerPlacement {
+            points: 0,
+            food_cost: None,
+        }),
         CardId::LivestockKeeper => {}
         CardId::HutBuilder => {
             let mut a = ability(Target::Round, Selector::Owner, vec![]);
@@ -10240,6 +10448,42 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
             };
             d.abilities.push(a);
         }
+        CardId::CheeseSeller => {
+            for animal in [Sheep, Cattle] {
+                let mut purchase = ability(Target::CardPlay, Selector::OwnerSourcePlay, vec![]);
+                purchase.execution = Execution::Optional;
+                purchase.effect = AbilityEffect::PayThenReceive {
+                    cost: goods(&[(Food, 1)]),
+                    gains: vec![gain(animal, 1)],
+                };
+                d.abilities.push(purchase);
+            }
+            let mut reward = ability(Target::Round, Selector::Owner, vec![gain(Food, 1)]);
+            reward.trigger.boundary = Boundary::End;
+            reward.condition = Condition::OwnerCheeseHerdMeetsRound;
+            d.abilities.push(reward);
+        }
+        CardId::Navvy => {
+            let mut purchase = ability(Target::CardPlay, Selector::OwnerSourcePlay, vec![]);
+            purchase.execution = Execution::Optional;
+            purchase.effect = AbilityEffect::PayThenReceive {
+                cost: goods(&[(Food, 1)]),
+                gains: vec![gain(Grain, 1)],
+            };
+            d.abilities.push(purchase);
+            let mut plow = granted_action_ability(
+                Target::CropSow,
+                Boundary::After,
+                Selector::Owner,
+                Condition::Always,
+                GrantedAction::Plow {
+                    maximum_fields: 1,
+                    cost: Inventory::new(),
+                },
+            );
+            plow.limit = Limit::OncePerRound;
+            d.abilities.push(plow);
+        }
         CardId::FieldWorker => d.abilities.push(ability(
             Target::CropSow,
             Selector::OtherPlayer,
@@ -10840,6 +11084,7 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
         | CardId::MiniPasture
         | CardId::Lover
         | CardId::Bagpiper
+        | CardId::Discoverer
         | CardId::ParForceHunting
         | CardId::Schoolhouse
         | CardId::Businesswoman
@@ -11033,41 +11278,50 @@ impl CostChoiceWithSource<crate::occupation_sources::RuleSource> {
     }
 }
 
-fn substitute_one_resource(
+fn substitute_inventory_resource(
     mut inventory: Inventory,
     from: Good,
     to: Good,
+    whole_resource_food_cost: Option<u32>,
 ) -> Result<Inventory, CardError> {
     let quantity = inventory
         .get_mut(&from)
         .filter(|amount| **amount > 0)
         .ok_or(CardError::InvalidCostChoice)?;
-    *quantity -= 1;
+    let units = whole_resource_food_cost.map_or(1, |_| *quantity);
+    *quantity -= units;
     inventory.retain(|_, amount| *amount > 0);
-    let amount = inventory
-        .get(&to)
-        .copied()
-        .unwrap_or(0)
-        .checked_add(1)
+    let replacement = inventory.entry(to).or_default();
+    *replacement = replacement
+        .checked_add(units)
         .ok_or(CardError::QuantityOverflow)?;
-    inventory.insert(to, amount);
+    if let Some(fee) = whole_resource_food_cost {
+        let food = inventory.entry(Good::Food).or_default();
+        *food = food.checked_add(fee).ok_or(CardError::QuantityOverflow)?;
+    }
     Ok(inventory)
 }
 
-fn substitute_resource(cost: CardCost, from: Good, to: Good) -> Result<CardCost, CardError> {
+fn substitute_resource(
+    cost: CardCost,
+    from: Good,
+    to: Good,
+    whole_resource_food_cost: Option<u32>,
+) -> Result<CardCost, CardError> {
+    let exchange = |goods| substitute_inventory_resource(goods, from, to, whole_resource_food_cost);
     Ok(match cost {
         CardCost::Resources { goods } => CardCost::Resources {
-            goods: substitute_one_resource(goods, from, to)?,
+            goods: exchange(goods)?,
         },
         CardCost::ResourcesOrReturn { goods, one_of } => CardCost::ResourcesOrReturn {
-            goods: substitute_one_resource(goods, from, to)?,
+            goods: exchange(goods)?,
             one_of,
         },
         CardCost::ResourceAlternatives { options } => {
             let options: Vec<_> = options
                 .into_iter()
                 .filter(|goods| goods.get(&from).is_some_and(|n| *n > 0))
-                .map(|goods| substitute_one_resource(goods, from, to))
+                .map(exchange)
                 .collect::<Result<_, _>>()?;
             if options.is_empty() {
                 return Err(CardError::InvalidCostChoice);
@@ -11077,6 +11331,36 @@ fn substitute_resource(cost: CardCost, from: Good, to: Good) -> Result<CardCost,
         _ => return Err(CardError::InvalidCostChoice),
     })
 }
+
+fn improvement_resource_exchange(
+    source: CardId,
+    kind: CardKind,
+    from: Good,
+    to: Good,
+) -> Result<Option<u32>, CardError> {
+    if from == to || !is_building_resource(from) {
+        return Err(CardError::InvalidCostChoice);
+    }
+    card(source)?
+        .modifiers
+        .into_iter()
+        .find_map(|modifier| match modifier {
+            Modifier::ImprovementResourceSubstitution {
+                from: inputs,
+                to: outputs,
+                kind: allowed_kind,
+                whole_resource_food_cost,
+            } if inputs.contains(&from)
+                && outputs.contains(&to)
+                && allowed_kind.is_none_or(|allowed| allowed == kind) =>
+            {
+                Some(whole_resource_food_cost)
+            }
+            _ => None,
+        })
+        .ok_or(CardError::InvalidCostChoice)
+}
+
 /// Eligibility for a minor opportunity; printed kind remains unchanged.
 pub fn is_minor_improvement_for(id: CardId, owned_cards: &[CardId], farm: FarmFacts) -> bool {
     metadata(id).kind == CardKind::MinorImprovement
@@ -11175,8 +11459,14 @@ pub(crate) fn resource_reduction_sources(
     loop {
         match choice {
             CostChoice::WoodCarver { base } => choice = base,
-            CostChoice::ResourceSubstitution { from, to, base, .. } => {
-                definition.cost = substitute_resource(definition.cost, *from, *to)?;
+            CostChoice::ResourceSubstitution {
+                source,
+                from,
+                to,
+                base,
+            } => {
+                let fee = improvement_resource_exchange(*source, definition.kind, *from, *to)?;
+                definition.cost = substitute_resource(definition.cost, *from, *to, fee)?;
                 choice = base;
             }
             CostChoice::ResourceReduction { base, .. } => {
@@ -11272,7 +11562,13 @@ fn substitution_cost_choices(
             continue;
         }
         for modifier in card(source)?.modifiers {
-            let Modifier::ImprovementResourceSubstitution { from, to, kind } = modifier else {
+            let Modifier::ImprovementResourceSubstitution {
+                from,
+                to,
+                kind,
+                whole_resource_food_cost,
+            } = modifier
+            else {
                 continue;
             };
             if kind.is_some_and(|kind| kind != d.kind) {
@@ -11283,7 +11579,12 @@ fn substitution_cost_choices(
                     if input == output {
                         continue;
                     }
-                    let Ok(cost) = substitute_resource(d.cost.clone(), input, output) else {
+                    let Ok(cost) = substitute_resource(
+                        d.cost.clone(),
+                        input,
+                        output,
+                        whole_resource_food_cost,
+                    ) else {
                         continue;
                     };
                     let mut substituted = d.clone();
@@ -11878,6 +12179,9 @@ pub fn plan_play(
         Prerequisite::NonHarvestRound if crate::rounds::is_harvest_round(ctx.round) => {
             return Err(CardError::PrerequisiteNotMet);
         }
+        Prerequisite::ResourceStockAndRound { maximum_round, .. } if ctx.round > maximum_round => {
+            return Err(CardError::PrerequisiteNotMet);
+        }
         Prerequisite::RoundAtMost { maximum } if ctx.round > maximum => {
             return Err(CardError::PrerequisiteNotMet);
         }
@@ -11925,6 +12229,7 @@ pub fn plan_play(
         | Prerequisite::UnusedFarmCells { .. }
         | Prerequisite::MinimumUnusedFarmCells { .. }
         | Prerequisite::UnbuiltFences { .. }
+        | Prerequisite::ResourceStockAndRound { .. }
         | Prerequisite::OwnerFamilyOnFishing => None,
     };
     if let CostChoice::Investor { source } = choice {
@@ -11989,17 +12294,8 @@ pub fn plan_play(
                 {
                     return Err(CardError::InvalidCostChoice);
                 }
-                let allowed = card(source)?.modifiers.into_iter().any(|modifier| {
-                    matches!(modifier,
-                        Modifier::ImprovementResourceSubstitution { from: inputs, to: outputs, kind }
-                        if inputs.contains(&from) && outputs.contains(&to)
-                            && kind.is_none_or(|kind| kind == d.kind)
-                    )
-                });
-                if !allowed || from == to || !is_building_resource(from) {
-                    return Err(CardError::InvalidCostChoice);
-                }
-                d.cost = substitute_resource(d.cost, from, to)?;
+                let fee = improvement_resource_exchange(source, d.kind, from, to)?;
+                d.cost = substitute_resource(d.cost, from, to, fee)?;
                 choice = *base;
             }
             _ => break,
@@ -12209,6 +12505,22 @@ pub(crate) fn validate_play_stock(
         ctx.inventory,
         &required_play_stock(id, ctx.round, ctx.farm, &quote.pay)?,
     )?;
+    if let Prerequisite::ResourceStockAndRound {
+        maximum_resources, ..
+    } = card(id)?.prerequisite
+    {
+        let resources: u64 = ctx
+            .inventory
+            .iter()
+            .filter(|&(good, _)| {
+                is_building_resource(*good) || matches!(good, Good::Grain | Good::Vegetable)
+            })
+            .map(|(_, &amount)| u64::from(amount))
+            .sum();
+        if resources > u64::from(maximum_resources) {
+            return Err(CardError::PrerequisiteNotMet);
+        }
+    }
     if let Prerequisite::InventoryGood { good, minimum } = card(id)?.prerequisite
         && ctx.inventory.get(&good).copied().unwrap_or(0) < minimum
     {
@@ -13165,6 +13477,7 @@ fn end_score_points(
             };
             count / animals_per_point
         }
+        EndScoreRule::FamilyMemberCount => owner.family_members,
         EndScoreRule::FamilyMembersExactly { count, points } => {
             if owner.family_members == *count {
                 *points
@@ -13430,6 +13743,7 @@ pub fn evaluate_end_score(
                 Modifier::BreedingBeforeField
                 | Modifier::WoodConstructionSubstitution
                 | Modifier::BibleFeedingDiscount
+                | Modifier::VegetableFeedingDiscount
                 | Modifier::StoredResourceEndBonus { .. }
                 | Modifier::StoredCropEndBonus { .. }
                 | Modifier::FoodWhenEmptyOncePerRound
@@ -13470,6 +13784,7 @@ pub fn evaluate_end_score(
                 | Modifier::HouseReedExemption
                 | Modifier::ReplaceOriginalImprovementOpportunity
                 | Modifier::SameBoardPersonPair
+                | Modifier::FirstTurnDifferentBoardPair { .. }
                 | Modifier::DelayOtherActionGoods
                 | Modifier::CardWorkerPlacement { .. }
                 | Modifier::ImprovementResourceSubstitution { .. }
@@ -13504,6 +13819,8 @@ pub fn evaluate_end_score(
                 | Modifier::FinalRoundForeignFamilyAccess
                 | Modifier::OccupiedOtherSpacesUntilNextHarvest
                 | Modifier::CompanionAccess
+                | Modifier::OccupiedRoundSpace { .. }
+                | Modifier::FirstPersonFamilyGrowthReservation
                 | Modifier::AdditionalActionSpace { .. }
                 | Modifier::ActionSpaceFoodFee { .. } => Ok(sum),
                 Modifier::EndScore { rule } => sum
@@ -13515,6 +13832,7 @@ pub fn evaluate_end_score(
                 | Modifier::EndScoreProvider { .. }
                 | Modifier::ReedSubstitution { .. }
                 | Modifier::WholeReedForWood
+                | Modifier::ExchangeRoomConstructionAndRenovation
                 | Modifier::FrameMaterialSubstitution { .. }
                 | Modifier::TemporaryGuest { .. }
                 | Modifier::ReturnPersonalResources
@@ -13623,6 +13941,23 @@ pub enum Effect {
     ChooseMoochPeer {
         source: CardId,
     },
+    RewardRoundCardPlayer {
+        source: CardId,
+        players: Vec<usize>,
+    },
+    MoveAfterFamilyGrowth {
+        source: CardId,
+    },
+    MoveToTravelingPlayers {
+        source: CardId,
+    },
+    CrownPrinceActions {
+        source: CardId,
+    },
+    UseSpaceAfterHarvest {
+        source: CardId,
+        cost: Inventory,
+    },
     ClaimMinerStone {
         source: CardId,
     },
@@ -13727,6 +14062,9 @@ pub enum Effect {
         source: CardId,
     },
     ReturnPlayingFamily {
+        source: CardId,
+    },
+    SendPlayingFamily {
         source: CardId,
     },
     DrawGovernorOccupations,
@@ -14243,6 +14581,12 @@ pub fn on_play_with_facts(
     if id == CardId::Mailman {
         return Ok(vec![Effect::PlaceMail { source: id }]);
     }
+    if id == CardId::GlassesMaker {
+        return Ok(vec![Effect::Receive {
+            source: id,
+            goods: goods(&[(Good::Reed, 1), (Good::Food, 1)]),
+        }]);
+    }
     if id == CardId::LadyInWaiting && round <= 4 {
         return Ok(vec![Effect::ReserveAdult {
             source: id,
@@ -14255,6 +14599,30 @@ pub fn on_play_with_facts(
             source: id,
             maximum: 3,
         }]);
+    }
+    if id == CardId::Matchmaker {
+        let options = [Good::Wood, Good::Clay, Good::Reed, Good::Stone]
+            .into_iter()
+            .map(|resource| {
+                let mut stock = goods(&[
+                    (Good::Wood, 1),
+                    (Good::Sheep, 1),
+                    (Good::Boar, 1),
+                    (Good::Food, 1),
+                    (Good::Grain, 1),
+                    (Good::Vegetable, 1),
+                ]);
+                *stock.entry(resource).or_default() += 1;
+                stock
+            })
+            .collect();
+        return Ok(vec![Effect::ChooseReceive {
+            source: id,
+            options,
+        }]);
+    }
+    if id == CardId::Discoverer {
+        return Ok(vec![Effect::SendPlayingFamily { source: id }]);
     }
     if id == CardId::Bagpiper {
         return Ok(vec![
@@ -15057,7 +15425,10 @@ pub fn on_play_with_facts(
     }
     if matches!(
         id,
-        CardId::BuildingMaterial | CardId::HelpfulNeighbors | CardId::PrizeWinningSheep
+        CardId::BuildingMaterial
+            | CardId::HelpfulNeighbors
+            | CardId::PrizeWinningSheep
+            | CardId::Lawyer
     ) {
         let options = match id {
             CardId::BuildingMaterial => vec![goods(&[(Good::Wood, 1)]), goods(&[(Good::Clay, 1)])],
@@ -15066,6 +15437,18 @@ pub fn on_play_with_facts(
                 .into_iter()
                 .map(|good| goods(&[(good, 1)]))
                 .collect(),
+            CardId::Lawyer => {
+                let resources = [Good::Wood, Good::Clay, Good::Reed, Good::Stone];
+                resources
+                    .iter()
+                    .enumerate()
+                    .flat_map(|(index, &first)| {
+                        resources[index + 1..]
+                            .iter()
+                            .map(move |&second| goods(&[(first, 1), (second, 1)]))
+                    })
+                    .collect()
+            }
             _ => unreachable!("matched immediate choice card"),
         };
         return Ok(vec![Effect::ChooseReceive {
@@ -15591,6 +15974,8 @@ pub struct TriggerFacts<'a> {
     pub grain_matched_birth: Option<Animal>,
     pub remaining_full_harvests: u32,
     pub just_plowed_cells: &'a [crate::farm::CellId],
+    pub round_card_players: [bool; crate::PLAYER_COUNT],
+    pub card_worker_source: Option<crate::occupation_sources::RuleSource>,
     pub village_school_offer: Option<(Vec<usize>, Vec<Good>, bool)>,
     pub village_school_funds_ability: bool,
     pub owner_renovated_this_round: bool,
@@ -15817,7 +16202,7 @@ pub(crate) fn action_space_position(
         _ => return None,
     })
 }
-fn action_space_board(space: &str, rounds: &[String]) -> Option<u8> {
+pub(crate) fn action_space_board(space: &str, rounds: &[String]) -> Option<u8> {
     if crate::board_layout::GREEN_ACTIONS.contains(&space) {
         Some(0)
     } else {
@@ -16000,6 +16385,12 @@ fn matches_trigger(id: CardId, a: &Ability, ctx: &TriggerContext<'_>) -> bool {
                     && ctx.action_space == ctx.card_facts.owner_fence_marker
             }
             Selector::OwnerSourcePlay => ctx.actor_is_owner && ctx.played_card == Some(id),
+            Selector::OwnerCardWorkerPlacement => {
+                ctx.actor_is_owner
+                    && ctx.card_facts.card_worker_source.is_some_and(|source| {
+                        source.card() == id && source.user() == ctx.card_facts.owner
+                    })
+            }
             Selector::OwnerPositiveGrainHarvest => {
                 ctx.actor_is_owner && ctx.card_facts.owner_grain_harvested_in_phase > 0
             }
@@ -16792,6 +17183,13 @@ pub fn trigger_effect(
             if ctx.round.is_multiple_of(2) || !ctx.owner_farm.center_three_unused =>
         {
             return Ok(None);
+        }
+        Condition::OwnerCheeseHerdMeetsRound => {
+            let sheep = ctx.owner_inventory.get(&Good::Sheep).copied().unwrap_or(0);
+            let cattle = ctx.owner_inventory.get(&Good::Cattle).copied().unwrap_or(0);
+            if sheep.saturating_add(cattle.saturating_mul(2)) < u32::from(ctx.round) {
+                return Ok(None);
+            }
         }
         Condition::OwnerHasAnimalDivisor {
             sheep_per,
@@ -18450,6 +18848,61 @@ pub fn trigger_effect(
             }
         }
         AbilityEffect::ChooseMoochPeer => Effect::ChooseMoochPeer { source: id },
+        AbilityEffect::MoveAfterFamilyGrowth => Effect::MoveAfterFamilyGrowth { source: id },
+        AbilityEffect::MoveToTravelingPlayers => Effect::MoveToTravelingPlayers { source: id },
+        AbilityEffect::CrownPrinceActions => Effect::CrownPrinceActions { source: id },
+        AbilityEffect::UseSpaceAfterHarvest { cost } => {
+            Effect::UseSpaceAfterHarvest { source: id, cost }
+        }
+        AbilityEffect::CollectDistinctGoods => {
+            let visits = ctx.card_facts.source_uses;
+            if !(1..=4).contains(&visits) {
+                return Ok(None);
+            }
+            let available = [
+                Good::Wood,
+                Good::Clay,
+                Good::Reed,
+                Good::Stone,
+                Good::Grain,
+                Good::Vegetable,
+                Good::Sheep,
+                Good::Boar,
+                Good::Cattle,
+            ];
+            let options = (0_u16..1 << available.len())
+                .filter(|selection| selection.count_ones() == 5 + visits)
+                .map(|selection| {
+                    available
+                        .iter()
+                        .enumerate()
+                        .filter_map(|(index, &good)| {
+                            (selection & (1 << index) != 0).then_some((good, 1))
+                        })
+                        .collect()
+                })
+                .collect();
+            Effect::ChooseReceive {
+                source: id,
+                options,
+            }
+        }
+        AbilityEffect::RewardRoundCardPlayer => {
+            let players: Vec<_> = ctx
+                .card_facts
+                .round_card_players
+                .iter()
+                .enumerate()
+                .filter_map(|(player, &played)| played.then_some(player))
+                .collect();
+            if players.is_empty() {
+                return Ok(None);
+            }
+            Effect::RewardRoundCardPlayer {
+                source: id,
+                players,
+            }
+        }
         AbilityEffect::ClaimMinerStone => Effect::ClaimMinerStone { source: id },
         AbilityEffect::SeekOccupation => {
             let counts = ctx.card_facts.players;

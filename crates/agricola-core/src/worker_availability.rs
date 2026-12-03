@@ -1,4 +1,4 @@
-//! Placement qualification is derived; family membership stays in Player.workers.
+//! Placement qualification uses persistent person slots and current card restrictions.
 use crate::{Game, Player, RuleError, cards::CardId};
 use serde::{Deserialize, Serialize};
 
@@ -145,8 +145,16 @@ pub struct ReedHutResident {
 }
 
 impl Player {
+    pub(crate) fn family_present(&self, index: usize) -> bool {
+        index < self.workers.len() && !self.family_absences.contains_key(&index)
+    }
+    pub(crate) fn family_count(&self) -> usize {
+        self.workers
+            .len()
+            .saturating_sub(self.family_absences.len())
+    }
     pub(crate) fn room_occupant_count(&self) -> usize {
-        self.workers.len()
+        self.family_count()
             + self
                 .guest_workers
                 .iter()
@@ -155,6 +163,7 @@ impl Player {
     }
     pub(crate) fn people(&self) -> Vec<WorkerRef> {
         (0..self.workers.len())
+            .filter(|&index| self.family_present(index))
             .map(|index| WorkerRef::Family { index })
             .chain((0..self.guest_workers.len()).map(|index| WorkerRef::Guest { index }))
             .chain(self.reed_hut_resident.iter().map(|_| WorkerRef::ReedHut))
@@ -207,6 +216,10 @@ pub enum WorkerAvailability {
         source: crate::card_table::CardPlayHistory,
     },
     Available,
+    Traveling {
+        return_round: u8,
+    },
+    Removed,
     OutsideRound {
         round: u8,
     },
@@ -319,6 +332,18 @@ impl Game {
     ) -> Result<WorkerAvailability, RuleError> {
         crate::check_player(player)?;
         let actor = &self.state.players[player];
+        if let WorkerRef::Family { index } = worker
+            && let Some(absence) = actor.family_absences.get(&index)
+        {
+            return Ok(match absence {
+                crate::FamilyAbsence::Traveling { return_round, .. } => {
+                    WorkerAvailability::Traveling {
+                        return_round: *return_round,
+                    }
+                }
+                crate::FamilyAbsence::Retired { .. } => WorkerAvailability::Removed,
+            });
+        }
         if let WorkerRef::Guest { index } = worker {
             actor
                 .guest_workers
@@ -335,6 +360,15 @@ impl Game {
         if let Some(space) = location {
             return Ok(WorkerAvailability::Placed {
                 space: space.clone(),
+            });
+        }
+        if let Some(source) = self.crown_prince_work_finished(player) {
+            return Ok(WorkerAvailability::CardRestricted {
+                source: WorkerRestrictionSource {
+                    card: source.card(),
+                    owner: source.physical().owner,
+                    activation_event_id: source.activation_event_id(),
+                },
             });
         }
         if let Some(source) = self.person_on_card(player, worker) {
@@ -364,6 +398,7 @@ impl Game {
                         .enumerate()
                         .filter(|(index, location)| {
                             location.is_none()
+                                && actor.family_present(*index)
                                 && !actor.newborns.contains(index)
                                 && self
                                     .person_on_card(player, WorkerRef::Family { index: *index })
@@ -460,7 +495,7 @@ impl Game {
                 .expect("known player")
             {
                 if card == CardId::Ratcatcher
-                    && actor.workers.len() == 3
+                    && actor.family_count() == 3
                     && self.hired_guest_debt(player).is_some()
                 {
                     continue;

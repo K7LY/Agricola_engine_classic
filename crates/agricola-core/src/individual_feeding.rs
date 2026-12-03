@@ -54,6 +54,30 @@ impl Game {
         &self,
         player: usize,
     ) -> Vec<IndividualFeedingRequirement> {
+        self.feeding_member_requirements(player, None, u32::MAX)
+    }
+
+    pub(crate) fn feeding_member_requirements(
+        &self,
+        player: usize,
+        clay_worker: Option<WorkerRef>,
+        selected_food: u32,
+    ) -> Vec<IndividualFeedingRequirement> {
+        let mut vegetable_food = self.potato_feeding_food(player).min(selected_food);
+        self.base_feeding_requirements(player)
+            .into_iter()
+            .filter(|member| Some(member.worker) != clay_worker)
+            .map(|mut member| {
+                if member.food > 1 && vegetable_food > 0 {
+                    member.food = 1;
+                    vegetable_food -= 1;
+                }
+                member
+            })
+            .collect()
+    }
+
+    fn base_feeding_requirements(&self, player: usize) -> Vec<IndividualFeedingRequirement> {
         let actor = &self.state.players[player];
         let modifiers = self.feeding_modifiers(player);
         let bible = modifiers.contains(&cards::Modifier::BibleFeedingDiscount);
@@ -89,6 +113,86 @@ impl Game {
                 })
             })
             .collect()
+    }
+
+    pub(crate) fn potato_feeding_food(&self, player: usize) -> u32 {
+        if self.state.phase != Phase::Feeding
+            || self
+                .state
+                .card_table
+                .rule_source(player, CardId::PotatoEater)
+                .is_none()
+        {
+            return 0;
+        }
+        self.state
+            .round_context
+            .potato_feeding_food
+            .get(&player)
+            .copied()
+            .unwrap_or(0)
+    }
+
+    pub(crate) fn update_potato_feeding_food(&mut self, event: &LifecycleEvent) {
+        fn vegetable_food(input: &Inventory, output: &Inventory) -> u32 {
+            if input.get(&Good::Vegetable).copied().unwrap_or(0) > 0
+                && input
+                    .iter()
+                    .all(|(&good, &amount)| good == Good::Vegetable || amount == 0)
+            {
+                output.get(&Good::Food).copied().unwrap_or(0)
+            } else {
+                0
+            }
+        }
+        if let Some(player) = event.actor
+            && event.operation.target == "goods-convert"
+            && self
+                .state
+                .card_table
+                .rule_source(player, CardId::PotatoEater)
+                .is_some()
+        {
+            let food = match &event.result {
+                Some(
+                    LifecycleResult::Conversion { input, output, .. }
+                    | LifecycleResult::CardConversion { input, output, .. }
+                    | LifecycleResult::AbilityConversion { input, output, .. }
+                    | LifecycleResult::TableConversion { input, output, .. },
+                ) => vegetable_food(input, output),
+                Some(LifecycleResult::CardConversionBatch { contributions, .. }) => contributions
+                    .iter()
+                    .map(|recipe| vegetable_food(&recipe.input, &recipe.output))
+                    .fold(0, u32::saturating_add),
+                Some(LifecycleResult::StoredCropConversion { quote, .. }) => {
+                    vegetable_food(&quote.input, &quote.output)
+                }
+                _ => 0,
+            };
+            if food > 0 {
+                let stock = self
+                    .state
+                    .round_context
+                    .potato_feeding_food
+                    .entry(player)
+                    .or_default();
+                *stock = stock.saturating_add(food);
+            }
+        }
+        self.state
+            .round_context
+            .potato_feeding_food
+            .retain(|&player, amount| {
+                // Other payments can exhaust ordinary food before the vegetable food.
+                *amount = (*amount).min(
+                    self.state.players[player]
+                        .inventory
+                        .get(&Good::Food)
+                        .copied()
+                        .unwrap_or(0),
+                );
+                *amount > 0
+            });
     }
 
     pub(crate) fn hunger_wall_source(&self) -> Option<CardActionSpaceRef> {
@@ -128,7 +232,7 @@ impl Game {
         {
             return vec![];
         }
-        self.individual_feeding_requirements(player)
+        self.base_feeding_requirements(player)
             .into_iter()
             .filter(|member| member.food == 2)
             .map(|member| ClayFeedingOption {
@@ -139,7 +243,6 @@ impl Game {
     }
 
     pub(crate) fn clay_feeding_actions(&self, player: usize) -> Vec<Command> {
-        let required = self.feeding_required(player);
         let available = self.state.players[player]
             .inventory
             .get(&Good::Food)
@@ -148,7 +251,8 @@ impl Game {
         self.clay_feeding_options(player)
             .into_iter()
             .flat_map(|option| {
-                (0..=(required - 2).min(available)).map(move |food| Command::FeedWithClay {
+                let required = self.feeding_plan_required(player, Some(option.worker), u32::MAX);
+                (0..=required.min(available)).map(move |food| Command::FeedWithClay {
                     player,
                     source: option.source,
                     worker: option.worker,

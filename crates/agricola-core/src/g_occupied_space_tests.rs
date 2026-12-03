@@ -209,6 +209,189 @@ fn diplomat_counts_only_real_final_round_placements_using_its_permission() {
 }
 
 #[test]
+fn love_messenger_reserves_only_the_first_person_and_keeps_the_shared_occupation_open() {
+    use crate::farm::{CellId, FarmPlan};
+    let card = CardId::LoveMessenger;
+    let tutor = CardId::FieldWorker;
+    let mut game = Game::new(23, 1).unwrap();
+    game.state.card_table =
+        CardTable::new([vec![card], vec![tutor], vec![], vec![], vec![]]).unwrap();
+    let prepared = game
+        .state
+        .card_table
+        .prepare_play(
+            0,
+            card,
+            &Inventory::new(),
+            CostChoice::Resources,
+            Some(0),
+            1,
+        )
+        .unwrap();
+    let activation = game.allocate_id().unwrap();
+    game.state
+        .card_table
+        .commit_play(prepared, activation)
+        .unwrap();
+    for actor in &mut game.state.players[..2] {
+        actor.farm = actor
+            .farm
+            .plan(FarmPlan::Build {
+                rooms: vec![CellId::new(2, 0).unwrap()],
+                stables: vec![],
+            })
+            .unwrap()
+            .0;
+    }
+    game.state.players[1].inventory = goods(&[(Good::Food, 4)]);
+    let space = "family_growth_then_minor";
+    let player = 1;
+    let worker = WorkerRef::Family { index: 0 };
+    game.state.round = 3;
+    assert!(game.can_grow_family_with_person(player, space, worker));
+
+    game.state.round = 2;
+    crate::set_current_round_space_for_test(&mut game, space);
+    assert!(game.can_grow_family_with_person(0, space, worker));
+    let first = Command::Place {
+        player,
+        worker: 0,
+        space: space.into(),
+    };
+    assert!(!game.legal_actions().contains(&first));
+    assert!(game.apply("reserved-growth", first).is_err());
+    let mut late = game.clone();
+    late.state.round = 13;
+    let shared = "p5_occupation_or_family_growth";
+    let place = Command::Place {
+        player,
+        worker: 0,
+        space: shared.into(),
+    };
+    assert!(late.legal_actions().contains(&place));
+    apply(&mut late, place);
+    until(&mut late, |game| {
+        game.state
+            .pending
+            .as_ref()
+            .is_some_and(|pending| pending.stage == Stage::ActionChoice)
+    });
+    assert!(late.legal_actions().iter().any(|command| matches!(command,
+        Command::ChooseCard { card, .. } if *card == tutor
+    )));
+    assert!(
+        !late
+            .legal_actions()
+            .contains(&Command::ChooseFamilyGrowth { player })
+    );
+    assert!(
+        late.apply(
+            "reserved-shared-growth",
+            Command::ChooseFamilyGrowth { player }
+        )
+        .is_err()
+    );
+
+    apply(
+        &mut game,
+        Command::Place {
+            player,
+            worker: 0,
+            space: "day_laborer".into(),
+        },
+    );
+    until(&mut game, settled);
+    game.state.current_player = Some(player);
+    let second = Command::Place {
+        player,
+        worker: 1,
+        space: space.into(),
+    };
+    assert!(game.legal_actions().contains(&second));
+    apply(&mut game, second);
+    until(&mut game, |game| {
+        game.state.players[player].workers.len() == 3
+    });
+}
+
+#[test]
+fn lawyer_receives_distinct_materials_and_uses_the_actual_round_thirteen_space() {
+    let card = CardId::Lawyer;
+    let mut game = Game::new(23, 0).unwrap();
+    game.state.card_table = CardTable::new([vec![card], vec![], vec![], vec![], vec![]]).unwrap();
+    game.state.players[0].inventory = goods(&[(Good::Food, 2)]);
+    apply(
+        &mut game,
+        Command::Place {
+            player: 0,
+            worker: 0,
+            space: "occupation".into(),
+        },
+    );
+    until(&mut game, |game| {
+        game.legal_actions().iter().any(|command| {
+        matches!(command, Command::ChooseCard { card: candidate, .. } if *candidate == card)
+    })
+    });
+    apply(
+        &mut game,
+        Command::ChooseCard {
+            player: 0,
+            card,
+            cost: CostChoice::Resources,
+        },
+    );
+    until(&mut game, |game| {
+        game.immediate_card_choice_observation().is_some()
+    });
+    let options = game.immediate_card_choice_observation().unwrap().options;
+    assert_eq!(options.len(), 6);
+    assert!(options.iter().all(|option| matches!(option,
+        ImmediateCardOption::Receive { goods } if goods.len() == 2 && goods.values().all(|&quantity| quantity == 1)
+    )));
+    let choice = goods(&[(Good::Clay, 1), (Good::Reed, 1)]);
+    apply(
+        &mut game,
+        Command::ChooseImmediateCardEffect {
+            player: 0,
+            source_card: card,
+            option: ImmediateCardOption::Receive { goods: choice },
+        },
+    );
+    until(&mut game, settled);
+    assert_eq!(game.state.players[0].inventory.get(&Good::Clay), Some(&1));
+    assert_eq!(game.state.players[0].inventory.get(&Good::Reed), Some(&1));
+
+    game.state.round = 13;
+    game.state.current_player = Some(0);
+    let scheduled = game.round_order[12].clone();
+    let space = scheduled.as_str();
+    crate::set_current_round_space_for_test(&mut game, space);
+    game.state.players[1].workers[0] = Some(space.into());
+    game.state.players[2].workers[0] = Some("forest".into());
+    let worker = WorkerRef::Family { index: 1 };
+    assert!(game.placement_permission(0, worker, "forest").is_err());
+    game.state.round = 12;
+    assert!(game.placement_permission(0, worker, space).is_err());
+    game.state.round = 14;
+    assert!(matches!(
+        game.placement_permission(0, worker, space),
+        Ok(Some(stored_goods::PlacementPermission::SourceAccess(source))) if source.card() == card
+    ));
+    game.state.round = 13;
+    let place = Command::Place {
+        player: 0,
+        worker: 1,
+        space: space.into(),
+    };
+    assert!(game.legal_actions().contains(&place));
+    apply(&mut game, place);
+    until(&mut game, |game| {
+        game.state.players[0].workers[1].as_deref() == Some(space)
+    });
+}
+
+#[test]
 fn g_helper_uses_printed_compound_spaces_only_and_never_own_occupants() {
     let mut game = fixture(id(108031));
     game.state.round = 14;
