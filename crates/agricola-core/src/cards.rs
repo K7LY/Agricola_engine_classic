@@ -1118,6 +1118,7 @@ pub struct FoodPointTrade {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum AbilityEffect {
+    RetainOneAnimalOrResource,
     BankOneStone,
     RowToFishing,
     CollectDisasterDues,
@@ -3737,6 +3738,7 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
             0,
             0,
         ),
+        CardId::WoundedVeteran => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::FishingPier => (CardKind::MinorImprovement, goods(&[(Wood, 2)]), 1, 1),
         CardId::WoodenDraisine => (CardKind::MinorImprovement, goods(&[(Wood, 2)]), 0, 0),
         CardId::GiftTable => (CardKind::MinorImprovement, goods(&[(Wood, 1)]), 0, 0),
@@ -7687,6 +7689,16 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
         }
         CardId::Cypress => {
             d.prerequisite = Prerequisite::ExactFamilyMembersUsingFamily { count: 3 }
+        }
+        CardId::WoundedVeteran => {
+            let mut food = ability(Target::Round, Selector::Owner, vec![gain(Food, 2)]);
+            food.trigger.boundary = Boundary::Start;
+            d.abilities.push(food);
+            let mut retain = ability(Target::GoodsTake, Selector::Owner, vec![]);
+            retain.trigger.boundary = Boundary::Before;
+            retain.condition = Condition::FromAccumulationSpace;
+            retain.effect = AbilityEffect::RetainOneAnimalOrResource;
+            d.abilities.push(retain);
         }
         CardId::FishingPier => {
             let mut take = ability(
@@ -14579,6 +14591,9 @@ pub enum Effect {
     },
     HouseBoatFishing,
     UndertakeMonasticVow,
+    RetainOneGood {
+        options: Vec<Good>,
+    },
     TakeBuildingResourceFromOtherSpace,
     DraisineRoute,
     JoyHouseLodging,
@@ -18221,6 +18236,27 @@ pub fn trigger_effect(
             }
             Effect::WoodWorkerTrade
         }
+        AbilityEffect::RetainOneAnimalOrResource => {
+            let options: Vec<_> = ctx
+                .taken_from_action_space
+                .iter()
+                .filter_map(|(&good, &count)| {
+                    (count > 0
+                        && (is_building_resource(good)
+                            || matches!(good, Good::Sheep | Good::Boar | Good::Cattle)))
+                    .then_some(good)
+                })
+                .collect();
+            match options.as_slice() {
+                [] => return Ok(None),
+                [good] => Effect::LeaveGoodsOnActionSpace {
+                    source: id,
+                    left: goods(&[(*good, 1)]),
+                    reward: Inventory::new(),
+                },
+                _ => Effect::RetainOneGood { options },
+            }
+        }
         AbilityEffect::BankOneStone => {
             let stone = ctx
                 .taken_from_action_space
@@ -18246,12 +18282,7 @@ pub fn trigger_effect(
                 .get(&Good::Clay)
                 .copied()
                 .unwrap_or(0);
-            let retained = ctx
-                .retained_from_action_space
-                .and_then(|goods| goods.get(&Good::Clay))
-                .copied()
-                .unwrap_or(0);
-            let leave_clay = ctx.round <= 9 && take.saturating_add(retained) >= 3;
+            let leave_clay = ctx.round <= 9 && take >= 3;
             if !ctx.cause_is_action || take <= u32::from(leave_clay) {
                 return Ok(None);
             }

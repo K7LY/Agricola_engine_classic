@@ -36,6 +36,9 @@ pub enum PhaseGuestDestination {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum EffectOption {
+    RetainOneGood {
+        good: Good,
+    },
     TakeBoardResource {
         choice: crate::matched_accumulation::AccumulationChoice,
     },
@@ -196,6 +199,9 @@ pub enum EffectOption {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum TimingEffect {
+    RetainOneGood {
+        options: Vec<Good>,
+    },
     TakeBoardResource {
         choices: Vec<crate::matched_accumulation::AccumulationChoice>,
     },
@@ -5797,7 +5803,7 @@ impl Game {
                         None
                     },
                     village_school_funds_ability,
-                    from_accumulation_space: card == CardId::CutWillows
+                    from_accumulation_space: matches!(card, CardId::CutWillows | CardId::WoundedVeteran)
                         && context.action_space.as_ref().is_some_and(|id| {
                             self.state
                                 .spaces
@@ -8084,6 +8090,7 @@ impl Game {
                             .expect("applicable trade")
                             .into(),
                     },
+                    Effect::RetainOneGood { options } => TimingEffect::RetainOneGood { options },
                     Effect::LeaveGoodsOnActionSpace { left, reward, .. } => {
                         TimingEffect::LeaveGoodsOnActionSpace { left, reward }
                     }
@@ -11902,6 +11909,20 @@ impl Game {
                 }),
                 None,
             ),
+            (Effect::RetainOneGood { options }, Some(EffectOption::RetainOneGood { good }))
+                if options.contains(good) =>
+            {
+                (
+                    vec![],
+                    None,
+                    None,
+                    Some(TimingChildEffect::Retain {
+                        left: goods(&[(*good, 1)]),
+                        reward: Inventory::new(),
+                    }),
+                    None,
+                )
+            }
             (Effect::LeaveGoodsOnActionSpace { left, reward, .. }, None) => (
                 vec![],
                 None,
@@ -14562,6 +14583,13 @@ impl Game {
                             key: choice.key,
                             option: EffectOption::TakeBoardResource { choice: item },
                         }
+                    }));
+                }
+                TimingEffect::RetainOneGood { options } => {
+                    actions.extend(options.iter().map(|&good| Command::ChooseEffectOption {
+                        player: timing.player,
+                        key: choice.key,
+                        option: EffectOption::RetainOneGood { good },
                     }));
                 }
                 TimingEffect::TakeMatchedAccumulation { choices } => {
@@ -27677,6 +27705,91 @@ mod tests {
         }
     }
 
+    #[test]
+    fn pi_wounded_veteran_changes_the_take_before_gem_hunter_and_gets_round_food() {
+        let veteran = CardId::WoundedVeteran;
+        let mut game = take_retention_fixture(
+            &[veteran, CardId::GemHunter],
+            "clay_pit",
+            goods(&[(Good::Clay, 3)]),
+        );
+        enter_round_start(&mut game, 9);
+        let food = game
+            .timing_observation()
+            .unwrap()
+            .choices
+            .into_iter()
+            .find(|c| c.source_card == veteran)
+            .unwrap();
+        apply(
+            &mut game,
+            Command::ChooseEffect {
+                player: 0,
+                key: food.key,
+            },
+        );
+        finish_selected(&mut game);
+        assert_eq!(game.state.players[0].inventory, goods(&[(Good::Food, 2)]));
+        begin_retention_take(&mut game, "clay_pit");
+        select_take_retention(&mut game, veteran);
+        select_take_retention(&mut game, CardId::GemHunter);
+        finish_retention_take(&mut game);
+        assert_eq!(
+            game.state.players[0].inventory,
+            goods(&[(Good::Food, 2), (Good::Clay, 2), (Good::Stone, 1)])
+        );
+        assert_eq!(
+            game.state
+                .spaces
+                .iter()
+                .find(|s| s.id == "clay_pit")
+                .unwrap()
+                .accumulation,
+            goods(&[(Good::Clay, 1)])
+        );
+    }
+
+    #[test]
+    fn pi_wounded_veteran_chooses_one_accumulated_good_and_preserves_fixed_receipts() {
+        let card = CardId::WoundedVeteran;
+        let space = "p5_reed_stone_wood";
+        let mut game =
+            take_retention_fixture(&[card], space, goods(&[(Good::Reed, 1), (Good::Sheep, 1)]));
+        begin_retention_take(&mut game, space);
+        until(&mut game, |g| g.timing_observation().is_some());
+        let window = game.timing_observation().unwrap();
+        let key = window
+            .choices
+            .iter()
+            .find(|c| c.source_card == card)
+            .unwrap()
+            .key;
+        let choose = |good| Command::ChooseEffectOption {
+            player: 0,
+            key,
+            option: EffectOption::RetainOneGood { good },
+        };
+        let actions = game.legal_actions();
+        assert!(actions.contains(&choose(Good::Sheep)));
+        assert!(actions.contains(&choose(Good::Reed)));
+        assert!(!actions.contains(&choose(Good::Wood)));
+        assert!(!actions.contains(&Command::FinishTiming { player: 0 }));
+        apply(&mut game, choose(Good::Sheep));
+        finish_retention_take(&mut game);
+        assert_eq!(
+            game.state.players[0].inventory,
+            goods(&[(Good::Reed, 1), (Good::Wood, 1), (Good::Stone, 1)])
+        );
+        assert_eq!(
+            game.state
+                .spaces
+                .iter()
+                .find(|s| s.id == space)
+                .unwrap()
+                .accumulation,
+            goods(&[(Good::Sheep, 1)])
+        );
+    }
     #[test]
     fn pi_fishing_pier_takes_one_actual_resource_from_another_space() {
         let card = CardId::FishingPier;
