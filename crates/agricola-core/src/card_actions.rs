@@ -7985,6 +7985,77 @@ mod tests {
     }
 
     #[test]
+    fn fr_flat_hill_renovates_a_wood_house_to_clay_for_free() {
+        let card = CardId::FlatHill;
+        let mut game = fixture();
+        game.state.card_table =
+            CardTable::new([vec![card], vec![], vec![], vec![], vec![]]).unwrap();
+        let cells = [(2, 0), (2, 1), (3, 0), (3, 1)].map(|(x, y)| CellId::new(x, y).unwrap());
+        game.state.players[0].farm = game.state.players[0]
+            .farm
+            .plan(FarmPlan::Plow {
+                cells: cells.to_vec(),
+                source: crate::PlowSource::Ordinary,
+            })
+            .unwrap()
+            .0
+            .plan(FarmPlan::Sow {
+                plantings: cells
+                    .into_iter()
+                    .map(|cell| Planting {
+                        site: cell.into(),
+                        crop: crate::farm::Crop::Grain,
+                    })
+                    .collect(),
+            })
+            .unwrap()
+            .0;
+        game.state.players[0].inventory.clear();
+        apply(
+            &mut game,
+            Command::Place {
+                player: 0,
+                worker: 0,
+                space: "starting_player".into(),
+            },
+        );
+        let play = Command::ChooseCard {
+            player: 0,
+            card,
+            cost: CostChoice::Resources,
+        };
+        run_until(&mut game, |g| g.legal_actions().contains(&play));
+        apply(&mut game, play);
+        let is_renovation = |command: &Command| {
+            matches!(
+                command,
+                Command::ChooseFarm {
+                    plan: FarmPlan::Renovate {
+                        route: farm::RenovationRoute::NextMaterial
+                    },
+                    ..
+                }
+            )
+        };
+        run_until(&mut game, |g| g.legal_actions().iter().any(is_renovation));
+        let renovate = game
+            .legal_actions()
+            .into_iter()
+            .find(is_renovation)
+            .unwrap();
+        apply(&mut game, renovate);
+        run_until(&mut game, |g| {
+            g.state.pending.is_none() && g.state.lifecycle.is_empty()
+        });
+        assert_eq!(
+            game.state.players[0].farm.material(),
+            farm::HouseMaterial::Clay
+        );
+        assert_eq!(game.state.players[0].inventory.get(&Good::Clay), None);
+        assert_eq!(game.state.players[0].inventory.get(&Good::Reed), None);
+    }
+
+    #[test]
     fn fr_five_rings_stores_the_chosen_material_and_discounts_only_improvements() {
         let card = CardId::FiveRings;
         let mut game = fixture();

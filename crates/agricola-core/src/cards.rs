@@ -4555,7 +4555,9 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
         CardId::Badger => (CardKind::MinorImprovement, goods(&[(Clay, 1)]), 0, 0),
         CardId::Brickyard => (CardKind::MinorImprovement, Inventory::new(), 2, 0),
         CardId::Camembert => (CardKind::MinorImprovement, Inventory::new(), 2, 1),
-        CardId::FiveRings => (CardKind::MinorImprovement, Inventory::new(), 0, 0),
+        CardId::FiveRings | CardId::FlatHill => {
+            (CardKind::MinorImprovement, Inventory::new(), 0, 0)
+        }
         CardId::CoffeeBreak => (CardKind::MinorImprovement, goods(&[(Clay, 1)]), 0, 1),
         CardId::EncirclingWall => (CardKind::MinorImprovement, goods(&[(Stone, 4)]), 0, 2),
         CardId::Chocolade | CardId::EveningPrayer => {
@@ -5210,6 +5212,7 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
             CardId::Bathroom => Prerequisite::PhysicalFields { minimum: 1 },
             CardId::Chocolade => Prerequisite::OwnedMajorImprovements { minimum: 1 },
             CardId::EveningPrayer => Prerequisite::NoOccupations,
+            CardId::FlatHill => Prerequisite::PlantedFields { minimum: 4 },
             CardId::PigWallow => Prerequisite::ReturnableFieldAndSinglePasture,
             CardId::BackDoor => Prerequisite::RevealedFamilyGrowthAndAvailablePerson,
             CardId::Remodeling => Prerequisite::WoodenHouseAndRemovableStable,
@@ -12015,6 +12018,7 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
         | CardId::EncirclingWall
         | CardId::EveningPrayer
         | CardId::FiveRings
+        | CardId::FlatHill
         | CardId::PigWallow
         | CardId::MiniPasture
         | CardId::Lover
@@ -16361,6 +16365,14 @@ pub fn on_play_with_facts(
     }
     let immediate_action = match id {
         CardId::Paddocks => Some((GrantedAction::SplitPastures { maximum_fences: 4 }, false)),
+        CardId::FlatHill if farm.house_material == HouseMaterial::Wood => Some((
+            GrantedAction::RenovateAtFixedCost {
+                from: HouseMaterial::Wood,
+                rooms: farm.rooms,
+                cost: Inventory::new(),
+            },
+            false,
+        )),
         CardId::ClayStarter if farm.house_material == HouseMaterial::Wood && farm.rooms == 2 => {
             Some((
                 GrantedAction::RenovateAtFixedCost {
