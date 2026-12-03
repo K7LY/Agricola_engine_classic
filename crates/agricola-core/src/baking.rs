@@ -1621,6 +1621,94 @@ mod tests {
         );
     }
     #[test]
+    fn fl_speculoos_bakery_buys_one_same_round_guest_after_board_baking() {
+        let card = CardId::SpeculoosBakery;
+        let mut game = fixture(&[], 3);
+        game.state.card_table =
+            crate::card_table::CardTable::new([vec![card], vec![], vec![], vec![], vec![]])
+                .unwrap();
+        game.state.players[0].inventory.insert(Good::Wood, 2);
+        for id in [CardId::ClayOven, card] {
+            let play = game
+                .state
+                .card_table
+                .prepare_play(
+                    0,
+                    id,
+                    &game.state.players[0].inventory,
+                    CostChoice::Resources,
+                    None,
+                    1,
+                )
+                .unwrap();
+            let event = game.allocate_id().unwrap();
+            game.state.card_table.commit_play(play, event).unwrap();
+        }
+        game.state.players[0].inventory.remove(&Good::Wood);
+        let settle = |game: &mut Game| {
+            for _ in 0..80 {
+                if game.state.lifecycle.is_empty() && game.state.pending.is_none() {
+                    return;
+                }
+                let command = game.recommend().expect("baking continuation");
+                apply(game, command);
+            }
+            panic!("baking did not settle");
+        };
+
+        let mut card_bake = game.clone();
+        let cause = card_bake.operation("card-play", None).unwrap();
+        card_bake
+            .offer_oven_bake(0, CardId::Baker, cause, None)
+            .unwrap();
+        begin(&mut card_bake, CardId::ClayOven, 0, 1);
+        apply(&mut card_bake, Command::FinishBake { player: 0 });
+        settle(&mut card_bake);
+        assert!(card_bake.state.players[0].guest_workers.is_empty());
+        assert_eq!(card_bake.state.players[0].inventory[&Good::Grain], 2);
+
+        start(&mut game, "sow_and_bake");
+        begin(&mut game, CardId::ClayOven, 0, 1);
+        apply(&mut game, Command::FinishBake { player: 0 });
+        advance_to_choice(&mut game);
+        let window = game.timing_observation().unwrap();
+        let key = window
+            .choices
+            .iter()
+            .find(|choice| choice.source_card == card)
+            .unwrap()
+            .key;
+        apply(&mut game, Command::ChooseEffect { player: 0, key });
+        settle(&mut game);
+        assert_eq!(game.state.players[0].inventory[&Good::Grain], 1);
+        assert_eq!(game.state.players[0].guest_workers.len(), 1);
+        assert_eq!(
+            game.state.players[0].guest_workers[0].round,
+            game.state.round
+        );
+        assert_eq!(game.calculate_outcome().scores[0].cards, 3);
+
+        game.state.current_player = Some(0);
+        apply(
+            &mut game,
+            Command::PlaceGuest {
+                player: 0,
+                guest: 0,
+                space: "forest".into(),
+            },
+        );
+        settle(&mut game);
+        assert!(game.space_occupants("forest").is_empty());
+        assert!(
+            !game
+                .person_availability(0, WorkerRef::Guest { index: 0 })
+                .unwrap()
+                .is_available()
+        );
+        assert_eq!(game.state.players[0].inventory[&Good::Wood], 3);
+    }
+
+    #[test]
     fn fl_rough_baker_feeds_its_own_bake_and_exchanges_each_oven_mode_once() {
         let card = CardId::RoughBaker;
         let mut game = fixture(&[], 3);

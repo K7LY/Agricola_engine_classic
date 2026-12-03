@@ -3553,6 +3553,15 @@ impl Game {
                     self.begin_golem_second_action(pending)?;
                     return Ok(event);
                 }
+                if pending.action_use.placement.is_some()
+                    && !matches!(
+                        pending.completion,
+                        PendingCompletion::RepeatedAction { .. }
+                            | PendingCompletion::MovedAction { .. }
+                    )
+                {
+                    self.retire_speculoos_guest(pending.player, pending.worker);
+                }
                 match pending.completion {
                     PendingCompletion::TimingEffect { frame_id, key }
                     | PendingCompletion::RepeatedAction { frame_id, key }

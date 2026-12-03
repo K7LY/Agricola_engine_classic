@@ -5518,6 +5518,13 @@ impl Game {
         {
             return Ok(None);
         }
+        if card == CardId::SpeculoosBakery
+            && (self.state.phase != Phase::Work
+                || context.target() != Some(Target::BreadBake)
+                || context.action_space.is_none())
+        {
+            return Ok(None);
+        }
         if card == CardId::Cockaigne
             && (context.operation.event_id != self.state.round_context.work_id
                 || self.has_placed_person_this_round(owner))
@@ -5569,13 +5576,15 @@ impl Game {
         ) {
             counted_inventory = self.inventory_with_taxidermist(owner);
             &counted_inventory
-        } else if ability.is_some_and(|ability| {
-            matches!(
-                ability.effect,
-                cards::AbilityEffect::PayForPointsWithGoods { .. }
-                    | cards::AbilityEffect::ChooseConversion { .. }
-            )
-        }) {
+        } else if card == CardId::SpeculoosBakery
+            || ability.is_some_and(|ability| {
+                matches!(
+                    ability.effect,
+                    cards::AbilityEffect::PayForPointsWithGoods { .. }
+                        | cards::AbilityEffect::ChooseConversion { .. }
+                )
+            })
+        {
             counted_inventory = self.conversion_input_stock(owner);
             &counted_inventory
         } else {

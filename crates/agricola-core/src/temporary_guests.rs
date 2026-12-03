@@ -10,6 +10,86 @@ pub enum TemporaryGuestRule {
 }
 
 impl Game {
+    pub(crate) fn create_speculoos_guest(
+        &mut self,
+        source: RuleSource,
+        payment: &OperationRef,
+        cause: Option<ActionUseCause>,
+    ) -> Result<(), RuleError> {
+        let player = source.user();
+        let round = self.state.round;
+        let operation = self.operation("guest-create", Some(payment.event_id))?;
+        let guest_workers = &mut self.state.players[player].guest_workers;
+        let index = guest_workers.len();
+        guest_workers.push(GuestWorker {
+            timing: worker_availability::GuestPlacementTiming::CardGranted { source },
+            use_decision: worker_availability::GuestUseDecision::Accepted,
+            round,
+            space: None,
+        });
+        let mut event = LifecycleStep::new(
+            Phase::Work,
+            round,
+            &operation,
+            None,
+            Some(player),
+            rounds::LifecycleEffect::None,
+        )
+        .event;
+        event.action_cause = cause;
+        event.result = Some(LifecycleResult::TemporaryGuestCreated {
+            source,
+            worker: WorkerIdentity::Guest { index, round },
+            returned_animal: None,
+        });
+        self.state.lifecycle_trace.push(event);
+        Ok(())
+    }
+
+    pub(crate) fn retire_speculoos_guest(&mut self, player: usize, person: WorkerRef) {
+        let WorkerRef::Guest { index } = person else {
+            return;
+        };
+        if let Some(guest) = self.state.players[player].guest_workers.get_mut(index)
+            && matches!(guest.timing, worker_availability::GuestPlacementTiming::CardGranted { source }
+                if source.card() == CardId::SpeculoosBakery)
+        {
+            guest.space = None;
+            guest.use_decision = worker_availability::GuestUseDecision::Declined;
+        }
+    }
+
+    pub(crate) fn retire_speculoos_card_guest(&mut self, player: usize, turn: u64) {
+        if !self.state.players[player].guest_workers.iter().any(|guest| {
+            guest.round == self.state.round
+                && matches!(guest.timing, worker_availability::GuestPlacementTiming::CardGranted { source }
+                    if source.card() == CardId::SpeculoosBakery)
+        }) {
+            return;
+        }
+        let guest = self
+            .state
+            .lifecycle_trace
+            .iter()
+            .rev()
+            .find_map(|event| match &event.result {
+                Some(LifecycleResult::CardWorkerPlacement {
+                    source,
+                    person: WorkerIdentity::Guest { index, round },
+                    ..
+                }) if event.operation.parent_event_id == Some(turn)
+                    && source.user() == player
+                    && *round == self.state.round =>
+                {
+                    Some(*index)
+                }
+                _ => None,
+            });
+        if let Some(index) = guest {
+            self.retire_speculoos_guest(player, WorkerRef::Guest { index });
+        }
+    }
+
     pub(crate) fn has_committed_temporary_guest(&self, player: usize) -> bool {
         if self.finished_round_placements(player).is_some() {
             return false;

@@ -4171,6 +4171,7 @@ impl Game {
                 {
                     self.finish_phase_guest_action(source.user(), guest_index, frame_id, key)?;
                 } else {
+                    self.retire_speculoos_card_guest(source.user(), step.event.operation.event_id);
                     self.finish_lifecycle_work_turn(&step, source.user(), completion)?;
                 }
                 emit = false;
@@ -5896,6 +5897,25 @@ impl Game {
                         "ability payment no longer has an active effect".into(),
                     ));
                 }
+                if source.card() == CardId::SpeculoosBakery
+                    && (goods != crate::goods(&[(Good::Grain, 1)])
+                        || self.state.phase != Phase::Work
+                        || self.conversion_input_stock(player).get(&Good::Grain).copied().unwrap_or(0) == 0
+                        || !self.state.lifecycle_trace.iter().any(|event| {
+                            event.operation.event_id == source.trigger_event_id
+                                && event.boundary == Some(Boundary::After)
+                                && event.actor == Some(player)
+                                && matches!(&event.result, Some(LifecycleResult::Baking {
+                                    source: BakingSource::ActionSpace { .. } | BakingSource::MarkedActionSpace { .. },
+                                    grain,
+                                    ..
+                                }) if *grain > 0)
+                        }))
+                {
+                    return Err(RuleError::InvalidDecision(
+                        "the guest requires a paid board baking opportunity".into(),
+                    ));
+                }
                 if source.card() == CardId::MotherOfTwins
                     && (goods != crate::goods(&[(Good::Food, 3)])
                         || !self.can_have_twins(player)
@@ -6012,6 +6032,13 @@ impl Game {
                 farm_actions::pay_inventory(&mut self.state.players[player].inventory, &personal)?;
                 if stored_crop || oak {
                     self.record_source_use(source.use_key(), None)?;
+                }
+                if source.card() == CardId::SpeculoosBakery {
+                    self.create_speculoos_guest(
+                        source.source,
+                        &step.event.operation,
+                        step.event.action_cause,
+                    )?;
                 }
                 if source.card() == CardId::MotherOfTwins {
                     self.state

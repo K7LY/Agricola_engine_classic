@@ -3909,6 +3909,12 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
         CardId::WildBoarHunt => (CardKind::MinorImprovement, Inventory::new(), 0, 1),
         CardId::ShepherdWithFlock => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::ChansonSinger => (CardKind::Occupation, Inventory::new(), 0, 0),
+        CardId::SpeculoosBakery => (
+            CardKind::MinorImprovement,
+            goods(&[(Wood, 2), (Clay, 2)]),
+            0,
+            1,
+        ),
         CardId::Returnee => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::Anatomist => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::PillarBiter => (CardKind::Occupation, Inventory::new(), 0, 0),
@@ -7275,6 +7281,19 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
                 other_player_food_fee: (id == CardId::Harrow).then_some(2),
             },
         }),
+        CardId::SpeculoosBakery => {
+            let mut trade = ability(Target::BreadBake, Selector::Owner, vec![]);
+            trade.execution = Execution::Optional;
+            trade.condition = Condition::ActualConvertedAtLeast {
+                good: Grain,
+                amount: 1,
+            };
+            trade.effect = AbilityEffect::PayThenReceive {
+                cost: goods(&[(Grain, 1)]),
+                gains: vec![],
+            };
+            d.abilities.push(trade);
+        }
         CardId::Cockaigne => {
             d.prerequisite = Prerequisite::AtMostOccupations { maximum: 1 };
             let mut reward = ability(Target::WorkPhase, Selector::Owner, vec![]);
