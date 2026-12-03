@@ -4115,6 +4115,7 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
         CardId::HutBuilder => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::Heiress => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::Chef => (CardKind::Occupation, Inventory::new(), 0, 0),
+        CardId::LumberMill => (CardKind::MinorImprovement, goods(&[(Stone, 2)]), 0, 2),
         CardId::TavernKeeper => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::LivestockKeeper => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::Remodeler => (CardKind::Occupation, Inventory::new(), 0, 0),
@@ -6846,6 +6847,13 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
             }
         }
         CardId::StrawThatchedRoof => d.modifiers.push(Modifier::HouseReedExemption),
+        CardId::LumberMill => d.modifiers.push(Modifier::CostReduction {
+            rule: CostReduction {
+                scope: CostReductionScope::AnyImprovement,
+                good: Wood,
+                amount: 1,
+            },
+        }),
         CardId::Bricklayer => {
             for (scope, amount) in [
                 (CostReductionScope::AnyImprovement, 1),
@@ -16850,6 +16858,30 @@ fn house_material_rank(material: HouseMaterial) -> u8 {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn lumber_mill_reduces_major_and_minor_improvement_costs_and_stacks_with_other_material_discounts()
+     {
+        let owned = [CardId::LumberMill, CardId::Bricklayer];
+        let base = goods(&[(Good::Wood, 1), (Good::Clay, 2)]);
+        for card in [CardId::Well, CardId::Flagon] {
+            assert_eq!(
+                quote_cost(base.clone(), CostOperation::Improvement { card }, &owned).unwrap(),
+                goods(&[(Good::Clay, 1)]),
+            );
+        }
+        assert_eq!(
+            quote_cost(
+                goods(&[(Good::Wood, 2)]),
+                CostOperation::Room {
+                    material: HouseMaterial::Wood
+                },
+                &owned,
+            )
+            .unwrap(),
+            goods(&[(Good::Wood, 2)]),
+        );
+    }
+
     #[test]
     fn k_sawhorse_fence_payment_orders_prefix_before_hedge_suffix() {
         for (existing, new, base, wood, hedge) in [
