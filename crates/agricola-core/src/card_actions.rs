@@ -8646,6 +8646,52 @@ mod tests {
     }
 
     #[test]
+    fn fr_port_le_havre_exchanges_clay_only_after_actual_baking() {
+        let mut game = fixture();
+        let card = CardId::ThePortLeHavre;
+        let oven = CardId::ClayOven;
+        game.state.card_table =
+            CardTable::new([vec![card], vec![], vec![], vec![], vec![]]).unwrap();
+        crate::set_current_round_space_for_test(&mut game, "sow_and_bake");
+        setup_owned(&mut game, oven);
+        direct_play(&mut game, 0, card, CostChoice::Resources);
+        game.state.players[0].inventory = goods(&[(Good::Clay, 3), (Good::Grain, 1)]);
+        apply(
+            &mut game,
+            Command::Place {
+                player: 0,
+                worker: 0,
+                space: "sow_and_bake".into(),
+            },
+        );
+        let begin = Command::BeginBake {
+            player: 0,
+            card: oven,
+            recipe_index: 0,
+            units: 1,
+        };
+        run_until(&mut game, |g| g.legal_actions().contains(&begin));
+        apply(&mut game, begin);
+        let finish = Command::FinishBake { player: 0 };
+        run_until(&mut game, |g| g.legal_actions().contains(&finish));
+        apply(&mut game, finish);
+        let select = |g: &Game| {
+            g.legal_actions().into_iter().find(|action| matches!(action,
+            Command::ChooseEffectOption { option: EffectOption::ConversionOutput { goods: result }, .. }
+            if result == &goods(&[(Good::Stone, 2)])
+        ))
+        };
+        run_until(&mut game, |g| select(g).is_some());
+        let exchange = select(&game).unwrap();
+        apply(&mut game, exchange);
+        run_until(&mut game, |g| {
+            g.state.players[0].inventory.get(&Good::Stone) == Some(&2)
+        });
+        assert_eq!(game.state.players[0].inventory[&Good::Clay], 1);
+        assert_eq!(game.state.players[0].inventory[&Good::Food], 5);
+    }
+
+    #[test]
     fn fr_rock_pyramid_offers_one_or_two_fields_from_the_actual_room_payment() {
         let card = CardId::RockPyramid;
         for free in [false, true] {

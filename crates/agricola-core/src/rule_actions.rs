@@ -260,6 +260,11 @@ pub enum TimingEffect {
         input: Inventory,
         outputs: Vec<Inventory>,
     },
+    ExchangeEqualQuantity {
+        input: Good,
+        output: Good,
+        maximum: u32,
+    },
     RemodelBeforeRenovation {
         choices: Vec<crate::remodeling::RemodelChoice>,
     },
@@ -8160,6 +8165,15 @@ impl Game {
                     Effect::ChooseReceive { options, .. } => {
                         TimingEffect::ChooseReceive { options }
                     }
+                    Effect::ExchangeEqualQuantity {
+                        input,
+                        output,
+                        maximum,
+                    } => TimingEffect::ExchangeEqualQuantity {
+                        input,
+                        output,
+                        maximum,
+                    },
                     Effect::ChoosePayThenReceive { cost, options, .. } => {
                         TimingEffect::ChoosePayThenReceive { cost, options }
                     }
@@ -12776,6 +12790,30 @@ impl Game {
                 }),
                 None,
             ),
+            (
+                Effect::ExchangeEqualQuantity {
+                    input,
+                    output,
+                    maximum,
+                },
+                Some(EffectOption::ConversionOutput { goods: chosen }),
+            ) if chosen.len() == 1
+                && chosen
+                    .get(&output)
+                    .is_some_and(|amount| (1..=maximum).contains(amount)) =>
+            {
+                (
+                    vec![],
+                    None,
+                    None,
+                    Some(TimingChildEffect::Convert {
+                        bonus_points: 0,
+                        input: goods(&[(input, chosen[&output])]),
+                        output: chosen.clone(),
+                    }),
+                    None,
+                )
+            }
             (Effect::Receive { .. } | Effect::ReceiveForPlayer { .. }, Some(_)) => {
                 return Err(invalid("fixed receipt does not accept an option"));
             }
@@ -15371,6 +15409,17 @@ impl Game {
                         key: choice.key,
                         option: EffectOption::ActionSpace {
                             space: option.space.clone(),
+                        },
+                    }));
+                }
+                TimingEffect::ExchangeEqualQuantity {
+                    output, maximum, ..
+                } => {
+                    actions.extend((1..=*maximum).map(|amount| Command::ChooseEffectOption {
+                        player: timing.player,
+                        key: choice.key,
+                        option: EffectOption::ConversionOutput {
+                            goods: goods(&[(*output, amount)]),
                         },
                     }));
                 }

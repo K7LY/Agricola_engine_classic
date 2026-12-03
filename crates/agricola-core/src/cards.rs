@@ -1202,6 +1202,11 @@ pub enum AbilityEffect {
         input: Inventory,
         outputs: Vec<Inventory>,
     },
+    ExchangeEqualQuantity {
+        input: Good,
+        output: Good,
+        maximum: u32,
+    },
     ScheduleAlternatingCrops,
     ScheduleEvenRoundGoods {
         goods: [Good; 2],
@@ -4615,6 +4620,7 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
             (CardKind::MinorImprovement, goods(&[(Stone, 1)]), 0, 1)
         }
         CardId::Grotto => (CardKind::MinorImprovement, Inventory::new(), 2, 0),
+        CardId::ThePortLeHavre => (CardKind::MinorImprovement, Inventory::new(), 0, 1),
         CardId::RockPyramid => (CardKind::MinorImprovement, Inventory::new(), 0, 0),
         CardId::PeasantsBoutique => (CardKind::MinorImprovement, Inventory::new(), 0, 3),
         CardId::StrawThatchedHut => (CardKind::MinorImprovement, Inventory::new(), 0, 0),
@@ -5374,7 +5380,7 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
             CardId::Golem => Prerequisite::OwnedImprovement {
                 one_of: ImprovementGroup::OvenOrCookingHearth,
             },
-            CardId::Ceramics => Prerequisite::OwnedImprovement {
+            CardId::Ceramics | CardId::ThePortLeHavre => Prerequisite::OwnedImprovement {
                 one_of: ImprovementGroup::Oven,
             },
             CardId::BakersOven | CardId::BakersKitchen | CardId::Bakehouse => {
@@ -11174,6 +11180,16 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
                 vec![gain(Food, 1)],
             ));
         }
+        CardId::ThePortLeHavre => {
+            let mut trade = ability(Target::BreadBake, Selector::OwnerPositiveBreadBake, vec![]);
+            trade.execution = Execution::Optional;
+            trade.effect = AbilityEffect::ExchangeEqualQuantity {
+                input: Clay,
+                output: Stone,
+                maximum: 2,
+            };
+            d.abilities.push(trade);
+        }
         CardId::Baguette => {
             let mut a = ability(Target::HarvestFeeding, Selector::Owner, vec![]);
             a.trigger.boundary = Boundary::Start;
@@ -15981,6 +15997,11 @@ pub enum Effect {
         source: CardId,
         input: Inventory,
         outputs: Vec<Inventory>,
+    },
+    ExchangeEqualQuantity {
+        input: Good,
+        output: Good,
+        maximum: u32,
     },
     ChooseReceive {
         source: CardId,
@@ -20964,6 +20985,21 @@ pub fn trigger_effect(
             }
         }
         AbilityEffect::GrantAction { action } => Effect::GrantAction { source: id, action },
+        AbilityEffect::ExchangeEqualQuantity {
+            input,
+            output,
+            maximum,
+        } => {
+            let maximum = maximum.min(ctx.owner_inventory.get(&input).copied().unwrap_or_default());
+            if maximum == 0 {
+                return Ok(None);
+            }
+            Effect::ExchangeEqualQuantity {
+                input,
+                output,
+                maximum,
+            }
+        }
         AbilityEffect::ChooseConversionOutput { input, outputs } => {
             if affordable(ctx.owner_inventory, &input).is_err() {
                 return Ok(None);
