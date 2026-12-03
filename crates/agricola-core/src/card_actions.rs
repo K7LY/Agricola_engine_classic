@@ -2417,6 +2417,14 @@ impl Game {
                     outcome.quote.card,
                     source_activation_event_id,
                 )?;
+                let qualifying_improvement_built = match outcome.quote.card {
+                    CardId::KitchenMaid => self.state.card_table.successful_plays().any(|play| {
+                        play.owner == pending.player
+                            && cards::ImprovementGroup::CookingHearth.contains(play.card)
+                    }),
+                    CardId::WaterCarrier => self.state.card_table.has_been_played(CardId::Well),
+                    _ => false,
+                };
                 if let Some(cards::Effect::CreateReservations {
                     source,
                     receipts,
@@ -2425,7 +2433,7 @@ impl Game {
                     outcome.quote.card,
                     self.state.round,
                     self.card_farm_facts(pending.player),
-                    self.state.card_table.has_been_played(CardId::Well),
+                    qualifying_improvement_built,
                 )
                 .map_err(card_error)?
                 {
@@ -5548,6 +5556,43 @@ mod tests {
                 .all(Option::is_none)
         );
         assert_eq!(game.calculate_outcome().scores[0].cards, 5);
+    }
+
+    #[test]
+    fn nl_kitchen_maid_schedules_food_first_after_the_owners_hearth() {
+        let mut game = fixture();
+        let maid = CardId::KitchenMaid;
+        let hearth = CardId::CookingHearth4;
+        game.state.round = 8;
+        game.state.card_table =
+            CardTable::new([vec![maid], vec![], vec![], vec![], vec![]]).unwrap();
+        game.state.players[1].inventory = goods(&[(Good::Clay, 5)]);
+        direct_play(&mut game, 1, CardId::CookingHearth5, CostChoice::Resources);
+        let collect = |game: &Game| {
+            game.state
+                .card_table
+                .reservations()
+                .map(|reservation| (reservation.round, reservation.goods.clone()))
+                .collect::<Vec<_>>()
+        };
+        let expected = vec![
+            (10, goods(&[(Good::Food, 1)])),
+            (12, goods(&[(Good::Grain, 1)])),
+            (14, goods(&[(Good::Food, 1)])),
+        ];
+
+        let mut foreign = game.clone();
+        acquire_at(&mut foreign, "occupation", maid, CostChoice::Resources);
+        assert!(collect(&foreign).is_empty());
+
+        let mut prior = game.clone();
+        direct_play(&mut prior, 0, hearth, CostChoice::Resources);
+        acquire_at(&mut prior, "occupation", maid, CostChoice::Resources);
+        assert_eq!(collect(&prior), expected);
+
+        activate_from_hand(&mut game, maid);
+        acquire_at(&mut game, "major_or_minor", hearth, CostChoice::Resources);
+        assert_eq!(collect(&game), expected);
     }
 
     #[test]

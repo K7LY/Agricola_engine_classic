@@ -59,6 +59,12 @@ pub enum ImprovementGroup {
     OvenOrCookingHearth,
 }
 impl ImprovementGroup {
+    pub(crate) const COOKING_HEARTHS: [CardId; 3] = [
+        CardId::CookingHearth4,
+        CardId::CookingHearth5,
+        CardId::MinorCookingHearth,
+    ];
+
     pub fn contains(self, card: CardId) -> bool {
         match self {
             Self::Fireplace => matches!(card, CardId::Fireplace2 | CardId::Fireplace3),
@@ -77,12 +83,7 @@ impl ImprovementGroup {
             Self::OvenOrCookingHearth => {
                 Self::Oven.contains(card) || Self::CookingHearth.contains(card)
             }
-            Self::CookingHearth => {
-                matches!(
-                    card,
-                    CardId::CookingHearth4 | CardId::CookingHearth5 | CardId::MinorCookingHearth
-                )
-            }
+            Self::CookingHearth => Self::COOKING_HEARTHS.contains(&card),
         }
     }
 }
@@ -3626,6 +3627,7 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
         CardId::Brewer => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::Autodidact => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::LeftWinger => (CardKind::Occupation, Inventory::new(), 0, 0),
+        CardId::KitchenMaid => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::Plumber => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::FarmersDaughter => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::WellInspector => (CardKind::Occupation, Inventory::new(), 0, 0),
@@ -7123,6 +7125,19 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
                     ScheduleRepeat::PerTrigger,
                 ));
             }
+        }
+        CardId::KitchenMaid => {
+            let mut schedule = ability(
+                Target::CardPlay,
+                Selector::OwnerCardPlay {
+                    cards: ImprovementGroup::COOKING_HEARTHS.to_vec(),
+                },
+                vec![],
+            );
+            schedule.effect = AbilityEffect::ScheduleEvenRoundGoods {
+                goods: [Food, Grain],
+            };
+            d.abilities.push(schedule);
         }
         CardId::FarmersDaughter => {
             let mut schedule = ability(Target::HouseRenovate, Selector::Owner, vec![]);
@@ -14048,7 +14063,7 @@ pub fn initial_conditional_schedule(
     id: CardId,
     round: u8,
     farm: FarmFacts,
-    well_has_been_built: bool,
+    qualifying_improvement_built: bool,
 ) -> Result<Option<Effect>, CardError> {
     card(id)?;
     check_round(round)?;
@@ -14058,6 +14073,9 @@ pub fn initial_conditional_schedule(
         }
         CardId::FarmersDaughter if farm.house_material != HouseMaterial::Wood => {
             even_round_receipts(round, [Good::Grain; 2])
+        }
+        CardId::KitchenMaid if qualifying_improvement_built => {
+            even_round_receipts(round, [Good::Food, Good::Grain])
         }
         CardId::ArdennesForest => ((round + 1)..=14)
             .filter(|due| due % 2 == 0)
@@ -14135,7 +14153,7 @@ pub fn initial_conditional_schedule(
             round.saturating_add(5).min(14),
             ScheduleRepeat::OncePerSource,
         ),
-        CardId::WaterCarrier if well_has_been_built => (
+        CardId::WaterCarrier if qualifying_improvement_built => (
             true,
             goods(&[(Good::Food, 1)]),
             14,
