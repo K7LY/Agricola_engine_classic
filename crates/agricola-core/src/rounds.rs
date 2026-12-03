@@ -400,6 +400,11 @@ pub enum LifecycleResult {
         student_source: RuleSource,
         drawn: CardId,
     },
+    OccupationHandRedraw {
+        player: usize,
+        discarded: usize,
+        drawn: usize,
+    },
     MinorHandRedraw {
         player: usize,
         card: CardId,
@@ -793,6 +798,9 @@ pub enum LifecycleSubject {
     },
     RandomOccupation {
         student_source: RuleSource,
+    },
+    OccupationHandRedraw {
+        source: crate::occupation_sources::PhysicalRuleSource,
     },
     MinorHandRedraw {
         card: CardId,
@@ -1434,6 +1442,9 @@ pub(crate) enum LifecycleEffect {
         occupation_food_cost: u32,
         cost: CostChoice,
         candidates: Vec<CardId>,
+    },
+    RedrawOccupationHand {
+        source: crate::occupation_sources::PhysicalRuleSource,
     },
     RedrawMinorHand {
         player: usize,
@@ -6231,6 +6242,33 @@ impl Game {
                     step.event.operation.event_id,
                     action_event_id,
                 )?);
+            }
+            LifecycleEffect::RedrawOccupationHand { source } => {
+                if source.card != CardId::Professor
+                    || step.event.operation.parent_event_id != Some(source.activation_event_id)
+                    || self
+                        .state
+                        .card_table
+                        .physical_rule_source(source.owner, source.card)
+                        != Some(source)
+                {
+                    return Err(RuleError::InvalidDecision(
+                        "occupation redraw source changed".into(),
+                    ));
+                }
+                let (discarded, drawn) = self
+                    .state
+                    .card_table
+                    .redraw_occupation_hand(source.owner)
+                    .map_err(card_actions::card_error)?;
+                if drawn > 0 {
+                    self.undo = None;
+                }
+                step.event.result = Some(LifecycleResult::OccupationHandRedraw {
+                    player: source.owner,
+                    discarded,
+                    drawn,
+                });
             }
             LifecycleEffect::RedrawMinorHand {
                 player,

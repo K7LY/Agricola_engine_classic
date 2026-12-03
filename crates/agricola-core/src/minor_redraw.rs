@@ -1,4 +1,4 @@
-//! Broom's physical hand replacement at the information-revealing draw Body.
+//! Private hand replacements at their information-revealing draw operation.
 use super::*;
 use crate::rounds::{LifecycleEffect, LifecycleEvent, LifecycleResult, LifecycleSubject};
 
@@ -22,19 +22,44 @@ impl Transition {
 }
 
 impl Game {
-    pub(crate) fn queue_minor_redraw(
+    pub(crate) fn queue_hand_redraw(
         &mut self,
         player: usize,
         card: CardId,
         activation_event_id: u64,
         cause: Option<ActionUseCause>,
     ) -> Result<(), RuleError> {
-        let candidates = self.state.card_table.undealt_minors(&self.decks);
-        if candidates.len() < 7 {
-            return Err(RuleError::InvalidDecision(
-                "fewer than seven undealt minor improvements".into(),
-            ));
-        }
+        let (effect, subject) = if card == CardId::Professor {
+            let source = crate::occupation_sources::PhysicalRuleSource {
+                card,
+                owner: player,
+                activation_event_id,
+            };
+            (
+                LifecycleEffect::RedrawOccupationHand { source },
+                LifecycleSubject::OccupationHandRedraw { source },
+            )
+        } else {
+            let candidates = self.state.card_table.undealt_minors(&self.decks);
+            if candidates.len() < 7 {
+                return Err(RuleError::InvalidDecision(
+                    "fewer than seven undealt minor improvements".into(),
+                ));
+            }
+            (
+                LifecycleEffect::RedrawMinorHand {
+                    player,
+                    card,
+                    activation_event_id,
+                    candidates,
+                },
+                LifecycleSubject::MinorHandRedraw {
+                    card,
+                    activation_event_id,
+                    count: 7,
+                },
+            )
+        };
         let operation = self.operation("card-random-draw", Some(activation_event_id))?;
         let mut steps = std::collections::VecDeque::new();
         Self::queue_operation(
@@ -43,20 +68,11 @@ impl Game {
             self.state.round,
             &operation,
             Some(player),
-            LifecycleEffect::RedrawMinorHand {
-                player,
-                card,
-                activation_event_id,
-                candidates,
-            },
+            effect,
         );
         for step in &mut steps {
             step.event.action_cause = cause;
-            step.event.subject = Some(LifecycleSubject::MinorHandRedraw {
-                card,
-                activation_event_id,
-                count: 7,
-            });
+            step.event.subject = Some(subject.clone());
         }
         steps.append(&mut self.state.lifecycle);
         self.state.lifecycle = steps;

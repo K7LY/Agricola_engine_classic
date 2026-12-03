@@ -3744,9 +3744,10 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
         ),
         CardId::Retirement => (CardKind::MinorImprovement, Inventory::new(), 1, 1),
         CardId::LandscapeDesign => (CardKind::MinorImprovement, Inventory::new(), 0, 0),
-        CardId::PestExterminator | CardId::MarriageCounselor | CardId::WoundedVeteran => {
-            (CardKind::Occupation, Inventory::new(), 0, 0)
-        }
+        CardId::Professor
+        | CardId::PestExterminator
+        | CardId::MarriageCounselor
+        | CardId::WoundedVeteran => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::FishingPier => (CardKind::MinorImprovement, goods(&[(Wood, 2)]), 1, 1),
         CardId::WoodenDraisine => (CardKind::MinorImprovement, goods(&[(Wood, 2)]), 0, 0),
         CardId::GiftTable => (CardKind::MinorImprovement, goods(&[(Wood, 1)]), 0, 0),
@@ -7701,6 +7702,7 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
         CardId::LandscapeDesign => d.modifiers.push(Modifier::EndScore {
             rule: EndScoreRule::IsolatedFields,
         }),
+        CardId::Professor => {}
         CardId::Retirement => {
             let mut food = ability(Target::Round, Selector::Owner, vec![gain(Food, 1)]);
             food.trigger.boundary = Boundary::Start;
@@ -14882,6 +14884,9 @@ pub enum Effect {
         action: GrantedAction,
         optional: bool,
     },
+    RedrawOccupationHand {
+        source: CardId,
+    },
     RedrawMinorHand {
         source: CardId,
     },
@@ -15502,15 +15507,20 @@ pub fn on_play_with_facts(
             optional,
         }]);
     }
-    if id == CardId::Broom {
+    if matches!(id, CardId::Broom | CardId::Professor) {
+        let occupation = id == CardId::Professor;
         return Ok(vec![
-            Effect::RedrawMinorHand { source: id },
+            if occupation {
+                Effect::RedrawOccupationHand { source: id }
+            } else {
+                Effect::RedrawMinorHand { source: id }
+            },
             Effect::ImmediateAction {
                 source: id,
                 action: GrantedAction::PlayCard {
-                    occupation_food_cost: 0,
-                    allow_occupation: false,
-                    allow_minor: true,
+                    occupation_food_cost: if occupation { 2 } else { 0 },
+                    allow_occupation: occupation,
+                    allow_minor: !occupation,
                 },
                 optional: true,
             },

@@ -821,23 +821,43 @@ impl CardTable {
                 "replacement hand must contain seven undealt minor improvements",
             ));
         }
+        let mut next = self.clone();
+        let discarded = next.replace_hand_kind(player, CardKind::MinorImprovement, drawn)?;
+        next.validate()?;
+        *self = next;
+        Ok(discarded)
+    }
+
+    pub(crate) fn redraw_occupation_hand(
+        &mut self,
+        player: usize,
+    ) -> Result<(usize, usize), TableError> {
+        check_player(player)?;
+        let drawn: Vec<_> = self.occupation_pile.iter().copied().take(7).collect();
+        let discarded = self.replace_hand_kind(player, CardKind::Occupation, &drawn)?;
+        self.occupation_pile.drain(..drawn.len());
+        Ok((discarded.len(), drawn.len()))
+    }
+
+    fn replace_hand_kind(
+        &mut self,
+        player: usize,
+        kind: CardKind,
+        drawn: &[CardId],
+    ) -> Result<Vec<CardId>, TableError> {
         let discarded: Vec<_> = self.hands[player]
             .iter()
-            .filter(|&&id| cards::metadata(id).kind == CardKind::MinorImprovement)
+            .filter(|&&id| cards::metadata(id).kind == kind)
             .copied()
             .collect();
         if !discarded.is_empty() {
             self.require_hand_discard(player)?;
         }
-        let mut next = self.clone();
-        for id in &discarded {
-            next.hands[player].remove(id);
+        for &id in &discarded {
+            self.move_hand_card_to_archive(player, id);
         }
-        next.discarded.extend(discarded.iter().copied());
-        next.hands[player].extend(drawn.iter().copied());
-        next.dealt.extend(drawn.iter().copied());
-        next.validate()?;
-        *self = next;
+        self.hands[player].extend(drawn.iter().copied());
+        self.dealt.extend(drawn.iter().copied());
         Ok(discarded)
     }
 
@@ -920,10 +940,10 @@ impl CardTable {
     }
     fn validate_play_source(&self, player: usize, id: CardId) -> Result<(), TableError> {
         check_player(player)?;
-        if id == CardId::Broom
+        if matches!(id, CardId::Broom | CardId::Professor)
             && !self.may_discard_hand_cards(player)
             && self.hands[player].iter().any(|&other| {
-                other != id && cards::metadata(other).kind == CardKind::MinorImprovement
+                other != id && cards::metadata(other).kind == cards::metadata(id).kind
             })
         {
             return Err(CardError::PrerequisiteNotMet.into());

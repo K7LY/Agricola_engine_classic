@@ -27738,6 +27738,127 @@ mod tests {
     }
 
     #[test]
+    fn pi_professor_replaces_only_occupations_and_charges_the_extra_occupations_cost() {
+        let card = CardId::Professor;
+        let minor = CardId::FishingRod;
+        let old = CardId::Cook;
+        let hands = [
+            vec![card, old, minor, CardId::LanternWonder],
+            vec![],
+            vec![],
+            vec![],
+            vec![],
+        ];
+        let pile = vec![
+            CardId::Chief,
+            CardId::Basketmaker,
+            CardId::Woodcutter,
+            CardId::ClayMixer,
+            CardId::Fisherman,
+            CardId::BerryPicker,
+            CardId::Cabinetmaker,
+            CardId::StoneCarrier,
+        ];
+        let mut game = fixture(0, hands.clone());
+        game.state.card_table = CardTable::from_deal(crate::setup::DealtCards {
+            hands,
+            remaining_occupations: pile.clone(),
+        })
+        .unwrap();
+        let mut protected = game.clone();
+        activate(&mut protected, 0, CardId::LanternWonder);
+        assert!(
+            protected
+                .card_choices_for_card_at(0, "occupation", card)
+                .is_empty()
+        );
+        game.state.players[0].inventory = goods(&[(Good::Food, 4)]);
+        apply(
+            &mut game,
+            Command::Place {
+                player: 0,
+                worker: 0,
+                space: "occupation".into(),
+            },
+        );
+        extra_card_play_select(&mut game, card);
+        extra_card_play_until(&mut game, |g| {
+            g.state.lifecycle.front().is_some_and(|s| {
+                matches!(
+                    s.effect,
+                    rounds::LifecycleEffect::RedrawOccupationHand { .. }
+                )
+            })
+        });
+        let mut saved: Game = serde_json::from_slice(&serde_json::to_vec(&game).unwrap()).unwrap();
+        apply(&mut saved, Command::Advance);
+        apply(&mut game, Command::Advance);
+        assert_eq!(saved, game);
+        assert!(game.undo.is_none());
+        let hand = game.state.card_table.hand(0).unwrap();
+        assert!(
+            !hand.contains(&old) && hand.contains(&minor) && hand.contains(&CardId::LanternWonder)
+        );
+        assert!(pile[..7].iter().all(|id| hand.contains(id)));
+        assert_eq!(game.state.card_table.occupation_pile(), &pile[7..]);
+        assert!(
+            game.observe(1)
+                .unwrap()
+                .lifecycle_trace
+                .iter()
+                .any(|e| matches!(
+                    e.result,
+                    Some(LifecycleResult::OccupationHandRedraw {
+                        player: 0,
+                        discarded: 1,
+                        drawn: 7
+                    })
+                ))
+        );
+        extra_card_play_until(&mut game, |g| {
+            g.legal_actions().iter().any(|c| {
+                matches!(
+                    c,
+                    Command::ChooseCard {
+                        card: CardId::Chief,
+                        ..
+                    }
+                )
+            })
+        });
+        assert!(
+            game.legal_actions()
+                .contains(&Command::FinishAction { player: 0 })
+        );
+        let mut short = game.clone();
+        short.state.players[0].inventory = goods(&[(Good::Food, 3)]);
+        assert!(!short.legal_actions().iter().any(|c| matches!(
+            c,
+            Command::ChooseCard {
+                card: CardId::Chief,
+                ..
+            }
+        )));
+        assert!(short.legal_actions().iter().any(|c| matches!(
+            c,
+            Command::ChooseCard {
+                card: CardId::Woodcutter,
+                ..
+            }
+        )));
+        extra_card_play_select(&mut game, CardId::Chief);
+        finish_retention_take(&mut game);
+        assert_eq!(game.state.card_table.occupation_count(0).unwrap(), 2);
+        assert_eq!(
+            game.state.players[0]
+                .inventory
+                .get(&Good::Food)
+                .copied()
+                .unwrap_or(0),
+            0
+        );
+    }
+    #[test]
     fn pi_retirement_turns_the_owners_occupations_and_pays_until_the_next_one() {
         let card = CardId::Retirement;
         let delivery = CardId::FenceDeliveryman;

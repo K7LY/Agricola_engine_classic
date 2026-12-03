@@ -3139,8 +3139,8 @@ impl Game {
                                 },
                             ));
                         }
-                        cards::Effect::RedrawMinorHand { source } => {
-                            self.queue_minor_redraw(
+                        cards::Effect::RedrawMinorHand { source } | cards::Effect::RedrawOccupationHand { source } => {
+                            self.queue_hand_redraw(
                                 pending.player,
                                 source,
                                 source_activation_event_id,
