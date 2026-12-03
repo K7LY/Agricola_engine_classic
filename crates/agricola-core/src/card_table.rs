@@ -385,6 +385,38 @@ impl CardTable {
     pub(crate) fn occupation_pile(&self) -> &[CardId] {
         &self.occupation_pile
     }
+    pub(crate) fn minor_occupation_exchange_positions(&self, player: usize) -> Vec<usize> {
+        if self.occupation_pile.is_empty() || self.occupation_draw.is_some() {
+            return vec![];
+        }
+        self.hands[player]
+            .iter()
+            .enumerate()
+            .filter_map(|(position, &card)| {
+                (cards::metadata(card).kind == CardKind::MinorImprovement).then_some(position)
+            })
+            .collect()
+    }
+    pub(crate) fn exchange_minor_for_occupation(
+        &mut self,
+        player: usize,
+        minor: CardId,
+    ) -> Result<(), TableError> {
+        check_player(player)?;
+        if self.occupation_draw.is_some()
+            || self.occupation_pile.is_empty()
+            || cards::metadata(minor).kind != CardKind::MinorImprovement
+            || !self.hands[player].contains(&minor)
+        {
+            return Err(TableError::InvalidState("minor or occupation pile changed"));
+        }
+        let occupation = self.occupation_pile.remove(0);
+        self.hands[player].remove(&minor);
+        self.discarded.insert(minor);
+        self.hands[player].insert(occupation);
+        self.dealt.insert(occupation);
+        Ok(())
+    }
     pub(crate) fn occupation_draw(&self) -> Option<&crate::governor::OccupationDraw> {
         self.occupation_draw.as_ref()
     }

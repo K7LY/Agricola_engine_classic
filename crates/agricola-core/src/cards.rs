@@ -1324,6 +1324,7 @@ pub enum AbilityEffect {
     },
     PayUnusedCells,
     ArchiveHandCard,
+    ExchangeMinorForOccupation,
     RepeatWorkerAction,
     AdvanceActionStone,
     SettleActionAdvance,
@@ -3936,7 +3937,9 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
             1,
         ),
         CardId::Returnee => (CardKind::Occupation, Inventory::new(), 0, 0),
-        CardId::Accountant | CardId::Scribbler => (CardKind::Occupation, Inventory::new(), 0, 0),
+        CardId::Accountant | CardId::Scribbler | CardId::FranciscanMonk => {
+            (CardKind::Occupation, Inventory::new(), 0, 0)
+        }
         CardId::FlemishPatriot => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::GoldWeigher => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::Anatomist => (CardKind::Occupation, Inventory::new(), 0, 0),
@@ -7730,6 +7733,16 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
             let mut reward = ability(Target::ActionUse, Selector::Owner, vec![]);
             reward.effect = AbilityEffect::ExtraAccumulationOnPlacement { ordinal: 2 };
             d.abilities.push(reward);
+        }
+        CardId::FranciscanMonk => {
+            let mut retire = ability(Target::CardPlay, Selector::OwnerSourcePlay, vec![]);
+            retire.execution = Execution::Optional;
+            retire.effect = AbilityEffect::DiscardBegging { maximum: 1 };
+            let mut exchange = ability(Target::Game, Selector::Owner, vec![]);
+            exchange.trigger.boundary = Boundary::During;
+            exchange.execution = Execution::Optional;
+            exchange.effect = AbilityEffect::ExchangeMinorForOccupation;
+            d.abilities.extend([retire, exchange]);
         }
         CardId::Scribbler => {
             let action_space = Selector::OtherPlayerActionSpace {
@@ -14774,6 +14787,7 @@ pub enum Effect {
         source: CardId,
         hand_size: usize,
     },
+    ExchangeMinorForOccupation,
     RepayBegging {
         source: CardId,
         food_cost: u32,
@@ -15162,6 +15176,12 @@ pub fn on_play_with_facts(
     }
     if id == CardId::HashWithFries {
         return Ok(vec![Effect::ServeHashWithFries]);
+    }
+    if id == CardId::FranciscanMonk {
+        return Ok(vec![Effect::Receive {
+            source: id,
+            goods: goods(&[(Good::Grain, 1)]),
+        }]);
     }
     if id == CardId::PoppyField {
         return Ok(vec![
@@ -19275,6 +19295,7 @@ pub fn trigger_effect(
                 None => return Ok(None),
             }
         }
+        AbilityEffect::ExchangeMinorForOccupation => Effect::ExchangeMinorForOccupation,
         AbilityEffect::ArchiveHandCard => {
             let hand_size = ctx.card_facts.owner_hand_size;
             if hand_size == 0 {

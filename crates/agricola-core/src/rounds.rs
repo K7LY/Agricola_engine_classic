@@ -128,6 +128,9 @@ pub enum LifecycleResult {
     ArchivedHandCard {
         source: RuleSource,
     },
+    ExchangedHandOccupation {
+        source: RuleSource,
+    },
     RoomMarkerPlacement {
         source: AbilityReceiptSource,
         room: crate::farm::CellId,
@@ -1510,6 +1513,11 @@ pub(crate) enum LifecycleEffect {
         player: usize,
         source: AbilityReceiptSource,
         position: usize,
+    },
+    ExchangeMinorForOccupation {
+        player: usize,
+        source: AbilityReceiptSource,
+        minor: CardId,
     },
     VillageSchoolDiscount {
         player: usize,
@@ -4771,6 +4779,29 @@ impl Game {
                     resource,
                     &step.event.operation,
                 )?);
+            }
+            LifecycleEffect::ExchangeMinorForOccupation {
+                player,
+                source,
+                minor,
+            } => {
+                if source.card() != CardId::FranciscanMonk
+                    || !self.ability_payment_active(player, &source)
+                    || step.event.operation.parent_event_id != Some(source.trigger_event_id)
+                    || step.event.operation.target != "occupation-hand-exchange"
+                {
+                    return Err(RuleError::InvalidDecision(
+                        "occupation exchange lost its active ability".into(),
+                    ));
+                }
+                self.state
+                    .card_table
+                    .exchange_minor_for_occupation(player, minor)
+                    .map_err(card_actions::card_error)?;
+                self.undo = None;
+                step.event.result = Some(LifecycleResult::ExchangedHandOccupation {
+                    source: source.source,
+                });
             }
             LifecycleEffect::ArchiveHandCard {
                 player,

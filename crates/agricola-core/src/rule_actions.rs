@@ -288,6 +288,9 @@ pub enum TimingEffect {
     ArchiveHandCard {
         hand_size: usize,
     },
+    ExchangeMinorForOccupation {
+        positions: Vec<usize>,
+    },
     Irrigate {
         choices: Vec<crate::irrigation::IrrigationChoice>,
     },
@@ -1414,6 +1417,9 @@ enum TimingChildEffect {
     },
     ArchiveHandCard {
         position: usize,
+    },
+    ExchangeMinorForOccupation {
+        minor: CardId,
     },
     DepositBountifulHarvest {
         harvest: crate::bountiful_harvest::HarvestScope,
@@ -3376,6 +3382,17 @@ impl Game {
                 };
                 let definition = cards::card(card).expect("owned card has definition");
                 match &definition.abilities[usize::from(ability_index)].effect {
+                    cards::AbilityEffect::ExchangeMinorForOccupation => self
+                        .state
+                        .card_table
+                        .minor_occupation_exchange_positions(player)
+                        .into_iter()
+                        .map(|position| Command::ChooseEffectOption {
+                            player,
+                            key,
+                            option: EffectOption::ArchiveHandCard { position },
+                        })
+                        .collect(),
                     cards::AbilityEffect::AccountantTrade => self
                         .stored_good_source(player, card)
                         .into_iter()
@@ -6084,6 +6101,11 @@ impl Game {
                     Effect::WithdrawStoredCrop { source } => !self
                         .stored_crop_conversion_quotes(owner, *source)
                         .is_empty(),
+                    Effect::ExchangeMinorForOccupation => !self
+                        .state
+                        .card_table
+                        .minor_occupation_exchange_positions(owner)
+                        .is_empty(),
                     Effect::ReturnAnimals { .. } => !self.resolving_breeding(),
                     Effect::PayThenReceive { cost, .. } => {
                         village_school_funds_ability
@@ -8223,6 +8245,14 @@ impl Game {
                             .min(workers.len()),
                         workers,
                     },
+                    Effect::ExchangeMinorForOccupation => {
+                        TimingEffect::ExchangeMinorForOccupation {
+                            positions: self
+                                .state
+                                .card_table
+                                .minor_occupation_exchange_positions(candidate.owner),
+                        }
+                    }
                     Effect::ArchiveHandCard { hand_size, .. } => {
                         TimingEffect::ArchiveHandCard { hand_size }
                     }
@@ -8292,6 +8322,7 @@ impl Game {
                         choice.effect,
                         TimingEffect::ChooseGrantAction { .. }
                             | TimingEffect::ArchiveHandCard { .. }
+                            | TimingEffect::ExchangeMinorForOccupation { .. }
                             | TimingEffect::VillageSchoolDiscount { .. }
                     )
                     && !(matches!(
@@ -11323,6 +11354,31 @@ impl Game {
                 )
             }
             (
+                Effect::ExchangeMinorForOccupation,
+                Some(EffectOption::ArchiveHandCard { position }),
+            ) if self
+                .state
+                .card_table
+                .minor_occupation_exchange_positions(player)
+                .contains(position) =>
+            {
+                let minor = *self
+                    .state
+                    .card_table
+                    .hand(player)
+                    .expect("known player")
+                    .iter()
+                    .nth(*position)
+                    .expect("eligible minor");
+                (
+                    vec![],
+                    None,
+                    None,
+                    Some(TimingChildEffect::ExchangeMinorForOccupation { minor }),
+                    None,
+                )
+            }
+            (
                 Effect::ArchiveHandCard { hand_size, .. },
                 Some(EffectOption::ArchiveHandCard { position }),
             ) if *position < hand_size => (
@@ -12855,6 +12911,9 @@ impl Game {
                             "conversion-goods-store"
                         }
                     }
+                    TimingChildEffect::ExchangeMinorForOccupation { .. } => {
+                        "occupation-hand-exchange"
+                    }
                     TimingChildEffect::ArchiveHandCard { .. } => "hand-archive",
                     TimingChildEffect::DiscardBegging { .. } => "begging-discard",
                     TimingChildEffect::RemodelBeforeRenovation { .. } => "house-extend",
@@ -13320,6 +13379,17 @@ impl Game {
                     },
                     workers: workers.clone(),
                 },
+                TimingChildEffect::ExchangeMinorForOccupation { minor } => {
+                    LifecycleEffect::ExchangeMinorForOccupation {
+                        player,
+                        source: AbilityReceiptSource {
+                            key,
+                            source: binding.source,
+                            trigger_event_id: trigger.event_id,
+                        },
+                        minor: *minor,
+                    }
+                }
                 TimingChildEffect::ArchiveHandCard { position } => {
                     LifecycleEffect::ArchiveHandCard {
                         player,
@@ -13812,7 +13882,8 @@ impl Game {
                             goods: goods(&[(Good::Food, workers.len() as u32)]),
                         }
                     }
-                    TimingChildEffect::ArchiveHandCard { .. } => LifecycleSubject::HandArchive {
+                    TimingChildEffect::ExchangeMinorForOccupation { .. }
+                    | TimingChildEffect::ArchiveHandCard { .. } => LifecycleSubject::HandArchive {
                         source: binding.source,
                     },
                     TimingChildEffect::RemodelBeforeRenovation { choice } => {
@@ -14574,6 +14645,17 @@ impl Game {
                             });
                         }
                     }
+                }
+                TimingEffect::ExchangeMinorForOccupation { positions } => {
+                    actions.extend(
+                        positions
+                            .iter()
+                            .map(|&position| Command::ChooseEffectOption {
+                                player: timing.player,
+                                key: choice.key,
+                                option: EffectOption::ArchiveHandCard { position },
+                            }),
+                    );
                 }
                 TimingEffect::ArchiveHandCard { hand_size } => {
                     actions.extend((0..*hand_size).map(|position| Command::ChooseEffectOption {
@@ -28918,6 +29000,76 @@ mod tests {
                 (4, ReservationStatus::Cancelled),
             ]
         );
+    }
+
+    #[test]
+    fn fl_franciscan_monk_discards_one_begging_and_exchanges_a_minor_for_the_hidden_top() {
+        let card = CardId::FranciscanMonk;
+        let minor = CardId::SackCart;
+        let occupation = CardId::Woodcutter;
+        let mut game = fixture(0, std::array::from_fn(|_| vec![]));
+        game.state.card_table = CardTable::from_deal(crate::setup::DealtCards {
+            hands: [
+                vec![card, minor, CardId::Chief],
+                vec![],
+                vec![],
+                vec![],
+                vec![],
+            ],
+            remaining_occupations: vec![occupation],
+        })
+        .unwrap();
+        game.receive_begging(0, BeggingOrigin::Other, 2).unwrap();
+        apply(
+            &mut game,
+            Command::Place {
+                player: 0,
+                worker: 0,
+                space: "occupation".into(),
+            },
+        );
+        extra_card_play_select(&mut game, card);
+        let key = extra_card_play_offer(&mut game, card);
+        apply(
+            &mut game,
+            Command::ChooseEffectOption {
+                player: 0,
+                key,
+                option: EffectOption::DiscardBegging { amount: 1 },
+            },
+        );
+        finish_retention_take(&mut game);
+        assert_eq!(game.state.players[0].inventory[&Good::Grain], 1);
+        assert_eq!(game.state.players[0].begging, 1);
+
+        game.state.current_player = Some(0);
+        let exchange = game
+            .during_ability_choices()
+            .into_iter()
+            .find(|command| {
+                matches!(
+                    command,
+                    Command::ChooseEffectOption {
+                        player: 0,
+                        option: EffectOption::ArchiveHandCard { .. },
+                        ..
+                    }
+                )
+            })
+            .expect("minor can be exchanged");
+        apply(&mut game, exchange);
+        finish_retention_take(&mut game);
+        assert_eq!(
+            game.state.card_table.hand(0).unwrap(),
+            &BTreeSet::from([CardId::Chief, occupation]),
+        );
+        assert!(game.state.card_table.occupation_pile().is_empty());
+        assert!(game.during_ability_choices().is_empty());
+        assert!(game.undo.is_none());
+        assert!(game.state.lifecycle_trace.iter().any(|event| {
+            matches!(event.result, Some(LifecycleResult::ExchangedHandOccupation { source })
+                if source.card() == card)
+        }));
     }
 
     #[test]
