@@ -5607,6 +5607,7 @@ impl Game {
                         0
                     },
                     skybridges: source.filter(|source| source.card() == CardId::Skybridge).map_or(0, |source| self.state.players[owner].farm.skybridge_count(source.physical())),
+                    vampire_accumulation: (card == CardId::Vampire && context.target() == Some(Target::CardPlay) && context.boundary == Boundary::After).then(|| self.vampire_accumulation(owner)).flatten(),
                     just_plowed_cells: if card == CardId::SingleSidedPlow
                         && context.target() == Some(Target::FieldPlow)
                         && context.boundary == Boundary::After
@@ -8516,6 +8517,7 @@ impl Game {
                                     cards::TriggerFacts {
                                         remaining_full_harvests: 0,
                                         skybridges: 0,
+                                        vampire_accumulation: None,
                                         just_plowed_cells: &[],
                                         card_worker_source: None,
                                         round_card_players: if binding.card() == CardId::ProlificWriter {
@@ -28897,6 +28899,71 @@ mod tests {
                 _ => unreachable!("Carriage Trip placement"),
             }
         }
+    }
+
+    #[test]
+    fn bi_vampire_copies_the_right_neighbors_latest_accumulation_take() {
+        let card = CardId::Vampire;
+        let lessons = "p5_occupation_or_family_growth";
+        let mut game = fixture(
+            4,
+            [vec![card], vec![], vec![], vec![], vec![CardId::Woodcutter]],
+        );
+        activate(&mut game, 4, CardId::Woodcutter);
+        assert!(game.card_choices_for_card_at(0, lessons, card).is_empty());
+        let forest = game
+            .state
+            .spaces
+            .iter_mut()
+            .find(|space| space.id == "forest")
+            .unwrap();
+        forest.accumulation.insert(Good::Wood, 4);
+        apply(
+            &mut game,
+            Command::Place {
+                player: 4,
+                worker: 0,
+                space: "forest".into(),
+            },
+        );
+        finish_retention_take(&mut game);
+        assert_eq!(game.state.players[4].inventory[&Good::Wood], 25);
+        assert!(!game.card_choices_for_card_at(0, lessons, card).is_empty());
+
+        let mut stale = game.clone();
+        stale.state.current_player = Some(1);
+        apply(
+            &mut stale,
+            Command::Place {
+                player: 1,
+                worker: 0,
+                space: "day_laborer".into(),
+            },
+        );
+        finish_retention_take(&mut stale);
+        assert!(stale.card_choices_for_card_at(0, lessons, card).is_empty());
+
+        apply(
+            &mut game,
+            Command::Place {
+                player: 0,
+                worker: 0,
+                space: lessons.into(),
+            },
+        );
+        extra_card_play_select(&mut game, card);
+        finish_retention_take(&mut game);
+        assert_eq!(game.state.players[0].inventory[&Good::Wood], 24);
+        assert_eq!(game.state.players[0].workers[0].as_deref(), Some(lessons));
+        assert!(
+            game.state
+                .spaces
+                .iter()
+                .find(|space| space.id == "forest")
+                .unwrap()
+                .accumulation
+                .is_empty()
+        );
     }
 
     #[test]

@@ -116,6 +116,7 @@ impl ImprovementGroup {
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Prerequisite {
     OwnedBielefeldCard,
+    RightNeighborUsedAccumulation,
     OccupationsAndBakingImprovement {
         occupations: u32,
     },
@@ -1345,6 +1346,7 @@ pub enum AbilityEffect {
     PayUnusedCells,
     ArchiveHandCard,
     RepeatWorkerAction,
+    ReceiveLastNeighborAccumulation,
     AdvanceActionStone,
     SettleActionAdvance,
     LeaveGoodsOnActionSpace {
@@ -3796,6 +3798,7 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
         CardId::Skybridge => (CardKind::MinorImprovement, Inventory::new(), 0, 0),
         CardId::WoodenButtons => (CardKind::MinorImprovement, goods(&[(Wood, 1)]), 0, 0),
         CardId::LinenWeaver => (CardKind::Occupation, Inventory::new(), 0, 0),
+        CardId::Vampire => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::SchlachterChurch => (
             CardKind::MinorImprovement,
             goods(&[(Wood, 1), (Clay, 1), (Stone, 1)]),
@@ -11373,6 +11376,12 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
                 amount: 1,
             },
         }),
+        CardId::Vampire => {
+            d.prerequisite = Prerequisite::RightNeighborUsedAccumulation;
+            let mut copy = ability(Target::CardPlay, Selector::OwnerSourcePlay, vec![]);
+            copy.effect = AbilityEffect::ReceiveLastNeighborAccumulation;
+            d.abilities.push(copy);
+        }
         CardId::Alm => {
             d.modifiers.push(Modifier::CardAnimalPen {
                 rule: CardAnimalPenRule::SingleSpecies {
@@ -12320,6 +12329,8 @@ pub struct FarmFacts {
     pub owned_bielefeld_cards: Option<u32>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub linen_weaver_original_holder: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub vampire_right_accumulation: bool,
     pub remodeling_possible: Option<bool>,
     pub built_stables: u32,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -12376,6 +12387,7 @@ impl Default for FarmFacts {
             placed_family_members: None,
             owned_bielefeld_cards: None,
             linen_weaver_original_holder: false,
+            vampire_right_accumulation: false,
             remodeling_possible: None,
             built_stables: 0,
             has_bee_stable: false,
@@ -12593,6 +12605,12 @@ pub fn plan_play(
         ))
         .ok_or(CardError::QuantityOverflow)?;
     let required_return = match d.prerequisite {
+        Prerequisite::RightNeighborUsedAccumulation => {
+            if !ctx.farm.vampire_right_accumulation {
+                return Err(CardError::PrerequisiteNotMet);
+            }
+            None
+        }
         Prerequisite::OwnedBielefeldCard => {
             if ctx.farm.owned_bielefeld_cards.unwrap_or(0) == 0 {
                 return Err(CardError::PrerequisiteNotMet);
@@ -16814,6 +16832,7 @@ pub struct TriggerFacts<'a> {
     pub grain_matched_birth: Option<Animal>,
     pub remaining_full_harvests: u32,
     pub skybridges: u32,
+    pub vampire_accumulation: Option<Inventory>,
     pub just_plowed_cells: &'a [crate::farm::CellId],
     pub round_card_players: [bool; crate::PLAYER_COUNT],
     pub card_worker_source: Option<crate::occupation_sources::RuleSource>,
@@ -19574,6 +19593,15 @@ pub fn trigger_effect(
                     },
                 },
                 None => return Ok(None),
+            }
+        }
+        AbilityEffect::ReceiveLastNeighborAccumulation => {
+            let Some(goods) = &ctx.card_facts.vampire_accumulation else {
+                return Ok(None);
+            };
+            Effect::Receive {
+                source: id,
+                goods: goods.clone(),
             }
         }
         AbilityEffect::ArchiveHandCard => {
