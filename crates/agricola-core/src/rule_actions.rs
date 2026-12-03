@@ -1062,7 +1062,8 @@ impl TimingContext {
                         from: from.clone(),
                         cause: cards::GoodsReceiptCause::Card { card: *source_card },
                     }),
-                    Some(LifecycleResult::FieldReceipt { from, goods, .. }) => {
+                    Some(LifecycleResult::FarmFieldStockReceipt { from, goods })
+                    | Some(LifecycleResult::FieldReceipt { from, goods, .. }) => {
                         Some(cards::GoodsReceiveFact {
                             goods: goods.clone(),
                             from: from.clone(),
@@ -23291,6 +23292,86 @@ mod tests {
                 .iter()
                 .all(|event| !matches!(event.result, Some(LifecycleResult::FamilyGrowth { .. })))
         );
+    }
+
+    #[test]
+    fn tulip_field_harvests_four_field_food_after_the_card_is_passed() {
+        let card = CardId::TulipField;
+        let mut game = fixture(0, [vec![card], vec![], vec![], vec![], vec![]]);
+        let field = farm::CellId::new(2, 1).unwrap();
+        assert!(
+            game.card_choices_for_card_at(0, "starting_player", card)
+                .is_empty()
+        );
+        game.state.players[0].farm = game.state.players[0]
+            .farm
+            .plan(farm::FarmPlan::Plow {
+                cells: vec![field],
+                source: PlowSource::Ordinary,
+            })
+            .unwrap()
+            .0;
+        apply(
+            &mut game,
+            Command::Place {
+                player: 0,
+                worker: 0,
+                space: "starting_player".into(),
+            },
+        );
+        extra_card_play_select(&mut game, card);
+        until(&mut game, |game| {
+            game.immediate_card_choice_observation().is_some()
+        });
+        let option = ImmediateCardOption::PlaceTulipFood { cell: field };
+        let observation = game.immediate_card_choice_observation().unwrap();
+        assert_eq!(observation.options, [option.clone()]);
+        apply(
+            &mut game,
+            Command::ChooseImmediateCardEffect {
+                player: 0,
+                source_card: card,
+                option,
+            },
+        );
+        finish_retention_take(&mut game);
+        assert!(game.state.card_table.hand(1).unwrap().contains(&card));
+        let farm = &mut game.state.players[0].farm;
+        *farm = serde_json::from_value(serde_json::to_value(&*farm).unwrap()).unwrap();
+        assert_eq!(farm.fields(), [field]);
+        let sow = farm::FarmPlan::Sow {
+            plantings: vec![farm::Planting {
+                site: field.into(),
+                crop: farm::Crop::Grain,
+            }],
+        };
+        let start_food = game.state.players[0].inventory[&Good::Food];
+        for (count, round) in [4, 7, 9, 11, 13].into_iter().enumerate() {
+            assert_eq!(
+                game.state.players[0].farm.plan(sow.clone()).is_ok(),
+                count >= 4
+            );
+            let field_phase = game.operation("harvest-field", None).unwrap();
+            let mut queue = VecDeque::new();
+            game.queue_player_crop_harvest(
+                &mut queue,
+                Phase::Harvest,
+                round,
+                &field_phase,
+                0,
+                true,
+            )
+            .unwrap();
+            game.state.lifecycle = queue;
+            game.refresh_lifecycle_state();
+            finish_retention_take(&mut game);
+            assert_eq!(
+                game.state.players[0].inventory[&Good::Food],
+                start_food + (count as u32 + 1).min(4)
+            );
+        }
+        assert_eq!(game.state.lifecycle_trace.iter().filter(|event| event.boundary == Some(Boundary::After) && matches!(event.result,
+            Some(LifecycleResult::FarmFieldStockReceipt { from: GoodsSource::FarmFieldStock { player: 0, cell }, .. }) if cell == field)).count(), 4);
     }
 
     #[test]

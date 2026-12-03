@@ -577,6 +577,7 @@ impl Game {
                 | ImmediateCardOption::LeaveWildAnimals
                 | ImmediateCardOption::TakeWildAnimal { .. }
                 | ImmediateCardOption::RaspberrySites { .. }
+                | ImmediateCardOption::PlaceTulipFood { .. }
                 | ImmediateCardOption::MedalCategory { .. }
                 | ImmediateCardOption::Receive { .. }
                 | ImmediateCardOption::ScheduleGoods { .. }
@@ -792,6 +793,23 @@ impl Game {
                         cells,
                     });
                 }
+            }
+            ImmediateCardOption::PlaceTulipFood { cell } => {
+                if source_card != CardId::TulipField
+                    || !self.state.card_table.successful_plays().any(|source| {
+                        source.card == source_card
+                            && source.owner == player
+                            && source.event_id == activation_event_id
+                    })
+                {
+                    return Err(RuleError::InvalidDecision(
+                        "Tulip Field activation changed".into(),
+                    ));
+                }
+                self.state.players[player]
+                    .farm
+                    .place_tulip_food(cell)
+                    .map_err(|error| RuleError::InvalidFarmPlan(error.to_string()))?;
             }
             ImmediateCardOption::MedalCategory { .. } => {}
             ImmediateCardOption::Receive { goods } => self.queue_card_receipts(
@@ -2824,6 +2842,12 @@ impl Game {
                                 self.queue_immediate_card_choice(pending.player, CardId::WildBreeding,
                                     source_activation_event_id, options, pending.action_event_id, pending.action_cause());
                             }
+                        }
+                        cards::Effect::ChooseTulipField => {
+                            let options = self.state.players[pending.player].farm.empty_fields()
+                                .into_iter().map(|cell| ImmediateCardOption::PlaceTulipFood { cell }).collect();
+                            self.queue_immediate_card_choice(pending.player, CardId::TulipField,
+                                source_activation_event_id, options, pending.action_event_id, pending.action_cause());
                         }
                         cards::Effect::PlaceRaspberries { source } => self.queue_immediate_card_choice(
                             pending.player, source, pending.card_event_id.expect("card activation ID"),

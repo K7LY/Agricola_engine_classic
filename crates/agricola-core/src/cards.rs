@@ -4165,6 +4165,7 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
         CardId::WoodenGable => (CardKind::MinorImprovement, goods(&[(Wood, 2)]), 0, 0),
         CardId::GoldenEarring => (CardKind::MinorImprovement, goods(&[(Grain, 1)]), 0, 0),
         CardId::OxCart => (CardKind::MinorImprovement, goods(&[(Wood, 2)]), 0, 0),
+        CardId::TulipField => (CardKind::MinorImprovement, Inventory::new(), 0, 0),
         CardId::SingleSidedPlow => (CardKind::MinorImprovement, goods(&[(Wood, 2)]), 2, 0),
         CardId::ImpossibleCrate => (CardKind::MinorImprovement, goods(&[(Wood, 2)]), 0, 2),
         CardId::BeanBasket => (
@@ -4646,6 +4647,7 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
                 | CardId::ClayHutExtension
                 | CardId::HolidayPresent
                 | CardId::EarlyGrain
+                | CardId::TulipField
         ) {
             PlayDisposition::PassLeft
         } else {
@@ -6976,6 +6978,7 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
             }
         }
         CardId::StrawThatchedRoof => d.modifiers.push(Modifier::HouseReedExemption),
+        CardId::TulipField => d.prerequisite = Prerequisite::EmptyPhysicalFields { minimum: 1 },
         CardId::OxCart => {
             d.prerequisite = Prerequisite::RoundAtLeast { minimum: 11 };
             for (target, selector) in [
@@ -12994,6 +12997,7 @@ pub enum Effect {
     PlaceRaspberries {
         source: CardId,
     },
+    ChooseTulipField,
     ChooseImmediate {
         source: CardId,
         options: Vec<crate::ImmediateCardOption>,
@@ -13429,6 +13433,9 @@ pub fn on_play_with_facts(
     }
     if id == CardId::EarlyGrain {
         return Ok(vec![Effect::HarvestOwnerGrainFields { source: id }]);
+    }
+    if id == CardId::TulipField {
+        return Ok(vec![Effect::ChooseTulipField]);
     }
     if id == CardId::Employer {
         return Ok(vec![Effect::ReserveGuests {

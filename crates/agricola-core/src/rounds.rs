@@ -457,6 +457,10 @@ pub enum LifecycleResult {
         input: Inventory,
         output: Inventory,
     },
+    FarmFieldStockReceipt {
+        from: GoodsSource,
+        goods: Inventory,
+    },
     FieldReceipt {
         from: GoodsSource,
         goods: Inventory,
@@ -521,6 +525,9 @@ pub enum LifecycleResult {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum LifecycleSubject {
+    FarmFieldStock {
+        cell: crate::farm::CellId,
+    },
     TravelingFoodFee {
         payer: usize,
         source: AbilityReceiptSource,
@@ -889,6 +896,10 @@ pub(crate) struct PastureReceiptPlacement {
 }
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) enum LifecycleEffect {
+    HarvestTulipFood {
+        player: usize,
+        cell: crate::farm::CellId,
+    },
     CollectTravelingFood {
         payer: usize,
         source: AbilityReceiptSource,
@@ -2645,7 +2656,23 @@ impl Game {
             .into_iter()
             .filter(|&source| harvest_reed || self.crop_good(player, source) != Ok(Good::Reed))
             .collect::<Vec<_>>();
-        self.queue_crop_harvest_sources(queue, phase, round, field_phase, player, sources)
+        self.queue_crop_harvest_sources(queue, phase, round, field_phase, player, sources)?;
+        for cell in self.state.players[player].farm.tulip_food_fields() {
+            let first = queue.len();
+            let receive = self.operation("goods-receive", Some(field_phase.event_id))?;
+            Self::queue_operation(
+                queue,
+                phase,
+                round,
+                &receive,
+                Some(player),
+                LifecycleEffect::HarvestTulipFood { player, cell },
+            );
+            for step in queue.iter_mut().skip(first) {
+                step.event.subject = Some(LifecycleSubject::FarmFieldStock { cell });
+            }
+        }
+        Ok(())
     }
 
     fn queue_crop_harvest_sources(
@@ -5465,6 +5492,17 @@ impl Game {
                     opportunity_id,
                     step.event.operation.clone(),
                 )?);
+            }
+            LifecycleEffect::HarvestTulipFood { player, cell } => {
+                let owner = &mut self.state.players[player];
+                if owner.farm.take_tulip_food(cell) {
+                    let received = goods(&[(Good::Food, 1)]);
+                    add_goods(&mut owner.inventory, &received);
+                    step.event.result = Some(LifecycleResult::FarmFieldStockReceipt {
+                        from: GoodsSource::FarmFieldStock { player, cell },
+                        goods: received,
+                    });
+                }
             }
             LifecycleEffect::ReceiveHarvest { player } => {
                 let received = self

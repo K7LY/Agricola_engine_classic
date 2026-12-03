@@ -230,6 +230,7 @@ pub enum ImmediateCardOption {
     LeaveWildAnimals,
     TakeWildAnimal { space: String, animal: farm::Animal },
     RaspberrySites { cells: Vec<farm::CellId> },
+    PlaceTulipFood { cell: farm::CellId },
     MedalCategory { category: MedalCategory },
     Receive { goods: Inventory },
     DiscardBegging { amount: u32 },
@@ -1433,6 +1434,10 @@ pub enum GoodsSource {
     CropFields {
         player: usize,
         sources: Vec<CropStackRef>,
+    },
+    FarmFieldStock {
+        player: usize,
+        cell: farm::CellId,
     },
 }
 
