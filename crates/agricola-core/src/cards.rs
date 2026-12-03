@@ -2173,6 +2173,7 @@ pub enum Modifier {
         amount: u32,
     },
     FeedAllButTwoAtOne,
+    FeedFourthAndFifthFamilyAtOne,
     ReduceBeggingWhenFoodExhausted {
         amount: u32,
     },
@@ -3479,15 +3480,16 @@ pub fn quote_cost(
     Ok(base)
 }
 
-/// Mature members normally eat two food and newborns one. Cook reduces only
-/// the mature members beyond the first two; newborn feeding stays independent.
+/// Food required for a household containing only family members.
 pub fn feeding_food_required(mature: u32, newborns: u32, modifiers: &[Modifier]) -> u32 {
-    let mature_food = if modifiers.contains(&Modifier::FeedAllButTwoAtOne) {
-        2 * mature.min(2) + mature.saturating_sub(2)
+    let full_price = if modifiers.contains(&Modifier::FeedAllButTwoAtOne) {
+        mature.min(2)
+    } else if modifiers.contains(&Modifier::FeedFourthAndFifthFamilyAtOne) {
+        mature - mature.saturating_sub(3).min(2)
     } else {
-        2 * mature
+        mature
     };
-    mature_food + newborns
+    mature + full_price + newborns
 }
 
 pub(crate) fn feeding_begging(
@@ -3799,6 +3801,7 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
         CardId::WoodenButtons => (CardKind::MinorImprovement, goods(&[(Wood, 1)]), 0, 0),
         CardId::LinenWeaver => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::Vampire => (CardKind::Occupation, Inventory::new(), 0, 0),
+        CardId::InstituteFounder => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::SchlachterChurch => (
             CardKind::MinorImprovement,
             goods(&[(Wood, 1), (Clay, 1), (Stone, 1)]),
@@ -11382,6 +11385,16 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
             copy.effect = AbilityEffect::ReceiveLastNeighborAccumulation;
             d.abilities.push(copy);
         }
+        CardId::InstituteFounder => {
+            d.modifiers.push(Modifier::FeedFourthAndFifthFamilyAtOne);
+            let mut exchange = ability(Target::CardPlay, Selector::OwnerSourcePlay, vec![]);
+            exchange.execution = Execution::Optional;
+            exchange.effect = AbilityEffect::PayThenReceive {
+                cost: goods(&[(Food, 1)]),
+                gains: vec![gain(Grain, 1)],
+            };
+            d.abilities.push(exchange);
+        }
         CardId::Alm => {
             d.modifiers.push(Modifier::CardAnimalPen {
                 rule: CardAnimalPenRule::SingleSpecies {
@@ -14513,6 +14526,7 @@ pub fn evaluate_end_score(
                 | Modifier::FreeEveryThirdFence
                 | Modifier::FreeAdditionalFences { .. }
                 | Modifier::FeedAllButTwoAtOne
+                | Modifier::FeedFourthAndFifthFamilyAtOne
                 | Modifier::ReduceBeggingWhenFoodExhausted { .. }
                 | Modifier::HouseReedExemption
                 | Modifier::ReplaceOriginalImprovementOpportunity

@@ -28902,6 +28902,42 @@ mod tests {
     }
 
     #[test]
+    fn bi_institute_founder_exchanges_on_play_and_feeds_only_fourth_and_fifth_at_one() {
+        let card = CardId::InstituteFounder;
+        let mut game = fixture(
+            0,
+            [vec![card, CardId::Cook], vec![], vec![], vec![], vec![]],
+        );
+        game.state.players[0].workers.resize(5, None);
+        apply(
+            &mut game,
+            Command::Place {
+                player: 0,
+                worker: 0,
+                space: "p5_occupation_or_family_growth".into(),
+            },
+        );
+        extra_card_play_select(&mut game, card);
+        let key = extra_card_play_offer(&mut game, card);
+        let food = game.state.players[0].inventory[&Good::Food];
+        apply(&mut game, Command::ChooseEffect { player: 0, key });
+        finish_retention_take(&mut game);
+        assert_eq!(game.state.players[0].inventory[&Good::Food], food - 1);
+        assert_eq!(game.state.players[0].inventory[&Good::Grain], 1);
+        let food = |game: &Game| {
+            game.individual_feeding_requirements(0)
+                .into_iter()
+                .map(|member| member.food)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(food(&game), [2, 2, 2, 1, 1]);
+        game.state.players[0].newborns.insert(4);
+        assert_eq!(food(&game), [2, 2, 2, 1, 1]);
+        activate(&mut game, 0, CardId::Cook);
+        assert_eq!(food(&game), [2, 2, 1, 1, 1]);
+    }
+
+    #[test]
     fn bi_vampire_copies_the_right_neighbors_latest_accumulation_take() {
         let card = CardId::Vampire;
         let lessons = "p5_occupation_or_family_growth";

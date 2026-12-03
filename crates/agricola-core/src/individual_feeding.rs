@@ -80,6 +80,8 @@ impl Game {
     fn base_feeding_requirements(&self, player: usize) -> Vec<IndividualFeedingRequirement> {
         let actor = &self.state.players[player];
         let modifiers = self.feeding_modifiers(player);
+        let cook = modifiers.contains(&cards::Modifier::FeedAllButTwoAtOne);
+        let institute = modifiers.contains(&cards::Modifier::FeedFourthAndFifthFamilyAtOne);
         let bible = modifiers.contains(&cards::Modifier::BibleFeedingDiscount);
         let fruitcake = actor.fruitcake_harvest == Some(self.state.round)
             && self
@@ -88,16 +90,21 @@ impl Game {
                 .rule_source(player, CardId::Fruitcake)
                 .is_some();
         let mut mature_index = 0;
+        let mut family_position = 0;
         actor
             .people()
             .into_iter()
             .filter_map(|worker| {
+                let family = matches!(worker, WorkerRef::Family { .. });
+                family_position += u32::from(family);
                 let base = match worker {
                     WorkerRef::Family { index } if actor.newborns.contains(&index) => 1,
                     WorkerRef::Family { .. } | WorkerRef::ReedHut => {
                         mature_index += 1;
-                        cards::feeding_food_required(mature_index, 0, &modifiers)
-                            - cards::feeding_food_required(mature_index - 1, 0, &modifiers)
+                        2 - u32::from(
+                            (cook && mature_index > 2)
+                                || (institute && family && matches!(family_position, 4 | 5)),
+                        )
                     }
                     WorkerRef::Guest { index } if actor.guest_workers[index].is_room_resident() => {
                         2
