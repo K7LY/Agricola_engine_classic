@@ -6902,7 +6902,7 @@ impl Game {
     ) -> Result<(), RuleError> {
         self.enter_timing_source_pass(context, during_claim, SourcePass::Physical, only_binding)
     }
-    fn remaining_full_harvests(&self) -> u32 {
+    pub(crate) fn remaining_full_harvests(&self) -> u32 {
         let started_harvest = matches!(
             self.state.phase,
             Phase::Harvest | Phase::Feeding | Phase::RoundEnd | Phase::GameComplete
@@ -26953,6 +26953,75 @@ mod tests {
         );
         assert!(nested.space_occupants("occupation").is_empty());
         assert_eq!(nested.state.players[0].family_count(), 2);
+    }
+
+    #[test]
+    fn fl_lions_mound_opens_after_the_first_harvest_and_scores_the_earliest_occupied_round() {
+        let card = CardId::LionsMound;
+        let mut base = fixture(0, [vec![card], vec![], vec![], vec![], vec![]]);
+        base.state.round = 4;
+        let can_play = |game: &Game| {
+            let mut conditions = game.card_play_conditions(0, None);
+            conditions.farm = game.card_farm_facts_for_play(0, card);
+            game.state
+                .card_table
+                .prepare_play_with_conditions(
+                    0,
+                    card,
+                    &game.state.players[0].inventory,
+                    CostChoice::Resources,
+                    conditions,
+                    game.state.round,
+                )
+                .is_ok()
+        };
+        assert!(!can_play(&base));
+        base.state.phase = Phase::Harvest;
+        assert!(can_play(&base));
+        base.state.phase = Phase::Work;
+        base.state.round = 5;
+        apply(
+            &mut base,
+            Command::Place {
+                player: 0,
+                worker: 0,
+                space: "starting_player".into(),
+            },
+        );
+        extra_card_play_select(&mut base, card);
+        finish_retention_take(&mut base);
+        assert_eq!(base.state.players[0].inventory[&Good::Clay], 15);
+        for (owner, opponent, expected) in [
+            (Some(1usize), Some(2usize), 1),
+            (Some(1), Some(1), 1),
+            (Some(2), Some(1), 0),
+            (None, None, 0),
+        ] {
+            let mut game = base.clone();
+            game.state.players[0].workers[0] = owner.map(|i| game.round_order[i].clone());
+            game.state.players[1].workers[0] = opponent.map(|i| game.round_order[i].clone());
+            game.state.current_player = None;
+            game.state.phase = Phase::WorkPhaseComplete;
+            extra_card_play_until(&mut game, |g| {
+                g.state.lifecycle_trace.iter().any(|e| {
+                    e.round == 5
+                        && e.operation.target == "return-home-phase"
+                        && e.boundary == Some(Boundary::Start)
+                })
+            });
+            assert_eq!(
+                game.state.work_phase_facts.players[0].on_lowest_occupied_round_space,
+                expected == 1
+            );
+            assert_eq!(
+                crate::earned_points::earned_card_points(
+                    &game.state.trace,
+                    &game.state.lifecycle_trace,
+                    0
+                ),
+                expected
+            );
+        }
     }
 
     #[test]

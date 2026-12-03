@@ -194,6 +194,7 @@ impl Game {
                     building_resources_gained: 0,
                     spaces: Vec::new(),
                     worked_people: 0,
+                    on_lowest_occupied_round_space: false,
                     start_unused_farm_spaces: u32::try_from(player.farm.unused_cells().len())
                         .expect("farm size fits u32"),
                     end_unused_farm_spaces: 0,
@@ -214,6 +215,16 @@ impl Game {
     }
 
     pub(crate) fn capture_work_phase_end(&mut self) {
+        let lowest_occupants = if self.state.card_table.effect_is_active(CardId::LionsMound) {
+            self.round_order
+                .iter()
+                .take(usize::from(self.state.round))
+                .map(|space| self.space_occupants(space))
+                .find(|people| !people.is_empty())
+                .unwrap_or_default()
+        } else {
+            vec![]
+        };
         let worked_admissions: BTreeSet<_> = self
             .state
             .trace
@@ -260,6 +271,8 @@ impl Game {
                 )
                 .collect();
             facts.worked_people = worked_people;
+            facts.on_lowest_occupied_round_space =
+                lowest_occupants.iter().any(|person| person.player == index);
             facts.end_unused_farm_spaces =
                 u32::try_from(player.farm.unused_cells().len()).expect("farm size fits u32");
             facts.built_stable_on_action_space = self.state.trace.iter().any(|entry| {
@@ -426,6 +439,7 @@ impl Game {
                 .count() as u32,
             family_members: player.family_count() as u32,
             eligible_family_action: false,
+            remaining_harvests_at_most_players: false,
             vacant_family_rooms: player
                 .farm
                 .family_room_count()
@@ -505,6 +519,10 @@ impl Game {
         farm: &mut cards::FarmFacts,
         pending: Option<&Pending>,
     ) {
+        if card == CardId::LionsMound {
+            farm.remaining_harvests_at_most_players =
+                self.remaining_full_harvests() as usize <= self.state.players.len();
+        }
         if card == CardId::PigWallow {
             farm.pig_wallow_possible = self.pig_wallow_fields(player).next().is_some();
         }
