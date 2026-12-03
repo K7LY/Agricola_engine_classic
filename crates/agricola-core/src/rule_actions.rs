@@ -30624,6 +30624,62 @@ mod tests {
     }
 
     #[test]
+    fn fr_drawing_genius_buys_an_improvement_at_normal_cost_after_the_latest_round_space() {
+        let card = CardId::DrawingGenius;
+        let minor = CardId::CornSheaf;
+        let major = CardId::Fireplace2;
+        let mut game = fixture(0, [vec![card, minor], vec![], vec![], vec![], vec![]]);
+        activate(&mut game, 0, card);
+        let latest = "vegetable";
+        game.state.round = game.scheduled_space_round(latest).unwrap();
+        crate::set_current_round_space_for_test(&mut game, latest);
+        let mut earlier = game.clone();
+        apply(
+            &mut earlier,
+            Command::Place {
+                player: 0,
+                worker: 0,
+                space: "forest".into(),
+            },
+        );
+        until(&mut earlier, |game| {
+            assert!(!game.timing_observation().is_some_and(|timing| {
+                timing
+                    .choices
+                    .iter()
+                    .any(|choice| choice.source_card == card)
+            }));
+            game.state.pending.is_none() && game.state.lifecycle.is_empty()
+        });
+
+        let clay = game.state.players[0].inventory[&Good::Clay];
+        let food = game.state.players[0].inventory[&Good::Food];
+        apply(
+            &mut game,
+            Command::Place {
+                player: 0,
+                worker: 0,
+                space: latest.into(),
+            },
+        );
+        let key = extra_card_play_offer(&mut game, card);
+        apply(&mut game, Command::ChooseEffect { player: 0, key });
+        let purchase = |card| Command::ChooseCard {
+            player: 0,
+            card,
+            cost: CostChoice::Resources,
+        };
+        let buy_major = purchase(major);
+        until(&mut game, |game| game.legal_actions().contains(&buy_major));
+        assert!(game.legal_actions().contains(&purchase(minor)));
+        apply(&mut game, buy_major);
+        finish_retention_take(&mut game);
+        assert!(game.state.card_table.owned(0).unwrap().contains(&major));
+        assert_eq!(game.state.players[0].inventory[&Good::Clay], clay - 2);
+        assert_eq!(game.state.players[0].inventory[&Good::Food], food);
+    }
+
+    #[test]
     fn fr_cattle_dealer_buys_two_cattle_per_new_three_space_pasture() {
         use crate::farm::{CellId, FarmPlan};
 

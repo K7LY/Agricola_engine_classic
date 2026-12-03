@@ -5104,7 +5104,8 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
         | CardId::ImmigrantsSon
         | CardId::Oceanographer
         | CardId::ChildCareWorker
-        | CardId::CattleDealer => (CardKind::Occupation, Inventory::new(), 0, 0),
+        | CardId::CattleDealer
+        | CardId::DrawingGenius => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::DoveHunter
         | CardId::HeadOfTheRevolution
         | CardId::ParquetSetter
@@ -6564,6 +6565,16 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
             GrantedAction::Plow {
                 maximum_fields: 1,
                 cost: Inventory::new(),
+            },
+        )),
+        CardId::DrawingGenius => d.abilities.push(granted_action_ability(
+            Target::ActionUse,
+            Boundary::After,
+            Selector::OwnerCurrentRoundActionSpace,
+            Condition::Always,
+            GrantedAction::PlayImprovement {
+                opportunity: ImprovementOpportunity::MajorOrMinor { major_food_cost: 0 },
+                required_printed_resource: None,
             },
         )),
         CardId::CattleDealer => {
