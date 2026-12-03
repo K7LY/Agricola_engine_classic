@@ -3501,6 +3501,7 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
         ),
         CardId::GrainMarket => (CardKind::MinorImprovement, Inventory::new(), 0, 1),
         CardId::HolidayPresent => (CardKind::MinorImprovement, Inventory::new(), 0, 0),
+        CardId::Caravan => (CardKind::MinorImprovement, goods(&[(Wood, 3)]), 0, 0),
         CardId::TreeHouse => (
             CardKind::MinorImprovement,
             goods(&[(Wood, 2), (Reed, 1)]),
@@ -4874,6 +4875,14 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
             d.abilities.push(a);
         }
         CardId::HolidayPresent => {}
+        CardId::Caravan => d.modifiers.push(Modifier::FamilyRoomCapacity {
+            materials: &[
+                HouseMaterial::Wood,
+                HouseMaterial::Clay,
+                HouseMaterial::Stone,
+            ],
+            additional: 1,
+        }),
         CardId::TreeHouse => d.modifiers.push(Modifier::FamilyRoomCapacity {
             materials: &[HouseMaterial::Clay, HouseMaterial::Stone],
             additional: 1,
