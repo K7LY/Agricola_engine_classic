@@ -557,6 +557,52 @@ impl crate::Game {
         }
     }
 
+    fn companion_occupied_access(
+        &self,
+        player: usize,
+        space: &str,
+        occupants: &[crate::WorkerPlacement],
+    ) -> Option<crate::occupation_sources::RuleSource> {
+        let source = self
+            .state
+            .card_table
+            .rule_source(player, CardId::Companion)?;
+        if matches!(
+            source,
+            crate::occupation_sources::RuleSource::Physical { .. }
+        ) && self
+            .state
+            .card_table
+            .activation(CardId::Companion)
+            .is_some_and(|activation| activation.round == self.state.round)
+        {
+            return Some(source);
+        }
+        let other_last_placement = self
+            .state
+            .trace
+            .iter()
+            .rev()
+            .take_while(|event| event.work_turn.event_id >= self.state.round_context.round_id)
+            .any(|event| {
+                event.stage == crate::Stage::WorkerPlaceBody
+                    && event.space == space
+                    && event.actor != player
+                    && event
+                        .action_use
+                        .as_ref()
+                        .and_then(|action| action.placement)
+                        .is_some_and(|placement| {
+                            placement.last_person
+                                && occupants.contains(&crate::WorkerPlacement {
+                                    player: event.actor,
+                                    worker: placement.worker,
+                                })
+                        })
+            });
+        other_last_placement.then_some(source)
+    }
+
     pub(crate) fn placement_permission(
         &self,
         player: usize,
@@ -696,6 +742,13 @@ impl crate::Game {
         }
         if self.claimed_space_used(player, space) && second_family_source.is_none() {
             return Err(crate::RuleError::OccupiedSpace(space.into()));
+        }
+        if !occupants.is_empty()
+            && let Some(source) = self.companion_occupied_access(player, space, &occupants)
+        {
+            return Ok(Some(
+                crate::stored_goods::PlacementPermission::SourceAccess(source),
+            ));
         }
         let stored_permission = (occupants.len() == 1)
             .then(|| self.bureaucrat_placement_source(player, space))

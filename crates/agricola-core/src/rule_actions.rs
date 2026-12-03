@@ -30935,6 +30935,45 @@ mod record_regression_tests {
     }
 
     #[test]
+    fn nl_companion_access_changes_from_all_occupied_spaces_to_other_last_placements() {
+        let card = CardId::Companion;
+        let mut game = fixture(1, [vec![card], vec![], vec![], vec![], vec![]]);
+        activate(&mut game, 0, card);
+        game.state.players[0].workers[0] = Some("day_laborer".into());
+        game.state.players[1].workers[0] = Some("fishing".into());
+        let worker = WorkerRef::Family { index: 1 };
+        let source = game.state.card_table.rule_source(0, card).unwrap();
+        for space in ["day_laborer", "fishing"] {
+            assert_eq!(
+                game.placement_permission(0, worker, space).unwrap(),
+                Some(crate::stored_goods::PlacementPermission::SourceAccess(
+                    source
+                ))
+            );
+        }
+
+        game.state.round = 2;
+        for space in ["day_laborer", "fishing"] {
+            assert!(game.placement_permission(0, worker, space).is_err());
+        }
+        apply(
+            &mut game,
+            Command::Place {
+                player: 1,
+                worker: 1,
+                space: "forest".into(),
+            },
+        );
+        until(&mut game, |game| game.state.pending.is_none());
+        assert_eq!(
+            game.placement_permission(0, worker, "forest").unwrap(),
+            Some(crate::stored_goods::PlacementPermission::SourceAccess(
+                source
+            ))
+        );
+    }
+
+    #[test]
     fn nl_schoolmaster_charges_before_real_growth_on_the_combined_action() {
         let card = CardId::Schoolmaster;
         let mut game = fixture(

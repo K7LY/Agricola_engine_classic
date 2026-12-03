@@ -1867,6 +1867,7 @@ pub enum Modifier {
     FirstPersonOccupiedAccess {
         forbidden_space: &'static str,
     },
+    CompanionAccess,
     OccupiedOtherSpacesUntilNextHarvest,
     OccupiedActionSpaces {
         spaces: &'static [&'static str],
@@ -3647,6 +3648,7 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
         CardId::Autodidact => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::LeftWinger => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::Maidservant => (CardKind::Occupation, Inventory::new(), 0, 0),
+        CardId::Companion => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::KitchenMaid => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::Plumber => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::FarmersDaughter => (CardKind::Occupation, Inventory::new(), 0, 0),
@@ -6213,6 +6215,7 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
         }
         CardId::Stonepiler => d.modifiers.push(Modifier::WoodStoneConstructionPayment),
         CardId::Understudy => d.modifiers.push(Modifier::SecondFamilyOnOwnSpace),
+        CardId::Companion => d.modifiers.push(Modifier::CompanionAccess),
         CardId::FreedomFighter => d
             .modifiers
             .push(Modifier::OccupiedOtherSpacesUntilNextHarvest),
@@ -12534,6 +12537,7 @@ pub fn evaluate_end_score(
                 | Modifier::FirstPersonOccupiedAccess { .. }
                 | Modifier::OccupiedActionSpaces { .. }
                 | Modifier::OccupiedOtherSpacesUntilNextHarvest
+                | Modifier::CompanionAccess
                 | Modifier::AdditionalActionSpace { .. }
                 | Modifier::ActionSpaceFoodFee { .. } => Ok(sum),
                 Modifier::EndScore { rule } => sum
