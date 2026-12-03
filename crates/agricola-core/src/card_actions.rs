@@ -903,6 +903,7 @@ impl Game {
                 | ImmediateCardOption::PlaceMail { .. }
                 | ImmediateCardOption::RetireFamily { .. }
                 | ImmediateCardOption::ParkCemeteryStone { .. } => true,
+                ImmediateCardOption::StoreKitchenTableFood => false,
                 ImmediateCardOption::ReserveStableDeliveries { rounds } => {
                     available_stables.is_some_and(|pieces| rounds.len() <= pieces)
                 }
@@ -1065,6 +1066,14 @@ impl Game {
         option: ImmediateCardOption,
     ) -> Result<(), RuleError> {
         check_player(player)?;
+        if option == ImmediateCardOption::StoreKitchenTableFood {
+            if source_card != CardId::KitchenTable {
+                return Err(RuleError::InvalidDecision(
+                    "invalid Kitchen Table source".into(),
+                ));
+            }
+            return self.store_food_instead_of_baking(player);
+        }
         let choice = self.immediate_card_choice_observation().ok_or_else(|| {
             RuleError::InvalidDecision("an immediate card effect is not awaiting a choice".into())
         })?;
@@ -1130,6 +1139,9 @@ impl Game {
                 );
             }
             ImmediateCardOption::FinishFrankiStones => {}
+            ImmediateCardOption::StoreKitchenTableFood => {
+                unreachable!("baking alternative handled before immediate choices")
+            }
             ImmediateCardOption::ParkCemeteryStone { take } => {
                 self.choose_park_cemetery_stone(player, source_card, activation_event_id, take)?;
             }
@@ -8842,6 +8854,69 @@ mod tests {
         assert_eq!(game.state.players[0].farm.material(), HouseMaterial::Stone);
         assert_eq!(game.state.players[0].workers, workers);
         assert!(game.state.players[0].inventory.is_empty());
+    }
+
+    #[test]
+    fn fr_kitchen_table_saves_an_opportunity_without_grain_then_returns_food_for_real_baking() {
+        let card = CardId::KitchenTable;
+        let oven = CardId::ClayOven;
+        let mut game = fixture();
+        crate::set_current_round_space_for_test(&mut game, "sow_and_bake");
+        game.state.card_table =
+            CardTable::new([vec![card], vec![], vec![], vec![], vec![]]).unwrap();
+        setup_owned(&mut game, card);
+        setup_owned(&mut game, oven);
+        game.state.players[0].inventory = goods(&[(Good::Food, 1)]);
+        assert!(!cards::has_bread_icon(card));
+        apply(
+            &mut game,
+            Command::Place {
+                player: 0,
+                worker: 0,
+                space: "sow_and_bake".into(),
+            },
+        );
+        let store = Command::ChooseImmediateCardEffect {
+            player: 0,
+            source_card: card,
+            option: ImmediateCardOption::StoreKitchenTableFood,
+        };
+        run_until(&mut game, |g| g.legal_actions().contains(&store));
+        apply(&mut game, store.clone());
+        let finish = Command::FinishAction { player: 0 };
+        run_until(&mut game, |g| g.legal_actions().contains(&finish));
+        apply(&mut game, finish);
+        run_until(&mut game, |g| {
+            g.state.pending.is_none() && g.state.lifecycle.is_empty()
+        });
+        let source = game.stored_good_source(0, card).unwrap();
+        assert_eq!(game.stored_good_remaining(source, Good::Food), 1);
+        assert!(game.state.players[0].inventory.is_empty());
+        assert!(game.during_ability_choices().is_empty());
+        game.state.players[0].inventory = goods(&[(Good::Grain, 1)]);
+        let redeem = game.during_ability_choices().into_iter().next().unwrap();
+        apply(&mut game, redeem);
+        let bake = Command::BeginBake {
+            player: 0,
+            card: oven,
+            recipe_index: 0,
+            units: 1,
+        };
+        run_until(&mut game, |g| g.legal_actions().contains(&bake));
+        assert_eq!(game.state.players[0].inventory[&Good::Food], 1);
+        assert!(!game.legal_actions().contains(&store));
+        assert!(
+            !game
+                .legal_actions()
+                .contains(&Command::FinishBake { player: 0 })
+        );
+        apply(&mut game, bake);
+        let finish = Command::FinishBake { player: 0 };
+        run_until(&mut game, |g| g.legal_actions().contains(&finish));
+        apply(&mut game, finish);
+        run_until(&mut game, |g| g.state.lifecycle.is_empty());
+        assert_eq!(game.state.players[0].inventory, goods(&[(Good::Food, 6)]));
+        assert_eq!(game.stored_good_remaining(source, Good::Food), 0);
     }
 
     #[test]

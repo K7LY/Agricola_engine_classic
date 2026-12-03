@@ -3433,6 +3433,10 @@ impl Game {
             Effect::StorehouseStock { operation, .. } => {
                 !self.storehouse_options(player, *operation).is_empty()
             }
+            Effect::RemoveFromCardStock {
+                source: CardId::KitchenTable,
+                ..
+            } => self.state.baking.is_none() && !self.begin_bake_candidates(player).is_empty(),
             Effect::ReturnAnimals { .. } => !self.animal_feed_due(player),
             Effect::RepayBegging { food_cost, .. } => self
                 .action_food_ability_payment_available(player, &goods(&[(Good::Food, *food_cost)])),
@@ -6339,7 +6343,8 @@ impl Game {
                     Effect::ReturnAnimals { .. } => !self.resolving_breeding(),
                     Effect::PayToBake { cost } => {
                         self.action_food_ability_payment_available(owner, cost)
-                            && !self.begin_bake_candidates(owner).is_empty()
+                            && (!self.begin_bake_candidates(owner).is_empty()
+                                || self.can_store_kitchen_food(owner))
                     }
                     Effect::PayThenReceive { cost, .. } => {
                         village_school_funds_ability

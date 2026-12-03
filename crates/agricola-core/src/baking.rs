@@ -94,7 +94,11 @@ impl Game {
             operation: context.operation.clone(),
             baked_grain: context.baked_grain(),
             conversions: context.conversions.clone(),
-            may_decline: context.operation.is_none(),
+            may_decline: context.operation.is_none()
+                && context.source
+                    != (BakingSource::Card {
+                        card: CardId::KitchenTable,
+                    }),
         })
     }
     pub(crate) fn offer_oven_bake(
@@ -423,13 +427,142 @@ impl Game {
         self.state.lifecycle = steps;
         self.refresh_lifecycle_state();
     }
+    pub(crate) fn kitchen_table_required_bake_pending(&self) -> bool {
+        self.baking_observation().is_some_and(|offer| {
+            offer.operation.is_none()
+                && offer.source
+                    == (BakingSource::Card {
+                        card: CardId::KitchenTable,
+                    })
+        })
+    }
+
+    pub(crate) fn can_store_kitchen_food(&self, player: usize) -> bool {
+        self.stored_good_source(player, CardId::KitchenTable)
+            .is_some()
+            && self.state.card_table.effect_is_active(CardId::KitchenTable)
+            && self.state.players[player]
+                .inventory
+                .get(&Good::Food)
+                .copied()
+                .unwrap_or(0)
+                > 0
+    }
+
+    pub(crate) fn kitchen_storage_choice(player: usize) -> Command {
+        Command::ChooseImmediateCardEffect {
+            player,
+            source_card: CardId::KitchenTable,
+            option: ImmediateCardOption::StoreKitchenTableFood,
+        }
+    }
+
+    pub(crate) fn store_food_instead_of_baking(&mut self, player: usize) -> Result<(), RuleError> {
+        if !self.can_store_kitchen_food(player) {
+            return Err(RuleError::InvalidDecision(
+                "Kitchen Table needs one personal Food".into(),
+            ));
+        }
+        let source = self
+            .stored_good_source(player, CardId::KitchenTable)
+            .expect("live Kitchen Table");
+        let action_cause = self.active_action_conversion_cause(player);
+        let parent = if let Some(offer) = self.baking_observation() {
+            if offer.player != player
+                || !offer.may_decline
+                || offer.operation.is_some()
+                || matches!(offer.source, BakingSource::CropReceipt { .. })
+            {
+                return Err(RuleError::InvalidDecision(
+                    "no replaceable baking opportunity".into(),
+                ));
+            }
+            self.state.lifecycle.pop_front();
+            self.finish_current_bake();
+            offer.cause.event_id
+        } else {
+            if !self.state.lifecycle.is_empty() || self.state.baking.is_some() {
+                return Err(RuleError::ResolutionPending);
+            }
+            let pending = self
+                .state
+                .pending
+                .as_mut()
+                .filter(|pending| {
+                    pending.player == player
+                        && pending.space == "sow_and_bake"
+                        && pending.stage == Stage::ActionChoice
+                        && pending.progress.may_bake()
+                })
+                .ok_or_else(|| RuleError::InvalidDecision("no unused baking branch".into()))?;
+            pending.progress.complete_bake();
+            pending.action_event_id
+        };
+        let choice = self.operation("bake-substitution", Some(parent))?;
+        self.state.lifecycle_trace.push(LifecycleEvent {
+            round: self.state.round,
+            actor: Some(player),
+            operation: choice.clone(),
+            action_cause,
+            boundary: None,
+            subject: None,
+            result: Some(LifecycleResult::ImmediateCardChoice {
+                source_card: CardId::KitchenTable,
+                option: ImmediateCardOption::StoreKitchenTableFood,
+            }),
+        });
+        let payment = self.operation("goods-pay", Some(choice.event_id))?;
+        let mut steps = VecDeque::new();
+        Self::queue_operation(
+            &mut steps,
+            self.state.phase,
+            self.state.round,
+            &payment,
+            Some(player),
+            LifecycleEffect::ChangeStoredGood {
+                source,
+                good: Good::Food,
+                amount: 1,
+                change: crate::stored_goods::StoredGoodChange::BakingSubstitution {
+                    choice: choice.event_id,
+                },
+            },
+        );
+        for step in &mut steps {
+            step.event.action_cause = action_cause;
+            step.event.subject = Some(LifecycleSubject::StoredGoodPayment {
+                source,
+                good: Good::Food,
+                amount: 1,
+                from: GoodsSource::PlayerStock { player },
+                to: GoodsSource::CardStock {
+                    card: source.card,
+                    activation_event_id: source.event_id,
+                },
+            });
+        }
+        steps.append(&mut self.state.lifecycle);
+        self.state.lifecycle = steps;
+        self.refresh_lifecycle_state();
+        Ok(())
+    }
+
     pub(crate) fn baking_choices(&self, player: usize) -> Vec<Command> {
         let offer = self.baking_observation().expect("baking choice");
-        let mut actions = if offer.may_decline {
+        let mut actions = if offer.operation.is_none() {
             self.begin_bake_candidates(player)
         } else {
             vec![]
         };
+        if self.kitchen_table_required_bake_pending() {
+            if actions.is_empty() {
+                actions.push(Command::FinishBake { player });
+            }
+            return actions;
+        }
+        if offer.may_decline && self.can_store_kitchen_food(player) {
+            actions.push(Self::kitchen_storage_choice(player));
+        }
         actions.extend(self.card_conversion_candidates(player));
         actions.extend(self.raw_conversion_candidates(player));
         if let Some(remaining) = self.forced_baking_remaining(player) {
@@ -457,6 +590,13 @@ impl Game {
                 expected: offer.player,
                 actual: player,
             });
+        }
+        if self.kitchen_table_required_bake_pending()
+            && !self.begin_bake_candidates(player).is_empty()
+        {
+            return Err(RuleError::InvalidDecision(
+                "redeeming Kitchen Table requires a bake".into(),
+            ));
         }
         if self
             .forced_baking_remaining(player)

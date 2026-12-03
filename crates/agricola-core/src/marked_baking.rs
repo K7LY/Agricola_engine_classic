@@ -136,7 +136,8 @@ impl Game {
             .card_table
             .baking_marker()
             .is_some_and(|marker| marker.space == space)
-            && !self.begin_bake_candidates(player).is_empty()
+            && (!self.begin_bake_candidates(player).is_empty()
+                || self.can_store_kitchen_food(player))
     }
     pub(crate) fn queue_marked_action_choice(
         &mut self,

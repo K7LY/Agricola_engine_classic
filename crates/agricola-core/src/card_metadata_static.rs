@@ -1985,7 +1985,7 @@ static METADATA: [CardMetadata; 1033] = [
     CardMetadata { id: CardId(115031), source_id: "115031", kind: CardKind::MinorImprovement, deck: Some(Deck::Fr), min_players: None, bread_icon: false, pan_icon: false },
     CardMetadata { id: CardId(115032), source_id: "115032", kind: CardKind::MinorImprovement, deck: Some(Deck::Fr), min_players: None, bread_icon: false, pan_icon: false },
     CardMetadata { id: CardId(115033), source_id: "115033", kind: CardKind::MinorImprovement, deck: Some(Deck::Fr), min_players: None, bread_icon: false, pan_icon: false },
-    CardMetadata { id: CardId(115034), source_id: "115034", kind: CardKind::MinorImprovement, deck: Some(Deck::Fr), min_players: None, bread_icon: true, pan_icon: false },
+    CardMetadata { id: CardId(115034), source_id: "115034", kind: CardKind::MinorImprovement, deck: Some(Deck::Fr), min_players: None, bread_icon: false, pan_icon: false },
     CardMetadata { id: CardId(115035), source_id: "115035", kind: CardKind::MinorImprovement, deck: Some(Deck::Fr), min_players: None, bread_icon: false, pan_icon: false },
     CardMetadata { id: CardId(115036), source_id: "115036", kind: CardKind::MinorImprovement, deck: Some(Deck::Fr), min_players: None, bread_icon: false, pan_icon: false },
     CardMetadata { id: CardId(115037), source_id: "115037", kind: CardKind::MinorImprovement, deck: Some(Deck::Fr), min_players: None, bread_icon: false, pan_icon: false },

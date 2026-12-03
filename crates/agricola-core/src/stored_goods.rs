@@ -15,6 +15,9 @@ pub enum StoredGoodAction {
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
 pub enum StoredGoodChange {
     Deposit,
+    BakingSubstitution {
+        choice: u64,
+    },
     AuctionPayment {
         reservation_id: u64,
     },
@@ -59,7 +62,9 @@ pub enum PlacementPermission {
 }
 pub(crate) fn ledger_card_stock_good(card: CardId) -> Option<Good> {
     match card {
-        CardId::Bureaucrat | CardId::BountifulHarvest | CardId::OakCask => Some(Good::Food),
+        CardId::Bureaucrat | CardId::BountifulHarvest | CardId::OakCask | CardId::KitchenTable => {
+            Some(Good::Food)
+        }
         CardId::StoneBank => Some(Good::Stone),
         CardId::GrainSilo => Some(Good::Grain),
         CardId::BeanBasket => Some(Good::Vegetable),
@@ -130,6 +135,7 @@ impl Game {
                     change,
                 }) if *actual == source && *actual_good == good => match change {
                     StoredGoodChange::Deposit
+                    | StoredGoodChange::BakingSubstitution { .. }
                     | StoredGoodChange::SupplyDeposit { .. }
                     | StoredGoodChange::TriggeredSupplyDeposit { .. }
                     | StoredGoodChange::HarvestDeposit { .. } => {
@@ -648,6 +654,28 @@ impl Game {
                         "Golem round fuel source changed".into(),
                     ));
                 }
+            }
+            StoredGoodChange::BakingSubstitution { choice } => {
+                let accepted = self.state.lifecycle_trace.iter().any(|event| {
+                    event.boundary.is_none() && event.operation.event_id == choice
+                        && event.actor == Some(source.owner) && matches!(event.result,
+                            Some(LifecycleResult::ImmediateCardChoice {
+                                source_card: CardId::KitchenTable,
+                                option: ImmediateCardOption::StoreKitchenTableFood,
+                            }))
+                });
+                let already_deposited = self.state.lifecycle_trace.iter().any(|event| {
+                    event.boundary.is_none() && matches!(event.result,
+                        Some(LifecycleResult::StoredGoodChange {
+                            change: StoredGoodChange::BakingSubstitution { choice: used }, ..
+                        }) if used == choice)
+                });
+                if source.card != CardId::KitchenTable || amount != 1 || !accepted || already_deposited {
+                    return Err(RuleError::InvalidDecision("stale Kitchen Table baking substitution".into()));
+                }
+                self.stored_good_remaining(source, good).checked_add(amount)
+                    .ok_or_else(|| RuleError::InvalidDecision("Kitchen Table stock overflow".into()))?;
+                farm_actions::pay_inventory(&mut self.state.players[source.owner].inventory, &goods(&[(good, 1)]))?;
             }
             StoredGoodChange::Deposit => {
                 if source.card != CardId::Bureaucrat || amount > 3 || self.deposited(source) {
