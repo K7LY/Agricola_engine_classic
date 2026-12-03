@@ -5295,7 +5295,9 @@ impl Game {
                                 && source.trigger_event_id == context.operation.event_id)
                 }).count();
                 return if marks < baked as usize {
-                    crate::farm::CellId::all()
+                    actor
+                        .farm
+                        .active_cells()
                         .filter(|&room| actor.farm.can_mark_room(room, card))
                         .collect()
                 } else {
@@ -5359,7 +5361,8 @@ impl Game {
         let Some((before, after)) = extension else {
             return vec![];
         };
-        crate::farm::CellId::all()
+        after
+            .active_cells()
             .filter(|&room| {
                 !matches!(before.cell(room), Cell::Room)
                     && matches!(after.cell(room), Cell::Room)

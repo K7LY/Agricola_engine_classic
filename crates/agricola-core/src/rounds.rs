@@ -9782,9 +9782,8 @@ impl Game {
                     .empty_fields()
                     .into_iter()
                     .filter(|cell| {
-                        cell.neighbors()
-                            .iter()
-                            .any(|&neighbor| matches!(farm.cell(neighbor), crate::farm::Cell::Room))
+                        farm.neighbors(*cell)
+                            .any(|neighbor| matches!(farm.cell(neighbor), crate::farm::Cell::Room))
                     })
                     .collect();
                 let best = crate::final_housing_search::best_final_housing(

@@ -509,9 +509,11 @@ impl CardCultivationRule {
         if self.can_mix() { 0 } else { stack_slot }
     }
     fn valid_slot(self, slot: u8) -> bool {
-        slot < self.slots
-            && (!self.between_fields
-                || EdgeId::try_from(slot).is_ok_and(|edge| edge.cells().len() == 2))
+        if self.between_fields {
+            EdgeId::try_from(slot).is_ok()
+        } else {
+            slot < self.slots
+        }
     }
 
     fn has_site(self, farm: &Farm, slot: u8) -> bool {
@@ -521,11 +523,21 @@ impl CardCultivationRule {
         let Ok(edge) = EdgeId::try_from(slot) else {
             return false;
         };
-        let adjacent = edge.cells();
-        adjacent.len() == 2
-            && adjacent
-                .iter()
-                .all(|&cell| matches!(farm.cell(cell), Cell::Field { .. }))
+        let mut adjacent = farm.edge_cells(edge);
+        matches!((adjacent.next(), adjacent.next()), (Some(left), Some(right))
+            if matches!(farm.cell(left), Cell::Field { .. })
+                && matches!(farm.cell(right), Cell::Field { .. }))
+    }
+
+    fn available_slots(self, farm: &Farm) -> impl Iterator<Item = u8> + '_ {
+        (0..self.slots)
+            .chain(
+                self.between_fields
+                    .then(|| farm.farm_edges().map(u8::from))
+                    .into_iter()
+                    .flatten(),
+            )
+            .filter(move |&slot| self.has_site(farm, slot))
     }
 }
 pub(crate) fn card_cultivation(card: CardId) -> Option<CardCultivationRule> {
@@ -556,7 +568,7 @@ pub(crate) fn card_cultivation(card: CardId) -> Option<CardCultivationRule> {
             }),
             crate::cards::Modifier::VegetableFieldGaps => Some(CardCultivationRule {
                 crops: CultivationCrops::Only(Crop::Vegetable),
-                slots: EdgeId::COUNT,
+                slots: 0,
                 is_field: false,
                 between_fields: true,
             }),
@@ -635,10 +647,9 @@ impl SowBonuses {
         if self.room_adjacent
             && matches!(planting.crop, Crop::Grain | Crop::Vegetable)
             && let SowSite::FarmCell { cell } | SowSite::FarmStack { cell, .. } = planting.site
-            && cell
-                .neighbors()
-                .iter()
-                .any(|&neighbor| matches!(farm.cell(neighbor), Cell::Room))
+            && farm
+                .neighbors(cell)
+                .any(|neighbor| matches!(farm.cell(neighbor), Cell::Room))
         {
             extra = extra
                 .checked_add(if planting.crop == Crop::Grain { 2 } else { 1 })
@@ -651,8 +662,7 @@ impl SowBonuses {
             let stables = farm.stables();
             extra = extra
                 .checked_add(
-                    cell.neighbors()
-                        .iter()
+                    farm.neighbors(cell)
                         .filter(|cell| stables.contains(cell))
                         .count()
                         .min(2) as u32,
@@ -1190,7 +1200,7 @@ impl crate::Game {
         }
         for source in self.sowable_card_cultivations(player) {
             let rule = card_cultivation(source.source.card()).expect("active cultivation");
-            for slot in (0..rule.slots).filter(|&slot| rule.has_site(&actor.farm, slot)) {
+            for slot in rule.available_slots(&actor.farm) {
                 let stack = actor
                     .card_crops
                     .stacks
@@ -1388,16 +1398,14 @@ impl crate::Game {
             || (reed_nursery && !actor.farm.empty_fields().is_empty())
             || self.sowable_card_cultivations(player).any(|source| {
                 let rule = card_cultivation(source.source.card()).expect("active cultivation");
-                (0..rule.slots)
-                    .filter(|&slot| rule.has_site(&actor.farm, slot))
-                    .any(|slot| {
-                        actor.card_crops.empty(source.source.card(), slot)
-                            && rule
-                                .crops
-                                .options()
-                                .iter()
-                                .any(|crop| stock.get(&crop.good()).copied().unwrap_or(0) > 0)
-                    })
+                rule.available_slots(&actor.farm).any(|slot| {
+                    actor.card_crops.empty(source.source.card(), slot)
+                        && rule
+                            .crops
+                            .options()
+                            .iter()
+                            .any(|crop| stock.get(&crop.good()).copied().unwrap_or(0) > 0)
+                })
             })
     }
     pub(crate) fn harvest_sources(&self, player: usize) -> Vec<CropStackRef> {
@@ -3754,6 +3762,30 @@ mod tests {
             stock
         );
         assert_eq!(game.state.players[0].farm.scoring_field_count(), 0);
+    }
+
+    #[test]
+    fn fr_witches_dance_ground_opens_ditch_sites_on_new_and_former_boundary_edges() {
+        let farm = Farm::new();
+        let original = CellId::new(4, 0).unwrap();
+        let added = [CellId::at(5, 0).unwrap(), CellId::at(6, 0).unwrap()];
+        let expanded = farm
+            .change_farm_land(crate::farm::FarmLandChange::Extend { cells: added })
+            .unwrap();
+        let fields = expanded
+            .plan(FarmPlan::Plow {
+                cells: vec![original, added[0], added[1]],
+                source: crate::PlowSource::Ordinary,
+            })
+            .unwrap()
+            .0;
+        let ditch = card_cultivation(CardId::Ditch).unwrap();
+        let sites: Vec<_> = ditch.available_slots(&fields).collect();
+        assert_eq!(
+            sites,
+            [u8::from(original.edges()[1]), u8::from(added[0].edges()[1])]
+        );
+        assert!(sites.iter().all(|&slot| !ditch.has_site(&farm, slot)));
     }
 
     #[test]

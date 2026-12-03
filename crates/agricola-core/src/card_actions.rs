@@ -3814,7 +3814,7 @@ impl Game {
                         }
                         cards::Effect::ChooseParlorRoom => {
                             let farm = &self.state.players[pending.player].farm;
-                            let mut options: Vec<_> = farm::CellId::all()
+                            let mut options: Vec<_> = farm.active_cells()
                                 .filter(|&cell| matches!(farm.room_material(cell), Some(farm::HouseMaterial::Wood | farm::HouseMaterial::Clay)))
                                 .map(|cell| ImmediateCardOption::ParlorRoom {cell: Some(cell)}).collect();
                             if !options.is_empty() {

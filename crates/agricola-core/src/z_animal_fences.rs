@@ -1,6 +1,6 @@
 //! Card farm changes conserve physical pieces and bypass construction rewards.
 use super::*;
-use crate::farm::{AnimalPlacement, CellId, EdgeId};
+use crate::farm::{AnimalPlacement, CellId, EdgeId, FarmLandChange};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -17,6 +17,7 @@ pub enum FarmCardAction {
     ReturnWagonFort,
     PlaceHopsField,
     ConvertStableToFamilyRoom,
+    ChangeFarmLand,
     PlaceMaypole,
     TipMaypole,
     RearrangeFences,
@@ -58,6 +59,9 @@ pub enum FarmCardMovement {
     },
     ConvertStableToFamilyRoom {
         cell: CellId,
+    },
+    ChangeFarmLand {
+        change: FarmLandChange,
     },
     PlaceMaypole {
         cell: CellId,
@@ -101,6 +105,7 @@ impl FarmCardMovement {
             Self::ReturnWagonFort { .. } => FarmCardAction::ReturnWagonFort,
             Self::PlaceHopsField { .. } => FarmCardAction::PlaceHopsField,
             Self::ConvertStableToFamilyRoom { .. } => FarmCardAction::ConvertStableToFamilyRoom,
+            Self::ChangeFarmLand { .. } => FarmCardAction::ChangeFarmLand,
             Self::PlaceMaypole { .. } => FarmCardAction::PlaceMaypole,
             Self::TipMaypole {} => FarmCardAction::TipMaypole,
             Self::RearrangeFences { .. } => FarmCardAction::RearrangeFences,
@@ -120,6 +125,7 @@ impl FarmCardMovement {
             Self::ReturnWagonFort { .. } => "wagon-fort-return",
             Self::PlaceHopsField { .. } => "hops-field-place",
             Self::ConvertStableToFamilyRoom { .. } => "stable-room-convert",
+            Self::ChangeFarmLand { .. } => "farm-land-change",
             Self::PlaceMaypole { .. } => "maypole-place",
             Self::TipMaypole {} => "maypole-tip",
             Self::RearrangeFences { .. } => "fence-rearrange",
@@ -149,6 +155,12 @@ impl Game {
                 ))
         };
         match action {
+            FarmCardAction::ChangeFarmLand => actor
+                .farm
+                .farm_land_changes()
+                .into_iter()
+                .map(|change| FarmCardMovement::ChangeFarmLand { change })
+                .collect(),
             FarmCardAction::PlaceBonfire
                 if actor.farm.card_site(farm::FarmSiteCard::Bonfire).is_none() =>
             {
@@ -353,6 +365,9 @@ impl Game {
         let invalid = || RuleError::InvalidDecision("card farm movement is no longer legal".into());
         let before = &self.state.players[player].farm;
         let after = match movement {
+            FarmCardMovement::ChangeFarmLand { change } => {
+                before.change_farm_land(*change).map_err(|_| invalid())?
+            }
             FarmCardMovement::PlaceBonfire { cell } => before
                 .place_card_site(farm::FarmSiteCard::Bonfire, *cell)
                 .map_err(|_| invalid())?,
@@ -456,6 +471,7 @@ impl Game {
             return Err(invalid());
         }
         let card = match movement {
+            FarmCardMovement::ChangeFarmLand { .. } => CardId::WitchesDanceGround,
             FarmCardMovement::BurnBonfire {} | FarmCardMovement::PlaceBonfire { .. } => {
                 CardId::Bonfire
             }
@@ -558,6 +574,114 @@ mod tests {
         );
         game
     }
+    #[test]
+    fn fr_witches_dance_ground_chooses_cover_or_extension_and_scores_cloister_columns() {
+        let card = CardId::WitchesDanceGround;
+        let occupations = [
+            CardId::CloisterDweller,
+            CardId::Woodcutter,
+            CardId::Stonecutter,
+        ];
+        let mut game = Game::new(7, 0).unwrap();
+        game.state.card_table = crate::card_table::CardTable::new([
+            occupations.into_iter().chain([card]).collect(),
+            vec![],
+            vec![],
+            vec![],
+            vec![],
+        ])
+        .unwrap();
+        for occupation in occupations {
+            let prepared = game
+                .state
+                .card_table
+                .prepare_play(
+                    0,
+                    occupation,
+                    &Inventory::new(),
+                    cards::CostChoice::Resources,
+                    Some(0),
+                    1,
+                )
+                .unwrap();
+            let event = game.allocate_id().unwrap();
+            game.state.card_table.commit_play(prepared, event).unwrap();
+        }
+        apply(
+            &mut game,
+            Command::Place {
+                player: 0,
+                worker: 0,
+                space: "starting_player".into(),
+            },
+        );
+        until(&mut game, |game| {
+            game.state
+                .pending
+                .as_ref()
+                .is_some_and(|p| p.stage == Stage::ActionChoice)
+        });
+        apply(
+            &mut game,
+            Command::ChooseCard {
+                player: 0,
+                card,
+                cost: cards::CostChoice::Resources,
+            },
+        );
+        until(&mut game, |game| {
+            game.timing_observation().is_some_and(|timing| {
+                timing
+                    .choices
+                    .iter()
+                    .any(|choice| choice.source_card == card)
+            })
+        });
+        let key = game
+            .timing_observation()
+            .unwrap()
+            .choices
+            .into_iter()
+            .find(|choice| choice.source_card == card)
+            .unwrap()
+            .key;
+        let bonus_before = game.calculate_outcome().scores[0].cards;
+        let unused_before = game.state.players[0].farm.unused_cells().len();
+        let covered = [CellId::new(0, 1).unwrap(), CellId::new(0, 2).unwrap()];
+        let added = [CellId::at(0, -1).unwrap(), CellId::at(1, -1).unwrap()];
+        for (change, count, score) in [
+            (
+                FarmLandChange::Cover { cells: covered },
+                unused_before - 2,
+                bonus_before + 1,
+            ),
+            (
+                FarmLandChange::Extend { cells: added },
+                unused_before + 2,
+                bonus_before + 1,
+            ),
+        ] {
+            let mut resolved = game.clone();
+            let command = Command::ChooseEffectOption {
+                player: 0,
+                key,
+                option: EffectOption::FarmCardMovement {
+                    movement: FarmCardMovement::ChangeFarmLand { change },
+                },
+            };
+            assert!(resolved.legal_actions().contains(&command));
+            apply(&mut resolved, command);
+            until(&mut resolved, |game| {
+                game.state.pending.is_none() && game.state.lifecycle.is_empty()
+            });
+            assert_eq!(resolved.state.players[0].farm.unused_cells().len(), count);
+            assert_eq!(resolved.calculate_outcome().scores[0].cards, score);
+            let saved = serde_json::to_value(&resolved).unwrap();
+            let replayed: Game = serde_json::from_value(saved).unwrap();
+            assert_eq!(replayed, resolved);
+        }
+    }
+
     #[test]
     fn z_maypole_printed_play_chooses_cell_and_owner_tip_keeps_piece() {
         let mut game = play_fixture(CardId::Maypole);

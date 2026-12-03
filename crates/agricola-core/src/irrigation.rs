@@ -109,7 +109,7 @@ impl Game {
                     .farm
                     .empty_fields()
                     .contains(&seed.to)
-                || !seed.to.neighbors().contains(&seed.from)
+                || !plow.after.neighbors(seed.to).any(|cell| cell == seed.from)
             {
                 return Err(invalid(
                     "irrigation requires a distinct new adjacent empty field",
@@ -185,9 +185,9 @@ impl Game {
             .collect::<Vec<_>>();
         let mut candidates = Vec::new();
         for to in new {
-            let donors = to
-                .neighbors()
-                .into_iter()
+            let donors = plow
+                .after
+                .neighbors(to)
                 .flat_map(|from| {
                     plow.before
                         .field_stacks(from)

@@ -49,6 +49,13 @@ pub(crate) fn earned_card_points(
             continue;
         }
         let points = match event.result.as_ref() {
+            Some(LifecycleResult::CardFarmMovement {
+                movement:
+                    crate::z_animal_fences::FarmCardMovement::ChangeFarmLand {
+                        change: crate::farm::FarmLandChange::Extend { .. },
+                    },
+                ..
+            }) => 1,
             Some(LifecycleResult::DisasterDues {
                 outcome: crate::year_of_disaster::DisasterPayment::NegativePoint,
                 ..

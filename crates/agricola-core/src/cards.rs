@@ -2434,9 +2434,8 @@ fn empty_house_adjacent_fields(farm: &Farm) -> Vec<crate::farm::CellId> {
     farm.empty_fields()
         .into_iter()
         .filter(|cell| {
-            cell.neighbors()
-                .iter()
-                .any(|&neighbor| matches!(farm.cell(neighbor), crate::farm::Cell::Room))
+            farm.neighbors(*cell)
+                .any(|neighbor| matches!(farm.cell(neighbor), crate::farm::Cell::Room))
         })
         .collect()
 }
@@ -4238,6 +4237,7 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
         | CardId::MarriageCounselor
         | CardId::WoundedVeteran => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::ShelterInTheField => (CardKind::MinorImprovement, Inventory::new(), 0, 1),
+        CardId::WitchesDanceGround => (CardKind::MinorImprovement, Inventory::new(), 0, 0),
         CardId::MasterCarpenter => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::MeetingPost => (CardKind::MinorImprovement, Inventory::new(), 0, 1),
         CardId::MarketSquare => (CardKind::MinorImprovement, goods(&[(Wood, 2)]), 0, 1),
@@ -11625,6 +11625,14 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
                 d.abilities.push(give_back);
             }
         }
+        CardId::WitchesDanceGround => {
+            d.prerequisite = Prerequisite::Occupations { minimum: 3 };
+            let mut change = ability(Target::CardPlay, Selector::OwnerSourcePlay, vec![]);
+            change.effect = AbilityEffect::FarmCardAction {
+                action: crate::z_animal_fences::FarmCardAction::ChangeFarmLand,
+            };
+            d.abilities.push(change);
+        }
         CardId::Maypole => {
             d.modifiers.push(Modifier::EndScore {
                 rule: EndScoreRule::StandingMaypole { points: 2 },
@@ -15353,10 +15361,10 @@ fn improvements_in_play(owner: &ScorePlayerContext<'_>) -> usize {
 
 fn forms_rectangle(cells: impl Iterator<Item = crate::farm::CellId>) -> bool {
     let cells: BTreeSet<_> = cells.collect();
-    let bounds = |axis: fn(crate::farm::CellId) -> u8| {
+    let bounds = |axis: fn(crate::farm::CellId) -> i8| {
         let min = cells.iter().copied().map(axis).min()?;
         let max = cells.iter().copied().map(axis).max()?;
-        Some(usize::from(max - min + 1))
+        Some(usize::from(max.abs_diff(min)) + 1)
     };
     bounds(crate::farm::CellId::x)
         .zip(bounds(crate::farm::CellId::y))
@@ -15388,7 +15396,8 @@ fn end_score_points(
         EndScoreRule::Fixed { points } => *points,
         EndScoreRule::RectangularFieldsAndPastures => {
             let farm = owner.farm;
-            let fields = crate::farm::CellId::all()
+            let fields = farm
+                .active_cells()
                 .filter(|&cell| matches!(farm.cell(cell), crate::farm::Cell::Field { .. }));
             let pastures = farm
                 .pastures()
@@ -15431,8 +15440,8 @@ fn end_score_points(
                 [(2, 3), (3, 2)].into_iter().any(|(width, height)| {
                     (0..height).all(|dy| {
                         (0..width).all(|dx| {
-                            crate::farm::CellId::new(origin.x() + dx, origin.y() + dy)
-                                .is_ok_and(|cell| unused.contains(&cell))
+                            crate::farm::CellId::at(origin.x() + dx, origin.y() + dy)
+                                .is_some_and(|cell| unused.contains(&cell))
                         })
                     })
                 })
@@ -15518,13 +15527,13 @@ fn end_score_points(
             return Ok(-i32::try_from(owner.hand_size).map_err(|_| CardError::InvalidScoreContext)?);
         }
         EndScoreRule::UnusedHomeNeighbors => {
-            use crate::farm::{Cell, CellId};
+            use crate::farm::Cell;
             owner
                 .farm
                 .empty_cells()
                 .into_iter()
                 .filter(|cell| {
-                    CellId::all().any(|room| {
+                    owner.farm.active_cells().any(|room| {
                         matches!(owner.farm.cell(room), Cell::Room)
                             && cell.x().abs_diff(room.x()) <= 1
                             && cell.y().abs_diff(room.y()) <= 1
@@ -15533,12 +15542,16 @@ fn end_score_points(
                 .count() as u32
         }
         EndScoreRule::UniformFarmColumns => {
-            use crate::farm::{Cell, CellId};
+            use crate::farm::Cell;
 
             let pastures = owner.farm.pastures();
             (0..5)
                 .filter(|&x| {
-                    let column = [0, 1, 2].map(|y| CellId::new(x, y).expect("valid farm cell"));
+                    let column: Vec<_> = owner
+                        .farm
+                        .original_cells()
+                        .filter(|&cell| cell.x() == x)
+                        .collect();
                     column
                         .iter()
                         .all(|&cell| matches!(owner.farm.cell(cell), Cell::Room))
@@ -15795,7 +15808,7 @@ fn end_score_points(
         },
         EndScoreRule::EmptyFieldsAdjacentToSite { site } => {
             owner.farm.card_site(*site).map_or(0, |cell| {
-                let neighbors = cell.neighbors();
+                let neighbors: Vec<_> = owner.farm.neighbors(cell).collect();
                 owner
                     .farm
                     .empty_fields()
@@ -15816,7 +15829,7 @@ fn end_score_points(
             let fields = owner.farm.fields();
             let isolated = fields
                 .iter()
-                .filter(|cell| cell.neighbors().iter().all(|n| !fields.contains(n)))
+                .filter(|cell| owner.farm.neighbors(**cell).all(|n| !fields.contains(&n)))
                 .count() as u32;
             isolated.saturating_sub(2).min(3)
         }
@@ -15825,8 +15838,9 @@ fn end_score_points(
             let endpoints = fields
                 .iter()
                 .filter(|cell| {
-                    cell.neighbors()
-                        .into_iter()
+                    owner
+                        .farm
+                        .neighbors(**cell)
                         .filter(|neighbor| fields.contains(neighbor))
                         .count()
                         == 1

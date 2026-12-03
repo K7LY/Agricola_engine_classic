@@ -44,15 +44,16 @@ impl IslandsFood {
         let (x, y) = (anchor.x(), anchor.y());
         Some([
             anchor,
-            CellId::new(x + 1, y).ok()?,
-            CellId::new(x, y + 1).ok()?,
-            CellId::new(x + 1, y + 1).ok()?,
+            CellId::at(x + 1, y)?,
+            CellId::at(x, y + 1)?,
+            CellId::at(x + 1, y + 1)?,
         ])
     }
 
     pub(crate) fn place(farm: &Farm, activation_event_id: u64) -> Option<Self> {
         let unused = farm.unused_cells();
-        let junctions: Vec<_> = CellId::all()
+        let junctions: Vec<_> = farm
+            .active_cells()
             .filter(|&anchor| {
                 Self::cells(anchor)
                     .is_some_and(|cells| cells.iter().all(|cell| unused.contains(cell)))

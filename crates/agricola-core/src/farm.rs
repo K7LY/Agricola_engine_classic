@@ -29,15 +29,28 @@ fn invalid(message: &str) -> FarmError {
     FarmError::InvalidPlan(message.into())
 }
 
-/// Row-major cell index: x + 5*y, with the origin at the upper left.
+const FARM_WIDTH: i8 = 5;
+const FARM_HEIGHT: i8 = 3;
+const ORIGINAL_CELLS: u8 = 15;
+const ANNEX_ID_START: u8 = 64;
+const ANNEX_MARGIN: i8 = 2;
+const ANNEX_WIDTH: i8 = FARM_WIDTH + 2 * ANNEX_MARGIN;
+const ANNEX_HEIGHT: i8 = FARM_HEIGHT + 2 * ANNEX_MARGIN;
+
+/// Original cells keep their row-major wire IDs. Extra cells use reserved IDs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(try_from = "u8", into = "u8")]
 pub struct CellId(u8);
 impl TryFrom<u8> for CellId {
     type Error = FarmError;
     fn try_from(value: u8) -> Result<Self, Self::Error> {
-        if value < 15 {
-            Ok(Self(value))
+        let cell = Self(value);
+        if cell.is_original()
+            || (ANNEX_ID_START..ANNEX_ID_START + (ANNEX_WIDTH * ANNEX_HEIGHT) as u8)
+                .contains(&value)
+                && Self::at(cell.x(), cell.y()) == Some(cell)
+        {
+            Ok(cell)
         } else {
             Err(FarmError::InvalidCell(value))
         }
@@ -50,8 +63,8 @@ impl From<CellId> for u8 {
 }
 impl CellId {
     pub fn new(x: u8, y: u8) -> Result<Self, FarmError> {
-        if x < 5 && y < 3 {
-            Ok(Self(y * 5 + x))
+        if x < FARM_WIDTH as u8 && y < FARM_HEIGHT as u8 {
+            Ok(Self(y * FARM_WIDTH as u8 + x))
         } else {
             Err(invalid("cell coordinates must be x<5 and y<3"))
         }
@@ -59,43 +72,82 @@ impl CellId {
     pub fn index(self) -> usize {
         usize::from(self.0)
     }
-    pub fn x(self) -> u8 {
-        self.0 % 5
+    pub fn is_original(self) -> bool {
+        self.0 < ORIGINAL_CELLS
     }
-    pub fn y(self) -> u8 {
-        self.0 / 5
+    pub fn x(self) -> i8 {
+        self.coordinates().0
+    }
+    pub fn y(self) -> i8 {
+        self.coordinates().1
     }
     pub fn all() -> impl Iterator<Item = Self> {
-        (0..15).map(Self)
+        (0..ORIGINAL_CELLS).map(Self)
     }
     pub fn neighbors(self) -> Vec<Self> {
-        Self::all()
-            .filter(|c| self.x().abs_diff(c.x()) + self.y().abs_diff(c.y()) == 1)
+        self.adjacent_cells()
+            .filter(|cell| !self.is_original() || cell.is_original())
             .collect()
     }
-    /// Top, right, bottom, left. The outer farm edge requires real fences too.
+    fn coordinates(self) -> (i8, i8) {
+        if self.is_original() {
+            (
+                (self.0 % FARM_WIDTH as u8) as i8,
+                (self.0 / FARM_WIDTH as u8) as i8,
+            )
+        } else {
+            let index = (self.0 - ANNEX_ID_START) as i8;
+            (
+                index % ANNEX_WIDTH - ANNEX_MARGIN,
+                index / ANNEX_WIDTH - ANNEX_MARGIN,
+            )
+        }
+    }
+    pub(crate) fn at(x: i8, y: i8) -> Option<Self> {
+        if (0..FARM_WIDTH).contains(&x) && (0..FARM_HEIGHT).contains(&y) {
+            Some(Self((y * FARM_WIDTH + x) as u8))
+        } else if (-ANNEX_MARGIN..FARM_WIDTH + ANNEX_MARGIN).contains(&x)
+            && (-ANNEX_MARGIN..FARM_HEIGHT + ANNEX_MARGIN).contains(&y)
+        {
+            let index = (y + ANNEX_MARGIN) * ANNEX_WIDTH + x + ANNEX_MARGIN;
+            Some(Self(ANNEX_ID_START + index as u8))
+        } else {
+            None
+        }
+    }
+    fn adjacent_cells(self) -> impl Iterator<Item = Self> {
+        let (x, y) = self.coordinates();
+        [(x, y - 1), (x - 1, y), (x + 1, y), (x, y + 1)]
+            .into_iter()
+            .filter_map(|(x, y)| Self::at(x, y))
+    }
+    /// Top, right, bottom, left. Adjacent original and added cells share an edge ID.
     pub fn edges(self) -> [EdgeId; 4] {
-        let x = self.x();
-        let y = self.y();
+        let (x, y) = self.coordinates();
         [
-            EdgeId(y * 5 + x),
-            EdgeId(20 + y * 6 + x + 1),
-            EdgeId((y + 1) * 5 + x),
-            EdgeId(20 + y * 6 + x),
+            EdgeId::horizontal(x, y),
+            EdgeId::vertical(x + 1, y),
+            EdgeId::horizontal(x, y + 1),
+            EdgeId::vertical(x, y),
         ]
     }
 }
 
-/// Horizontal edges 0..20 (row-major, 5 columns), then vertical 20..38
-/// (row-major, 6 columns). Each physical fence has exactly one identifier.
+/// Original horizontal edges use IDs 0–19 and vertical edges use 20–37.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(try_from = "u8", into = "u8")]
 pub struct EdgeId(u8);
 impl TryFrom<u8> for EdgeId {
     type Error = FarmError;
     fn try_from(value: u8) -> Result<Self, Self::Error> {
-        if value < EdgeId::COUNT {
-            Ok(Self(value))
+        let edge = Self(value);
+        if value < Self::COUNT
+            || (ANNEX_ID_START..Self::ANNEX_END).contains(&value)
+                && edge
+                    .adjacent_cells()
+                    .any(|cell| cell.edges().contains(&edge))
+        {
+            Ok(edge)
         } else {
             Err(FarmError::InvalidEdge(value))
         }
@@ -108,20 +160,55 @@ impl From<EdgeId> for u8 {
 }
 impl EdgeId {
     pub(crate) const COUNT: u8 = 38;
+    const ANNEX_VERTICAL: u8 = ANNEX_ID_START + (ANNEX_WIDTH * (ANNEX_HEIGHT + 1)) as u8;
+    const ANNEX_END: u8 = Self::ANNEX_VERTICAL + ((ANNEX_WIDTH + 1) * ANNEX_HEIGHT) as u8;
 
+    fn horizontal(x: i8, y: i8) -> Self {
+        if (0..FARM_WIDTH).contains(&x) && (0..=FARM_HEIGHT).contains(&y) {
+            Self((y * FARM_WIDTH + x) as u8)
+        } else {
+            Self(ANNEX_ID_START + ((y + ANNEX_MARGIN) * ANNEX_WIDTH + x + ANNEX_MARGIN) as u8)
+        }
+    }
+    fn vertical(x: i8, y: i8) -> Self {
+        if (0..=FARM_WIDTH).contains(&x) && (0..FARM_HEIGHT).contains(&y) {
+            Self((20 + y * (FARM_WIDTH + 1) + x) as u8)
+        } else {
+            Self(
+                Self::ANNEX_VERTICAL
+                    + ((y + ANNEX_MARGIN) * (ANNEX_WIDTH + 1) + x + ANNEX_MARGIN) as u8,
+            )
+        }
+    }
+    fn adjacent_cells(self) -> impl Iterator<Item = CellId> {
+        fn position(index: u8, width: i8, offset: i8) -> (i8, i8) {
+            (
+                (index % width as u8) as i8 - offset,
+                (index / width as u8) as i8 - offset,
+            )
+        }
+        let (vertical, (x, y)) = match self.0 {
+            id @ 0..20 => (false, position(id, FARM_WIDTH, 0)),
+            id @ 20..Self::COUNT => (true, position(id - 20, FARM_WIDTH + 1, 0)),
+            id if id < Self::ANNEX_VERTICAL => (
+                false,
+                position(id - ANNEX_ID_START, ANNEX_WIDTH, ANNEX_MARGIN),
+            ),
+            id => (
+                true,
+                position(id - Self::ANNEX_VERTICAL, ANNEX_WIDTH + 1, ANNEX_MARGIN),
+            ),
+        };
+        let other = if vertical { (x - 1, y) } else { (x, y - 1) };
+        [other, (x, y)]
+            .into_iter()
+            .filter_map(|(x, y)| CellId::at(x, y))
+    }
     pub fn cells(self) -> Vec<CellId> {
-        CellId::all()
-            .filter(|c| c.edges().contains(&self))
+        self.adjacent_cells()
+            .filter(|cell| self.0 >= Self::COUNT || cell.is_original())
             .collect()
     }
-}
-
-fn room_edge(edge: EdgeId, farm: &[Cell; 15]) -> bool {
-    let cells = edge.cells();
-    cells.len() == 2
-        && cells
-            .iter()
-            .all(|cell| matches!(farm[cell.index()], Cell::Room))
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
@@ -187,6 +274,7 @@ pub struct CropStack {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Cell {
+    OutsideFarm,
     Maypole { standing: bool },
     Empty,
     Room,
@@ -197,12 +285,14 @@ impl<'de> Deserialize<'de> for Cell {
         #[derive(Deserialize)]
         #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
         enum Input {
+            OutsideFarm {},
             Maypole { standing: bool },
             Empty {},
             Room {},
             Field { id: FieldId, stacks: Vec<CropStack> },
         }
         Ok(match Input::deserialize(deserializer)? {
+            Input::OutsideFarm {} => Self::OutsideFarm,
             Input::Maypole { standing } => Self::Maypole { standing },
             Input::Empty {} => Self::Empty,
             Input::Room {} => Self::Room,
@@ -318,6 +408,43 @@ pub struct CosmographyMarkers {
     pub stone: Option<CellId>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum FarmLandChange {
+    Cover { cells: [CellId; 2] },
+    Extend { cells: [CellId; 2] },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+enum FarmLandPatch {
+    Covered { cells: [CellId; 2] },
+    Added { cells: [(CellId, Cell); 2] },
+}
+
+impl FarmLandPatch {
+    fn covered(&self) -> &[CellId] {
+        match self {
+            Self::Covered { cells } => cells,
+            Self::Added { .. } => &[],
+        }
+    }
+
+    fn added(&self) -> &[(CellId, Cell)] {
+        match self {
+            Self::Covered { .. } => &[],
+            Self::Added { cells } => cells,
+        }
+    }
+
+    fn added_mut(&mut self) -> &mut [(CellId, Cell)] {
+        match self {
+            Self::Covered { .. } => &mut [],
+            Self::Added { cells } => cells,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct FarmState {
@@ -326,6 +453,8 @@ struct FarmState {
     detached_pastures: Vec<DetachedPasture>,
     material: HouseMaterial,
     cells: [Cell; 15],
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    land_patch: Option<FarmLandPatch>,
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     stone_rooms: BTreeSet<CellId>,
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
@@ -797,6 +926,7 @@ impl Farm {
             landscape_fields: None,
             material: HouseMaterial::Wood,
             cells,
+            land_patch: None,
             stone_rooms: BTreeSet::new(),
             fenced_rooms: BTreeSet::new(),
             stables: BTreeSet::new(),
@@ -816,7 +946,7 @@ impl Farm {
     }
     /// A Maypole consumes its cell and one physical piece for the rest of the game.
     pub fn maypole(&self) -> Option<(CellId, bool)> {
-        CellId::all().find_map(|cell| match self.cell(cell) {
+        self.active_cells().find_map(|cell| match self.cell(cell) {
             Cell::Maypole { standing } => Some((cell, *standing)),
             _ => None,
         })
@@ -1138,7 +1268,7 @@ impl Farm {
             ));
         }
         let mut next = self.clone();
-        next.0.cells[cell.index()] = Cell::Maypole { standing: true };
+        *next.cell_mut(cell) = Cell::Maypole { standing: true };
         self.validate_poppy_transition(&mut next)?;
         Ok(next)
     }
@@ -1147,7 +1277,7 @@ impl Farm {
             return Err(invalid("Maypole must be standing"));
         };
         let mut next = self.clone();
-        next.0.cells[cell.index()] = Cell::Maypole { standing: false };
+        *next.cell_mut(cell) = Cell::Maypole { standing: false };
         Ok(next)
     }
     /// Rearrangement conserves real fences and validates the final geometry atomically.
@@ -1217,9 +1347,203 @@ impl Farm {
     pub fn material(&self) -> HouseMaterial {
         self.0.material
     }
-    pub fn cell(&self, cell: CellId) -> &Cell {
-        &self.0.cells[cell.index()]
+    fn covered_cells(&self) -> &[CellId] {
+        self.0
+            .land_patch
+            .as_ref()
+            .map_or(&[], FarmLandPatch::covered)
     }
+
+    fn added_cells(&self) -> &[(CellId, Cell)] {
+        self.0.land_patch.as_ref().map_or(&[], FarmLandPatch::added)
+    }
+
+    pub fn original_cells(&self) -> impl Iterator<Item = CellId> + '_ {
+        CellId::all().filter(|cell| !self.covered_cells().contains(cell))
+    }
+
+    pub fn active_cells(&self) -> impl Iterator<Item = CellId> + '_ {
+        self.original_cells()
+            .chain(self.added_cells().iter().map(|(cell, _)| *cell))
+    }
+
+    pub fn has_cell(&self, cell: CellId) -> bool {
+        if cell.is_original() {
+            !self.covered_cells().contains(&cell)
+        } else {
+            self.added_cells()
+                .iter()
+                .any(|(candidate, _)| *candidate == cell)
+        }
+    }
+
+    pub fn neighbors(&self, cell: CellId) -> impl Iterator<Item = CellId> + '_ {
+        cell.adjacent_cells()
+            .filter(move |&neighbor| self.has_cell(neighbor))
+    }
+
+    pub fn edge_cells(&self, edge: EdgeId) -> impl Iterator<Item = CellId> + '_ {
+        edge.adjacent_cells()
+            .filter(move |&cell| self.has_cell(cell))
+    }
+
+    pub(crate) fn farm_edges(&self) -> impl Iterator<Item = EdgeId> + '_ {
+        (0..EdgeId::COUNT)
+            .map(EdgeId)
+            .filter(|&edge| self.0.land_patch.is_none() || self.edge_cells(edge).next().is_some())
+            .chain(self.added_cells().iter().flat_map(move |(cell, _)| {
+                cell.edges().into_iter().filter(move |&edge| {
+                    edge.0 >= EdgeId::COUNT && self.edge_cells(edge).next() == Some(*cell)
+                })
+            }))
+    }
+
+    fn room_edge(&self, edge: EdgeId) -> bool {
+        let mut cells = self.edge_cells(edge);
+        cells
+            .next()
+            .is_some_and(|cell| matches!(self.cell(cell), Cell::Room))
+            && cells
+                .next()
+                .is_some_and(|cell| matches!(self.cell(cell), Cell::Room))
+    }
+
+    pub fn cell(&self, cell: CellId) -> &Cell {
+        if cell.is_original() {
+            if self.covered_cells().contains(&cell) {
+                &Cell::OutsideFarm
+            } else {
+                &self.0.cells[cell.index()]
+            }
+        } else {
+            self.added_cells()
+                .iter()
+                .find_map(|(id, state)| (*id == cell).then_some(state))
+                .unwrap_or(&Cell::OutsideFarm)
+        }
+    }
+
+    fn cell_mut(&mut self, cell: CellId) -> &mut Cell {
+        if cell.is_original() {
+            debug_assert!(!self.covered_cells().contains(&cell));
+            &mut self.0.cells[cell.index()]
+        } else {
+            self.0
+                .land_patch
+                .as_mut()
+                .expect("added farmyard cell")
+                .added_mut()
+                .iter_mut()
+                .find(|(id, _)| *id == cell)
+                .map(|(_, state)| state)
+                .expect("validated added farmyard cell")
+        }
+    }
+
+    fn cell_states_mut(&mut self) -> impl Iterator<Item = &mut Cell> {
+        self.0.cells.iter_mut().chain(
+            self.0
+                .land_patch
+                .iter_mut()
+                .flat_map(FarmLandPatch::added_mut)
+                .map(|(_, cell)| cell),
+        )
+    }
+
+    fn legal_annex(cells: &[CellId; 2]) -> bool {
+        cells[0] < cells[1]
+            && cells.iter().all(|cell| !cell.is_original())
+            && cells[0].adjacent_cells().any(|cell| cell == cells[1])
+            && cells
+                .iter()
+                .any(|cell| cell.adjacent_cells().any(CellId::is_original))
+    }
+
+    pub(crate) fn farm_land_changes(&self) -> Vec<FarmLandChange> {
+        if self.0.land_patch.is_some() {
+            return vec![];
+        }
+        let unused = self.unused_cells();
+        let mut options: Vec<_> = unused
+            .iter()
+            .flat_map(|&first| {
+                let unused = &unused;
+                first
+                    .neighbors()
+                    .into_iter()
+                    .filter(move |&second| second > first && unused.contains(&second))
+                    .map(move |second| FarmLandChange::Cover {
+                        cells: [first, second],
+                    })
+            })
+            .collect();
+        let extensions: BTreeSet<_> = CellId::all()
+            .flat_map(CellId::adjacent_cells)
+            .filter(|first| !first.is_original())
+            .flat_map(|first| {
+                first.adjacent_cells().map(move |second| {
+                    let mut cells = [first, second];
+                    cells.sort_unstable();
+                    cells
+                })
+            })
+            .filter(Self::legal_annex)
+            .collect();
+        options.extend(
+            extensions
+                .into_iter()
+                .map(|cells| FarmLandChange::Extend { cells }),
+        );
+        options
+    }
+
+    pub(crate) fn change_farm_land(&self, change: FarmLandChange) -> Result<Self, FarmError> {
+        let mut after = self.clone();
+        if after.0.land_patch.is_some() {
+            return Err(invalid("farm land was already changed"));
+        }
+        after.0.land_patch = Some(match change {
+            FarmLandChange::Cover { cells } => {
+                let unused = self.unused_cells();
+                if cells[0] >= cells[1]
+                    || !cells.iter().all(|cell| unused.contains(cell))
+                    || !self.neighbors(cells[0]).any(|cell| cell == cells[1])
+                {
+                    return Err(invalid("cover two adjacent unused farm spaces"));
+                }
+                after
+                    .0
+                    .purpose_markers
+                    .retain(|cell, _| !cells.contains(cell));
+                after.0.poppy_fields.retain(|cell| !cells.contains(cell));
+                if let Some(markers) = &mut after.0.cosmography {
+                    markers.reed = markers.reed.filter(|cell| !cells.contains(cell));
+                    markers.stone = markers.stone.filter(|cell| !cells.contains(cell));
+                    if markers.reed.is_none() && markers.stone.is_none() {
+                        after.0.cosmography = None;
+                    }
+                }
+                FarmLandPatch::Covered { cells }
+            }
+            FarmLandChange::Extend { cells } if Self::legal_annex(&cells) => FarmLandPatch::Added {
+                cells: cells.map(|cell| (cell, Cell::Empty)),
+            },
+            FarmLandChange::Extend { .. } => {
+                return Err(invalid("add two adjacent farm spaces beside the farm"));
+            }
+        });
+        if matches!(change, FarmLandChange::Cover { .. }) {
+            let active_edges: BTreeSet<_> = after.farm_edges().collect();
+            after.0.fences.retain(|edge| active_edges.contains(edge));
+            after
+                .0
+                .incomplete_fences
+                .retain(|edge| active_edges.contains(edge));
+        }
+        after.validate()?;
+        Ok(after)
+    }
+
     pub fn room_material(&self, cell: CellId) -> Option<HouseMaterial> {
         matches!(self.cell(cell), Cell::Room).then(|| {
             if self.0.stone_rooms.contains(&cell) {
@@ -1260,9 +1584,8 @@ impl Farm {
             .count() as u32
     }
     pub(crate) fn available_skybridge_edges(&self) -> impl Iterator<Item = EdgeId> + '_ {
-        (0..EdgeId::COUNT).map(EdgeId).filter(|&edge| {
-            room_edge(edge, &self.0.cells)
-                && !self.0.skybridges.iter().any(|marker| marker.edge == edge)
+        self.farm_edges().filter(|&edge| {
+            self.room_edge(edge) && !self.0.skybridges.iter().any(|marker| marker.edge == edge)
         })
     }
     pub(crate) fn place_skybridge(
@@ -1307,6 +1630,7 @@ impl Farm {
         self.0
             .cells
             .iter()
+            .chain(self.added_cells().iter().map(|(_, cell)| cell))
             .filter(|c| matches!(c, Cell::Room))
             .count()
     }
@@ -1358,7 +1682,7 @@ impl Farm {
             .map(|(farm, _)| farm)
     }
     pub fn fields(&self) -> Vec<CellId> {
-        CellId::all()
+        self.active_cells()
             .filter(|c| matches!(self.cell(*c), Cell::Field { .. }))
             .collect()
     }
@@ -1369,16 +1693,17 @@ impl Farm {
         }
     }
     pub(crate) fn has_grain_square(&self) -> bool {
-        (0..4).any(|x| {
-            (0..2).any(|y| {
-                [(x, y), (x + 1, y), (x, y + 1), (x + 1, y + 1)]
-                    .into_iter()
-                    .all(|(x, y)| {
-                        self.field_stacks(CellId::new(x, y).expect("square within the farm"))
+        self.fields().into_iter().any(|anchor| {
+            let (x, y) = (anchor.x(), anchor.y());
+            [(x, y), (x + 1, y), (x, y + 1), (x + 1, y + 1)]
+                .into_iter()
+                .all(|(x, y)| {
+                    CellId::at(x, y).is_some_and(|cell| {
+                        self.field_stacks(cell)
                             .iter()
                             .any(|stack| stack.crop == Crop::Grain)
                     })
-            })
+                })
         })
     }
 
@@ -1415,7 +1740,7 @@ impl Farm {
             return Err(invalid("only an empty ordinary field can be returned"));
         }
         let mut next = self.clone();
-        next.0.cells[field.index()] = Cell::Empty;
+        *next.cell_mut(field) = Cell::Empty;
         self.validate_poppy_transition(&mut next)?;
         Ok(next)
     }
@@ -1423,7 +1748,7 @@ impl Farm {
         &self,
         maximum: u32,
     ) -> impl Iterator<Item = FarmPlan> + '_ {
-        CellId::all().filter_map(move |cell| {
+        self.active_cells().filter_map(move |cell| {
             if !matches!(self.cell(cell), Cell::Empty)
                 || self.0.purpose_markers.contains_key(&cell)
                 || self.is_pasture_cell(cell)
@@ -1480,7 +1805,7 @@ impl Farm {
             let mut group = 1;
             let mut visit = vec![first];
             while let Some(cell) = visit.pop() {
-                for neighbor in cell.neighbors() {
+                for neighbor in self.neighbors(cell) {
                     if remaining.remove(&neighbor) {
                         group += 1;
                         visit.push(neighbor);
@@ -1553,10 +1878,9 @@ impl Farm {
     }
     fn house_wall(&self, edge: EdgeId) -> bool {
         self.0.shared_wall_source.is_some()
-            && edge
-                .cells()
-                .iter()
-                .any(|cell| matches!(self.cell(*cell), Cell::Room))
+            && self
+                .edge_cells(edge)
+                .any(|cell| matches!(self.cell(cell), Cell::Room))
     }
     fn pasture_boundary_fences(&self) -> BTreeSet<EdgeId> {
         let pastures = self.pastures();
@@ -1565,9 +1889,9 @@ impl Farm {
             .iter()
             .copied()
             .filter(|edge| {
-                edge.cells().iter().any(|cell| {
-                    self.0.fenced_rooms.contains(cell)
-                        || pastures.iter().any(|pasture| pasture.cells.contains(cell))
+                self.edge_cells(*edge).any(|cell| {
+                    self.0.fenced_rooms.contains(&cell)
+                        || pastures.iter().any(|pasture| pasture.cells.contains(&cell))
                 })
             })
             .collect()
@@ -1609,7 +1933,7 @@ impl Farm {
     }
     fn empty_cell_iter(&self) -> impl Iterator<Item = CellId> + '_ {
         let pastures = self.pastures();
-        CellId::all().filter(move |cell| {
+        self.active_cells().filter(move |cell| {
             matches!(self.cell(*cell), Cell::Empty)
                 && !self.0.stables.contains(cell)
                 && !self.0.purpose_markers.contains_key(cell)
@@ -1630,8 +1954,7 @@ impl Farm {
         cells
     }
     fn adjacent_to_room(&self, cell: CellId) -> bool {
-        cell.neighbors()
-            .into_iter()
+        self.neighbors(cell)
             .any(|neighbor| matches!(self.cell(neighbor), Cell::Room))
     }
 
@@ -1678,7 +2001,7 @@ impl Farm {
         let fields = self.fields();
         self.construction_empty_cells()
             .into_iter()
-            .filter(|c| fields.is_empty() || c.neighbors().iter().any(|n| fields.contains(n)))
+            .filter(|c| fields.is_empty() || self.neighbors(*c).any(|n| fields.contains(&n)))
             .collect()
     }
     pub fn legal_stable_cells(&self) -> Vec<CellId> {
@@ -1686,7 +2009,7 @@ impl Farm {
             return vec![];
         }
         let locked = !self.0.poppy_fields.is_empty() && self.unused_cells().len() > 1;
-        CellId::all()
+        self.active_cells()
             .filter(|cell| !locked || !self.0.poppy_fields.contains(cell))
             .filter(|c| {
                 matches!(self.cell(*c), Cell::Empty)
@@ -2022,7 +2345,8 @@ impl Farm {
     /// required outer boundary, and optional internal separators. `plan` is
     /// still the final oracle for the completed edge set.
     pub fn legal_fence_plans(&self, maximum_new_fences: u32) -> Vec<FarmPlan> {
-        let eligible: Vec<_> = CellId::all()
+        let eligible: Vec<_> = self
+            .active_cells()
             .filter(|&cell| {
                 matches!(self.cell(cell), Cell::Empty)
                     && !matches!(
@@ -2056,14 +2380,19 @@ impl Farm {
             if required.len() > 15 {
                 continue;
             }
-            let separators: Vec<_> = (0..38)
-                .map(EdgeId)
+            let separators: Vec<_> = self
+                .farm_edges()
                 .filter(|edge| {
-                    !required.contains(edge)
-                        && edge.cells().len() == 2
-                        && (edge.cells().iter().all(|cell| region.contains(cell))
-                            || (self.house_wall(*edge)
-                                && edge.cells().iter().any(|cell| region.contains(cell))))
+                    if required.contains(edge) {
+                        return false;
+                    }
+                    let mut cells = self.edge_cells(*edge);
+                    let (Some(left), Some(right)) = (cells.next(), cells.next()) else {
+                        return false;
+                    };
+                    let left = region.contains(&left);
+                    let right = region.contains(&right);
+                    left && right || self.house_wall(*edge) && (left || right)
                 })
                 .collect();
             let mandatory_new = required.difference(&existing).count();
@@ -2089,7 +2418,7 @@ impl Farm {
         &self,
         maximum: u32,
     ) -> impl Iterator<Item = (Vec<EdgeId>, Farm)> + '_ {
-        CellId::all().filter_map(move |room| {
+        self.active_cells().filter_map(move |room| {
             if !matches!(self.cell(room), Cell::Room) || self.0.fenced_rooms.contains(&room) {
                 return None;
             }
@@ -2141,7 +2470,8 @@ impl Farm {
 
     /// Exact short-circuiting existence check used while listing action spaces.
     pub fn has_legal_fence_plan(&self, maximum_new_fences: u32) -> bool {
-        let eligible: Vec<_> = CellId::all()
+        let eligible: Vec<_> = self
+            .active_cells()
             .filter(|&cell| {
                 matches!(self.cell(cell), Cell::Empty)
                     && !matches!(
@@ -2174,14 +2504,19 @@ impl Farm {
             if required.len() > 15 {
                 continue;
             }
-            let separators: Vec<_> = (0..38)
-                .map(EdgeId)
+            let separators: Vec<_> = self
+                .farm_edges()
                 .filter(|edge| {
-                    !required.contains(edge)
-                        && edge.cells().len() == 2
-                        && (edge.cells().iter().all(|cell| region.contains(cell))
-                            || (self.house_wall(*edge)
-                                && edge.cells().iter().any(|cell| region.contains(cell))))
+                    if required.contains(edge) {
+                        return false;
+                    }
+                    let mut cells = self.edge_cells(*edge);
+                    let (Some(left), Some(right)) = (cells.next(), cells.next()) else {
+                        return false;
+                    };
+                    let left = region.contains(&left);
+                    let right = region.contains(&right);
+                    left && right || self.house_wall(*edge) && (left || right)
                 })
                 .collect();
             let mandatory_new = required.difference(&existing).count();
@@ -2307,11 +2642,12 @@ impl Farm {
                             "room requires an empty unfenced cell without a stable",
                         ));
                     }
-                    next.0.cells[cell.index()] = Cell::Room;
+                    *next.cell_mut(*cell) = Cell::Room;
                     next.0.purpose_markers.remove(cell);
                 }
                 if !connected(
-                    &CellId::all()
+                    &self
+                        .active_cells()
                         .filter(|c| matches!(next.cell(*c), Cell::Room))
                         .collect(),
                 ) {
@@ -2366,7 +2702,7 @@ impl Farm {
                         .next_field_id
                         .checked_add(1)
                         .ok_or_else(|| invalid("field IDs exhausted"))?;
-                    next.0.cells[cell.index()] = Cell::Field { id, stacks: vec![] };
+                    *next.cell_mut(cell) = Cell::Field { id, stacks: vec![] };
                 }
                 let legal = match self.0.landscape_fields {
                     Some(LandscapeFields::IndependentPlowing) => {
@@ -2428,18 +2764,20 @@ impl Farm {
                     }
                 }
                 if may_fence_room {
-                    let mut completed = CellId::all().filter(|&room| {
-                        matches!(self.cell(room), Cell::Room)
-                            && !self.0.fenced_rooms.contains(&room)
-                            && room.edges().iter().any(|edge| edges.contains(edge))
-                            && room.edges().iter().all(|edge| next.0.fences.contains(edge))
-                    });
-                    if let Some(room) = completed.next() {
+                    let room = {
+                        let mut completed = next.active_cells().filter(|&room| {
+                            matches!(self.cell(room), Cell::Room)
+                                && !self.0.fenced_rooms.contains(&room)
+                                && room.edges().iter().any(|edge| edges.contains(edge))
+                                && room.edges().iter().all(|edge| next.0.fences.contains(edge))
+                        });
+                        let room = completed.next();
                         if completed.next().is_some() {
                             return Err(invalid("at most one room may be fenced in a round"));
                         }
-                        next.0.fenced_rooms.insert(room);
-                    }
+                        room
+                    };
+                    next.0.fenced_rooms.extend(room);
                 }
                 let bound = next.pasture_boundary_fences();
                 if edges.iter().any(|edge| !bound.contains(edge)) {
@@ -2452,12 +2790,16 @@ impl Farm {
                 cost.insert(Good::Wood, edges.len() as u32);
             }
         }
-        next.0
-            .room_markers
-            .retain(|marker| matches!(next.0.cells[marker.room.index()], Cell::Room));
-        next.0
-            .skybridges
-            .retain(|marker| room_edge(marker.edge, &next.0.cells));
+        let room_markers = std::mem::take(&mut next.0.room_markers);
+        next.0.room_markers = room_markers
+            .into_iter()
+            .filter(|marker| matches!(next.cell(marker.room), Cell::Room))
+            .collect();
+        let skybridges = std::mem::take(&mut next.0.skybridges);
+        next.0.skybridges = skybridges
+            .into_iter()
+            .filter(|marker| next.room_edge(marker.edge))
+            .collect();
         self.validate_poppy_transition(&mut next)?;
         Ok((next, cost))
     }
@@ -2511,16 +2853,18 @@ impl Farm {
                     "stack resow requires a planted field and active permission",
                 ));
             }
-            match &mut next.0.cells[cell.index()] {
+            if !next.has_cell(cell) {
+                return Err(invalid("sowing requires a farm space"));
+            }
+            let mut next_stack_id = next.0.next_stack_id;
+            match next.cell_mut(cell) {
                 Cell::Field { stacks, .. }
                     if stacks.is_empty()
                         || (mixed_field == Some(cell)
                             && matches!(stacks.as_slice(), [stack] if stack.crop.companion() == Some(planting.crop))) =>
                 {
-                    let id = CropStackId(next.0.next_stack_id);
-                    next.0.next_stack_id = next
-                        .0
-                        .next_stack_id
+                    let id = CropStackId(next_stack_id);
+                    next_stack_id = next_stack_id
                         .checked_add(1)
                         .ok_or_else(|| invalid("crop stack IDs exhausted"))?;
                     stacks.push(CropStack {
@@ -2552,6 +2896,7 @@ impl Farm {
                     ));
                 }
             }
+            next.0.next_stack_id = next_stack_id;
         }
         if let Some(cell) = scarecrow {
             let id = CropStackId(next.0.next_stack_id);
@@ -2560,7 +2905,7 @@ impl Farm {
                 .next_stack_id
                 .checked_add(1)
                 .ok_or_else(|| invalid("crop stack IDs exhausted"))?;
-            let Cell::Field { stacks, .. } = &mut next.0.cells[cell.index()] else {
+            let Cell::Field { stacks, .. } = next.cell_mut(cell) else {
                 unreachable!("validated field")
             };
             stacks.push(CropStack {
@@ -2603,7 +2948,7 @@ impl Farm {
         if amount == 0 {
             return Err(invalid("crop withdrawal must be positive"));
         }
-        for cell in &mut self.0.cells {
+        for cell in self.cell_states_mut() {
             if let Cell::Field { stacks, .. } = cell
                 && let Some(index) = stacks.iter().position(|stack| stack.id == id)
             {
@@ -2623,7 +2968,7 @@ impl Farm {
     /// RUL033 and later additions place goods directly on each live stack.
     pub fn add_to_crop_stack(&mut self, id: CropStackId, amount: u32) -> Result<(), FarmError> {
         let totals = self.crops();
-        for cell in &mut self.0.cells {
+        for cell in self.cell_states_mut() {
             if let Cell::Field { stacks, .. } = cell
                 && let Some(stack) = stacks.iter_mut().find(|stack| stack.id == id)
             {
@@ -2656,7 +3001,8 @@ impl Farm {
             return Vec::new();
         }
         let ordinary_stables = self.stables();
-        let mut unseen: BTreeSet<_> = CellId::all()
+        let mut unseen: BTreeSet<_> = self
+            .active_cells()
             .filter(|cell| {
                 !self.0.fenced_rooms.contains(cell)
                     && (self.0.shared_wall_source.is_none()
@@ -2673,7 +3019,7 @@ impl Farm {
                     if self.0.fences.contains(&edge) || self.house_wall(edge) {
                         continue;
                     }
-                    let adjacent = edge.cells();
+                    let adjacent: Vec<_> = self.edge_cells(edge).collect();
                     if adjacent.len() == 1 {
                         closed = false;
                     }
@@ -2801,7 +3147,8 @@ impl Farm {
                 _ => 4,
             },
             vegetables: count_score(vegetables),
-            rooms: CellId::all()
+            rooms: self
+                .active_cells()
                 .filter_map(|cell| self.room_material(cell))
                 .map(|material| match material {
                     HouseMaterial::Wood => 0,
@@ -2814,6 +3161,42 @@ impl Farm {
         }
     }
     pub fn validate(&self) -> Result<(), FarmError> {
+        match &self.0.land_patch {
+            Some(FarmLandPatch::Covered { cells })
+                if cells[0] >= cells[1]
+                    || cells.iter().any(|cell| {
+                        !cell.is_original() || !matches!(self.0.cells[cell.index()], Cell::Empty)
+                    })
+                    || !cells[0].neighbors().contains(&cells[1]) =>
+            {
+                return Err(invalid("invalid covered farm spaces"));
+            }
+            Some(FarmLandPatch::Added { cells })
+                if !Self::legal_annex(&[cells[0].0, cells[1].0]) =>
+            {
+                return Err(invalid("invalid added farm spaces"));
+            }
+            _ => {}
+        }
+        if self
+            .0
+            .cells
+            .iter()
+            .chain(self.added_cells().iter().map(|(_, cell)| cell))
+            .any(|cell| matches!(cell, Cell::OutsideFarm))
+        {
+            return Err(invalid("unavailable farm space cannot be stored as a cell"));
+        }
+        if self
+            .0
+            .fences
+            .iter()
+            .chain(&self.0.incomplete_fences)
+            .any(|&edge| self.edge_cells(edge).next().is_none())
+        {
+            return Err(invalid("fences must border a farm space"));
+        }
+
         if self
             .0
             .cosmography
@@ -2853,7 +3236,7 @@ impl Farm {
             marker.source.card != crate::CardId::Skybridge
                 || marker.source.validate().is_err()
                 || !bridge_edges.insert(marker.edge)
-                || !room_edge(marker.edge, &self.0.cells)
+                || !self.room_edge(marker.edge)
         }) {
             return Err(FarmError::InvalidState("invalid Skybridge marker".into()));
         }
@@ -2955,7 +3338,8 @@ impl Farm {
                 "only one Bee Keeper stable may occupy a farm".into(),
             ));
         }
-        let rooms: BTreeSet<_> = CellId::all()
+        let rooms: BTreeSet<_> = self
+            .active_cells()
             .filter(|c| matches!(self.cell(*c), Cell::Room))
             .collect();
         if rooms.len() < 2
@@ -2998,7 +3382,7 @@ impl Farm {
                 "ID counters must be positive".into(),
             ));
         }
-        for cell in &self.0.cells {
+        for cell in self.active_cells().map(|cell| self.cell(cell)) {
             if let Cell::Field { id, stacks } = cell {
                 if id.0 == 0 || id.0 >= self.0.next_field_id || !fields.insert(*id) {
                     return Err(FarmError::InvalidState(
@@ -3029,10 +3413,8 @@ impl Farm {
             return Err(FarmError::InvalidState("total crop count overflow".into()));
         }
         if self
-            .0
-            .cells
-            .iter()
-            .filter(|cell| matches!(cell, Cell::Maypole { .. }))
+            .active_cells()
+            .filter(|&cell| matches!(self.cell(cell), Cell::Maypole { .. }))
             .count()
             > 1
         {
@@ -3090,18 +3472,18 @@ impl Farm {
             return Err(invalid("pasture network must connect along cell edges"));
         }
         for edge in &self.0.fences {
-            let cells = edge.cells();
-            if !cells
-                .iter()
-                .any(|c| pasture_cells.contains(c) || self.0.fenced_rooms.contains(c))
+            if !self
+                .edge_cells(*edge)
+                .any(|c| pasture_cells.contains(&c) || self.0.fenced_rooms.contains(&c))
                 && !self.0.incomplete_fences.contains(edge)
             {
                 return Err(invalid("every new fence must bound a complete pasture"));
             }
-            if cells.len() == 2
+            let mut cells = self.edge_cells(*edge);
+            if let (Some(left), Some(right)) = (cells.next(), cells.next())
                 && pastures
                     .iter()
-                    .any(|p| p.cells.contains(&cells[0]) && p.cells.contains(&cells[1]))
+                    .any(|pasture| pasture.cells.contains(&left) && pasture.cells.contains(&right))
             {
                 return Err(invalid("a fence cannot dangle inside a pasture"));
             }
@@ -3145,8 +3527,11 @@ fn boundary_edges(cells: &BTreeSet<CellId>) -> BTreeSet<EdgeId> {
         .iter()
         .flat_map(|cell| cell.edges())
         .filter(|edge| {
-            let adjacent = edge.cells();
-            adjacent.len() == 1 || adjacent.iter().any(|cell| !cells.contains(cell))
+            let mut adjacent = edge.adjacent_cells();
+            match (adjacent.next(), adjacent.next()) {
+                (Some(left), Some(right)) => !cells.contains(&left) || !cells.contains(&right),
+                _ => true,
+            }
         })
         .collect()
 }
@@ -3177,7 +3562,7 @@ fn connected(cells: &BTreeSet<CellId>) -> bool {
 fn connected_from(cells: &BTreeSet<CellId>, mut pending: Vec<CellId>) -> bool {
     let mut seen = pending.iter().copied().collect::<BTreeSet<_>>();
     while let Some(cell) = pending.pop() {
-        for next in cell.neighbors() {
+        for next in cell.adjacent_cells() {
             if cells.contains(&next) && seen.insert(next) {
                 pending.push(next);
             }
@@ -3225,6 +3610,83 @@ mod tests {
             .collect();
         farm.plan(FarmPlan::Fence { edges }).unwrap().0
     }
+    #[test]
+    fn fr_witches_dance_ground_adds_real_connected_spaces_for_construction_and_harvest() {
+        let original = Farm::new();
+        let original_wire = serde_json::to_value(&original).unwrap();
+        assert!(original_wire.get("land_patch").is_none());
+        let legacy: Farm = serde_json::from_value(original_wire.clone()).unwrap();
+        assert_eq!(serde_json::to_value(&legacy).unwrap(), original_wire);
+        let added = [CellId::at(1, -1).unwrap(), CellId::at(2, -1).unwrap()];
+        let extended = original
+            .change_farm_land(FarmLandChange::Extend { cells: added })
+            .unwrap();
+        assert_eq!(extended.active_cells().count(), 17);
+        assert_eq!(
+            extended.unused_cells().len(),
+            original.unused_cells().len() + 2
+        );
+        assert_eq!(added[1].edges()[2], c(2, 0).edges()[0]);
+        assert!(
+            extended
+                .edge_cells(c(2, 0).edges()[0])
+                .any(|cell| cell == added[1])
+        );
+
+        let (built, _) = extended
+            .plan(FarmPlan::Build {
+                rooms: vec![added[0]],
+                stables: vec![added[1]],
+            })
+            .unwrap();
+        assert_eq!(built.room_count(), 3);
+        assert!(built.stables().contains(&added[1]));
+        assert!(
+            built
+                .animal_capacities()
+                .iter()
+                .any(|pen| { pen.pen == (AnimalPen::UnfencedStable { cell: added[1] }) })
+        );
+
+        let mut cultivated = extended
+            .plan(FarmPlan::Plow {
+                source: crate::PlowSource::Ordinary,
+                cells: vec![added[1], c(2, 0)],
+            })
+            .unwrap()
+            .0;
+        let plan = FarmPlan::Sow {
+            plantings: vec![Planting {
+                site: SowSite::FarmCell { cell: added[1] },
+                crop: Crop::Grain,
+            }],
+        };
+        cultivated = cultivated.plan(plan).unwrap().0;
+        assert_eq!(cultivated.harvest_fields()[&Good::Grain], 1);
+        assert_eq!(cultivated.crops()[&Good::Grain], 2);
+
+        let paddock = FarmPlan::Fence {
+            edges: boundary_edges(&added.into_iter().collect())
+                .into_iter()
+                .collect(),
+        };
+        assert!(extended.legal_fence_plans(6).contains(&paddock));
+        let (fenced, _) = extended.plan(paddock).unwrap();
+        assert_eq!(fenced.pastures()[0].capacity, 4);
+        let saved = serde_json::to_value(&fenced).unwrap();
+        let restored: Farm = serde_json::from_value(saved).unwrap();
+        assert_eq!(restored, fenced);
+
+        assert!(
+            original
+                .plan(FarmPlan::Build {
+                    rooms: vec![added[0]],
+                    stables: vec![]
+                })
+                .is_err()
+        );
+    }
+
     #[test]
     fn z_maypole_cell_remains_occupied_when_fallen() {
         for standing in [true, false] {

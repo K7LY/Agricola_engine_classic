@@ -16,16 +16,15 @@ pub struct BackyardResidence {
 fn is_backyard(farm: &Farm, corner: CellId, unused: &BTreeSet<CellId>) -> bool {
     let cells = [
         Some(corner),
-        CellId::new(corner.x() + 1, corner.y()).ok(),
-        CellId::new(corner.x(), corner.y() + 1).ok(),
-        CellId::new(corner.x() + 1, corner.y() + 1).ok(),
+        CellId::at(corner.x() + 1, corner.y()),
+        CellId::at(corner.x(), corner.y() + 1),
+        CellId::at(corner.x() + 1, corner.y() + 1),
     ];
     cells
         .iter()
         .all(|cell| cell.is_some_and(|cell| unused.contains(&cell)))
         && cells.into_iter().flatten().any(|cell| {
-            cell.neighbors()
-                .into_iter()
+            farm.neighbors(cell)
                 .any(|neighbor| matches!(farm.cell(neighbor), Cell::Room))
         })
 }

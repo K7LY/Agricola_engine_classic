@@ -2070,7 +2070,7 @@ impl Game {
     fn paddocks_interior_edges(farm: &Farm, edges: &[crate::farm::EdgeId]) -> bool {
         farm.pastures().iter().any(|pasture| {
             edges.iter().all(|edge| {
-                let cells = edge.cells();
+                let cells: Vec<_> = farm.edge_cells(*edge).collect();
                 !farm.fences().contains(edge)
                     && cells.len() == 2
                     && cells.iter().all(|cell| pasture.cells.contains(cell))
@@ -2112,7 +2112,7 @@ impl Game {
                 .iter()
                 .flat_map(|cell| cell.edges())
                 .filter(|edge| {
-                    let cells = edge.cells();
+                    let cells: Vec<_> = farm.edge_cells(*edge).collect();
                     !farm.fences().contains(edge)
                         && cells.len() == 2
                         && cells.iter().all(|cell| pasture.cells.contains(cell))
