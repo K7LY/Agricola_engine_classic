@@ -113,7 +113,16 @@ pub struct CardStockObservation {
     pub goods: Vec<Good>,
 }
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ScheduledOccupationObservation {
+    pub owner: usize,
+    pub round: u8,
+    pub card: Option<CardId>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CardObservation {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub writing_maniac_occupations: Vec<ScheduledOccupationObservation>,
     pub occupation_lease: Option<crate::occupation_sources::OccupationLease>,
     pub major_supply: Vec<CardId>,
     pub owned: [Vec<CardId>; PLAYER_COUNT],
@@ -810,6 +819,50 @@ impl Game {
         );
     }
 
+    fn queue_writing_maniac_occupations(
+        &mut self,
+        player: usize,
+        activation_event_id: u64,
+        parent_event_id: u64,
+        action_cause: Option<ActionUseCause>,
+    ) {
+        let hand = self.state.card_table.hand(player).expect("valid player");
+        let slots = crate::card_table::WRITING_MANIAC_ROUNDS
+            .into_iter()
+            .filter(|&round| {
+                round > self.state.round
+                    && !self
+                        .state
+                        .card_table
+                        .writing_maniac_occupations()
+                        .iter()
+                        .any(|entry| entry.owner == player && entry.round == round)
+            });
+        let options: Vec<_> = slots
+            .flat_map(|round| {
+                hand.iter()
+                    .enumerate()
+                    .filter(|&(_, &card)| cards::metadata(card).kind == cards::CardKind::Occupation)
+                    .map(
+                        move |(position, _)| ImmediateCardOption::WritingManiacSlot {
+                            round,
+                            position,
+                        },
+                    )
+            })
+            .collect();
+        if !options.is_empty() {
+            self.queue_immediate_card_choice(
+                player,
+                CardId::WritingManiac,
+                activation_event_id,
+                options,
+                parent_event_id,
+                action_cause,
+            );
+        }
+    }
+
     pub(crate) fn queue_immediate_card_choice(
         &mut self,
         player: usize,
@@ -851,6 +904,7 @@ impl Game {
                 | ImmediateCardOption::ScheduleGoods { .. }
                 | ImmediateCardOption::StrollerMaterial { .. }
                 | ImmediateCardOption::DebtCollectorRound { .. }
+                | ImmediateCardOption::WritingManiacSlot { .. }
                 | ImmediateCardOption::HarvestCropRotatorField { .. }
                 | ImmediateCardOption::PlaceMail { .. }
                 | ImmediateCardOption::RetireFamily { .. } => true,
@@ -992,11 +1046,26 @@ impl Game {
         else {
             return None;
         };
+        let private = *source_card == CardId::WritingManiac;
         Some(ImmediateCardChoiceObservation {
             player: *player,
             source_card: *source_card,
-            options: options.clone(),
-            private_cards: Vec::new(),
+            options: if private && viewer.is_some_and(|viewer| viewer != *player) {
+                vec![]
+            } else {
+                options.clone()
+            },
+            private_cards: if private && viewer == Some(*player) {
+                self.state
+                    .card_table
+                    .hand(*player)
+                    .ok()?
+                    .iter()
+                    .copied()
+                    .collect()
+            } else {
+                vec![]
+            },
         })
     }
 
@@ -1273,6 +1342,39 @@ impl Game {
                     .map_err(|error| RuleError::InvalidFarmPlan(error.to_string()))?;
             }
             ImmediateCardOption::MedalCategory { .. } => {}
+            ImmediateCardOption::WritingManiacSlot { round, position } => {
+                if source_card != CardId::WritingManiac || round <= self.state.round {
+                    return Err(RuleError::InvalidDecision(
+                        "invalid Writing Maniac round".into(),
+                    ));
+                }
+                let card = self
+                    .state
+                    .card_table
+                    .hand(player)
+                    .map_err(card_error)?
+                    .iter()
+                    .nth(position)
+                    .copied()
+                    .ok_or_else(|| {
+                        RuleError::InvalidDecision("Writing Maniac hand position changed".into())
+                    })?;
+                self.state
+                    .card_table
+                    .seal_writing_maniac_occupation(crate::card_table::WritingManiacOccupation {
+                        owner: player,
+                        source_event_id: activation_event_id,
+                        round,
+                        card,
+                    })
+                    .map_err(card_error)?;
+                self.queue_writing_maniac_occupations(
+                    player,
+                    activation_event_id,
+                    parent_event_id.expect("card action"),
+                    action_cause,
+                );
+            }
             ImmediateCardOption::DebtCollectorRound { round } => {
                 let source = self
                     .state
@@ -1524,6 +1626,17 @@ impl Game {
     }
     pub(crate) fn card_observation(&self, viewer: usize) -> CardObservation {
         CardObservation {
+            writing_maniac_occupations: self
+                .state
+                .card_table
+                .writing_maniac_occupations()
+                .iter()
+                .map(|entry| ScheduledOccupationObservation {
+                    owner: entry.owner,
+                    round: entry.round,
+                    card: (entry.owner == viewer).then_some(entry.card),
+                })
+                .collect(),
             occupation_lease: self.state.card_table.occupation_lease(),
             mail_lots: self.live_mail().cloned().collect(),
             pawned_improvements: self
@@ -3780,6 +3893,9 @@ impl Game {
                                 .map(|animal| ImmediateCardOption::Receive { goods: goods(&[(animal, 1)]) })
                                 .collect(),
                             pending.action_event_id, pending.action_cause(),
+                        ),
+                        cards::Effect::SetAsideWritingManiacOccupations => self.queue_writing_maniac_occupations(
+                            pending.player, source_activation_event_id, pending.action_event_id, pending.action_cause(),
                         ),
                         cards::Effect::ChooseDebtCollectorRound => self.queue_immediate_card_choice(
                             pending.player, CardId::DebtCollector, source_activation_event_id,

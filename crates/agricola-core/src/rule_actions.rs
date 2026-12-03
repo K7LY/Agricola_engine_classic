@@ -58,6 +58,9 @@ pub enum EffectOption {
     DebtCollectorGuest {
         destination: PhaseGuestDestination,
     },
+    WritingManiacPlay {
+        play: bool,
+    },
     TakeStoredGoods {
         amount: u32,
     },
@@ -485,6 +488,9 @@ pub enum TimingEffect {
     DebtCollectorGuest {
         starting_player: usize,
         destinations: Vec<PhaseGuestDestination>,
+    },
+    WritingManiacOccupation {
+        can_play: bool,
     },
     UndertakeMonasticVow,
     DraisineRoute {
@@ -4833,7 +4839,7 @@ impl Game {
                 .granted_action
                 .as_ref()
                 .map(cards::GrantedAction::base_action),
-            Some(cards::GrantedAction::PlayCard { .. })
+            Some(cards::GrantedAction::PlayCard { .. } | cards::GrantedAction::PlayHandCard { .. })
         ) || !self.granted_timing_source_owned(pending.player, frame_id, key)
         {
             return None;
@@ -4846,7 +4852,10 @@ impl Game {
                 && frame.window.current_owner() == Some(pending.player)
                 && frame.bindings.iter().any(|binding| {
                     binding.key == key
-                        && matches!(binding.card(), CardId::Scholar | CardId::Autodidact)
+                        && matches!(
+                            binding.card(),
+                            CardId::Scholar | CardId::Autodidact | CardId::WritingManiac
+                        )
                         && binding.owner() == pending.player
                 })
         })
@@ -6897,6 +6906,11 @@ impl Game {
         {
             return Ok(None);
         }
+        if binding.card() == CardId::WritingManiac
+            && self.writing_maniac_reservation(binding.source).is_none()
+        {
+            return Ok(None);
+        }
         if binding.card() == CardId::DebtCollector
             && self.debt_collector_destinations(binding.source).is_empty()
         {
@@ -8480,6 +8494,18 @@ impl Game {
                             frame.context.operation.event_id,
                         ),
                     },
+                    Effect::WritingManiacOccupation => TimingEffect::WritingManiacOccupation {
+                        can_play: self
+                            .writing_maniac_reservation(
+                                frame
+                                    .bindings
+                                    .iter()
+                                    .find(|binding| binding.key == candidate.key)
+                                    .expect("bound Writing Maniac")
+                                    .source,
+                            )
+                            .is_some_and(|entry| self.writing_maniac_can_play(entry)),
+                    },
                     Effect::DebtCollectorGuest => TimingEffect::DebtCollectorGuest {
                         starting_player: self.state.round_starting_player,
                         destinations: self.debt_collector_destinations(
@@ -9155,6 +9181,7 @@ impl Game {
                             | TimingEffect::ExchangeMinorForOccupation { .. }
                             | TimingEffect::AdditionalPersonPlacements { .. }
                             | TimingEffect::VillageSchoolDiscount { .. }
+                            | TimingEffect::WritingManiacOccupation { .. }
                     )
                     && !(matches!(
                         choice.source_card,
@@ -10805,6 +10832,43 @@ impl Game {
         self.refresh_lifecycle_state();
         Ok(())
     }
+    fn writing_maniac_reservation(
+        &self,
+        source: crate::occupation_sources::RuleSource,
+    ) -> Option<crate::card_table::WritingManiacOccupation> {
+        self.state
+            .card_table
+            .writing_maniac_occupations()
+            .iter()
+            .copied()
+            .find(|entry| {
+                entry.owner == source.user()
+                    && entry.source_event_id == source.activation_event_id()
+                    && entry.round == self.state.round
+            })
+    }
+
+    fn writing_maniac_card_play(card: CardId) -> cards::GrantedAction {
+        cards::GrantedAction::PlayHandCard {
+            card,
+            occupation_food_cost: 2,
+        }
+    }
+
+    fn writing_maniac_can_play(&self, entry: crate::card_table::WritingManiacOccupation) -> bool {
+        let mut projection = self.clone();
+        projection
+            .state
+            .card_table
+            .unseal_writing_maniac_occupation(entry)
+            .is_ok()
+            && projection.can_begin_granted_action(
+                entry.owner,
+                &Self::writing_maniac_card_play(entry.card),
+                None,
+            )
+    }
+
     fn house_boat_guests(&self, source: crate::occupation_sources::RuleSource) -> u32 {
         2u32.saturating_sub(self.source_uses(source.use_key()))
     }
@@ -12150,6 +12214,58 @@ impl Game {
         }
         if matches!(effect, Effect::JoyHouseLodging | Effect::JoyHouseLowerSpace) {
             return self.choose_joy_house_effect(player, key, effect, option, &live, &applicable);
+        }
+        if matches!(effect, Effect::WritingManiacOccupation) {
+            let Some(EffectOption::WritingManiacPlay { play }) = option else {
+                return Err(invalid("Writing Maniac requires a play or return decision"));
+            };
+            let binding = frame
+                .bindings
+                .iter()
+                .find(|binding| binding.key == key)
+                .ok_or_else(|| invalid("Writing Maniac lost its source"))?;
+            let entry = self
+                .writing_maniac_reservation(binding.source)
+                .ok_or_else(|| invalid("Writing Maniac occupation is no longer reserved"))?;
+            if *play && !self.writing_maniac_can_play(entry) {
+                return Err(invalid("Writing Maniac occupation cannot be played"));
+            }
+            let trigger = frame.context.operation.clone();
+            let actor = frame.context.actor;
+            let frame_id = frame.id;
+            let source = AbilityReceiptSource {
+                key,
+                source: binding.source,
+                trigger_event_id: trigger.event_id,
+            };
+            self.close_foreign_timing_checkpoint(player);
+            self.begin_attempt(player);
+            self.state
+                .timing_frames
+                .last_mut()
+                .expect("validated Writing Maniac frame")
+                .window
+                .choose(key, &live, |candidate| applicable.contains(&candidate.key))
+                .map_err(invalid)?;
+            self.state
+                .card_table
+                .unseal_writing_maniac_occupation(entry)
+                .map_err(invalid)?;
+            if *play {
+                return self.begin_granted_action(
+                    player,
+                    Self::writing_maniac_card_play(entry.card),
+                    frame_id,
+                    key,
+                    &trigger,
+                    actor,
+                    Some(source),
+                    None,
+                );
+            }
+            self.complete_timing_effect(frame_id, key)?;
+            self.refresh_lifecycle_state();
+            return Ok(());
         }
         if matches!(effect, Effect::DebtCollectorGuest) {
             let Some(EffectOption::DebtCollectorGuest { destination }) = option else {
@@ -16072,6 +16188,18 @@ impl Game {
                                 option: EffectOption::VillageSchoolDiscount { position, resource },
                             })
                     }));
+                }
+                TimingEffect::WritingManiacOccupation { can_play } => {
+                    actions.extend(
+                        [false, true]
+                            .into_iter()
+                            .filter(|&play| !play || *can_play)
+                            .map(|play| Command::ChooseEffectOption {
+                                player: timing.player,
+                                key: choice.key,
+                                option: EffectOption::WritingManiacPlay { play },
+                            }),
+                    );
                 }
                 TimingEffect::DebtCollectorGuest { destinations, .. } => {
                     actions.extend(destinations.iter().cloned().map(|destination| {
@@ -31112,6 +31240,135 @@ mod tests {
                 .card_choices_for_card_at(0, "starting_player", broom)
                 .is_empty()
         );
+    }
+
+    #[test]
+    fn fr_writing_maniac_hides_sealed_occupations_and_plays_only_the_due_card() {
+        let card = CardId::WritingManiac;
+        let woodcutter = CardId::Woodcutter;
+        let tutor = CardId::Tutor;
+        let student = CardId::PerpetualStudent;
+        let mut game = fixture(
+            0,
+            [
+                vec![card, woodcutter, tutor, student],
+                vec![],
+                vec![],
+                vec![],
+                vec![],
+            ],
+        );
+        activate(&mut game, 0, student);
+        apply(
+            &mut game,
+            Command::Place {
+                player: 0,
+                worker: 0,
+                space: "occupation".into(),
+            },
+        );
+        extra_card_play_select(&mut game, card);
+        until(&mut game, |game| {
+            game.immediate_card_choice_observation().is_some()
+        });
+        let sealed = |game: &mut Game, round, scheduled| {
+            let owner = game.immediate_card_choice_for(0).unwrap();
+            let opponent = game.immediate_card_choice_for(1).unwrap();
+            assert!(opponent.options.is_empty() && opponent.private_cards.is_empty());
+            let position = owner
+                .private_cards
+                .iter()
+                .position(|&candidate| candidate == scheduled)
+                .unwrap();
+            apply(
+                game,
+                Command::ChooseImmediateCardEffect {
+                    player: 0,
+                    source_card: card,
+                    option: ImmediateCardOption::WritingManiacSlot { round, position },
+                },
+            );
+        };
+        sealed(&mut game, 7, tutor);
+        let mut game: Game = serde_json::from_value(serde_json::to_value(game).unwrap()).unwrap();
+        sealed(&mut game, 5, woodcutter);
+        finish_retention_take(&mut game);
+        assert!(game.state.card_table.hand(0).unwrap().is_empty());
+        assert_eq!(
+            game.card_observation(0).writing_maniac_occupations[0].card,
+            Some(woodcutter)
+        );
+        assert!(
+            game.card_observation(1)
+                .writing_maniac_occupations
+                .iter()
+                .all(|entry| entry.card.is_none())
+        );
+        let start = |game: &mut Game, round| {
+            game.state.round = round;
+            game.state.phase = Phase::RoundStart;
+            game.state.current_player = None;
+            let scope = game.operation("round", None).unwrap();
+            game.state.round_context.round_id = scope.event_id;
+            game.state.lifecycle.clear();
+            game.state.lifecycle.push_back(LifecycleStep::new(
+                Phase::RoundStart,
+                round,
+                &scope,
+                Some(Boundary::Start),
+                None,
+                LifecycleEffect::None,
+            ));
+            apply(game, Command::Advance);
+        };
+        let food = game.state.players[0].inventory[&Good::Food];
+        start(&mut game, 5);
+        let key = extra_card_play_offer(&mut game, card);
+        apply(
+            &mut game,
+            Command::ChooseEffectOption {
+                player: 0,
+                key,
+                option: EffectOption::WritingManiacPlay { play: true },
+            },
+        );
+        let actions = game.legal_actions();
+        assert!(actions.iter().any(
+            |command| matches!(command, Command::ChooseCard { card, .. } if *card == woodcutter)
+        ));
+        assert!(
+            !actions
+                .iter()
+                .any(|command| matches!(command, Command::ChooseRandomOccupation { .. }))
+        );
+        extra_card_play_select(&mut game, woodcutter);
+        finish_retention_take(&mut game);
+        assert_eq!(game.state.players[0].inventory[&Good::Food], food - 2);
+        assert!(
+            game.state
+                .card_table
+                .owned(0)
+                .unwrap()
+                .contains(&woodcutter)
+        );
+
+        start(&mut game, 7);
+        let key = extra_card_play_offer(&mut game, card);
+        apply(
+            &mut game,
+            Command::ChooseEffectOption {
+                player: 0,
+                key,
+                option: EffectOption::WritingManiacPlay { play: false },
+            },
+        );
+        assert!(game.state.card_table.hand(0).unwrap().contains(&tutor));
+        assert!(
+            game.card_observation(0)
+                .writing_maniac_occupations
+                .is_empty()
+        );
+        assert_eq!(game.state.players[0].inventory[&Good::Food], food - 2);
     }
 
     #[test]

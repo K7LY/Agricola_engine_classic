@@ -194,6 +194,7 @@ pub struct CardTable {
     hands: [BTreeSet<CardId>; PLAYER_COUNT],
     owned: [BTreeSet<CardId>; PLAYER_COUNT],
     occupation_markers: Vec<OccupationMarker>,
+    writing_maniac_occupations: Vec<WritingManiacOccupation>,
     /// All physical minor/occupation cards dealt at setup or by a card effect.
     dealt: BTreeSet<CardId>,
     /// Dealt improvements discarded or returned as a prerequisite leave circulation.
@@ -212,6 +213,17 @@ pub struct CardTable {
 struct OccupationMarker {
     play: CardPlayHistory,
     face_down: Option<CardId>,
+}
+
+pub(crate) const WRITING_MANIAC_ROUNDS: [u8; 4] = [5, 7, 9, 11];
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct WritingManiacOccupation {
+    pub owner: usize,
+    pub source_event_id: u64,
+    pub round: u8,
+    pub card: CardId,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -237,6 +249,8 @@ struct TableWire {
     owned: [Vec<CardId>; PLAYER_COUNT],
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     occupation_markers: Vec<OccupationMarker>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    writing_maniac_occupations: Vec<WritingManiacOccupation>,
     dealt: Vec<CardId>,
     discarded: Vec<CardId>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -289,6 +303,7 @@ impl TryFrom<TableWire> for CardTable {
         }
         let table = Self {
             occupation_markers: wire.occupation_markers,
+            writing_maniac_occupations: wire.writing_maniac_occupations,
             occupation_pile: wire.occupation_pile,
             occupation_draw: wire.occupation_draw,
             occupation_lease: wire.occupation_lease,
@@ -313,6 +328,7 @@ impl From<CardTable> for TableWire {
     fn from(table: CardTable) -> Self {
         Self {
             occupation_markers: table.occupation_markers,
+            writing_maniac_occupations: table.writing_maniac_occupations,
             occupation_pile: table.occupation_pile,
             occupation_draw: table.occupation_draw,
             occupation_lease: table.occupation_lease,
@@ -371,6 +387,7 @@ impl CardTable {
         let table = Self {
             occupation_pile: vec![],
             occupation_markers: vec![],
+            writing_maniac_occupations: vec![],
             occupation_draw: None,
             occupation_lease: None,
             major_supply: majors(),
@@ -729,6 +746,9 @@ impl CardTable {
             .remove(&card)
             .expect("owned occupation activation");
         self.discarded.insert(card);
+        if card == CardId::WritingManiac {
+            self.unseal_all_writing_maniac_occupations(owner, activation.event_id);
+        }
         self.fence_markers.remove(&card);
         if self
             .baking_marker
@@ -769,6 +789,9 @@ impl CardTable {
             .get_mut(&card)
             .expect("validated activation")
             .status = OccupationEffectStatus::FaceDown { cause_event_id };
+        if card == CardId::WritingManiac {
+            self.unseal_all_writing_maniac_occupations(player, activation);
+        }
         self.clear_invalid_occupation_lease();
         self.fence_markers.remove(&card);
         if self
@@ -787,6 +810,70 @@ impl CardTable {
         }
         Ok(())
     }
+    pub(crate) fn writing_maniac_occupations(&self) -> &[WritingManiacOccupation] {
+        &self.writing_maniac_occupations
+    }
+
+    fn validates_writing_maniac_slot(&self, owner: usize, source_event_id: u64, round: u8) -> bool {
+        self.physical_rule_source(owner, CardId::WritingManiac)
+            .is_some_and(|source| source.activation_event_id == source_event_id)
+            && WRITING_MANIAC_ROUNDS.contains(&round)
+            && self
+                .activation(CardId::WritingManiac)
+                .is_some_and(|source| source.round < round)
+    }
+
+    pub(crate) fn seal_writing_maniac_occupation(
+        &mut self,
+        entry: WritingManiacOccupation,
+    ) -> Result<(), TableError> {
+        check_player(entry.owner)?;
+        if !self.validates_writing_maniac_slot(entry.owner, entry.source_event_id, entry.round)
+            || self
+                .writing_maniac_occupations
+                .iter()
+                .any(|other| other.owner == entry.owner && other.round == entry.round)
+            || cards::metadata(entry.card).kind != CardKind::Occupation
+            || !self.hands[entry.owner].remove(&entry.card)
+        {
+            return Err(TableError::InvalidState(
+                "invalid Writing Maniac occupation reservation",
+            ));
+        }
+        self.writing_maniac_occupations.push(entry);
+        self.writing_maniac_occupations
+            .sort_by_key(|entry| (entry.owner, entry.round));
+        Ok(())
+    }
+
+    pub(crate) fn unseal_writing_maniac_occupation(
+        &mut self,
+        entry: WritingManiacOccupation,
+    ) -> Result<(), TableError> {
+        let index = self
+            .writing_maniac_occupations
+            .iter()
+            .position(|candidate| *candidate == entry)
+            .ok_or(TableError::InvalidState(
+                "Writing Maniac reservation changed",
+            ))?;
+        self.writing_maniac_occupations.remove(index);
+        self.hands[entry.owner].insert(entry.card);
+        Ok(())
+    }
+
+    fn unseal_all_writing_maniac_occupations(&mut self, owner: usize, source_event_id: u64) {
+        let hand = &mut self.hands[owner];
+        self.writing_maniac_occupations.retain(|entry| {
+            if entry.owner == owner && entry.source_event_id == source_event_id {
+                hand.insert(entry.card);
+                false
+            } else {
+                true
+            }
+        });
+    }
+
     pub fn owned(&self, player: usize) -> Result<&BTreeSet<CardId>, TableError> {
         check_player(player)?;
         Ok(&self.owned[player])
@@ -2115,6 +2202,24 @@ impl CardTable {
         located.extend(self.discarded.iter().copied());
         let mut owned_all = BTreeSet::new();
         let mut nonmajor_all = self.discarded.clone();
+        let mut scheduled_slots = BTreeSet::new();
+        for entry in &self.writing_maniac_occupations {
+            check_player(entry.owner)?;
+            if cards::metadata(entry.card).kind != CardKind::Occupation
+                || !self.validates_writing_maniac_slot(
+                    entry.owner,
+                    entry.source_event_id,
+                    entry.round,
+                )
+                || !scheduled_slots.insert((entry.owner, entry.round))
+                || !located.insert(entry.card)
+            {
+                return Err(TableError::InvalidState(
+                    "invalid face-down scheduled occupation",
+                ));
+            }
+            nonmajor_all.insert(entry.card);
+        }
         let mut marked_plays = BTreeSet::new();
         for marker in &self.occupation_markers {
             if marker.play.card != CardId::FarmLawyer

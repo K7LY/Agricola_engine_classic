@@ -1343,6 +1343,7 @@ pub enum AbilityEffect {
     ClaimFishingFood,
     HouseBoatFishing,
     DebtCollectorGuest,
+    WritingManiacOccupation,
     UndertakeMonasticVow,
     DraisineRoute,
     JoyHouseLodging,
@@ -5183,7 +5184,8 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
         | CardId::Prefect
         | CardId::SculptorsSon
         | CardId::Prosecutor
-        | CardId::DebtCollector => (CardKind::Occupation, Inventory::new(), 0, 0),
+        | CardId::DebtCollector
+        | CardId::WritingManiac => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::DoveHunter
         | CardId::HeadOfTheRevolution
         | CardId::ParquetSetter
@@ -10267,6 +10269,12 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
                 cost: goods(&[(Wood, 1)]),
             },
         )),
+        CardId::WritingManiac => {
+            let mut occupation = ability(Target::Round, Selector::Owner, vec![]);
+            occupation.trigger.boundary = Boundary::Start;
+            occupation.effect = AbilityEffect::WritingManiacOccupation;
+            d.abilities.push(occupation);
+        }
         CardId::Scholar => d.abilities.push(granted_action_ability(
             Target::Round,
             Boundary::Start,
@@ -16599,6 +16607,7 @@ pub enum Effect {
     },
     HouseBoatFishing,
     DebtCollectorGuest,
+    WritingManiacOccupation,
     UndertakeMonasticVow,
     DraisineRoute,
     JoyHouseLodging,
@@ -16770,6 +16779,7 @@ pub enum Effect {
     PlaceCosmography,
     PrepareStrollerStock,
     ChooseDebtCollectorRound,
+    SetAsideWritingManiacOccupations,
     ChooseTenantAnimalReceiptOrder,
     ReturnEmptyField,
     DiscountNextFamilyFeeding,
@@ -17160,6 +17170,9 @@ pub fn on_play_with_facts(
     }
     if id == CardId::ParkBench {
         return Ok(vec![Effect::ChooseUnusedCellByLeftNeighbor { source: id }]);
+    }
+    if id == CardId::WritingManiac && round < 11 {
+        return Ok(vec![Effect::SetAsideWritingManiacOccupations]);
     }
     if id == CardId::DebtCollector && round <= 11 {
         return Ok(vec![Effect::ChooseDebtCollectorRound]);
@@ -20747,6 +20760,7 @@ pub fn trigger_effect(
         AbilityEffect::ClaimFishingFood => Effect::ClaimFishingFood { source: id },
         AbilityEffect::HouseBoatFishing => Effect::HouseBoatFishing,
         AbilityEffect::DebtCollectorGuest => Effect::DebtCollectorGuest,
+        AbilityEffect::WritingManiacOccupation => Effect::WritingManiacOccupation,
         AbilityEffect::UndertakeMonasticVow => Effect::UndertakeMonasticVow,
         AbilityEffect::DraisineRoute => Effect::DraisineRoute,
         AbilityEffect::JoyHouseLodging => Effect::JoyHouseLodging,

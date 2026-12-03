@@ -288,6 +288,7 @@ pub enum ImmediateCardOption {
     ScheduleGoods { order: [Good; 4] },
     StrollerMaterial { good: Good },
     DebtCollectorRound { round: u8 },
+    WritingManiacSlot { round: u8, position: usize },
     PlaceMail { good: Good, space: String },
     ReserveStableDeliveries { rounds: Vec<u8> },
     HarvestCropRotatorField { source: CropStackRef },
