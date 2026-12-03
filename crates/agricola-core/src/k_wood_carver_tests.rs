@@ -307,6 +307,7 @@ fn k_wood_carver_only_one_room_in_combined_build_gets_discount() {
             stable_wood_costs: Some(&[0, 2, 4, 6, 8]),
             maximum_rooms: 13,
             franki_room_costs: None,
+            single_room_costs: None,
             compact_designer: false,
             stored_reed: None,
         },
@@ -329,6 +330,7 @@ fn k_wood_carver_only_one_room_in_combined_build_gets_discount() {
                     stable_wood_costs: Some(&[0, 2, 4, 6, 8]),
                     maximum_rooms: 13,
                     franki_room_costs: None,
+                    single_room_costs: None,
                     compact_designer: false,
                     stored_reed: None,
                 },
@@ -358,6 +360,7 @@ fn k_wood_carver_rejects_substituted_wood_in_clay_and_stone_room_quotes() {
         let choice = cards::RoomCostChoice::Modified {
             base_card: None,
             substitutions: cards::HouseCostPlan {
+                miser: false,
                 cat_lover: None,
                 spars: None,
                 construction_discount: None,

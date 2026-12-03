@@ -120,6 +120,7 @@ fn deposit(game: &mut Game, amount: u32) {
 }
 fn house_plan(amount: u32, clay: u32, wood: u32) -> cards::HouseCostPlan {
     cards::HouseCostPlan {
+        miser: false,
         cat_lover: None,
         spars: None,
         construction_discount: None,

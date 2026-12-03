@@ -333,7 +333,7 @@ impl Game {
                 self.farm_plan_matches(player, space, plan) && progress.allows_farm(plan)
             })
             .any(|plan| {
-                self.farm_cost_choices(player, farm, plan, None)
+                self.printed_farm_cost_choices(player, farm, plan, space)
                     .iter()
                     .any(|choice| self.farm_choice_affordable(player, stock, choice, None))
             })
