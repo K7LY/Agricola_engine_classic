@@ -2,7 +2,7 @@
 //!
 //! This is deliberately not a complete Agricola engine. Unsupported action
 //! branches remain visible and reject execution. The trace exposes extension
-//! points. Ten majors and 779 handcards execute through explicit effects;
+//! points. Ten majors and 780 handcards execute through explicit effects;
 //! the remaining physical cards are dealt but reject unsupported play.
 
 use serde::{Deserialize, Serialize};
@@ -3399,7 +3399,11 @@ impl Game {
                             entry.stage == Stage::ActionUseBody && entry.space == "starting_player"
                         })
                 {
-                    self.state.starting_player = pending.player;
+                    if self.can_offer_lovers_tryst(&pending) {
+                        pending.action_use.starting_player_claim_deferred = true;
+                    } else {
+                        self.state.starting_player = pending.player;
+                    }
                 }
                 pending.progress.complete_main();
                 if pending.action_use.card_space_bonus.is_some() && !pending.bundles.is_empty() {
@@ -3530,6 +3534,7 @@ impl Game {
             }
             Stage::AnimalSettlementEnd => Self::next_receive_stage(&mut pending),
             Stage::ActionUseAfter => {
+                self.claim_deferred_starting_player(&mut pending);
                 if pending.completion.is_work_turn() {
                     Stage::ActionUseEnd
                 } else {

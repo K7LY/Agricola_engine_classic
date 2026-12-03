@@ -2514,6 +2514,13 @@ impl Game {
         }
         match pending.stage {
             Stage::CardBefore => {
+                if pending
+                    .card_play
+                    .as_ref()
+                    .is_some_and(|plan| plan.card() != CardId::LoversTryst)
+                {
+                    self.claim_deferred_starting_player(pending);
+                }
                 self.queue_self_before_payment_receipt(pending)?;
                 Ok(if pending.card_payment_event_id.is_some() {
                     Stage::CardPaymentBefore
@@ -3106,10 +3113,13 @@ impl Game {
                             ));
                         }
                         cards::Effect::ImmediateAction {
-                            source: _,
+                            source,
                             ref action,
                             optional,
                         } => {
+                            if source == CardId::LoversTryst && !pending.action_use.starting_player_claim_deferred {
+                                continue;
+                            }
                             let operation = OperationRef {
                                 event_id: pending.card_event_id.expect("card activation ID"),
                                 parent_event_id: Some(pending.action_event_id),
@@ -3446,6 +3456,7 @@ impl Game {
                 )
             }
             Stage::CardDisposition => {
+                self.claim_deferred_starting_player(pending);
                 let result = pending.card_result.as_mut().expect("card body completed");
                 match cards::card(result.card)
                     .map_err(card_error)?

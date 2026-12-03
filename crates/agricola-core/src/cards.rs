@@ -3748,6 +3748,7 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
         CardId::Towhead => (CardKind::MinorImprovement, goods(&[(Food, 1)]), 0, 0),
         CardId::StuckCart => (CardKind::MinorImprovement, goods(&[(Food, 2)]), 0, 0),
         CardId::JeannekePis => (CardKind::MinorImprovement, goods(&[(Stone, 1)]), 0, 1),
+        CardId::LoversTryst => (CardKind::MinorImprovement, Inventory::new(), 0, 0),
         CardId::LoveGarden => (CardKind::MinorImprovement, goods(&[(Food, 2)]), 0, 0),
         CardId::LionsMound => (CardKind::MinorImprovement, goods(&[(Clay, 5)]), 0, 1),
         CardId::CornMaze => (CardKind::MinorImprovement, goods(&[(Food, 2)]), 0, 0),
@@ -5090,6 +5091,7 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
                 | CardId::TulipField
                 | CardId::CarriageTrip
                 | CardId::StuckCart
+                | CardId::LoversTryst
                 | CardId::PoppyField
         ) {
             PlayDisposition::PassLeft
@@ -11266,6 +11268,7 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
         | CardId::Investor
         | CardId::Towhead
         | CardId::JeannekePis => {}
+        CardId::LoversTryst => d.prerequisite = Prerequisite::Occupations { minimum: 2 },
         CardId::JackOfAllTrades => {
             for (target, boundary) in [
                 (Target::Game, Boundary::During),
@@ -15070,6 +15073,17 @@ pub fn on_play_with_facts(
     }
     if id == CardId::BackDoor {
         return Ok(vec![Effect::PlaceBackDoorFamily]);
+    }
+    if id == CardId::LoversTryst {
+        return Ok(vec![Effect::ImmediateAction {
+            source: id,
+            action: GrantedAction::FamilyGrowth {
+                source: id,
+                room_rule: FamilyGrowthRoomRule::VacantRoomsOnly,
+                count: 1,
+            },
+            optional: false,
+        }]);
     }
     if matches!(id, CardId::CarriageTrip | CardId::StuckCart) {
         return Ok(vec![Effect::ChooseCarriagePlacement { source: id }]);

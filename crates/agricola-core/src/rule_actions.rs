@@ -28302,6 +28302,79 @@ mod tests {
     }
 
     #[test]
+    fn fl_lovers_tryst_replaces_the_starting_token_with_room_checked_family_growth() {
+        let card = CardId::LoversTryst;
+        let mut game = fixture(
+            0,
+            [
+                vec![],
+                vec![card, CardId::Fieldsman, CardId::Mason],
+                vec![],
+                vec![],
+                vec![],
+            ],
+        );
+        for occupation in [CardId::Fieldsman, CardId::Mason] {
+            activate(&mut game, 1, occupation);
+        }
+        game.state.current_player = Some(1);
+        let place = Command::Place {
+            player: 1,
+            worker: 0,
+            space: "starting_player".into(),
+        };
+
+        let mut crowded = game.clone();
+        apply(&mut crowded, place.clone());
+        extra_card_play_select(&mut crowded, card);
+        finish_retention_take(&mut crowded);
+        assert_eq!(crowded.state.starting_player, 1);
+        assert_eq!(crowded.state.players[1].family_count(), 2);
+        assert!(crowded.state.card_table.hand(2).unwrap().contains(&card));
+
+        let actor = &mut game.state.players[1];
+        actor.farm = actor
+            .farm
+            .plan(farm::FarmPlan::Build {
+                rooms: vec![farm::CellId::new(2, 0).unwrap()],
+                stables: vec![],
+            })
+            .unwrap()
+            .0;
+        apply(&mut game, place);
+        extra_card_play_until(&mut game, |game| {
+            game.legal_actions()
+                .contains(&Command::FinishAction { player: 1 })
+        });
+        assert_eq!(game.state.starting_player, 0);
+        let mut ordinary = game.clone();
+        apply(&mut ordinary, Command::FinishAction { player: 1 });
+        finish_retention_take(&mut ordinary);
+        assert_eq!(ordinary.state.starting_player, 1);
+        assert!(ordinary.state.card_table.hand(1).unwrap().contains(&card));
+
+        extra_card_play_select(&mut game, card);
+        finish_retention_take(&mut game);
+        assert_eq!(game.state.starting_player, 0);
+        assert_eq!(game.state.players[1].family_count(), 3);
+        assert!(game.state.players[1].newborns.contains(&2));
+        assert_eq!(
+            game.state.players[1].workers[2].as_deref(),
+            Some("starting_player")
+        );
+        assert!(game.state.card_table.hand(2).unwrap().contains(&card));
+        assert!(game.state.trace.iter().any(|event| {
+            event.actor == 1
+                && event.stage == Stage::FamilyGrowBody
+                && event.family.as_ref().is_some_and(|growth| {
+                    growth.requires_room
+                        && growth.origin
+                            == (crate::rounds::FamilyGrowthOrigin::CardEffect { source: card })
+                })
+        }));
+    }
+
+    #[test]
     fn fl_jeanneke_pis_repeats_each_owned_wells_receipts_through_a_private_visit() {
         let card = CardId::JeannekePis;
         let pulley = CardId::PulleyWell;

@@ -15,6 +15,8 @@ pub enum ActionBranch {
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ActionUseFact {
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub starting_player_claim_deferred: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub bobbin_table_lifecycle_index: Option<usize>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -361,6 +363,32 @@ impl Game {
         }
         actions
     }
+    pub(crate) fn can_offer_lovers_tryst(&self, pending: &Pending) -> bool {
+        let card = CardId::LoversTryst;
+        let player = pending.player;
+        self.state.card_table.hand(player).is_ok_and(|hand| hand.contains(&card))
+            && self.vacant_family_rooms(player) != 0
+            && !self.family_growth_destinations(
+                player,
+                self.acting_worker_for_pending(player, pending),
+                true,
+                1,
+            ).is_empty()
+            && !self.state.trace.iter().any(|event| {
+                event.actor == player && event.stage == Stage::FamilyGrowBody
+                    && event.family.as_ref().is_some_and(|growth| matches!(
+                        growth.origin, crate::rounds::FamilyGrowthOrigin::CardEffect { source } if source == card
+                    ))
+            })
+            && !self.card_choices_for_card(player, &pending.space, None, card).is_empty()
+    }
+
+    pub(crate) fn claim_deferred_starting_player(&mut self, pending: &mut Pending) {
+        if std::mem::take(&mut pending.action_use.starting_player_claim_deferred) {
+            self.state.starting_player = pending.player;
+        }
+    }
+
     pub(crate) fn finish_action(&mut self, player: usize) -> Result<(), RuleError> {
         check_player(player)?;
         if !self.state.lifecycle.is_empty() {
@@ -405,6 +433,7 @@ impl Game {
         self.admit_merchant_after_original_decline(player)?;
         let mut pending = self.state.pending.take().expect("validated parent action");
         if pending.stage == Stage::ActionUseAfter {
+            self.claim_deferred_starting_player(&mut pending);
             self.queue_marked_action_bake(&mut pending)?;
         }
         self.state.pending = Some(pending);

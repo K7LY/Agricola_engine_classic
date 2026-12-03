@@ -2648,6 +2648,14 @@ impl Game {
             let resident = newborn_workers[room_quota as usize - 1];
             self.admit_backyard_resident(pending.player, resident, corner)?;
         }
+        if origin
+            == (FamilyGrowthOrigin::CardEffect {
+                source: CardId::LoversTryst,
+            })
+            && let Some(parent) = pending.suspended_pending.as_mut()
+        {
+            parent.action_use.starting_player_claim_deferred = false;
+        }
         pending.family_result = Some(FamilyGrowthFact {
             reed_hut_admission: admission,
             before_count: before_family,
