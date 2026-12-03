@@ -17,6 +17,8 @@ pub const SPIELEFEST_SPACE: &str = "spielefest";
 pub const COFFEE_HOUSE_SPACE: &str = "coffee_house";
 pub const PRIVATE_SCHOOL_SPACE: &str = "private_school";
 
+pub(crate) const SHEPHERD_FLOCK_SPACE: &str = "shepherd_with_flock";
+
 pub(crate) const HOMO_LUDENS_ACTIONS: [AdditionalActionSpaceRule; 6] = [
     homo_ludens_accumulation("homo_ludens_wood_1", "Wood accumulation", Good::Wood, 1),
     homo_ludens_accumulation("homo_ludens_wood_2", "Wood accumulation", Good::Wood, 2),
@@ -67,6 +69,9 @@ pub struct AdditionalActionSpaceRule {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum AdditionalActionSpaceReward {
+    DuplicateAnimalsUpToUnusedFarm {
+        animal: Good,
+    },
     PlayOccupationWithStandardFee,
     ReceiveBundle {
         goods: &'static [(Good, u32)],
@@ -290,6 +295,7 @@ impl crate::Game {
         }
         let (accumulation, refill, immediate) = match rule.reward {
             AdditionalActionSpaceReward::ReturnBegging
+            | AdditionalActionSpaceReward::DuplicateAnimalsUpToUnusedFarm { .. }
             | AdditionalActionSpaceReward::PlayOccupationWithStandardFee
             | AdditionalActionSpaceReward::PlayOccupation { .. }
             | AdditionalActionSpaceReward::BonusPoints { .. } => {
@@ -558,6 +564,15 @@ impl crate::Game {
                             "additional space does not match its card".into(),
                         )
                     })?;
+                if matches!(
+                    rule.reward,
+                    AdditionalActionSpaceReward::DuplicateAnimalsUpToUnusedFarm { .. }
+                ) && self
+                    .additional_space_owner_rule_source(player, space_id)
+                    .is_none()
+                {
+                    return Err(crate::RuleError::NoLegalAction(space_id.into()));
+                }
                 if matches!(
                     rule.reward,
                     AdditionalActionSpaceReward::Accumulate { .. }
@@ -1156,6 +1171,56 @@ impl crate::Game {
             crate::add_goods(&mut goods, &space.immediate);
         }
         goods
+    }
+
+    fn flock_duplication_reward(&self, player: usize, animal: Good) -> u32 {
+        let state = &self.state.players[player];
+        state
+            .inventory
+            .get(&animal)
+            .copied()
+            .unwrap_or(0)
+            .min(state.farm.unused_cells().len() as u32)
+    }
+
+    pub(crate) fn queue_card_space_dynamic_receipt(
+        &mut self,
+        pending: &crate::Pending,
+    ) -> Result<(), crate::RuleError> {
+        let Some(rule_source) = pending.action_use.additional_space_owner_rule else {
+            return Ok(());
+        };
+        let definition = crate::cards::card(rule_source.card())
+            .map_err(|error| crate::RuleError::InvalidDecision(format!("card: {error}")))?;
+        let Some(animal) = definition
+            .modifiers
+            .iter()
+            .find_map(|modifier| match modifier {
+                crate::cards::Modifier::AdditionalActionSpace { rule }
+                    if rule.id == pending.space =>
+                {
+                    match rule.reward {
+                        AdditionalActionSpaceReward::DuplicateAnimalsUpToUnusedFarm { animal } => {
+                            Some(animal)
+                        }
+                        _ => None,
+                    }
+                }
+                _ => None,
+            })
+        else {
+            return Ok(());
+        };
+        let quantity = self.flock_duplication_reward(pending.player, animal);
+        if quantity > 0 {
+            self.queue_rule_card_receipts(
+                rule_source,
+                pending.action_event_id,
+                vec![(pending.player, crate::goods(&[(animal, quantity)]))],
+                pending.action_cause(),
+            )?;
+        }
+        Ok(())
     }
 
     pub(crate) fn queue_card_space_owner_receipt(

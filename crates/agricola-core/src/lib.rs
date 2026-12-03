@@ -3379,6 +3379,7 @@ impl Game {
             }
             Stage::ActionUseBody => {
                 self.validate_additional_space_owner_rule(&pending)?;
+                self.queue_card_space_dynamic_receipt(&pending)?;
                 if pending.space == "starting_player"
                     && !self
                         .state

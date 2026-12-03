@@ -3891,6 +3891,7 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
         CardId::LandscapePainter => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::RoughBaker => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::WildBoarHunt => (CardKind::MinorImprovement, Inventory::new(), 0, 1),
+        CardId::ShepherdWithFlock => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::CafeSinger => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::RubenesqueWoman => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::NorthSeaFisherman => (CardKind::Occupation, Inventory::new(), 0, 0),
@@ -7569,6 +7570,22 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
                 deferred_take.trigger.boundary = Boundary::After;
                 d.abilities.push(deferred_take);
             }
+        }
+        CardId::ShepherdWithFlock => {
+            use crate::action_spaces::{
+                AdditionalActionSpaceReward, AdditionalActionSpaceRule, SHEPHERD_FLOCK_SPACE,
+            };
+
+            d.modifiers.push(Modifier::AdditionalActionSpace {
+                rule: AdditionalActionSpaceRule {
+                    id: SHEPHERD_FLOCK_SPACE,
+                    name: "Shepherd with Flock",
+                    reward: AdditionalActionSpaceReward::DuplicateAnimalsUpToUnusedFarm {
+                        animal: Sheep,
+                    },
+                    other_player_food_fee: 0,
+                },
+            });
         }
         CardId::CafeSinger => {
             for space in ["traveling_players", "p5_build_room_or_traveling_players"] {

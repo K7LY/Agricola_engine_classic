@@ -28728,6 +28728,67 @@ mod tests {
     }
 
     #[test]
+    fn fl_shepherd_with_flock_uses_a_person_and_caps_new_sheep_to_unused_farm() {
+        use crate::action_spaces::SHEPHERD_FLOCK_SPACE;
+        use crate::farm::{CellId, FarmPlan};
+
+        let card = CardId::ShepherdWithFlock;
+        let mut game = fixture(0, [vec![card], vec![], vec![], vec![], vec![]]);
+        activate(&mut game, 0, card);
+        let activation = game.state.card_table.activation(card).unwrap().event_id;
+        game.create_card_action_space(0, card, activation).unwrap();
+        let [left, right] = [2, 3].map(|x| CellId::new(x, 0).unwrap());
+        let left_edges = left.edges();
+        let right_edges = right.edges();
+        let edges = left_edges
+            .into_iter()
+            .chain(right_edges)
+            .filter(|edge| !(left_edges.contains(edge) && right_edges.contains(edge)))
+            .collect();
+        let farm = game.state.players[0]
+            .farm
+            .plan(FarmPlan::Fence { edges })
+            .unwrap()
+            .0;
+        let unused = farm.unused_cells();
+        game.state.players[0].farm = farm
+            .plan(FarmPlan::Plow {
+                source: crate::PlowSource::Ordinary,
+                cells: unused.iter().copied().take(unused.len() - 1).collect(),
+            })
+            .unwrap()
+            .0;
+        assert_eq!(game.state.players[0].farm.unused_cells().len(), 1);
+        game.state.players[0].inventory.insert(Good::Sheep, 3);
+
+        let place = |player| Command::Place {
+            player,
+            worker: 0,
+            space: SHEPHERD_FLOCK_SPACE.into(),
+        };
+        let mut foreign = game.clone();
+        foreign.state.current_player = Some(1);
+        assert!(!foreign.legal_actions().contains(&place(1)));
+        assert!(foreign.apply("flock-wrong-player", place(1)).is_err());
+
+        apply(&mut game, place(0));
+        finish_retention_take(&mut game);
+        assert_eq!(game.state.players[0].inventory[&Good::Sheep], 4);
+        assert_eq!(
+            game.state.players[0].workers[0].as_deref(),
+            Some(SHEPHERD_FLOCK_SPACE)
+        );
+        assert!(
+            game.state
+                .lifecycle_trace
+                .iter()
+                .any(|event| matches!(&event.result,
+            Some(LifecycleResult::ImmediateCardReceipt { card: source, goods: reward, .. })
+                if *source == card && *reward == goods(&[(Good::Sheep, 1)])))
+        );
+    }
+
+    #[test]
     fn fl_cafe_singer_offers_one_conversion_only_after_traveling_players() {
         let card = CardId::CafeSinger;
         let mut game = fixture(0, [vec![card], vec![], vec![], vec![], vec![]]);
