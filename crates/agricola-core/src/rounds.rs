@@ -1305,6 +1305,13 @@ pub(crate) enum LifecycleEffect {
         source: crate::card_table::CardPlayHistory,
         amount: u32,
     },
+    ReceiveMonasticBegging {
+        source: AbilityReceiptSource,
+    },
+    AwaitMonasticGuest {
+        source: AbilityReceiptSource,
+        frame_id: u64,
+    },
     ReceiveActionAdvance {
         player: usize,
         bundle_id: u64,
@@ -3282,6 +3289,7 @@ impl Game {
                     | LifecycleEffect::AwaitFenceMarker { .. }
                     | LifecycleEffect::AwaitImmediateCardChoice { .. }
                     | LifecycleEffect::AwaitNightWatchExchange { .. }
+                    | LifecycleEffect::AwaitMonasticGuest { .. }
                     | LifecycleEffect::AwaitImmediateRemodel { .. }
                     | LifecycleEffect::AwaitImmediateAnimalPurchase { .. }
                     | LifecycleEffect::AwaitCropWithdrawal { .. }
@@ -3584,10 +3592,22 @@ impl Game {
                     person,
                     bonus_points,
                 });
-                self.capture_regular_placement(source.user());
+                if self.state.phase == Phase::Work {
+                    self.capture_regular_placement(source.user());
+                }
             }
             LifecycleEffect::EndCardWorkTurn { source, completion } => {
-                self.finish_lifecycle_work_turn(&step, source.user(), completion)?;
+                if let PendingCompletion::PhaseGuestAction {
+                    frame_id,
+                    key,
+                    guest_index,
+                    ..
+                } = completion
+                {
+                    self.finish_phase_guest_action(source.user(), guest_index, frame_id, key)?;
+                } else {
+                    self.finish_lifecycle_work_turn(&step, source.user(), completion)?;
+                }
                 emit = false;
             }
             LifecycleEffect::AwardCardPoints {
@@ -4105,6 +4125,31 @@ impl Game {
                             "invalid begging retirement".into(),
                         ));
                     }
+                });
+            }
+            LifecycleEffect::ReceiveMonasticBegging { source } => {
+                let player = source.source.user();
+                let played = self
+                    .state
+                    .card_table
+                    .successful_plays()
+                    .find(|played| {
+                        played.card == CardId::MonasticVows
+                            && played.owner == player
+                            && played.event_id == source.activation_event_id()
+                    })
+                    .filter(|_| {
+                        source.key_matches_source()
+                            && self.timing_effect_in_flight(source.key)
+                            && step.event.operation.parent_event_id == Some(source.trigger_event_id)
+                    })
+                    .ok_or_else(|| {
+                        RuleError::InvalidDecision("Monastic Vows lost its accepted pledge".into())
+                    })?;
+                self.receive_begging(player, BeggingOrigin::Other, 1)?;
+                step.event.result = Some(LifecycleResult::BeggingReceipt {
+                    source: played,
+                    amount: 1,
                 });
             }
             LifecycleEffect::ReceiveBegging { source, amount } => {
@@ -5208,6 +5253,7 @@ impl Game {
             | LifecycleEffect::AwaitFenceMarker { .. }
             | LifecycleEffect::AwaitImmediateCardChoice { .. }
             | LifecycleEffect::AwaitNightWatchExchange { .. }
+            | LifecycleEffect::AwaitMonasticGuest { .. }
             | LifecycleEffect::AwaitImmediateRemodel { .. }
             | LifecycleEffect::AwaitImmediateAnimalPurchase { .. }
             | LifecycleEffect::AwaitCropWithdrawal { .. }
@@ -6081,6 +6127,9 @@ impl Game {
             self.state.current_player = match next.effect {
                 LifecycleEffect::AwaitCropWithdrawal { player, .. } => Some(player),
                 LifecycleEffect::AwaitImmediateRemodel { source } => Some(source.owner),
+                LifecycleEffect::AwaitMonasticGuest { ref source, .. } => {
+                    Some(source.source.user())
+                }
                 LifecycleEffect::AwaitImmediateAnimalPurchase { source } => Some(source.owner),
                 LifecycleEffect::AwaitLateSleep { source } => Some(source.user()),
                 LifecycleEffect::AwaitPrivateRoundOrder { source } => Some(source.user()),
@@ -6908,6 +6957,7 @@ impl Game {
                         | LifecycleEffect::AwaitFenceMarker { .. }
                         | LifecycleEffect::AwaitImmediateCardChoice { .. }
                         | LifecycleEffect::AwaitNightWatchExchange { .. }
+                        | LifecycleEffect::AwaitMonasticGuest { .. }
                         | LifecycleEffect::AwaitImmediateRemodel { .. }
                         | LifecycleEffect::AwaitImmediateAnimalPurchase { .. }
                         | LifecycleEffect::AwaitCropWithdrawal { .. }
@@ -6994,6 +7044,9 @@ impl Game {
     }
     pub(crate) fn round_legal_actions(&self) -> Vec<Command> {
         if let Some(choices) = self.night_watch_choices() {
+            return choices;
+        }
+        if let Some(choices) = self.monastic_guest_commands() {
             return choices;
         }
         if self.active_auction().is_some() {

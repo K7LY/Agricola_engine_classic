@@ -131,7 +131,8 @@ pub use action_receipts::{
     ActionAdvanceStatus, ActionReceiptAdvance, ActionReceiptFacts, ActionUseCause, AdvanceBacking,
 };
 pub use rule_actions::{
-    AbilityReceiptSource, EffectOption, TimingChoice, TimingEffect, TimingObservation,
+    AbilityReceiptSource, EffectOption, PhaseGuestDestination, TimingChoice, TimingEffect,
+    TimingObservation,
 };
 #[cfg(test)]
 mod e_crop_tests;
@@ -2937,8 +2938,10 @@ impl Game {
             } else if let Some(ids) = existing_placement {
                 ids
             } else {
-                // The attempt covers the physical person's complete pair of uses.
-                self.begin_attempt(player);
+                // A phase guest belongs to the attempt that accepted the card effect.
+                if !matches!(completion, PendingCompletion::PhaseGuestAction { .. }) {
+                    self.begin_attempt(player);
+                }
                 (self.allocate_id()?, self.allocate_id()?)
             };
         if existing_placement.is_none() && completion.enclosing_work_turn().is_none() {
@@ -3383,12 +3386,8 @@ impl Game {
                         guest_index,
                         ..
                     } => {
-                        let guest =
-                            &mut self.state.players[pending.player].guest_workers[guest_index];
-                        guest.space = None;
-                        guest.use_decision = worker_availability::GuestUseDecision::Declined;
                         self.state.trace.push(event.clone());
-                        self.resume_granted_timing_effect(frame_id, key)?;
+                        self.finish_phase_guest_action(pending.player, guest_index, frame_id, key)?;
                         return Ok(event);
                     }
                     PendingCompletion::BackDoor { .. }

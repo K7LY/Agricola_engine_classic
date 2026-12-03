@@ -28,7 +28,17 @@ fn same_crop_bonus_target(a: CropStackRef, b: CropStackRef) -> bool {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum PhaseGuestDestination {
+    ActionSpace { space: String },
+    Card { card: CardId },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum EffectOption {
+    MonasticGuest {
+        destination: Option<PhaseGuestDestination>,
+    },
     TakeStoredGoods {
         amount: u32,
     },
@@ -313,6 +323,7 @@ pub enum TimingEffect {
     HouseBoatFishing {
         guests_remaining: u32,
     },
+    UndertakeMonasticVow,
     HarvestWinterRoom,
     ExtraFieldHarvest,
     HarvestOtherGrainField {
@@ -6682,6 +6693,7 @@ impl Game {
                             .fishing_claim_food(candidate.owner, source, source_activation_event_id)
                             .expect("applicable Fishing claim"),
                     },
+                    Effect::UndertakeMonasticVow => TimingEffect::UndertakeMonasticVow,
                     Effect::HouseBoatFishing => TimingEffect::HouseBoatFishing {
                         guests_remaining: self.house_boat_guests(
                             frame
@@ -8294,6 +8306,9 @@ impl Game {
         key: BoundaryKey,
         option: &EffectOption,
     ) -> Result<(), RuleError> {
+        if let EffectOption::MonasticGuest { destination } = option {
+            return self.choose_monastic_guest(player, key, destination);
+        }
         if self.action_advance_settlement_choices().iter().any(|choice| matches!(choice, Command::ChooseEffectOption { player: owner, key: candidate, .. } if *owner == player && *candidate == key))
             && !self.active_timing_frame().is_some_and(|frame| frame.bindings.iter().any(|binding| binding.key == key))
         {
@@ -8493,27 +8508,83 @@ impl Game {
             && self.action_space_fee(source.user(), "fishing").is_ok()
     }
 
-    fn choose_phase_guest_action(
+    fn create_phase_guest(&mut self, source: crate::occupation_sources::RuleSource) -> usize {
+        let guests = &mut self.state.players[source.user()].guest_workers;
+        let index = guests.len();
+        guests.push(GuestWorker {
+            timing: worker_availability::GuestPlacementTiming::PhaseAction { source },
+            use_decision: worker_availability::GuestUseDecision::Accepted,
+            round: self.state.round,
+            space: None,
+        });
+        index
+    }
+
+    fn start_phase_guest_action(
+        &mut self,
+        source: &AbilityReceiptSource,
+        frame_id: u64,
+        destination: &PhaseGuestDestination,
+    ) -> Result<(), RuleError> {
+        if self.state.pending.is_some() || !self.state.card_table.rule_source_live(source.source) {
+            return Err(invalid("phase guest requires its settled card effect"));
+        }
+        let frame = self
+            .state
+            .timing_frames
+            .last_mut()
+            .filter(|frame| frame.id == frame_id)
+            .ok_or_else(|| invalid("phase guest lost its timing frame"))?;
+        frame.suspended_lifecycle = std::mem::take(&mut self.state.lifecycle);
+        let guest_index = self.create_phase_guest(source.source);
+        let player = source.source.user();
+        let worker = WorkerRef::Guest { index: guest_index };
+        let completion = PendingCompletion::PhaseGuestAction {
+            frame_id,
+            key: source.key,
+            guest_index,
+            phase_event_id: source.trigger_event_id,
+        };
+        match destination {
+            PhaseGuestDestination::ActionSpace { space: space_id } => {
+                let space = self
+                    .state
+                    .spaces
+                    .iter()
+                    .find(|space| space.id == *space_id)
+                    .filter(|space| space.implementation.usable())
+                    .cloned()
+                    .ok_or_else(|| invalid("phase guest destination unavailable"))?;
+                let fee = self.action_space_fee(player, space_id)?;
+                let permission = self.placement_permission(player, worker, space_id)?;
+                self.begin_person_action(player, worker, space, permission, fee, completion)
+            }
+            PhaseGuestDestination::Card { card } => {
+                self.begin_card_person_turn(player, worker, *card, completion)
+            }
+        }
+    }
+
+    pub(crate) fn finish_phase_guest_action(
+        &mut self,
+        player: usize,
+        index: usize,
+        frame_id: u64,
+        key: BoundaryKey,
+    ) -> Result<(), RuleError> {
+        let guest = &mut self.state.players[player].guest_workers[index];
+        guest.space = None;
+        guest.use_decision = worker_availability::GuestUseDecision::Declined;
+        self.resume_granted_timing_effect(frame_id, key)
+    }
+
+    fn accept_phase_guest_effect(
         &mut self,
         player: usize,
         key: BoundaryKey,
-        source: crate::occupation_sources::RuleSource,
-        space_id: &str,
         live: &BTreeSet<BoundaryKey>,
         applicable: &BTreeSet<BoundaryKey>,
-    ) -> Result<(), RuleError> {
-        if self.state.pending.is_some() || source.user() != player {
-            return Err(invalid("phase guest requires a settled player action"));
-        }
-        let space = self
-            .state
-            .spaces
-            .iter()
-            .find(|space| space.id == space_id)
-            .filter(|space| space.implementation.usable())
-            .cloned()
-            .ok_or_else(|| invalid("phase guest destination unavailable"))?;
-        let fee = self.action_space_fee(player, space_id)?;
+    ) -> Result<(AbilityReceiptSource, u64), RuleError> {
         self.close_foreign_timing_checkpoint(player);
         self.begin_attempt(player);
         let frame = self
@@ -8521,39 +8592,173 @@ impl Game {
             .timing_frames
             .last_mut()
             .expect("validated phase guest frame");
+        let source = frame
+            .bindings
+            .iter()
+            .find(|binding| binding.key == key)
+            .ok_or_else(|| invalid("phase guest source missing"))?
+            .source;
+        let trigger_event_id = frame.context.operation.event_id;
         let frame_id = frame.id;
-        let phase_event_id = frame.context.operation.event_id;
         frame
             .window
             .choose(key, live, |candidate| applicable.contains(&candidate.key))
             .map_err(invalid)?;
         self.state.lifecycle.pop_front();
-        frame.suspended_lifecycle = std::mem::take(&mut self.state.lifecycle);
         self.record_source_use(source.use_key(), None)?;
-        let guests = &mut self.state.players[player].guest_workers;
-        let guest_index = guests.len();
-        guests.push(GuestWorker {
-            timing: worker_availability::GuestPlacementTiming::PhaseAction { source },
-            use_decision: worker_availability::GuestUseDecision::Accepted,
-            round: self.state.round,
-            space: None,
-        });
-        let worker = WorkerRef::Guest { index: guest_index };
-        let permission = self.placement_permission(player, worker, space_id)?;
-        self.begin_person_action(
-            player,
-            worker,
-            space,
-            permission,
-            fee,
-            PendingCompletion::PhaseGuestAction {
-                frame_id,
+        Ok((
+            AbilityReceiptSource {
                 key,
-                guest_index,
-                phase_event_id,
+                source,
+                trigger_event_id,
             },
-        )?;
+            frame_id,
+        ))
+    }
+
+    fn queue_monastic_vow(
+        &mut self,
+        source: AbilityReceiptSource,
+        frame_id: u64,
+    ) -> Result<(), RuleError> {
+        let player = source.source.user();
+        let phase = self.state.phase;
+        let round = self.state.round;
+        let mut queue = VecDeque::new();
+        let begging = self.operation("begging-receive", Some(source.trigger_event_id))?;
+        Self::queue_operation(
+            &mut queue,
+            phase,
+            round,
+            &begging,
+            Some(player),
+            LifecycleEffect::ReceiveMonasticBegging {
+                source: source.clone(),
+            },
+        );
+        let receipt = self.operation("goods-receive", Some(source.trigger_event_id))?;
+        let bundle_id = self.allocate_id()?;
+        let food = goods(&[(Good::Food, 3)]);
+        let first = queue.len();
+        Self::queue_operation(
+            &mut queue,
+            phase,
+            round,
+            &receipt,
+            Some(player),
+            LifecycleEffect::ReceiveAbility {
+                source: source.clone(),
+                player,
+                bundle_id,
+                goods: food.clone(),
+                from: GoodsSource::GeneralStock,
+            },
+        );
+        for step in queue.iter_mut().skip(first) {
+            step.event.subject = Some(LifecycleSubject::AbilityReceipt {
+                bundle_id,
+                source: source.clone(),
+                from: GoodsSource::GeneralStock,
+                goods: food.clone(),
+            });
+        }
+        let guest = self.operation("monastic-guest", Some(receipt.event_id))?;
+        queue.push_back(LifecycleStep::new(
+            phase,
+            round,
+            &guest,
+            None,
+            Some(player),
+            LifecycleEffect::AwaitMonasticGuest { source, frame_id },
+        ));
+        queue.append(&mut self.state.lifecycle);
+        self.state.lifecycle = queue;
+        self.refresh_lifecycle_state();
         Ok(())
+    }
+
+    pub(crate) fn monastic_guest_effect_source(&self) -> Option<(usize, CardId, BoundaryKey)> {
+        let LifecycleEffect::AwaitMonasticGuest { source, .. } =
+            &self.state.lifecycle.front()?.effect
+        else {
+            return None;
+        };
+        Some((source.source.user(), source.card(), source.key))
+    }
+
+    pub(crate) fn monastic_guest_commands(&self) -> Option<Vec<Command>> {
+        let LifecycleEffect::AwaitMonasticGuest { source, .. } =
+            &self.state.lifecycle.front()?.effect
+        else {
+            return None;
+        };
+        let player = source.source.user();
+        let mut projection = self.clone();
+        projection.state.round_context.early_work_turns.clear();
+        let index = projection.create_phase_guest(source.source);
+        let options = projection
+            .placement_actions(player)
+            .into_iter()
+            .chain(projection.card_worker_placement_actions(player))
+            .filter_map(|command| match command {
+                Command::PlaceGuest { guest, space, .. } if guest == index => {
+                    Some(PhaseGuestDestination::ActionSpace { space })
+                }
+                Command::PlacePersonOnCard {
+                    worker: WorkerRef::Guest { index: guest },
+                    card,
+                    ..
+                } if guest == index => Some(PhaseGuestDestination::Card { card }),
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        let command = |destination| Command::ChooseEffectOption {
+            player,
+            key: source.key,
+            option: EffectOption::MonasticGuest { destination },
+        };
+        Some(if options.is_empty() {
+            vec![command(None)]
+        } else {
+            options
+                .into_iter()
+                .map(|destination| command(Some(destination)))
+                .collect()
+        })
+    }
+
+    fn choose_monastic_guest(
+        &mut self,
+        player: usize,
+        key: BoundaryKey,
+        destination: &Option<PhaseGuestDestination>,
+    ) -> Result<(), RuleError> {
+        let command = Command::ChooseEffectOption {
+            player,
+            key,
+            option: EffectOption::MonasticGuest {
+                destination: destination.clone(),
+            },
+        };
+        if !self
+            .monastic_guest_commands()
+            .is_some_and(|commands| commands.contains(&command))
+        {
+            return Err(invalid("unavailable Monastic Vows guest destination"));
+        }
+        let step = self
+            .state
+            .lifecycle
+            .pop_front()
+            .expect("validated guest decision");
+        let LifecycleEffect::AwaitMonasticGuest { source, frame_id } = step.effect else {
+            unreachable!("validated guest marker")
+        };
+        if let Some(destination) = destination {
+            self.start_phase_guest_action(&source, frame_id, destination)
+        } else {
+            self.resume_granted_timing_effect(frame_id, key)
+        }
     }
 
     fn choose_effect_with_option(
@@ -8583,24 +8788,26 @@ impl Game {
         let effect = self
             .timing_effect(frame, key)?
             .ok_or_else(|| invalid("effect is not currently applicable"))?;
-        if matches!(effect, Effect::HouseBoatFishing) {
+        if matches!(
+            effect,
+            Effect::HouseBoatFishing | Effect::UndertakeMonasticVow
+        ) {
             if option.is_some() {
-                return Err(invalid("House Boat Fishing has no extra option"));
+                return Err(invalid("this phase guest effect has no initial option"));
             }
-            let source = frame
-                .bindings
-                .iter()
-                .find(|binding| binding.key == key)
-                .ok_or_else(|| invalid("House Boat source missing"))?
-                .source;
-            return self.choose_phase_guest_action(
-                player,
-                key,
-                source,
-                "fishing",
-                &live,
-                &applicable,
-            );
+            let (source, frame_id) =
+                self.accept_phase_guest_effect(player, key, &live, &applicable)?;
+            return if matches!(effect, Effect::HouseBoatFishing) {
+                self.start_phase_guest_action(
+                    &source,
+                    frame_id,
+                    &PhaseGuestDestination::ActionSpace {
+                        space: "fishing".into(),
+                    },
+                )
+            } else {
+                self.queue_monastic_vow(source, frame_id)
+            };
         }
         if matches!(effect, Effect::Irrigate { .. }) {
             let Some(EffectOption::Irrigate { choice }) = option else {
@@ -11950,6 +12157,7 @@ impl Game {
                 | TimingEffect::DivertActionSpaceGoods { .. }
                 | TimingEffect::ClaimFishingFood { .. }
                 | TimingEffect::HouseBoatFishing { .. }
+                | TimingEffect::UndertakeMonasticVow
                 | TimingEffect::ExtraFieldHarvest
                 | TimingEffect::ExtraBreeding { .. }
                 | TimingEffect::CollectTravelingFood { .. }
@@ -23404,6 +23612,98 @@ mod tests {
                 .iter()
                 .all(|event| !matches!(event.result, Some(LifecycleResult::FamilyGrowth { .. })))
         );
+    }
+
+    #[test]
+    fn monastic_vows_receives_food_and_begging_before_a_real_temporary_guest_action() {
+        let vow = CardId::MonasticVows;
+        let earring = CardId::GoldenEarring;
+        let board = PhaseGuestDestination::ActionSpace {
+            space: "day_laborer".into(),
+        };
+        let earring_placement = PhaseGuestDestination::Card { card: earring };
+        for destination in [board, earring_placement] {
+            let is_board = matches!(destination, PhaseGuestDestination::ActionSpace { .. });
+            let mut game = fixture(0, [vec![vow, earring], vec![], vec![], vec![], vec![]]);
+            game.state.players[0].inventory.insert(Good::Grain, 1);
+            activate(&mut game, 0, earring);
+            apply(
+                &mut game,
+                Command::Place {
+                    player: 0,
+                    worker: 0,
+                    space: "starting_player".into(),
+                },
+            );
+            extra_card_play_select(&mut game, vow);
+            finish_retention_take(&mut game);
+            game.state.players[0].inventory.clear();
+            game.state.players[1].workers[0] = Some("forest".into());
+            game.state.phase = Phase::WorkPhaseComplete;
+            let work = game
+                .operation("work-phase", Some(game.state.round_context.round_id))
+                .unwrap();
+            let home = game
+                .operation("return-home-phase", Some(game.state.round_context.round_id))
+                .unwrap();
+            game.state
+                .lifecycle
+                .push_back(crate::rounds::LifecycleStep::new(
+                    Phase::ReturnHome,
+                    1,
+                    &home,
+                    Some(Boundary::Start),
+                    None,
+                    LifecycleEffect::None,
+                ));
+            let mut context = TimingContext::round_start(work.clone(), 1);
+            context.boundary = Boundary::End;
+            game.enter_timing(context).unwrap();
+            let timing = game.timing_observation().unwrap();
+            assert_eq!(timing.choices[0].source_card, vow);
+            let key = timing.choices[0].key;
+            let mut declined = game.clone();
+            apply(&mut declined, Command::FinishTiming { player: 0 });
+            assert_eq!(declined.state.players[0].begging, 0);
+            assert!(declined.state.players[0].inventory.is_empty());
+            apply(&mut game, Command::ChooseEffect { player: 0, key });
+            until(&mut game, |game| game.monastic_guest_commands().is_some());
+            assert_eq!(game.state.players[0].begging, 1);
+            assert_eq!(game.state.players[0].inventory[&Good::Food], 3);
+            let choose = |destination| Command::ChooseEffectOption {
+                player: 0,
+                key,
+                option: EffectOption::MonasticGuest {
+                    destination: Some(destination),
+                },
+            };
+            assert!(
+                !game
+                    .legal_actions()
+                    .contains(&choose(PhaseGuestDestination::ActionSpace {
+                        space: "forest".into()
+                    }))
+            );
+            assert!(game.legal_actions().contains(&choose(destination.clone())));
+            apply(&mut game, choose(destination));
+            finish_retention_take(&mut game);
+            assert_eq!(game.state.phase, Phase::ReturnHome);
+            assert_eq!(
+                game.state.players[0].inventory[&Good::Food],
+                if is_board { 5 } else { 3 }
+            );
+            assert_eq!(game.state.players[0].room_occupant_count(), 2);
+            assert!(game.space_occupants("day_laborer").is_empty());
+            assert!(
+                game.person_on_card(0, WorkerRef::Guest { index: 0 })
+                    .is_none()
+            );
+            assert_eq!(game.current_round_placements(0).count(), 2);
+            assert_eq!(
+                game.state.players[0].guest_workers[0].use_decision,
+                worker_availability::GuestUseDecision::Declined
+            );
+        }
     }
 
     #[test]

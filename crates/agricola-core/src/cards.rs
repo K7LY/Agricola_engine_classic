@@ -1144,6 +1144,7 @@ pub enum AbilityEffect {
     },
     ClaimFishingFood,
     HouseBoatFishing,
+    UndertakeMonasticVow,
     Irrigate,
     HarvestWinterRoom,
     ExtraFieldHarvest,
@@ -4202,6 +4203,7 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
         CardId::LumberMill => (CardKind::MinorImprovement, goods(&[(Stone, 2)]), 0, 2),
         CardId::NightWatch => (CardKind::MinorImprovement, Inventory::new(), 0, 2),
         CardId::HouseBoat => (CardKind::MinorImprovement, goods(&[(Wood, 2)]), 0, 1),
+        CardId::MonasticVows => (CardKind::MinorImprovement, Inventory::new(), 0, 0),
         CardId::TavernKeeper => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::LivestockKeeper => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::Remodeler => (CardKind::Occupation, Inventory::new(), 0, 0),
@@ -6791,6 +6793,14 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
             claim.execution = Execution::Optional;
             claim.effect = AbilityEffect::ClaimFishingFood;
             d.abilities.push(claim);
+        }
+        CardId::MonasticVows => {
+            let mut vow = ability(Target::WorkPhase, Selector::Owner, vec![]);
+            vow.trigger.boundary = Boundary::End;
+            vow.execution = Execution::Optional;
+            vow.limit = Limit::OncePerRound;
+            vow.effect = AbilityEffect::UndertakeMonasticVow;
+            d.abilities.push(vow);
         }
         CardId::HouseBoat => {
             let mut fishing = ability(Target::ReturnHome, Selector::Owner, vec![]);
@@ -12901,6 +12911,7 @@ pub enum Effect {
         source: CardId,
     },
     HouseBoatFishing,
+    UndertakeMonasticVow,
     CreateReedHutResident {
         source: CardId,
     },
@@ -16178,6 +16189,7 @@ pub fn trigger_effect(
         }
         AbilityEffect::ClaimFishingFood => Effect::ClaimFishingFood { source: id },
         AbilityEffect::HouseBoatFishing => Effect::HouseBoatFishing,
+        AbilityEffect::UndertakeMonasticVow => Effect::UndertakeMonasticVow,
         AbilityEffect::TakeFirstWorkTurn { fee } => {
             let Some(recipient) = ctx.card_facts.round_starting_player else {
                 return Ok(None);

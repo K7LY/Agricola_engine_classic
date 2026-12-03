@@ -93,6 +93,21 @@ impl Game {
         player: usize,
         worker: WorkerRef,
     ) -> Option<CardPlayHistory> {
+        if let WorkerRef::Guest { index } = worker
+            && self
+                .state
+                .players
+                .get(player)
+                .and_then(|actor| actor.guest_workers.get(index))
+                .is_some_and(|guest| {
+                    matches!(
+                        guest.timing,
+                        worker_availability::GuestPlacementTiming::PhaseAction { .. }
+                    ) && guest.use_decision == worker_availability::GuestUseDecision::Declined
+                })
+        {
+            return None;
+        }
         let person = self.worker_identity(player, worker)?;
         // Admission changes family membership without granting the resident a second turn.
         let admitted_resident = match person {
@@ -156,12 +171,15 @@ impl Game {
     ) -> Result<(), RuleError> {
         check_player(player)?;
         let enclosing_turn = completion.enclosing_work_turn();
+        let phase_guest = matches!(completion, PendingCompletion::PhaseGuestAction { .. });
         if enclosing_turn.is_none()
             && (self.state.pending.is_some() || !self.state.lifecycle.is_empty())
         {
             return Err(RuleError::ResolutionPending);
         }
-        if self.state.phase != Phase::Work || self.active_work_movement_window().is_some() {
+        if !phase_guest
+            && (self.state.phase != Phase::Work || self.active_work_movement_window().is_some())
+        {
             return Err(RuleError::InvalidDecision(
                 "card placement requires ordinary work".into(),
             ));
@@ -176,6 +194,7 @@ impl Game {
         self.require_available_person(player, worker)?;
         // The next queued early permission belongs to a later turn, after this pair.
         if enclosing_turn.is_none()
+            && !phase_guest
             && !matches!(completion, PendingCompletion::PersonPairSecond { .. })
             && !self.early_work_worker_allowed(player, worker)
         {
@@ -198,6 +217,8 @@ impl Game {
                 parent_event_id: None,
                 target: "work-turn".into(),
             }
+        } else if let PendingCompletion::PhaseGuestAction { phase_event_id, .. } = completion {
+            self.operation("work-turn", Some(phase_event_id))?
         } else {
             self.begin_attempt(player);
             let turn = self.operation("work-turn", None)?;
@@ -227,7 +248,7 @@ impl Game {
             (Some(Boundary::After), LifecycleEffect::None),
         ] {
             let mut step = LifecycleStep::new(
-                Phase::Work,
+                self.state.phase,
                 self.state.round,
                 &placement,
                 boundary,
@@ -239,7 +260,7 @@ impl Game {
         }
         if enclosing_turn.is_none() {
             steps.push_back(LifecycleStep::new(
-                Phase::Work,
+                self.state.phase,
                 self.state.round,
                 &turn,
                 None,
