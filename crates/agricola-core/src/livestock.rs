@@ -685,11 +685,7 @@ impl<'a> MixedHousingSearch<'a> {
         let mut choices = Vec::new();
         for mask in 0u8..8 {
             let active = mask.count_ones();
-            let allowed = match pen.sharing {
-                AnimalSharing::SingleSpecies => active <= 1,
-                AnimalSharing::Mixed { shared_capacity } => active <= shared_capacity,
-            };
-            if !allowed {
+            if !pen.permits_species_count(active) {
                 continue;
             }
             let mut next = reserved;

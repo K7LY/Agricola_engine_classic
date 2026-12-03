@@ -5256,6 +5256,54 @@ mod tests {
     }
 
     #[test]
+    fn epsilon_friendly_pastures_share_only_stabled_pastures_between_two_species() {
+        let mut game = fixture();
+        let card = CardId::FriendlyPastures;
+        game.state.card_table = CardTable::new([
+            vec![card, CardId::AnimalKeeper],
+            vec![],
+            vec![],
+            vec![],
+            vec![],
+        ])
+        .unwrap();
+        direct_play(&mut game, 0, card, CostChoice::Resources);
+        let a = c(2, 2);
+        let b = c(3, 2);
+        let farm = add_pasture(&add_pasture(&Farm::new(), &[a]), &[b]);
+        game.state.players[0].farm = farm
+            .plan(FarmPlan::Build {
+                rooms: vec![],
+                stables: vec![a],
+            })
+            .unwrap()
+            .0;
+        let capacities = game.effective_animal_capacities(0);
+        let pasture = |id| {
+            capacities
+                .iter()
+                .find(|cap| cap.pen == farm::AnimalPen::Pasture { anchor: id })
+                .unwrap()
+        };
+        assert!(pasture(a).fits([2, 2, 0]));
+        assert!(!pasture(a).fits([1, 1, 1]));
+        assert!(!pasture(a).fits([3, 2, 0]));
+        assert!(!pasture(b).fits([1, 1, 0]));
+        let owned = goods(&[(Good::Sheep, 1), (Good::Boar, 1), (Good::Cattle, 1)]);
+        let housing =
+            crate::livestock::recommend_housing(std::slice::from_ref(pasture(a)), &owned).unwrap();
+        assert_eq!(housing.released.values().sum::<u32>(), 1);
+        direct_play(&mut game, 0, CardId::AnimalKeeper, CostChoice::Resources);
+        assert!(
+            game.effective_animal_capacities(0)
+                .iter()
+                .find(|p| p.pen == pasture(a).pen)
+                .unwrap()
+                .fits([1, 1, 1])
+        );
+    }
+
+    #[test]
     fn epsilon_fruitcake_reduces_each_family_members_next_harvest_meal_once() {
         let mut game = fixture();
         let cake = CardId::Fruitcake;

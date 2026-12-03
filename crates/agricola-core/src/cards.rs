@@ -1864,6 +1864,7 @@ pub enum Modifier {
     OtherPlayerWorkerRestriction {
         rule: crate::worker_availability::WorkerRestrictionRule,
     },
+    MixTwoSpeciesInStabledPastures,
     MixedPastures,
     OneUnfencedStable {
         capacity: u32,
@@ -2203,14 +2204,37 @@ pub fn animal_capacities(
             }
         }
     }
+    let mut stabled_mixing = false;
     for &id in owned_cards {
-        if card(id)?.modifiers.contains(&Modifier::MixedPastures) {
+        let modifiers = card(id)?.modifiers;
+        stabled_mixing |= modifiers.contains(&Modifier::MixTwoSpeciesInStabledPastures);
+        if modifiers.contains(&Modifier::MixedPastures) {
             for pen in &mut capacities {
                 if matches!(pen.pen, AnimalPen::Pasture { .. }) {
                     pen.sharing = AnimalSharing::Mixed {
                         shared_capacity: pen.capacities[0],
                     };
                 }
+            }
+        }
+    }
+    if stabled_mixing {
+        for pasture in farm
+            .pastures()
+            .into_iter()
+            .filter(|pasture| pasture.stables > 0)
+        {
+            let location = AnimalPen::Pasture {
+                anchor: pasture.anchor(),
+            };
+            if let Some(pen) = capacities
+                .iter_mut()
+                .find(|pen| pen.pen == location && pen.sharing == AnimalSharing::SingleSpecies)
+            {
+                pen.sharing = AnimalSharing::Mixed {
+                    shared_capacity: pen.capacities[0],
+                };
+                pen.constraint = Some(AnimalCapacityConstraint::AtMostTwoSpecies);
             }
         }
     }
@@ -3916,6 +3940,7 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
         CardId::CattleMarket => (CardKind::MinorImprovement, goods(&[(Sheep, 1)]), 0, 0),
         CardId::GoosePond => (CardKind::MinorImprovement, Inventory::new(), 3, 1),
         CardId::ChickenCoop => (CardKind::MinorImprovement, Inventory::new(), 0, 1),
+        CardId::FriendlyPastures => (CardKind::MinorImprovement, goods(&[(Wood, 2)]), 0, 1),
         CardId::Fruitcake => (CardKind::MinorImprovement, goods(&[(Grain, 1)]), 2, 1),
         CardId::ClockworkMan => (CardKind::MinorImprovement, goods(&[(Stone, 1)]), 0, 1),
         CardId::Brazier => (
@@ -6863,6 +6888,7 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
                 card: CardId::HouseGoat,
             },
         ]),
+        CardId::FriendlyPastures => d.modifiers.push(Modifier::MixTwoSpeciesInStabledPastures),
         CardId::AnimalKeeper => d.modifiers.push(Modifier::MixedPastures),
         CardId::Stablemaster => d
             .modifiers
@@ -12483,6 +12509,7 @@ pub fn evaluate_end_score(
                 | Modifier::SkipWorkTurn
                 | Modifier::PrivateNextRound
                 | Modifier::OtherPlayerWorkerRestriction { .. }
+                | Modifier::MixTwoSpeciesInStabledPastures
                 | Modifier::MixedPastures
                 | Modifier::OneUnfencedStable { .. }
                 | Modifier::CardAnimalPen { .. }

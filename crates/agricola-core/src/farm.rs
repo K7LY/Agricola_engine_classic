@@ -495,6 +495,7 @@ pub enum AnimalSharing {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum AnimalCapacityConstraint {
+    AtMostTwoSpecies,
     OneUnfencedStable {
         ordinary_capacities: [u32; 3],
     },
@@ -513,6 +514,16 @@ pub struct AnimalCapacity {
     pub constraint: Option<AnimalCapacityConstraint>,
 }
 impl AnimalCapacity {
+    pub(crate) fn permits_species_count(&self, count: u32) -> bool {
+        match self.sharing {
+            AnimalSharing::SingleSpecies => count <= 1,
+            AnimalSharing::Mixed { shared_capacity } => {
+                count <= shared_capacity
+                    && (self.constraint != Some(AnimalCapacityConstraint::AtMostTwoSpecies)
+                        || count <= 2)
+            }
+        }
+    }
     pub fn uses_exclusive_capacity(&self, counts: [u32; 3]) -> bool {
         match self.constraint {
             Some(AnimalCapacityConstraint::OneUnfencedStable {
@@ -521,7 +532,11 @@ impl AnimalCapacity {
                 .iter()
                 .zip(ordinary_capacities)
                 .any(|(&count, ordinary)| count > ordinary),
-            Some(AnimalCapacityConstraint::SharedSpeciesCapacity { .. }) | None => false,
+            Some(
+                AnimalCapacityConstraint::SharedSpeciesCapacity { .. }
+                | AnimalCapacityConstraint::AtMostTwoSpecies,
+            )
+            | None => false,
         }
     }
     pub fn capacity_for(&self, animal: Animal) -> u32 {
@@ -554,7 +569,10 @@ impl AnimalCapacity {
         let mut best = 0;
         // Each nonempty species needs one shared slot before its bonus slots.
         // Fix its presence, then fill free slots and the remaining shared slots.
-        for mask in 0..8 {
+        for mask in 0u8..8 {
+            if !self.permits_species_count(mask.count_ones()) {
+                continue;
+            }
             let mut base = 0;
             let mut demand = 0;
             let mut free = 0;
@@ -594,8 +612,11 @@ impl AnimalCapacity {
         {
             return false;
         }
+        if !self.permits_species_count(counts.iter().filter(|&&n| n > 0).count() as u32) {
+            return false;
+        }
         match self.sharing {
-            AnimalSharing::SingleSpecies => counts.iter().filter(|&&n| n > 0).count() <= 1,
+            AnimalSharing::SingleSpecies => true,
             AnimalSharing::Mixed { shared_capacity } => {
                 counts
                     .iter()
