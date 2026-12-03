@@ -371,6 +371,7 @@ fn discounted(good: Good) -> cards::RoomCostChoice {
     cards::RoomCostChoice::Modified {
         base_card: None,
         substitutions: cards::HouseCostPlan {
+            cat_lover: None,
             spars: None,
             designer: None,
             reed: cards::ReedCostPlan::Ordinary,
@@ -678,6 +679,7 @@ fn g_stone_crane_renovation_grant_copies_only_next_material_and_whole_cost() {
         }
     )));
     let selected = cards::HouseCostPlan {
+        cat_lover: None,
         spars: None,
         designer: None,
         reed: cards::ReedCostPlan::Ordinary,

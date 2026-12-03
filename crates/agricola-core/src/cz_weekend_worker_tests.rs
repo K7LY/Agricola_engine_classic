@@ -60,6 +60,7 @@ fn cz_weekend_worker_room_base_keeps_both_materials_and_normal_cost_budgets() {
     let choice = cards::RoomCostChoice::Modified {
         base_card: None,
         substitutions: cards::HouseCostPlan {
+            cat_lover: None,
             spars: None,
             construction_discount: None,
             contractor_resource: None,
@@ -684,6 +685,7 @@ fn modified(
     cards::RoomCostChoice::Modified {
         base_card: None,
         substitutions: cards::HouseCostPlan {
+            cat_lover: None,
             spars: None,
             designer: None,
             reed,

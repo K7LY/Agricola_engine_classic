@@ -3545,6 +3545,7 @@ mod tests {
     #[test]
     fn mixed_house_wire_is_strict_and_round_trips() {
         let plan = cards::HouseCostPlan {
+            cat_lover: None,
             spars: None,
             construction_discount: None,
             contractor_resource: None,
@@ -3581,6 +3582,7 @@ mod tests {
     #[test]
     fn clay_roof_renovation_choice_round_trips_through_semantic_record() {
         let choice = cards::HouseCostPlan {
+            cat_lover: None,
             spars: None,
             construction_discount: None,
             contractor_resource: None,

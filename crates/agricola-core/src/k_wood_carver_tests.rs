@@ -358,6 +358,7 @@ fn k_wood_carver_rejects_substituted_wood_in_clay_and_stone_room_quotes() {
         let choice = cards::RoomCostChoice::Modified {
             base_card: None,
             substitutions: cards::HouseCostPlan {
+                cat_lover: None,
                 spars: None,
                 construction_discount: None,
                 contractor_resource: None,

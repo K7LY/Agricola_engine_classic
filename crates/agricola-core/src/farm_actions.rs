@@ -744,7 +744,7 @@ impl Game {
             .iter()
             .map(|choice| choice.franki_resource().is_some())
             .collect();
-        self.build_plans_with_payment_modifiers(player, farm, stock, &costs, &[vec![Inventory::new()]], crate::farm::BuildPlanOptions { franki_room_costs: Some(&franki_room_costs), wood_carver: self.wood_carver_available(player).is_some(), stable_stone_payment: false, stable_wood_costs: None, maximum_rooms: *maximum_rooms as usize, compact_designer: self.state.card_table.rule_source(player, CardId::AlternativeDesigner).is_some(), stored_reed: Some(crate::farm::StoredReedBudget { room_amounts: &room_reed, available: stored_reed }) },).into_iter().filter_map(|(plan, indices, _, wood_carver)| {
+        self.build_plans_with_payment_modifiers(player, farm, stock, &costs, &[vec![Inventory::new()]], crate::farm::BuildPlanOptions { franki_room_costs: Some(&franki_room_costs), wood_carver: self.wood_carver_available(player).is_some(), stable_stone_payment: false, stable_wood_costs: None, maximum_rooms: *maximum_rooms as usize, compact_designer: self.state.card_table.rule_source(player, CardId::AlternativeDesigner).is_some() || self.cat_lover_limit(player, farm.material()) > 0, stored_reed: Some(crate::farm::StoredReedBudget { room_amounts: &room_reed, available: stored_reed }) },).into_iter().filter_map(|(plan, indices, _, wood_carver)| {
             if !matches!(&plan, FarmPlan::Build { rooms, stables } if !rooms.is_empty() && stables.is_empty())
                 || !self.granted_farm_plan_matches(player, action, &plan) {
                 return None;
@@ -1034,6 +1034,34 @@ impl Game {
         }
         Ok(cost)
     }
+    fn cat_lover_limit(&self, player: usize, material: crate::farm::HouseMaterial) -> u8 {
+        if material != crate::farm::HouseMaterial::Wood
+            || self
+                .state
+                .card_table
+                .rule_source(player, CardId::CatLover)
+                .is_none()
+        {
+            return 0;
+        }
+        let animals = [Good::Sheep, Good::Boar, Good::Cattle]
+            .into_iter()
+            .map(|good| {
+                u64::from(
+                    self.state.players[player]
+                        .inventory
+                        .get(&good)
+                        .copied()
+                        .unwrap_or(0),
+                )
+            })
+            .sum::<u64>();
+        [1, 2, 4, 7]
+            .into_iter()
+            .filter(|&minimum| animals >= minimum)
+            .count() as u8
+    }
+
     fn room_choices_for_grant(
         &self,
         player: usize,
@@ -1081,6 +1109,7 @@ impl Game {
                         cards::RoomCostChoice::Ordinary => (
                             None,
                             cards::HouseCostPlan {
+                                cat_lover: None,
                                 spars: None,
                                 designer: None,
                                 reed: cards::ReedCostPlan::Ordinary,
@@ -1092,6 +1121,7 @@ impl Game {
                         cards::RoomCostChoice::Card { card } => (
                             Some(card),
                             cards::HouseCostPlan {
+                                cat_lover: None,
                                 spars: None,
                                 designer: None,
                                 reed: cards::ReedCostPlan::Ordinary,
@@ -1125,6 +1155,23 @@ impl Game {
         } else {
             choices
         };
+        let cat_limit = self.cat_lover_limit(player, farm.material());
+        if cat_limit > 0 {
+            let discounted: Vec<_> = choices
+                .iter()
+                .copied()
+                .flat_map(|choice| {
+                    let Ok(cost) = self.room_build_cost(player, farm, choice, grant) else {
+                        return vec![];
+                    };
+                    cards::CatLoverDiscount::choices(&cost, cat_limit, choice.stored_reed())
+                        .into_iter()
+                        .map(|discount| choice.with_cat_lover_discount(discount))
+                        .collect::<Vec<_>>()
+                })
+                .collect();
+            choices.extend(discounted);
+        }
         if farm
             .purpose_markers()
             .values()
@@ -1161,25 +1208,27 @@ impl Game {
             .copied()
             .collect();
         let franki = choice.franki_resource();
-        let (choice, discount) = match choice.without_franki_discount() {
+        let (choice, discount, cat_lover) = match choice.without_franki_discount() {
             cards::RoomCostChoice::Modified {
                 base_card,
                 mut substitutions,
             } => {
                 let discount = substitutions.construction_discount.take();
-                let choice = if discount.is_some() && substitutions.is_ordinary() {
-                    base_card.map_or(cards::RoomCostChoice::Ordinary, |card| {
-                        cards::RoomCostChoice::Card { card }
-                    })
-                } else {
-                    cards::RoomCostChoice::Modified {
-                        base_card,
-                        substitutions,
-                    }
-                };
-                (choice, discount)
+                let cat_lover = substitutions.cat_lover.take();
+                let choice =
+                    if substitutions.is_ordinary() && (discount.is_some() || cat_lover.is_some()) {
+                        base_card.map_or(cards::RoomCostChoice::Ordinary, |card| {
+                            cards::RoomCostChoice::Card { card }
+                        })
+                    } else {
+                        cards::RoomCostChoice::Modified {
+                            base_card,
+                            substitutions,
+                        }
+                    };
+                (choice, discount, cat_lover)
             }
-            other => (other, None),
+            other => (other, None, None),
         };
         let quote = if let Some(cards::GrantedAction::BuildRoomAfterRenovation { from, to }) =
             grant.map(cards::GrantedAction::base_action)
@@ -1211,6 +1260,15 @@ impl Game {
                 Some(cards::GrantedAction::CopyExtension { .. })
             ),
         )?;
+        if let Some(cat_lover) = cat_lover {
+            cat_lover
+                .apply(
+                    &mut cost,
+                    self.cat_lover_limit(player, farm.material()),
+                    choice.stored_reed(),
+                )
+                .map_err(|error| RuleError::InvalidDecision(error.to_string()))?;
+        }
         if let Some(good) = franki {
             let amount = cost
                 .get_mut(&good)
@@ -1318,6 +1376,7 @@ impl Game {
                                 return vec![ordinary];
                             }
                             let mut selected = ordinary.unwrap_or(cards::HouseCostPlan {
+                                cat_lover: None,
                                 spars: None,
                                 designer: None,
                                 reed: cards::ReedCostPlan::Ordinary,
@@ -1600,7 +1659,8 @@ impl Game {
                         0
                     },
                     franki_room_costs: Some(&franki_room_costs),
-                    compact_designer: owned.contains(&CardId::AlternativeDesigner),
+                    compact_designer: owned.contains(&CardId::AlternativeDesigner)
+                        || self.cat_lover_limit(player, farm.material()) > 0,
                     stored_reed: Some(crate::farm::StoredReedBudget {
                         room_amounts: &room_reed,
                         available: stored_reed,
@@ -1696,7 +1756,9 @@ impl Game {
             .ok()?
             .into_iter()
             .collect();
-        if !owned.contains(&CardId::AlternativeDesigner) {
+        if !owned.contains(&CardId::AlternativeDesigner)
+            && self.cat_lover_limit(viewer, farm.material()) == 0
+        {
             return None;
         }
         let room_cost_choices =
@@ -1725,7 +1787,9 @@ impl Game {
         let Ok(owned) = self.state.card_table.rule_cards(player) else {
             return false;
         };
-        if !owned.contains(&CardId::AlternativeDesigner) {
+        if !owned.contains(&CardId::AlternativeDesigner)
+            && self.cat_lover_limit(player, farm.material()) == 0
+        {
             return false;
         }
         let owned: Vec<_> = owned.into_iter().collect();
@@ -4175,6 +4239,7 @@ mod tests {
 
     fn clay_roof_substitution(amount: u32) -> cards::HouseCostPlan {
         cards::HouseCostPlan {
+            cat_lover: None,
             spars: None,
             construction_discount: None,
             contractor_resource: None,
@@ -4185,6 +4250,85 @@ mod tests {
             },
             frame: None,
         }
+    }
+
+    #[test]
+    fn fr_cat_lover_applies_the_live_discount_separately_to_each_wooden_room() {
+        use crate::farm::{Animal, AnimalPen, AnimalPlacement};
+
+        let stock = goods(&[(Good::Wood, 7), (Good::Reed, 1), (Good::Sheep, 2)]);
+        let mut game = cost_reduction_fixture(stock, &[CardId::CatLover, CardId::Ladder]);
+        let stable = CellId::new(4, 2).unwrap();
+        let actor = &mut game.state.players[0];
+        actor.farm = actor
+            .farm
+            .plan(FarmPlan::Build {
+                rooms: vec![],
+                stables: vec![stable],
+            })
+            .unwrap()
+            .0;
+        actor.housing = [
+            AnimalPen::House {},
+            AnimalPen::UnfencedStable { cell: stable },
+        ]
+        .into_iter()
+        .map(|pen| AnimalPlacement {
+            pen,
+            animal: Animal::Sheep,
+            count: 1,
+        })
+        .collect();
+        for (animals, discount) in [(0, 0), (1, 1), (2, 2), (3, 2), (4, 3), (6, 3), (7, 4)] {
+            let mut projected = game.clone();
+            projected.state.players[0]
+                .inventory
+                .insert(Good::Sheep, animals);
+            assert_eq!(projected.cat_lover_limit(0, HouseMaterial::Wood), discount);
+            assert_eq!(projected.cat_lover_limit(0, HouseMaterial::Clay), 0);
+        }
+        let plan = FarmPlan::Build {
+            rooms: vec![CellId::new(2, 0).unwrap(), CellId::new(3, 0).unwrap()],
+            stables: vec![],
+        };
+        let discounts = [
+            cards::CatLoverDiscount {
+                wood: 2,
+                clay: 0,
+                reed: 0,
+                stone: 0,
+            },
+            cards::CatLoverDiscount {
+                wood: 1,
+                clay: 0,
+                reed: 1,
+                stone: 0,
+            },
+        ]
+        .map(|discount| cards::RoomCostChoice::Ordinary.with_cat_lover_discount(discount));
+        let mut cheated = game.clone();
+        cheated.state.players[0].inventory.insert(Good::Sheep, 1);
+        assert!(
+            cheated
+                .room_build_cost(0, &cheated.state.players[0].farm, discounts[0], None)
+                .is_err()
+        );
+        start(&mut game, "build_rooms_or_stables");
+        let command = game
+            .legal_actions()
+            .into_iter()
+            .find(|command| {
+                matches!(
+                    command,
+                    Command::ChooseFarm { plan: actual, room_costs, .. }
+                        if actual == &plan && room_costs.iter().copied().eq(discounts)
+                )
+            })
+            .expect("both paid room discounts");
+        game.apply("cat-lover-rooms", command).unwrap();
+        finish(&mut game);
+        assert_eq!(game.state.players[0].farm.room_count(), 4);
+        assert_eq!(game.state.players[0].inventory, goods(&[(Good::Sheep, 2)]));
     }
 
     #[test]
@@ -4279,6 +4423,7 @@ mod tests {
                     },
                 );
                 let substitutions = cards::HouseCostPlan {
+                    cat_lover: None,
                     spars: None,
                     designer: None,
                     construction_discount: None,
@@ -4895,6 +5040,7 @@ mod tests {
     fn pi_spars_scores_each_completed_room_or_renovation_and_only_waives_required_reed() {
         use cards::SparsReed;
         let select = |waiver| cards::HouseCostPlan {
+            cat_lover: None,
             spars: Some(waiver),
             reed: cards::ReedCostPlan::Ordinary,
             frame: None,
@@ -6385,6 +6531,7 @@ mod tests {
                         plan: plan.clone(),
                         room_costs: vec![],
                         renovation_cost: Some(cards::HouseCostPlan {
+                            cat_lover: None,
                             spars: None,
                             construction_discount: None,
                             contractor_resource: None,

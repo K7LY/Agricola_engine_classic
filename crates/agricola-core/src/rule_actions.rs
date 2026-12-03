@@ -21218,6 +21218,7 @@ mod tests {
         let claim = game.during_ability_choices().into_iter().next().unwrap();
         apply(&mut game, claim);
         let sub = cards::HouseCostPlan {
+            cat_lover: None,
             spars: None,
             construction_discount: None,
             contractor_resource: None,
@@ -21711,6 +21712,7 @@ mod tests {
         apply(
             &mut reduced,
             trowel_plan(Some(cards::HouseCostPlan {
+                cat_lover: None,
                 spars: None,
                 designer: None,
                 construction_discount: None,
