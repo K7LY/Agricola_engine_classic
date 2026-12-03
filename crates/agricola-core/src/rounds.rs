@@ -9211,6 +9211,70 @@ mod tests {
     }
 
     #[test]
+    fn fr_coffee_break_cancels_future_food_only_for_its_own_successful_occupation() {
+        let card = CardId::CoffeeBreak;
+        let mut game = work_end_fixture(1, 0);
+        game.state.card_table = CardTable::new([
+            vec![card, CardId::Tutor],
+            vec![CardId::Woodcutter],
+            vec![],
+            vec![],
+            vec![],
+        ])
+        .unwrap();
+        let commit = |game: &mut Game, player, source, stock, fee, round| {
+            let prepared = game
+                .state
+                .card_table
+                .prepare_play(
+                    player,
+                    source,
+                    &stock,
+                    cards::CostChoice::Resources,
+                    fee,
+                    round,
+                )
+                .unwrap();
+            let activation = game.allocate_id().unwrap();
+            game.state
+                .card_table
+                .commit_play(prepared, activation)
+                .unwrap();
+        };
+        game.state.players[0].inventory.clear();
+        commit(&mut game, 0, card, goods(&[(Good::Clay, 1)]), None, 1);
+        commit(
+            &mut game,
+            1,
+            CardId::Woodcutter,
+            Inventory::new(),
+            Some(0),
+            1,
+        );
+        assert_eq!(
+            game.state
+                .card_table
+                .reservations()
+                .filter(|r| r.status == card_table::ReservationStatus::Pending)
+                .count(),
+            5
+        );
+        finish_next_round_start(&mut game, "coffee-break-first-food");
+        assert_eq!(game.state.players[0].inventory.get(&Good::Food), Some(&1));
+        commit(&mut game, 0, CardId::Tutor, Inventory::new(), Some(0), 2);
+        assert_eq!(
+            game.state
+                .card_table
+                .reservations()
+                .filter(|r| r.status == card_table::ReservationStatus::Cancelled)
+                .count(),
+            4
+        );
+        finish_next_round_start(&mut game, "coffee-break-cancelled");
+        assert_eq!(game.state.players[0].inventory.get(&Good::Food), Some(&1));
+    }
+
+    #[test]
     fn fr_brickyard_stores_only_at_zero_personal_clay_and_withdraws_the_full_stock() {
         let card = CardId::Brickyard;
         let mut game = work_end_fixture(1, 0);

@@ -1489,6 +1489,19 @@ impl CardTable {
             }
         }
         if definition.kind == CardKind::Occupation {
+            if next.owned[player].contains(&CardId::CoffeeBreak)
+                && let Some(activation) = next.activations.get(&CardId::CoffeeBreak)
+            {
+                for reservation in next.reservations.values_mut().filter(|reservation| {
+                    reservation.owner == player
+                        && reservation.source == CardId::CoffeeBreak
+                        && reservation.source_activation_event_id == activation.event_id
+                        && reservation.round > round
+                        && reservation.status == ReservationStatus::Pending
+                }) {
+                    reservation.status = ReservationStatus::Cancelled;
+                }
+            }
             let discarded: Vec<_> = next.owned[player]
                 .iter()
                 .copied()

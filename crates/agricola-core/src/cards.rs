@@ -4555,6 +4555,7 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
         CardId::Badger => (CardKind::MinorImprovement, goods(&[(Clay, 1)]), 0, 0),
         CardId::Brickyard => (CardKind::MinorImprovement, Inventory::new(), 2, 0),
         CardId::Camembert => (CardKind::MinorImprovement, Inventory::new(), 2, 1),
+        CardId::CoffeeBreak => (CardKind::MinorImprovement, goods(&[(Clay, 1)]), 0, 1),
         CardId::Chocolade => (CardKind::MinorImprovement, Inventory::new(), 0, 0),
         CardId::Chameleon => (CardKind::MinorImprovement, goods(&[(Sheep, 1)]), 0, 0),
         CardId::FishPond => (CardKind::MinorImprovement, goods(&[(Clay, 1)]), 0, 0),
@@ -12002,6 +12003,7 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
         | CardId::BarberShop
         | CardId::Camembert
         | CardId::Chocolade
+        | CardId::CoffeeBreak
         | CardId::PigWallow
         | CardId::MiniPasture
         | CardId::Lover
@@ -17010,6 +17012,7 @@ pub fn on_play_with_facts(
         CardId::Dovecote => (Good::Food, (round + 1).max(10), 14, 1),
         CardId::GoosePond => (Good::Food, round + 1, (round + 4).min(14), 1),
         CardId::ChickenCoop => (Good::Food, round + 1, (round + 8).min(14), 1),
+        CardId::CoffeeBreak => (Good::Food, round + 1, (round + 5).min(14), 1),
         CardId::CarpPond => (Good::Food, round + 1, 14, 1),
         CardId::DuckPond => (Good::Food, round + 1, (round + 3).min(14), 1),
         CardId::Beehive => (Good::Food, round + 1, 14, 2),
