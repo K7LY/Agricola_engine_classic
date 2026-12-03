@@ -5559,6 +5559,51 @@ mod tests {
     }
 
     #[test]
+    fn nl_freedom_fighter_requires_two_food_and_expires_at_the_next_full_harvest() {
+        let mut game = fixture();
+        let card = CardId::FreedomFighter;
+        game.state.card_table =
+            CardTable::new([vec![card], vec![], vec![], vec![], vec![]]).unwrap();
+        game.state.players[0].inventory = goods(&[(Good::Food, 1)]);
+        assert!(
+            game.card_choices_for_card_at(0, "occupation", card)
+                .is_empty()
+        );
+        game.state.players[0].inventory = goods(&[(Good::Food, 2)]);
+        acquire_at(&mut game, "occupation", card, CostChoice::Resources);
+        assert!(game.state.players[0].inventory.is_empty());
+        game.state.players[1].workers[0] = Some("day_laborer".into());
+        let worker = WorkerRef::Family { index: 1 };
+        assert!(game.placement_permission(0, worker, "occupation").is_err());
+        let source = game.state.card_table.rule_source(0, card).unwrap();
+        assert_eq!(
+            game.placement_permission(0, worker, "day_laborer").unwrap(),
+            Some(crate::stored_goods::PlacementPermission::SourceAccess(
+                source
+            ))
+        );
+        let mut active = game.clone();
+        active.state.current_player = Some(0);
+        apply(
+            &mut active,
+            Command::Place {
+                player: 0,
+                worker: 1,
+                space: "day_laborer".into(),
+            },
+        );
+        run_until(&mut active, |game| game.state.pending.is_none());
+        assert_eq!(
+            active.state.players[0].workers[1].as_deref(),
+            Some("day_laborer")
+        );
+
+        enter_harvest(&mut game, 4);
+        game.state.players[1].workers[0] = Some("day_laborer".into());
+        assert!(game.placement_permission(0, worker, "day_laborer").is_err());
+    }
+
+    #[test]
     fn nl_kitchen_maid_schedules_food_first_after_the_owners_hearth() {
         let mut game = fixture();
         let maid = CardId::KitchenMaid;

@@ -1867,6 +1867,7 @@ pub enum Modifier {
     FirstPersonOccupiedAccess {
         forbidden_space: &'static str,
     },
+    OccupiedOtherSpacesUntilNextHarvest,
     OccupiedActionSpaces {
         spaces: &'static [&'static str],
         minimum_round: u8,
@@ -3649,6 +3650,7 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
         CardId::KitchenMaid => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::Plumber => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::FarmersDaughter => (CardKind::Occupation, Inventory::new(), 0, 0),
+        CardId::FreedomFighter => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::BasketmakersSon => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::WellInspector => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::ArdennesForest => (CardKind::MinorImprovement, Inventory::new(), 0, 0),
@@ -4429,7 +4431,7 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
             goods(&[(Vegetable, 1)])
         } else if id == CardId::Lover {
             goods(&[(Food, 4)])
-        } else if id == CardId::Chief {
+        } else if matches!(id, CardId::Chief | CardId::FreedomFighter) {
             goods(&[(Food, 2)])
         } else {
             Inventory::new()
@@ -6211,6 +6213,9 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
         }
         CardId::Stonepiler => d.modifiers.push(Modifier::WoodStoneConstructionPayment),
         CardId::Understudy => d.modifiers.push(Modifier::SecondFamilyOnOwnSpace),
+        CardId::FreedomFighter => d
+            .modifiers
+            .push(Modifier::OccupiedOtherSpacesUntilNextHarvest),
         CardId::Helper => d.modifiers.push(Modifier::OccupiedActionSpaces {
             spaces: &[
                 "build_rooms_or_stables",
@@ -12528,6 +12533,7 @@ pub fn evaluate_end_score(
                 | Modifier::SecondFamilyOnOwnSpace
                 | Modifier::FirstPersonOccupiedAccess { .. }
                 | Modifier::OccupiedActionSpaces { .. }
+                | Modifier::OccupiedOtherSpacesUntilNextHarvest
                 | Modifier::AdditionalActionSpace { .. }
                 | Modifier::ActionSpaceFoodFee { .. } => Ok(sum),
                 Modifier::EndScore { rule } => sum
