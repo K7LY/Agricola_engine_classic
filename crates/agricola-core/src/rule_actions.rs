@@ -7368,10 +7368,7 @@ impl Game {
                 frame.window.is_closed()
             };
             for id in declined {
-                self.state
-                    .card_table
-                    .decline_reservation(id, self.state.round)
-                    .map_err(invalid)?;
+                self.decline_timing_reservation(id)?;
             }
             if closed {
                 self.state.lifecycle.pop_front();
@@ -8322,6 +8319,42 @@ impl Game {
         self.refresh_lifecycle_state();
         Ok(())
     }
+    fn decline_timing_reservation(&mut self, id: u64) -> Result<(), RuleError> {
+        let sunrise_owner = self
+            .state
+            .card_table
+            .reservations()
+            .find(|reservation| {
+                reservation.id == id
+                    && reservation.source == CardId::SunriseAdmirer
+                    && reservation.status == ReservationStatus::Pending
+                    && self
+                        .state
+                        .card_table
+                        .activation(reservation.source)
+                        .is_some_and(|activation| {
+                            activation.event_id == reservation.source_activation_event_id
+                        })
+            })
+            .map(|reservation| reservation.owner);
+        self.state
+            .card_table
+            .decline_reservation(id, self.state.round)
+            .map_err(invalid)?;
+        if let Some(owner) = sunrise_owner {
+            let unused = self.state.players[owner].farm.unused_cells();
+            if cards::sunrise_admirer_cells()
+                .iter()
+                .any(|cell| unused.contains(cell))
+            {
+                self.state
+                    .card_table
+                    .discard_owned_card(owner, CardId::SunriseAdmirer);
+            }
+        }
+        Ok(())
+    }
+
     fn pending_reservations_for_current_timing_owner(&self) -> Vec<u64> {
         let Some(frame) = self.active_timing_frame() else {
             return vec![];
@@ -11665,10 +11698,7 @@ impl Game {
             frame.window.is_closed()
         };
         for id in declined {
-            self.state
-                .card_table
-                .decline_reservation(id, self.state.round)
-                .map_err(invalid)?;
+            self.decline_timing_reservation(id)?;
         }
         if closed {
             self.state.lifecycle.pop_front();
@@ -24002,6 +24032,103 @@ mod tests {
             goods(&[(Good::Food, 1), (Good::Grain, 1)])
         );
         assert_eq!(game.calculate_outcome().scores[0].cards, 2);
+    }
+
+    #[test]
+    fn sunrise_admirer_plows_only_adjacent_east_cells_and_loses_unfinished_reservations() {
+        let card = CardId::SunriseAdmirer;
+        let mut game = fixture(0, [vec![card], vec![], vec![], vec![], vec![]]);
+        apply(
+            &mut game,
+            Command::Place {
+                player: 0,
+                worker: 0,
+                space: "occupation".into(),
+            },
+        );
+        extra_card_play_select(&mut game, card);
+        until(&mut game, |game| {
+            game.state.pending.is_none() && game.state.lifecycle.is_empty()
+        });
+        let reservations = |game: &Game| {
+            game.state
+                .card_table
+                .reservations()
+                .filter(|reservation| reservation.source == card)
+                .map(|reservation| (reservation.round, reservation.status))
+                .collect::<Vec<_>>()
+        };
+        let plow = |x, y| crate::farm::FarmPlan::Plow {
+            source: PlowSource::Ordinary,
+            cells: vec![farm::CellId::new(x, y).unwrap()],
+        };
+        let plow_for_fixture = |game: &mut Game, x, y| {
+            game.state.players[0].farm = game.state.players[0].farm.plan(plow(x, y)).unwrap().0;
+        };
+        assert_eq!(
+            reservations(&game),
+            [2, 3, 4].map(|round| (round, ReservationStatus::Pending))
+        );
+        assert_eq!(cards::sunrise_admirer_rounds(13).collect::<Vec<_>>(), [14]);
+
+        let mut disconnected = game.clone();
+        plow_for_fixture(&mut disconnected, 1, 1);
+        enter_round_start(&mut disconnected, 2);
+        assert!(disconnected.timing_observation().is_none());
+        assert_eq!(
+            disconnected.state.card_table.occupation_count(0).unwrap(),
+            0
+        );
+        assert_eq!(
+            reservations(&disconnected)[1].1,
+            ReservationStatus::Cancelled
+        );
+
+        let mut full = game.clone();
+        for y in 0..3 {
+            plow_for_fixture(&mut full, 4, y);
+        }
+        enter_round_start(&mut full, 2);
+        assert!(full.timing_observation().is_none());
+        assert_eq!(full.state.card_table.occupation_count(0).unwrap(), 1);
+        assert_eq!(reservations(&full)[1].1, ReservationStatus::Pending);
+
+        plow_for_fixture(&mut game, 3, 1);
+        game.state.players[0].inventory = goods(&[(Good::Food, 2)]);
+        enter_round_start(&mut game, 2);
+        let key = game.timing_observation().unwrap().choices[0].key;
+        apply(&mut game, Command::ChooseEffect { player: 0, key });
+        until(&mut game, |game| {
+            game.state
+                .pending
+                .as_ref()
+                .is_some_and(|pending| pending.stage == Stage::ActionChoice)
+        });
+        let choices: Vec<_> = game
+            .legal_actions()
+            .into_iter()
+            .filter(|command| matches!(command, Command::ChooseFarm { .. }))
+            .collect();
+        assert!(
+            matches!(choices.as_slice(), [Command::ChooseFarm { plan, .. }] if *plan == plow(4, 1))
+        );
+        apply(&mut game, choices.into_iter().next().unwrap());
+        finish_granted_action(&mut game, 0);
+        assert!(game.state.players[0].inventory.is_empty());
+        assert_eq!(reservations(&game)[0].1, ReservationStatus::Completed);
+
+        enter_round_start(&mut game, 3);
+        assert!(game.timing_observation().unwrap().choices.is_empty());
+        apply(&mut game, Command::FinishTiming { player: 0 });
+        assert_eq!(game.state.card_table.occupation_count(0).unwrap(), 0);
+        assert_eq!(
+            reservations(&game),
+            [
+                (2, ReservationStatus::Completed),
+                (3, ReservationStatus::Declined),
+                (4, ReservationStatus::Cancelled),
+            ]
+        );
     }
 
     #[test]

@@ -288,6 +288,15 @@ impl Game {
                     && plantings[0].site == (*cell).into()
             }
             (
+                cards::GrantedAction::PlowOneOf {
+                    cells: eligible, ..
+                },
+                FarmPlan::Plow {
+                    source: crate::PlowSource::Ordinary,
+                    cells,
+                },
+            ) => matches!(cells.as_slice(), [cell] if eligible.contains(cell)),
+            (
                 cards::GrantedAction::Plow { maximum_fields, .. },
                 FarmPlan::Plow {
                     source: crate::PlowSource::Ordinary,
@@ -530,7 +539,7 @@ impl Game {
                 }
                 choices
             }
-            cards::GrantedAction::PlowThenSowGrain => {
+            cards::GrantedAction::PlowOneOf { .. } | cards::GrantedAction::PlowThenSowGrain => {
                 crate::ploughs::card_plow_plans(&actor.farm, crate::PlowSource::Ordinary, 1)
             }
             cards::GrantedAction::Plow { maximum_fields, .. } => crate::ploughs::card_plow_plans(
@@ -2581,6 +2590,7 @@ impl Game {
             match action.base_action() {
                 cards::GrantedAction::Plow { .. }
                 | cards::GrantedAction::ReclaimStableSites
+                | cards::GrantedAction::PlowOneOf { .. }
                 | cards::GrantedAction::PlowThenSowGrain
                 | cards::GrantedAction::SowGrainInNewField { .. } => {
                     plans =

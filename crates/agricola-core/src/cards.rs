@@ -1279,6 +1279,10 @@ pub enum GrantedAction {
     ReclaimStableSites,
     BuildBeeStable,
     PlowThenSowGrain,
+    PlowOneOf {
+        cells: Vec<crate::farm::CellId>,
+        cost: Inventory,
+    },
     SowGrainInNewField {
         cell: crate::farm::CellId,
     },
@@ -1520,6 +1524,7 @@ impl GrantedAction {
         match self.base_action() {
             Self::BuildBeeStable => Some(&FREE),
             Self::Plow { cost, .. }
+            | Self::PlowOneOf { cost, .. }
             | Self::BuildStable { cost }
             | Self::StableDelivery { cost }
             | Self::BuildRoom { cost, .. }
@@ -4142,6 +4147,7 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
         CardId::HutBuilder => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::Heiress => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::Chef => (CardKind::Occupation, Inventory::new(), 0, 0),
+        CardId::SunriseAdmirer => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::WoodWorker => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::TavernKeeper => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::BoundaryStones => (CardKind::MinorImprovement, goods(&[(Stone, 1)]), 0, 0),
@@ -9992,7 +9998,8 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
         | CardId::Bagpiper
         | CardId::ParForceHunting
         | CardId::Schoolhouse
-        | CardId::Businesswoman => {}
+        | CardId::Businesswoman
+        | CardId::SunriseAdmirer => {}
         CardId::ClayStarter => {}
         _ => unreachable!("definition match above rejects unsupported identities"),
     }
@@ -13750,6 +13757,18 @@ pub fn on_play_with_facts(
             })
             .collect());
     }
+    if id == CardId::SunriseAdmirer {
+        return Ok(sunrise_admirer_rounds(round)
+            .map(|round| Effect::ScheduleReceive {
+                source: id,
+                round,
+                goods: Inventory::new(),
+                resolution: ReservationResolution::GrantAction {
+                    action: sunrise_admirer_action(),
+                },
+            })
+            .collect());
+    }
     if id == CardId::Ploughman {
         return Ok([4_u8, 7, 10]
             .into_iter()
@@ -14082,6 +14101,19 @@ fn alternating_crop_receipts(round: u8) -> Vec<ScheduledReceipt> {
 /// Reservations caused immediately by playing a conditional scheduling card.
 /// The caller supplies live domain facts; generated reservations retain the
 /// resulting facts and are never reconstructed from this function later.
+pub(crate) fn sunrise_admirer_cells() -> [crate::farm::CellId; 3] {
+    [0, 1, 2].map(|row| crate::farm::CellId::new(4, row).expect("east column"))
+}
+pub(crate) fn sunrise_admirer_rounds(round: u8) -> impl Iterator<Item = u8> {
+    (round + 1)..=(round + 3).min(14)
+}
+pub(crate) fn sunrise_admirer_action() -> GrantedAction {
+    GrantedAction::PlowOneOf {
+        cells: sunrise_admirer_cells().to_vec(),
+        cost: goods(&[(Good::Food, 2)]),
+    }
+}
+
 pub fn initial_conditional_schedule(
     id: CardId,
     round: u8,

@@ -665,7 +665,7 @@ impl CardTable {
         Ok(())
     }
 
-    fn discard_owned_card(&mut self, owner: usize, card: CardId) {
+    pub(crate) fn discard_owned_card(&mut self, owner: usize, card: CardId) {
         self.owned[owner].remove(&card);
         let activation = self
             .activations
@@ -1442,7 +1442,7 @@ impl CardTable {
         *self = next;
         Ok(ids)
     }
-    fn stable_delivery_matches(
+    fn scheduled_action_matches(
         source: CardId,
         played_round: u8,
         due: u8,
@@ -1454,6 +1454,11 @@ impl CardTable {
                     && cards::stable_delivery_rounds(played_round).any(|round| round == due)
             }
             (CardId::StableDeliveryman, _) => false,
+            (CardId::SunriseAdmirer, ReservationResolution::GrantAction { action }) => {
+                *action == cards::sunrise_admirer_action()
+                    && cards::sunrise_admirer_rounds(played_round).any(|round| round == due)
+            }
+            (CardId::SunriseAdmirer, _) => false,
             (_, ReservationResolution::GrantAction { action }) => !matches!(
                 action.base_action(),
                 cards::GrantedAction::StableDelivery { .. }
@@ -1570,7 +1575,7 @@ impl CardTable {
             };
             if receipt.round < created_round
                 || receipt.round == created_round && !current_round
-                || !Self::stable_delivery_matches(
+                || !Self::scheduled_action_matches(
                     source,
                     created_round,
                     receipt.round,
@@ -1912,7 +1917,7 @@ impl CardTable {
                 || reservation.source == CardId::StableDeliveryman
                     && (reservation.cause_event_id != reservation.source_activation_event_id
                         || reservation.source_schedule_ordinal != 1)
-                || !Self::stable_delivery_matches(
+                || !Self::scheduled_action_matches(
                     reservation.source,
                     reservation.source_played_round,
                     reservation.round,
