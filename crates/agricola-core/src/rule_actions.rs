@@ -31124,15 +31124,11 @@ mod tests {
         activate(&mut game, 0, CardId::Well);
         assert_eq!(game.mastermind_bonus_icon_plays(0), 4);
         let stock = &game.state.players[0].inventory;
-        let other_points: i32 = [
-            CardId::Joinery,
-            CardId::Pottery,
-            CardId::Sawmill,
-            CardId::Well,
-        ]
-        .into_iter()
-        .map(|card| cards::score(card, stock).unwrap())
-        .sum();
+        let other_points: i32 = [CardId::Pottery, CardId::Sawmill, CardId::Well]
+            .into_iter()
+            .map(|card| cards::score(card, stock).unwrap())
+            .sum::<i32>()
+            + cards::card(CardId::Joinery).unwrap().printed_points;
         assert_eq!(
             game.calculate_outcome().scores[0].cards,
             i64::from(other_points + 4 - 2)

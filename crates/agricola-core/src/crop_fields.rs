@@ -3144,35 +3144,37 @@ mod tests {
         let inventory = &game.state.players[0].inventory;
         let housing = &game.state.players[0].housing;
         let owned = [CardId::Copse, CardId::Joinery, CardId::Sawmill];
-        let player = crate::cards::ScorePlayerContext {
-            hand_size: 0,
-            family_members: game.state.players[0].workers.len() as u32,
-            external_crops: game.state.players[0].card_crops.goods(),
-            farm,
-            inventory,
-            housing,
-            owned_cards: &owned,
-            played_cards: &[],
-            worked_people_in_round14: 0,
-            goods_harvested_in_round14: 0,
-            mastermind_bonus_icon_plays: 0,
-        };
-        let context = crate::cards::ScoreContext {
-            players: &[player],
-            card_animal_states: &game.state.card_animal_states,
-        };
-        let score = crate::cards::evaluate_end_score(
-            &context,
-            0,
-            crate::cards::BaseScore {
-                farm: farm.score(inventory),
-                family: 6,
-                begging: 0,
-                animals: 0,
-            },
-        )
-        .unwrap();
-        assert_eq!(score.cards, 11); // Copse, Joinery, Sawmill printed points and wood bonuses.
+        for (workshops, expected) in [(&owned[..2], 5), (&owned[..], 9)] {
+            let player = crate::cards::ScorePlayerContext {
+                hand_size: 0,
+                family_members: game.state.players[0].workers.len() as u32,
+                external_crops: game.state.players[0].card_crops.goods(),
+                farm,
+                inventory,
+                housing,
+                owned_cards: workshops,
+                played_cards: &[],
+                worked_people_in_round14: 0,
+                goods_harvested_in_round14: 0,
+                mastermind_bonus_icon_plays: 0,
+            };
+            let context = crate::cards::ScoreContext {
+                players: &[player],
+                card_animal_states: &game.state.card_animal_states,
+            };
+            let score = crate::cards::evaluate_end_score(
+                &context,
+                0,
+                crate::cards::BaseScore {
+                    farm: farm.score(inventory),
+                    family: 6,
+                    begging: 0,
+                    animals: 0,
+                },
+            )
+            .unwrap();
+            assert_eq!(score.cards, expected);
+        }
         assert!(inventory.get(&Good::Wood).is_none());
     }
 

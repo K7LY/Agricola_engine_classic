@@ -16020,7 +16020,9 @@ pub fn evaluate_end_score(
                     .checked_add(planted)
                     .ok_or(CardError::QuantityOverflow)?;
             }
-            if id == CardId::Pottery && owner.owned_cards.contains(&CardId::GlassblowersShop) {
+            if (id == CardId::Pottery && owner.owned_cards.contains(&CardId::GlassblowersShop))
+                || (id == CardId::Joinery && owner.owned_cards.contains(&CardId::Sawmill))
+            {
                 definition.printed_points
             } else {
                 score(id, &bonus_stock)?
