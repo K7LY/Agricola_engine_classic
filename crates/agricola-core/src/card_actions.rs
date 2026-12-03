@@ -3627,18 +3627,19 @@ impl Game {
                 }
                 let bonus_points = cards::play_bonus_points(outcome.quote.card, self.state.round)
                     .map_err(card_error)?;
-                let current_harvest_started = outcome.quote.card == CardId::NoPotato
-                    && rounds::is_harvest_round(self.state.round)
-                    && self
-                        .state
-                        .lifecycle_trace
-                        .iter()
-                        .rev()
-                        .take_while(|event| event.round == self.state.round)
-                        .any(|event| {
-                            event.operation.target == "harvest"
-                                && event.boundary == Some(Boundary::Start)
-                        });
+                let current_harvest_started =
+                    matches!(outcome.quote.card, CardId::NoPotato | CardId::BarberShop)
+                        && rounds::is_harvest_round(self.state.round)
+                        && self
+                            .state
+                            .lifecycle_trace
+                            .iter()
+                            .rev()
+                            .take_while(|event| event.round == self.state.round)
+                            .any(|event| {
+                                event.operation.target == "harvest"
+                                    && event.boundary == Some(Boundary::Start)
+                            });
                 pending.card_result = Some(CardPlayResult {
                     disaster_rounds: (outcome.quote.card == CardId::YearOfDisaster)
                         .then(|| self.disaster_rounds())
@@ -7890,6 +7891,20 @@ mod tests {
             game.state.players[0].workers[0].as_deref(),
             Some("starting_player")
         );
+    }
+
+    #[test]
+    fn fr_barber_shop_scores_each_remaining_harvest_when_built() {
+        let card = CardId::BarberShop;
+        let mut game = fixture();
+        game.state.round = 7;
+        game.state.card_table =
+            CardTable::new([vec![card], vec![], vec![], vec![], vec![]]).unwrap();
+        game.state.players[0].inventory = goods(&[(Good::Wood, 3), (Good::Reed, 1)]);
+        acquire_at(&mut game, "starting_player", card, CostChoice::Resources);
+        assert_eq!(game.calculate_outcome().scores[0].cards, 5);
+        assert!(!game.state.players[0].inventory.contains_key(&Good::Wood));
+        assert!(!game.state.players[0].inventory.contains_key(&Good::Reed));
     }
 
     #[test]

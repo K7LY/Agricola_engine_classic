@@ -4521,6 +4521,12 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
             (CardKind::MinorImprovement, Inventory::new(), 3, 1)
         }
         CardId::Baguette => (CardKind::MinorImprovement, Inventory::new(), 0, 0),
+        CardId::BarberShop => (
+            CardKind::MinorImprovement,
+            goods(&[(Wood, 3), (Reed, 1)]),
+            0,
+            0,
+        ),
         CardId::Badger => (CardKind::MinorImprovement, goods(&[(Clay, 1)]), 0, 0),
         CardId::FishPond => (CardKind::MinorImprovement, goods(&[(Clay, 1)]), 0, 0),
         CardId::AbandonedWillow | CardId::PigWallow => {
@@ -11925,6 +11931,7 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
         | CardId::OxTeam
         | CardId::AbandonedWillow
         | CardId::Absinthe
+        | CardId::BarberShop
         | CardId::PigWallow
         | CardId::MiniPasture
         | CardId::Lover
@@ -15695,7 +15702,7 @@ pub(crate) fn play_bonus_points(id: CardId, round: u8) -> Result<u32, CardError>
     Ok(match id {
         CardId::Portrait => 4,
         CardId::Ranch => u32::from(14 - round),
-        CardId::NoPotato => (round..=14)
+        CardId::NoPotato | CardId::BarberShop => (round..=14)
             .filter(|&due| crate::rounds::is_harvest_round(due))
             .count() as u32,
         _ => 0,
