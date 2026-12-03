@@ -1028,6 +1028,22 @@ pub enum CropBonusRule {
     NewlySown,
     PlantedByAnimalSpecies,
 }
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FoodPointsPayer {
+    Owner,
+    TriggerActor,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct FoodPointTrade {
+    pub payer: usize,
+    pub recipient: usize,
+    pub food: u32,
+    pub bonus_points: u32,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum AbilityEffect {
@@ -1091,7 +1107,8 @@ pub enum AbilityEffect {
     AwardPoints {
         points: u32,
     },
-    PayActorFoodForPoints {
+    PayPlayerFoodForPoints {
+        payer: FoodPointsPayer,
         food: u32,
         points: u32,
     },
@@ -3829,6 +3846,7 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
         CardId::Trickster => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::LampOil => (CardKind::MinorImprovement, Inventory::new(), 0, 1),
         CardId::MilkJug => (CardKind::MinorImprovement, goods(&[(Clay, 1)]), 0, 0),
+        CardId::BeachChair => (CardKind::MinorImprovement, goods(&[(Reed, 1)]), 0, 1),
         CardId::NlCornSheaf => (CardKind::MinorImprovement, goods(&[(Food, 1)]), 0, 0),
         CardId::ClothMerchant => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::General => (CardKind::Occupation, Inventory::new(), 0, 0),
@@ -8387,6 +8405,20 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
             },
             vec![gain(Grain, 1)],
         )),
+        CardId::BeachChair => {
+            let mut trade = ability(
+                Target::ActionUse,
+                Selector::AnyPlayerActionSpace { space: "fishing" },
+                vec![],
+            );
+            trade.execution = Execution::Optional;
+            trade.effect = AbilityEffect::PayPlayerFoodForPoints {
+                payer: FoodPointsPayer::TriggerActor,
+                food: 1,
+                points: 1,
+            };
+            d.abilities.push(trade);
+        }
         CardId::WomanWeighingPearls => {
             let mut trade = ability(
                 Target::ActionUse,
@@ -8394,7 +8426,11 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
                 vec![],
             );
             trade.execution = Execution::Optional;
-            trade.effect = AbilityEffect::PayActorFoodForPoints { food: 1, points: 1 };
+            trade.effect = AbilityEffect::PayPlayerFoodForPoints {
+                payer: FoodPointsPayer::Owner,
+                food: 1,
+                points: 1,
+            };
             d.abilities.push(trade);
         }
         CardId::Harlequin => {
@@ -12702,11 +12738,9 @@ pub enum Effect {
         source: CardId,
         bonus_points: u32,
     },
-    PayActorFoodForPoints {
+    PayPlayerFoodForPoints {
         source: CardId,
-        recipient: usize,
-        food: u32,
-        bonus_points: u32,
+        trade: FoodPointTrade,
     },
     PlaceRoomMarker {
         source: CardId,
@@ -16450,21 +16484,39 @@ pub fn trigger_effect(
             source: id,
             bonus_points: points,
         },
-        AbilityEffect::PayActorFoodForPoints { food, points } => {
-            let Some(recipient) = ctx.card_facts.action_actor else {
+        AbilityEffect::PayPlayerFoodForPoints {
+            payer,
+            food,
+            points,
+        } => {
+            let Some(actor) = ctx.card_facts.action_actor else {
                 return Ok(None);
             };
-            if ctx.owner_inventory.get(&Good::Food).copied().unwrap_or(0) < food {
+            let (payer, recipient) = match payer {
+                FoodPointsPayer::Owner => (ctx.card_facts.owner, actor),
+                FoodPointsPayer::TriggerActor => (actor, ctx.card_facts.owner),
+            };
+            let inventory = if payer == ctx.card_facts.owner {
+                ctx.owner_inventory
+            } else {
+                let Some(player) = ctx.card_facts.players.get(payer) else {
+                    return Ok(None);
+                };
+                &player.inventory
+            };
+            if inventory.get(&Good::Food).copied().unwrap_or(0) < food {
                 return Ok(None);
             }
-            Effect::PayActorFoodForPoints {
+            Effect::PayPlayerFoodForPoints {
                 source: id,
-                recipient,
-                food,
-                bonus_points: points,
+                trade: FoodPointTrade {
+                    payer,
+                    recipient,
+                    food,
+                    bonus_points: points,
+                },
             }
         }
-
         AbilityEffect::PlaceRoomMarker { material } => {
             if ctx.card_facts.room_marker_choices.is_empty() {
                 return Ok(None);

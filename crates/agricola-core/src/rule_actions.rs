@@ -231,10 +231,8 @@ pub enum TimingEffect {
     AwardPoints {
         bonus_points: u32,
     },
-    PayActorFoodForPoints {
-        recipient: usize,
-        food: u32,
-        bonus_points: u32,
+    PayPlayerFoodForPoints {
+        trade: cards::FoodPointTrade,
     },
     BorrowOccupation {
         occupations: Vec<crate::occupation_sources::PhysicalRuleSource>,
@@ -1215,10 +1213,8 @@ enum TimingChildEffect {
     AwardPoints {
         bonus_points: u32,
     },
-    PayActorFoodForPoints {
-        recipient: usize,
-        food: u32,
-        bonus_points: u32,
+    PayPlayerFoodForPoints {
+        trade: cards::FoodPointTrade,
     },
     DepositPineForest,
     DepositSupplyToCardStock {
@@ -3269,21 +3265,17 @@ impl Game {
         self.animal_purchase_physical_budget(player, &self.state.timing_frames.last()?.context)
     }
 
-    pub(crate) fn active_actor_food_for_points(
+    pub(crate) fn active_player_food_for_points(
         &self,
+        payer: usize,
         source: &AbilityReceiptSource,
-    ) -> Option<(usize, u32, u32)> {
-        if !self.ability_payment_active(source.source.user(), source) {
+    ) -> Option<cards::FoodPointTrade> {
+        if !self.ability_payment_active(payer, source) {
             return None;
         }
         let frame = self.state.timing_frames.last()?;
         match self.timing_effect(frame, source.key).ok().flatten()? {
-            Effect::PayActorFoodForPoints {
-                recipient,
-                food,
-                bonus_points,
-                ..
-            } => Some((recipient, food, bonus_points)),
+            Effect::PayPlayerFoodForPoints { trade, .. } if trade.payer == payer => Some(trade),
             _ => None,
         }
     }
@@ -5184,25 +5176,26 @@ impl Game {
                     Effect::ExchangeNurseryReed { .. } => {
                         !self.reed_nursery_payments(owner).is_empty()
                     }
-                    Effect::PayActorFoodForPoints {
-                        recipient, food, ..
-                    } => {
-                        *recipient != owner
-                            && self.state.players.get(*recipient).is_some_and(|player| {
-                                player
-                                    .inventory
-                                    .get(&Good::Food)
-                                    .copied()
-                                    .unwrap_or(0)
-                                    .checked_add(*food)
-                                    .is_some()
-                            })
+                    Effect::PayPlayerFoodForPoints { trade, .. } => {
+                        (trade.payer == trade.recipient
+                            || self
+                                .state
+                                .players
+                                .get(trade.recipient)
+                                .is_some_and(|player| {
+                                    player
+                                        .inventory
+                                        .get(&Good::Food)
+                                        .copied()
+                                        .unwrap_or(0)
+                                        .checked_add(trade.food)
+                                        .is_some()
+                                }))
                             && self.action_food_ability_payment_available(
-                                owner,
-                                &goods(&[(Good::Food, *food)]),
+                                trade.payer,
+                                &goods(&[(Good::Food, trade.food)]),
                             )
                     }
-
                     Effect::StorehouseStock { operation, .. } => {
                         (*operation != cards::StorehouseOperation::Replenish
                             || self.state.round_context.harvest_id == Some(operation_event_id))
@@ -6382,10 +6375,14 @@ impl Game {
                             ability.effect,
                             cards::AbilityEffect::GrantFamilyGrowthToActor
                                 | cards::AbilityEffect::BuyMail
+                                | cards::AbilityEffect::PayPlayerFoodForPoints {
+                                    payer: cards::FoodPointsPayer::TriggerActor,
+                                    ..
+                                }
                         ) {
-                            context.actor.ok_or_else(|| {
-                                invalid("family growth offer lost its action actor")
-                            })?
+                            context
+                                .actor
+                                .ok_or_else(|| invalid("card effect lost its action actor"))?
                         } else {
                             owner
                         };
@@ -6872,16 +6869,9 @@ impl Game {
                     Effect::AwardPoints { bonus_points, .. } => {
                         TimingEffect::AwardPoints { bonus_points }
                     }
-                    Effect::PayActorFoodForPoints {
-                        recipient,
-                        food,
-                        bonus_points,
-                        ..
-                    } => TimingEffect::PayActorFoodForPoints {
-                        recipient,
-                        food,
-                        bonus_points,
-                    },
+                    Effect::PayPlayerFoodForPoints { trade, .. } => {
+                        TimingEffect::PayPlayerFoodForPoints { trade }
+                    }
                     Effect::PayForPoints {
                         good,
                         cost_per_point,
@@ -9752,23 +9742,11 @@ impl Game {
                 Some(TimingChildEffect::AwardPoints { bonus_points }),
                 None,
             ),
-            (
-                Effect::PayActorFoodForPoints {
-                    recipient,
-                    food,
-                    bonus_points,
-                    ..
-                },
-                None,
-            ) => (
+            (Effect::PayPlayerFoodForPoints { trade, .. }, None) if trade.payer == player => (
                 vec![],
                 None,
                 None,
-                Some(TimingChildEffect::PayActorFoodForPoints {
-                    recipient,
-                    food,
-                    bonus_points,
-                }),
+                Some(TimingChildEffect::PayPlayerFoodForPoints { trade }),
                 None,
             ),
             (
@@ -10333,7 +10311,7 @@ impl Game {
                     TimingChildEffect::SelectMoochPeer { .. } => "mooch-selection",
                     TimingChildEffect::PlaceRoomMarker { .. } => "room-marker-place",
                     TimingChildEffect::AwardPoints { .. } => "bonus-points",
-                    TimingChildEffect::PayActorFoodForPoints { .. } => "goods-transfer",
+                    TimingChildEffect::PayPlayerFoodForPoints { .. } => "goods-transfer",
                     TimingChildEffect::ExchangeNurseryReed { .. } => "reed-nursery-exchange",
                     TimingChildEffect::DepositPineForest
                     | TimingChildEffect::DepositSupplyToCardStock { .. }
@@ -10480,20 +10458,16 @@ impl Game {
                         payment: *payment,
                     }
                 }
-                TimingChildEffect::PayActorFoodForPoints {
-                    recipient,
-                    food,
-                    bonus_points,
-                } => LifecycleEffect::PayActorFoodForPoints {
-                    source: AbilityReceiptSource {
-                        key,
-                        source: binding.source,
-                        trigger_event_id: trigger.event_id,
-                    },
-                    recipient: *recipient,
-                    food: *food,
-                    bonus_points: *bonus_points,
-                },
+                TimingChildEffect::PayPlayerFoodForPoints { trade } => {
+                    LifecycleEffect::PayPlayerFoodForPoints {
+                        source: AbilityReceiptSource {
+                            key,
+                            source: binding.source,
+                            trigger_event_id: trigger.event_id,
+                        },
+                        trade: *trade,
+                    }
+                }
                 TimingChildEffect::AwardPoints { bonus_points } => {
                     LifecycleEffect::AwardAbilityPoints {
                         source: AbilityReceiptSource {
@@ -10974,14 +10948,14 @@ impl Game {
                                 .expect("selected reed exchange has a scoring threshold"),
                         }
                     }
-                    TimingChildEffect::PayActorFoodForPoints { food, .. } => {
+                    TimingChildEffect::PayPlayerFoodForPoints { trade } => {
                         LifecycleSubject::AbilityPayment {
                             source: AbilityReceiptSource {
                                 key,
                                 source: binding.source,
                                 trigger_event_id: trigger.event_id,
                             },
-                            goods: goods(&[(Good::Food, *food)]),
+                            goods: goods(&[(Good::Food, trade.food)]),
                         }
                     }
                     TimingChildEffect::AwardPoints { bonus_points } => {
@@ -11750,7 +11724,7 @@ impl Game {
                 | TimingEffect::StoreSupplyConversionGoods { .. }
                 | TimingEffect::StoreDistinctMarker { .. }
                 | TimingEffect::AwardPoints { .. }
-                | TimingEffect::PayActorFoodForPoints { .. }
+                | TimingEffect::PayPlayerFoodForPoints { .. }
                 | TimingEffect::Convert { .. }
                 | TimingEffect::SharedConversion { .. }
                 | TimingEffect::ScheduleReceive { .. }
@@ -31033,6 +31007,91 @@ mod record_regression_tests {
     }
 
     #[test]
+    fn nl_beach_chair_awards_the_fisher_and_keeps_the_owners_self_payment_stock_neutral() {
+        let chair = CardId::BeachChair;
+        let pearls = CardId::WomanWeighingPearls;
+        for actor in [0, 1] {
+            let mut game = fixture(actor, [vec![chair], vec![pearls], vec![], vec![], vec![]]);
+            activate(&mut game, 0, chair);
+            activate(&mut game, 1, pearls);
+            game.state.players[actor].inventory.clear();
+            let room_food = game.state.players[0]
+                .inventory
+                .get(&Good::Food)
+                .copied()
+                .unwrap_or(0);
+            let base_food = game
+                .state
+                .spaces
+                .iter()
+                .find(|space| space.id == "fishing")
+                .unwrap()
+                .accumulation[&Good::Food];
+            apply(
+                &mut game,
+                Command::Place {
+                    player: actor,
+                    worker: 0,
+                    space: "fishing".into(),
+                },
+            );
+            let mut trades = Vec::new();
+            for _ in 0..100 {
+                if let Some(timing) = game.timing_observation() {
+                    let Some(choice) = timing.choices.iter().find(|choice| {
+                        matches!(choice.effect, TimingEffect::PayPlayerFoodForPoints { .. })
+                    }) else {
+                        apply(
+                            &mut game,
+                            Command::FinishTiming {
+                                player: timing.player,
+                            },
+                        );
+                        continue;
+                    };
+                    let TimingEffect::PayPlayerFoodForPoints { trade } = choice.effect else {
+                        unreachable!()
+                    };
+                    assert_eq!(timing.player, trade.payer);
+                    trades.push((choice.source_card, trade.payer, trade.recipient));
+                    apply(
+                        &mut game,
+                        Command::ChooseEffect {
+                            player: timing.player,
+                            key: choice.key,
+                        },
+                    );
+                } else if game.state.pending.is_none() {
+                    break;
+                } else {
+                    apply(&mut game, Command::Advance);
+                }
+            }
+            assert!(game.state.pending.is_none());
+            assert!(trades.contains(&(chair, actor, 0)));
+            let scores = game.calculate_outcome().scores;
+            if actor == 0 {
+                assert!(trades.contains(&(pearls, 1, 0)));
+                assert_eq!(game.state.players[0].inventory[&Good::Food], base_food + 1);
+                assert_eq!(game.state.players[1].inventory[&Good::Food], 19);
+                assert_eq!((scores[0].cards, scores[1].cards), (2, 1));
+            } else {
+                assert_eq!(trades.len(), 1);
+                assert_eq!(game.state.players[0].inventory[&Good::Food], room_food + 1);
+                assert_eq!(
+                    game.state.players[actor]
+                        .inventory
+                        .get(&Good::Food)
+                        .copied()
+                        .unwrap_or(0),
+                    base_food - 1
+                );
+                assert_eq!((scores[0].cards, scores[1].cards), (1, 1));
+            }
+        }
+    }
+
+    #[test]
     fn nl_woman_weighing_pearls_pays_the_actual_fisher_and_earns_one_point() {
         let card = CardId::WomanWeighingPearls;
         let mut game = fixture(1, [vec![card], vec![], vec![], vec![], vec![]]);
@@ -31059,10 +31118,13 @@ mod record_regression_tests {
         assert_eq!(timing.choices[0].source_card, card);
         assert_eq!(
             timing.choices[0].effect,
-            TimingEffect::PayActorFoodForPoints {
-                recipient: 1,
-                food: 1,
-                bonus_points: 1
+            TimingEffect::PayPlayerFoodForPoints {
+                trade: cards::FoodPointTrade {
+                    payer: 0,
+                    recipient: 1,
+                    food: 1,
+                    bonus_points: 1
+                },
             }
         );
         let mut declined = game.clone();

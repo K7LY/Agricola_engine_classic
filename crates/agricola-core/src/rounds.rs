@@ -258,11 +258,9 @@ pub enum LifecycleResult {
         source: AbilityReceiptSource,
         bonus_points: u32,
     },
-    ActorFoodForPoints {
+    PlayerFoodForPoints {
         source: AbilityReceiptSource,
-        recipient: usize,
-        food: u32,
-        bonus_points: u32,
+        trade: cards::FoodPointTrade,
     },
     VillageSchoolDiscount {
         source: AbilityReceiptSource,
@@ -1099,11 +1097,9 @@ pub(crate) enum LifecycleEffect {
         source: AbilityReceiptSource,
         bonus_points: u32,
     },
-    PayActorFoodForPoints {
+    PayPlayerFoodForPoints {
         source: AbilityReceiptSource,
-        recipient: usize,
-        food: u32,
-        bonus_points: u32,
+        trade: cards::FoodPointTrade,
     },
     ExchangeNurseryReed {
         source: AbilityReceiptSource,
@@ -3626,33 +3622,24 @@ impl Game {
             LifecycleEffect::ExchangeNurseryReed { source, payment } => {
                 step.event.result = Some(self.exchange_nursery_reed(source, payment)?);
             }
-            LifecycleEffect::PayActorFoodForPoints {
-                source,
-                recipient,
-                food,
-                bonus_points,
-            } => {
-                if self.active_actor_food_for_points(&source)
-                    != Some((recipient, food, bonus_points))
+            LifecycleEffect::PayPlayerFoodForPoints { source, trade } => {
+                if step.event.actor != Some(trade.payer)
+                    || self.active_player_food_for_points(trade.payer, &source) != Some(trade)
                 {
                     return Err(RuleError::InvalidDecision(
-                        "actor payment lost its active offer".into(),
+                        "player payment lost its active offer".into(),
                     ));
                 }
-                let payer = source.source.user();
-                let payment = goods(&[(Good::Food, food)]);
-                let mut payer_stock = self.state.players[payer].inventory.clone();
-                let mut recipient_stock = self.state.players[recipient].inventory.clone();
-                farm_actions::pay_inventory(&mut payer_stock, &payment)?;
-                crate::shared_conversions::checked_receive(&mut recipient_stock, &payment)?;
-                self.state.players[payer].inventory = payer_stock;
-                self.state.players[recipient].inventory = recipient_stock;
-                step.event.result = Some(LifecycleResult::ActorFoodForPoints {
-                    source,
-                    recipient,
-                    food,
-                    bonus_points,
-                });
+                if trade.payer != trade.recipient {
+                    let payment = goods(&[(Good::Food, trade.food)]);
+                    let mut payer_stock = self.state.players[trade.payer].inventory.clone();
+                    let mut recipient_stock = self.state.players[trade.recipient].inventory.clone();
+                    farm_actions::pay_inventory(&mut payer_stock, &payment)?;
+                    crate::shared_conversions::checked_receive(&mut recipient_stock, &payment)?;
+                    self.state.players[trade.payer].inventory = payer_stock;
+                    self.state.players[trade.recipient].inventory = recipient_stock;
+                }
+                step.event.result = Some(LifecycleResult::PlayerFoodForPoints { source, trade });
             }
             LifecycleEffect::AwardAbilityPoints {
                 source,
