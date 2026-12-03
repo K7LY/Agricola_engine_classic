@@ -111,6 +111,7 @@ impl ImprovementGroup {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Prerequisite {
+    OwnedBielefeldCard,
     OccupationsAndBakingImprovement {
         occupations: u32,
     },
@@ -680,6 +681,7 @@ pub enum Duration {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Quantity {
+    ByOwnedBielefeldCardPairs,
     BySourceStock,
     ByOccupiedFishingNeighborhood,
     TakeMinimumShortfall {
@@ -974,6 +976,9 @@ impl Quantity {
                         .checked_div(cattle_per)
                         .unwrap_or(0),
                 ),
+            Self::ByOwnedBielefeldCardPairs => {
+                ctx.owner_farm.owned_bielefeld_cards.unwrap_or(0) / 2
+            }
             Self::ByOwnedMajorPrintedPoints { minimum } => ctx
                 .card_facts
                 .owner_cards
@@ -1950,6 +1955,10 @@ pub enum EndScoreRule {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum EndScoreProviderRule {
+    PlayedDeckThresholds {
+        deck: Deck,
+        thresholds: [u32; 3],
+    },
     Most {
         category: EndScoreComparison,
         points: u32,
@@ -3765,6 +3774,7 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
         CardId::BielefeldCards => (CardKind::MinorImprovement, Inventory::new(), 0, 5),
         CardId::BakingPowder => (CardKind::MinorImprovement, Inventory::new(), 0, 0),
         CardId::Spielwiese => (CardKind::MinorImprovement, goods(&[(Food, 1)]), 0, 0),
+        CardId::Conspiracy => (CardKind::MinorImprovement, Inventory::new(), 0, 0),
         CardId::HomeZoo => (
             CardKind::MinorImprovement,
             goods(&[(Wood, 1), (Clay, 1)]),
@@ -11318,6 +11328,26 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
         CardId::LoversTryst => d.prerequisite = Prerequisite::Occupations { minimum: 2 },
         CardId::BielefeldCards => d.prerequisite = Prerequisite::NoOccupations,
         CardId::Spielwiese => d.prerequisite = Prerequisite::AtMostOccupations { maximum: 1 },
+        CardId::Conspiracy => {
+            d.prerequisite = Prerequisite::OwnedBielefeldCard;
+            let mut food = ability(
+                Target::HarvestField,
+                Selector::Owner,
+                vec![Gain {
+                    good: Food,
+                    quantity: Quantity::ByOwnedBielefeldCardPairs,
+                }],
+            );
+            food.trigger.boundary = Boundary::Start;
+            food.limit = Limit::OncePerFullHarvest;
+            d.abilities.push(food);
+            d.modifiers.push(Modifier::EndScoreProvider {
+                rule: EndScoreProviderRule::PlayedDeckThresholds {
+                    deck: Deck::Bi,
+                    thresholds: [1, 3, 5],
+                },
+            });
+        }
         CardId::HomeZoo => {
             d.modifiers.push(Modifier::CardAnimalPen {
                 rule: CardAnimalPenRule::SpeciesSeparated {
@@ -12133,6 +12163,8 @@ pub struct FarmFacts {
     pub extra_person_placement_possible: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub placed_family_members: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub owned_bielefeld_cards: Option<u32>,
     pub remodeling_possible: Option<bool>,
     pub built_stables: u32,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -12187,6 +12219,7 @@ impl Default for FarmFacts {
             pig_wallow_possible: false,
             extra_person_placement_possible: false,
             placed_family_members: None,
+            owned_bielefeld_cards: None,
             remodeling_possible: None,
             built_stables: 0,
             has_bee_stable: false,
@@ -12404,6 +12437,12 @@ pub fn plan_play(
         ))
         .ok_or(CardError::QuantityOverflow)?;
     let required_return = match d.prerequisite {
+        Prerequisite::OwnedBielefeldCard => {
+            if ctx.farm.owned_bielefeld_cards.unwrap_or(0) == 0 {
+                return Err(CardError::PrerequisiteNotMet);
+            }
+            None
+        }
         Prerequisite::ReturnOwnedImprovements { count } => {
             if ctx
                 .owned_cards
@@ -13983,6 +14022,12 @@ fn has_negative_score_category(
     negative_farm_category || negative_animal_category || base.begging < 0
 }
 
+pub(crate) fn count_deck_cards(cards: impl Iterator<Item = CardId>, deck: Deck) -> u32 {
+    cards
+        .filter(|&card| metadata(card).deck == Some(deck))
+        .count() as u32
+}
+
 fn end_score_provider_points(
     rule: EndScoreProviderRule,
     ctx: &ScoreContext<'_>,
@@ -13995,6 +14040,7 @@ fn end_score_provider_points(
         .get(player)
         .ok_or(CardError::InvalidScoreContext)?;
     let qualifies = match rule {
+        EndScoreProviderRule::PlayedDeckThresholds { .. } => true,
         EndScoreProviderRule::Most { category, .. } => {
             let value = |candidate: &ScorePlayerContext<'_>| match category {
                 EndScoreComparison::Grain => [
@@ -14057,6 +14103,13 @@ fn end_score_provider_points(
         }
     };
     let points = match rule {
+        EndScoreProviderRule::PlayedDeckThresholds { deck, thresholds } => {
+            let count = count_deck_cards(owner.played_cards.iter().map(|&(id, _)| id), deck);
+            thresholds
+                .into_iter()
+                .filter(|&threshold| count >= threshold)
+                .count() as u32
+        }
         EndScoreProviderRule::Most { points, .. }
         | EndScoreProviderRule::FewestFamily { points }
         | EndScoreProviderRule::FewestPlayedCards { points }

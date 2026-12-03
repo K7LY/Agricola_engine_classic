@@ -5578,11 +5578,15 @@ impl Game {
             }
             _ => false,
         });
+        let mut farm = self.card_farm_facts(owner);
+        if card == CardId::Conspiracy {
+            farm.owned_bielefeld_cards = Some(self.state.card_table.owned_bielefeld_count(owner));
+        }
         let context = context
             .card_context(
                 owner,
                 inventory,
-                self.card_farm_facts(owner),
+                farm,
                 u32::try_from(self.state.players[owner].family_count())
                     .expect("a player cannot have more family members than u32"),
                 cards::TriggerFacts {
@@ -28801,6 +28805,56 @@ mod tests {
                 _ => unreachable!("Carriage Trip placement"),
             }
         }
+    }
+
+    #[test]
+    fn bi_conspiracy_counts_played_bielefeld_cards_for_food_and_for_every_players_score() {
+        let card = CardId::Conspiracy;
+        let mut game = fixture(
+            0,
+            [
+                vec![card, CardId::HomeZoo, CardId::BielefeldCards],
+                vec![CardId::ServingMaid],
+                vec![],
+                vec![],
+                vec![],
+            ],
+        );
+        assert!(
+            game.card_choices_for_card_at(0, "starting_player", card)
+                .is_empty()
+        );
+        for owned in [CardId::HomeZoo, CardId::BielefeldCards] {
+            activate(&mut game, 0, owned);
+        }
+        activate(&mut game, 1, CardId::ServingMaid);
+        apply(
+            &mut game,
+            Command::Place {
+                player: 0,
+                worker: 0,
+                space: "starting_player".into(),
+            },
+        );
+        extra_card_play_select(&mut game, card);
+        finish_retention_take(&mut game);
+        let scores = game.calculate_outcome().scores;
+        assert_eq!(scores[0].cards, 8);
+        assert_eq!(scores[1].cards, 1);
+        assert_eq!(scores[2].cards, 0);
+
+        game.state.round = 4;
+        game.state.phase = Phase::WorkPhaseComplete;
+        game.state.current_player = None;
+        let food = game.state.players[0].inventory[&Good::Food];
+        extra_card_play_until(&mut game, |game| {
+            game.state.lifecycle_trace.iter().any(|event|
+            matches!(&event.result, Some(LifecycleResult::AbilityReceipt { source, goods: received, .. })
+                if source.card() == card && received == &goods(&[(Good::Food, 1)]))
+        )
+        });
+        assert_eq!(game.state.players[0].inventory[&Good::Food], food + 1);
+        assert_eq!(game.state.players[1].inventory[&Good::Food], food);
     }
 
     #[test]

@@ -753,6 +753,13 @@ impl CardTable {
         }
         Ok(())
     }
+    pub(crate) fn owned_bielefeld_count(&self, player: usize) -> u32 {
+        cards::count_deck_cards(
+            self.owned(player).expect("known player").iter().copied(),
+            cards::Deck::Bi,
+        )
+    }
+
     pub fn owned(&self, player: usize) -> Result<&BTreeSet<CardId>, TableError> {
         check_player(player)?;
         Ok(&self.owned[player])

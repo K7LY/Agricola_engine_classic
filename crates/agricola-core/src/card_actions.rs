@@ -441,6 +441,7 @@ impl Game {
             pig_wallow_possible: false,
             extra_person_placement_possible: false,
             placed_family_members: None,
+            owned_bielefeld_cards: None,
             remodeling_possible: None,
             built_stables: player.farm.stables().len() as u32,
             has_bee_stable: bee_keeper.is_some_and(|source| player.farm.has_bee_stable(source)),
@@ -570,6 +571,9 @@ impl Game {
         }
         if card == CardId::StuckCart {
             farm.placed_family_members = self.stuck_cart_placed_family(player);
+        }
+        if card == CardId::Conspiracy {
+            farm.owned_bielefeld_cards = Some(self.state.card_table.owned_bielefeld_count(player));
         }
         if card == CardId::Remodeling {
             farm.remodeling_possible = Some(crate::remodeling::has_remodel_choice(
