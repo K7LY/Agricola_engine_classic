@@ -1468,11 +1468,14 @@ impl crate::Game {
     }
 
     pub(crate) fn action_space_observations(&self) -> Vec<crate::ActionSpaceObservation> {
+        let agrarian_food = self.agrarian_food_on_field();
         self.state
             .spaces
             .iter()
             .map(|space| crate::ActionSpaceObservation {
                 wood_worker_food: self.state.next_visitor_food.get(&space.id).copied(),
+                agrarian_food: (space.id == crate::agrarian::FIELD_SPACE && agrarian_food > 0)
+                    .then_some(agrarian_food),
                 early_access: self.early_round_access(&space.id),
                 grand_pensionary_marked_by: self
                     .state

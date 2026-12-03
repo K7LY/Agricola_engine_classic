@@ -2,7 +2,7 @@
 //!
 //! This is deliberately not a complete Agricola engine. Unsupported action
 //! branches remain visible and reject execution. The trace exposes extension
-//! points. Ten majors and 857 handcards execute through explicit effects;
+//! points. Ten majors and 858 handcards execute through explicit effects;
 //! the remaining physical cards are dealt but reject unsupported play.
 
 use serde::{Deserialize, Serialize};
@@ -144,6 +144,7 @@ mod rule_actions;
 pub use abilities::BoundaryKey;
 pub mod action_purchases;
 mod action_receipts;
+mod agrarian;
 mod delayed_guests;
 #[cfg(test)]
 mod delayed_guests_tests;
@@ -1553,6 +1554,8 @@ pub struct ActionSpaceObservation {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     /// Food on the space collected by its next visitor.
     pub wood_worker_food: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agrarian_food: Option<usize>,
     pub refill: Inventory,
     pub immediate: Inventory,
     pub source: action_spaces::ActionSpaceSource,
@@ -3447,6 +3450,7 @@ impl Game {
                     self.action_round_stock_matches(pending.player, &pending.space);
                 self.queue_badger_food(&pending)?;
                 self.queue_next_visitor_food(&pending)?;
+                self.queue_agrarian_food_for_visitor(&pending)?;
                 self.queue_pickaxe_wood(&pending)?;
                 self.queue_action_space_fee(&mut pending)?;
                 self.queue_marked_action_choice(&pending)?;
