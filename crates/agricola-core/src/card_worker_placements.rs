@@ -10,6 +10,9 @@ impl Game {
         worker: WorkerRef,
         card: CardId,
     ) -> bool {
+        if card == CardId::GoldenEarring {
+            return self.current_round_placements(player).take(2).count() == 1;
+        }
         if card != CardId::Chef {
             return true;
         }
@@ -25,6 +28,36 @@ impl Game {
                 )
             })
             && self.state.players.iter().any(|other| other.id != player && self.has_work_turn_opportunity(other.id))
+    }
+
+    pub(crate) fn deposit_golden_earring_grain(
+        &mut self,
+        source: RuleSource,
+    ) -> Result<(), RuleError> {
+        if let Some(state) = self
+            .state
+            .card_animal_states
+            .iter_mut()
+            .find(|state| state.source == source)
+        {
+            let card_animals::CardAnimalHolding::StoredGoods { goods } = &mut state.holding else {
+                return Err(RuleError::InvalidDecision(
+                    "Golden Earring lost its grain stock".into(),
+                ));
+            };
+            let grain = goods.entry(Good::Grain).or_default();
+            *grain = grain
+                .checked_add(1)
+                .ok_or_else(|| RuleError::InvalidDecision("grain marker overflow".into()))?;
+        } else {
+            self.state.card_animal_states.push(CardAnimalState {
+                source,
+                holding: card_animals::CardAnimalHolding::StoredGoods {
+                    goods: goods(&[(Good::Grain, 1)]),
+                },
+            });
+        }
+        Ok(())
     }
 
     pub(crate) fn card_worker_quote(
@@ -147,7 +180,7 @@ impl Game {
         }
         if !self.card_person_eligible(player, worker, card) {
             return Err(RuleError::InvalidDecision(
-                "Chef requires the first Family member and a separate turn".into(),
+                "this person is not in the placement order required by the card".into(),
             ));
         }
         let (source, bonus_points) = self.card_worker_quote(player, card)?;

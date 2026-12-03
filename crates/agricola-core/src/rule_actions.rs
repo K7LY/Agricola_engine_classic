@@ -23218,6 +23218,61 @@ mod tests {
     }
 
     #[test]
+    fn golden_earring_uses_the_second_placement_and_scores_exactly_two_stored_grain() {
+        let card = CardId::GoldenEarring;
+        let mut game = fixture(0, [vec![card], vec![], vec![], vec![], vec![]]);
+        game.state.players[0].inventory.insert(Good::Grain, 1);
+        activate(&mut game, 0, card);
+        game.state.players[0].inventory.clear();
+        game.state.players[0].guest_workers.push(GuestWorker {
+            use_decision: worker_availability::GuestUseDecision::Accepted,
+            timing: worker_availability::GuestPlacementTiming::Ordinary,
+            round: 1,
+            space: None,
+        });
+        let earring = Command::PlacePersonOnCard {
+            player: 0,
+            worker: WorkerRef::Family { index: 1 },
+            card,
+        };
+        for round in 1..=3 {
+            game.state.round = round;
+            game.state.round_context.round_id = game.allocate_id().unwrap();
+            game.state.players[0].workers.fill(None);
+            if round > 1 {
+                game.state.players[0].guest_workers.clear();
+            }
+            game.state.current_player = Some(0);
+            assert!(!game.legal_actions().contains(&earring));
+            let space = "day_laborer".into();
+            let first = if round == 1 {
+                Command::PlaceGuest {
+                    player: 0,
+                    guest: 0,
+                    space,
+                }
+            } else {
+                Command::Place {
+                    player: 0,
+                    worker: 0,
+                    space,
+                }
+            };
+            apply(&mut game, first);
+            finish_retention_take(&mut game);
+            game.state.current_player = Some(0);
+            assert!(game.legal_actions().contains(&earring));
+            apply(&mut game, earring.clone());
+            finish_retention_take(&mut game);
+            assert!(game.state.players[0].inventory.get(&Good::Grain).is_none());
+            assert_eq!(
+                game.calculate_outcome().scores[0].cards,
+                if round == 2 { 7 } else { 0 }
+            );
+        }
+    }
+
+    #[test]
     fn single_sided_plow_sows_only_vegetables_in_the_fields_it_just_plowed() {
         let card = CardId::SingleSidedPlow;
         let old = farm::CellId::new(2, 1).unwrap();

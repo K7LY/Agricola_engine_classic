@@ -3502,6 +3502,14 @@ impl Game {
                         "card placement source changed".into(),
                     ));
                 }
+                if source.card() == CardId::GoldenEarring {
+                    if !self.card_person_eligible(source.user(), worker, source.card()) {
+                        return Err(RuleError::InvalidDecision(
+                            "Golden Earring requires the second person placement".into(),
+                        ));
+                    }
+                    self.deposit_golden_earring_grain(source)?;
+                }
                 if source.card() == CardId::Chef {
                     if pair_source.is_some()
                         || !self.card_person_eligible(source.user(), worker, source.card())

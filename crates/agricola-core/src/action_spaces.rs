@@ -536,17 +536,20 @@ impl crate::Game {
             .collect()
     }
 
-    pub(crate) fn has_placed_person_this_round(&self, player: usize) -> bool {
-        self.state.trace.iter().any(|entry| {
+    pub(crate) fn current_round_placements(&self, player: usize) -> impl Iterator<Item = ()> + '_ {
+        self.state.trace.iter().filter(move |entry| {
             entry.actor == player
                 && entry.stage == Stage::WorkerPlaceBody
                 && entry.work_turn.event_id >= self.state.round_context.round_id
                 && entry.action_use.as_ref().is_some_and(|action| action.placement.is_some())
-        }) || self.state.lifecycle_trace.iter().any(|event| {
+        }).map(|_| ()).chain(self.state.lifecycle_trace.iter().filter(move |event| {
             event.round == self.state.round
                 && event.boundary.is_none()
                 && matches!(event.result, Some(LifecycleResult::CardWorkerPlacement { source, .. }) if source.user() == player)
-        })
+        }).map(|_| ()))
+    }
+    pub(crate) fn has_placed_person_this_round(&self, player: usize) -> bool {
+        self.current_round_placements(player).next().is_some()
     }
     pub(crate) fn cowboy_animal(space: &str) -> Option<Good> {
         match space {

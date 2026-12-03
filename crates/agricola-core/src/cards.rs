@@ -1674,6 +1674,11 @@ pub enum EndScoreRule {
         five: std::num::NonZeroU32,
     },
     DistinctCardMarkers,
+    ExactStoredGoods {
+        good: Good,
+        quantity: u32,
+        points: u32,
+    },
     StoredBuildingResourceTypes {
         points_by_count: [u32; 5],
     },
@@ -4154,6 +4159,7 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
         CardId::Heiress => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::Chef => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::WoodenGable => (CardKind::MinorImprovement, goods(&[(Wood, 2)]), 0, 0),
+        CardId::GoldenEarring => (CardKind::MinorImprovement, goods(&[(Grain, 1)]), 0, 0),
         CardId::SingleSidedPlow => (CardKind::MinorImprovement, goods(&[(Wood, 2)]), 2, 0),
         CardId::ImpossibleCrate => (CardKind::MinorImprovement, goods(&[(Wood, 2)]), 0, 2),
         CardId::BeanBasket => (
@@ -6965,6 +6971,19 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
             }
         }
         CardId::StrawThatchedRoof => d.modifiers.push(Modifier::HouseReedExemption),
+        CardId::GoldenEarring => {
+            d.prerequisite = Prerequisite::RoundAtMost { maximum: 7 };
+            d.modifiers.extend([
+                Modifier::CardWorkerPlacement { points: 0 },
+                Modifier::EndScore {
+                    rule: EndScoreRule::ExactStoredGoods {
+                        good: Grain,
+                        quantity: 2,
+                        points: 7,
+                    },
+                },
+            ]);
+        }
         CardId::WoodenGable => d.modifiers.push(Modifier::EndScore {
             rule: EndScoreRule::OneFamilyMemberPerRoom { points: 3 },
         }),
@@ -11826,6 +11845,21 @@ fn end_score_points(
                     .count()
             });
             points_by_count[count]
+        }
+        EndScoreRule::ExactStoredGoods {
+            good,
+            quantity,
+            points,
+        } => {
+            let stored = state
+                .and_then(|state| match &state.holding {
+                    crate::card_animals::CardAnimalHolding::StoredGoods { goods } => {
+                        goods.get(good).copied()
+                    }
+                    _ => None,
+                })
+                .unwrap_or(0);
+            u32::from(stored == *quantity) * points
         }
         EndScoreRule::DistinctCardMarkers => {
             let count = state
