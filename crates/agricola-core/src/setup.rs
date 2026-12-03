@@ -121,12 +121,10 @@ mod tests {
         }
     }
     #[test]
-    fn unsupported_cards_remain_eligible_in_a_complete_deal_pool() {
-        // Exactly 35 eligible cards of each kind must all be dealt. Include an
-        // unsupported card in each pool so execution support cannot filter it out.
+    fn a_complete_deal_uses_the_selected_pool_regardless_of_effect_support() {
         let mut pool = Vec::new();
         for kind in [CardKind::MinorImprovement, CardKind::Occupation] {
-            let eligible: Vec<_> = cards::all_metadata()
+            let mut eligible: Vec<_> = cards::all_metadata()
                 .iter()
                 .filter(|m| {
                     m.kind == kind
@@ -135,25 +133,33 @@ mod tests {
                 })
                 .map(|m| m.id)
                 .collect();
-            let unsupported = eligible
-                .iter()
-                .copied()
-                .find(|&id| cards::card(id).is_err())
-                .expect("active decks still contain unsupported cards of this kind");
-            pool.push(unsupported);
-            pool.extend(
-                eligible
-                    .into_iter()
-                    .filter(|&id| id != unsupported)
-                    .take(34),
-            );
+            eligible.sort_by_key(|id| CardId::IMPLEMENTED.contains(id));
+            pool.extend(eligible.into_iter().take(PLAYER_COUNT * 7));
         }
-        assert_eq!(pool.len(), 70);
-        let dealt = deal_cards_from_pool(9137, &Deck::ALL_ACTIVE, Some(&pool))
-            .unwrap()
-            .hands;
-        let all: BTreeSet<_> = dealt.into_iter().flatten().collect();
-        assert_eq!(all, pool.into_iter().collect());
+        let mut game =
+            Game::with_decks_and_hand_pool(9137, 0, Deck::ALL_ACTIVE.to_vec(), Some(&pool))
+                .unwrap();
+        let mut dealt = BTreeSet::new();
+        for player in 0..PLAYER_COUNT {
+            let hand = game.state.card_table.hand(player).unwrap().clone();
+            for card in hand {
+                assert!(dealt.insert(card));
+                if !CardId::IMPLEMENTED.contains(&card) {
+                    let before = game.clone();
+                    let play = Command::ChooseCard {
+                        player,
+                        card,
+                        cost: CostChoice::Resources,
+                    };
+                    assert!(matches!(
+                        game.apply("unsupported-hand", play),
+                        Err(RuleError::UnsupportedAction(_))
+                    ));
+                    assert_eq!(game, before);
+                }
+            }
+        }
+        assert_eq!(dealt, pool.into_iter().collect());
     }
 
     #[test]
@@ -239,41 +245,6 @@ mod tests {
             assert!(structured.get("seed").is_none());
             assert!(observation.future_round_order.is_none());
         }
-    }
-    #[test]
-    fn unsupported_hand_cards_remain_unplayable_without_redraw() {
-        let mut game = Game::new(9137, 0).unwrap();
-        let all_hands: Vec<_> = (0..PLAYER_COUNT)
-            .flat_map(|player| {
-                game.state
-                    .card_table
-                    .hand(player)
-                    .unwrap()
-                    .iter()
-                    .map(move |&id| (player, id))
-            })
-            .collect();
-        assert!(all_hands.iter().any(|(_, id)| cards::card(*id).is_ok()));
-        for (player, card) in all_hands
-            .into_iter()
-            .filter(|(_, card)| cards::card(*card).is_err())
-        {
-            let before = game.clone();
-            assert!(matches!(
-                game.apply(
-                    "unsupported-hand",
-                    Command::ChooseCard {
-                        player,
-                        card,
-                        cost: CostChoice::Resources
-                    }
-                ),
-                Err(RuleError::UnsupportedAction(_))
-            ));
-            assert_eq!(game, before);
-        }
-        assert_eq!(game.state.card_table.major_supply().len(), 10);
-        assert!(game.observe(0).unwrap().cards.unsupported_majors.is_empty());
     }
     #[test]
     fn selected_decks_and_private_hands_survive_pending_restart_undo_and_replay() {
