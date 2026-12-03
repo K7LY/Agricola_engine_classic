@@ -9914,6 +9914,40 @@ mod tests {
     }
 
     #[test]
+    fn fr_convict_holds_one_extra_family_member_home_but_keeps_their_feeding_and_score() {
+        let card = CardId::ConvictNumber24601;
+        let honeymoon = CardId::Honeymoon;
+        let mut game = fixture();
+        game.state.round = 13;
+        game.state.card_table =
+            CardTable::new([vec![card, honeymoon], vec![], vec![], vec![], vec![]]).unwrap();
+        game.state.players[0].inventory.insert(Good::Food, 2);
+        direct_play(&mut game, 0, honeymoon, CostChoice::Resources);
+        acquire_at(&mut game, "occupation", card, CostChoice::Resources);
+        assert!(game.worker_availability(0, 1).unwrap().is_available());
+        assert_eq!(game.calculate_outcome().scores[0].cards, 5 + 4);
+
+        game.state.round = 14;
+        game.state.players[0].workers = vec![None; 4];
+        game.state.current_player = Some(0);
+        let place = |index| Command::Place {
+            player: 0,
+            worker: index,
+            space: "forest".into(),
+        };
+        assert!(game.legal_actions().contains(&place(3)));
+        apply(&mut game, place(3));
+        run_until(&mut game, |g| g.state.pending.is_none());
+        for index in 0..3 {
+            assert!(!game.worker_availability(0, index).unwrap().is_available());
+            assert!(game.state.players[0].workers[index].is_none());
+        }
+        assert_eq!(game.feeding_required(0), 8);
+        assert_eq!(game.calculate_outcome().scores[0].family, 12);
+        assert_eq!(game.calculate_outcome().scores[0].cards, 9);
+    }
+
+    #[test]
     fn fr_country_doctor_checks_three_live_planted_fields_and_releases_one_room_requirement() {
         let card = CardId::CountryDoctor;
         let card_field = CardId::Acreage;

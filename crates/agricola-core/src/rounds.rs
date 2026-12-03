@@ -10607,6 +10607,17 @@ impl Game {
                         &self.state.lifecycle_trace,
                         player_index,
                     );
+                let convict_points =
+                    if owned_cards[player_index].contains(&CardId::ConvictNumber24601) {
+                        let played = self
+                            .state
+                            .card_table
+                            .activation(CardId::ConvictNumber24601)
+                            .expect("owned card activation");
+                        2 * i64::from(15 - played.round)
+                    } else {
+                        0
+                    };
                 let pawned_points: i64 = physical_cards[player_index]
                     .iter()
                     .filter(|card| self.state.card_table.pawned_improvements().contains(card))
@@ -10625,9 +10636,11 @@ impl Game {
                     begging: evaluated.begging,
                     animals: evaluated.animals,
                     cards: i64::from(evaluated.cards) + earned_points + i64::from(storage_points)
-                        - pawned_points,
+                        - pawned_points
+                        + convict_points,
                     total: i64::from(evaluated.total) + earned_points + i64::from(storage_points)
-                        - pawned_points,
+                        - pawned_points
+                        + convict_points,
                 }
             })
             .collect();
