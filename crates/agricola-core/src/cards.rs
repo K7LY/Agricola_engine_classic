@@ -2141,6 +2141,7 @@ pub enum EndScoreRule {
         points: u32,
     },
     CropLoanPenalty,
+    BonusPointIconPlaysAfterSource,
     AnimalLoanPenalty {
         animals: [Animal; 3],
         suppressed_by: Option<CardId>,
@@ -5746,7 +5747,8 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
         | CardId::StageStar
         | CardId::PasteurizationExpert
         | CardId::CowboyAndMother
-        | CardId::GardeningEnthusiast => (CardKind::Occupation, Inventory::new(), 0, 0),
+        | CardId::GardeningEnthusiast
+        | CardId::Mastermind => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::DoveHunter
         | CardId::HeadOfTheRevolution
         | CardId::ParquetSetter
@@ -12556,6 +12558,9 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
             };
             d.abilities.push(a);
         }
+        CardId::Mastermind => d.modifiers.push(Modifier::EndScore {
+            rule: EndScoreRule::BonusPointIconPlaysAfterSource,
+        }),
         CardId::GardeningEnthusiast => {
             d.modifiers.push(Modifier::EndScore {
                 rule: EndScoreRule::CropLoanPenalty,
@@ -16500,6 +16505,7 @@ pub struct ScorePlayerContext<'a> {
     /// Distinct people who acted in the final work phase, frozen before return.
     pub worked_people_in_round14: u32,
     pub goods_harvested_in_round14: u32,
+    pub mastermind_bonus_icon_plays: u32,
     pub farm: &'a Farm,
     pub inventory: &'a Inventory,
     pub housing: &'a [AnimalPlacement],
@@ -16949,6 +16955,7 @@ fn end_score_points(
                 _ => 0,
             }
         }
+        EndScoreRule::BonusPointIconPlaysAfterSource => owner.mastermind_bonus_icon_plays,
         EndScoreRule::CropLoanPenalty => {
             if owner.owned_cards.contains(&CardId::YeomanFarmer) {
                 return Ok(0);
@@ -25426,6 +25433,7 @@ mod tests {
                     family_members: 2,
                     worked_people_in_round14: 0,
                     goods_harvested_in_round14: 0,
+                    mastermind_bonus_icon_plays: 0,
                     hand_size: 0,
                     external_crops: goods(&[(Good::Grain, 3)]),
                     farm,
@@ -25499,6 +25507,7 @@ mod tests {
                 family_members: 2,
                 worked_people_in_round14: 0,
                 goods_harvested_in_round14: 0,
+                mastermind_bonus_icon_plays: 0,
                 housing: &[],
                 owned_cards: &[card],
                 played_cards: &[(card, 1)],
@@ -25543,6 +25552,7 @@ mod tests {
                     family_members: 2,
                     worked_people_in_round14: 0,
                     goods_harvested_in_round14: 0,
+                    mastermind_bonus_icon_plays: 0,
                     external_crops: Inventory::new(),
                     farm,
                     inventory: &inventory,
@@ -25578,6 +25588,7 @@ mod tests {
                 family_members: 2,
                 worked_people_in_round14: 0,
                 goods_harvested_in_round14: 0,
+                mastermind_bonus_icon_plays: 0,
                 external_crops: Inventory::new(),
                 farm: &farm,
                 inventory: &inventory,
@@ -25641,6 +25652,7 @@ mod tests {
                 family_members: 2,
                 worked_people_in_round14: 0,
                 goods_harvested_in_round14: 0,
+                mastermind_bonus_icon_plays: 0,
                 external_crops: Inventory::new(),
                 farm: &farm,
                 inventory: &inventory,
@@ -25687,6 +25699,7 @@ mod tests {
                     family_members: 2,
                     worked_people_in_round14: 0,
                     goods_harvested_in_round14: 0,
+                    mastermind_bonus_icon_plays: 0,
                     external_crops: Inventory::new(),
                     farm: &farm,
                     inventory: &inventory,
@@ -25727,6 +25740,7 @@ mod tests {
                     family_members: 2,
                     worked_people_in_round14: 0,
                     goods_harvested_in_round14: 0,
+                    mastermind_bonus_icon_plays: 0,
                     external_crops: Inventory::new(),
                     farm,
                     inventory: &inventory,
@@ -25759,6 +25773,7 @@ mod tests {
                     family_members: 2,
                     worked_people_in_round14: 0,
                     goods_harvested_in_round14: 0,
+                    mastermind_bonus_icon_plays: 0,
                     external_crops: Inventory::new(),
                     farm: &farm,
                     inventory: &inventory,
@@ -25814,6 +25829,7 @@ mod tests {
             family_members: 2,
             worked_people_in_round14: 0,
             goods_harvested_in_round14: 0,
+            mastermind_bonus_icon_plays: 0,
             external_crops: Inventory::new(),
             farm: &farm,
             inventory: &inventory,
@@ -25856,6 +25872,7 @@ mod tests {
                 family_members: 2,
                 worked_people_in_round14: 0,
                 goods_harvested_in_round14: 0,
+                mastermind_bonus_icon_plays: 0,
                 external_crops: Inventory::new(),
                 farm: &farms[index],
                 inventory: &inventories[index],
@@ -25930,6 +25947,7 @@ mod tests {
                 family_members: 2,
                 worked_people_in_round14: 0,
                 goods_harvested_in_round14: 0,
+                mastermind_bonus_icon_plays: 0,
                 external_crops: Inventory::new(),
                 farm: &farms[player],
                 inventory: &inventories[player],
@@ -25977,6 +25995,7 @@ mod tests {
                 family_members: 2,
                 worked_people_in_round14: 0,
                 goods_harvested_in_round14: 0,
+                mastermind_bonus_icon_plays: 0,
                 external_crops: Inventory::new(),
                 farm: &farm,
                 inventory: &inventory,
@@ -26010,6 +26029,7 @@ mod tests {
             family_members: 2,
             worked_people_in_round14: 0,
             goods_harvested_in_round14: 0,
+            mastermind_bonus_icon_plays: 0,
             external_crops: Inventory::new(),
             farm: &farm,
             inventory: &inventory,
@@ -26050,6 +26070,7 @@ mod tests {
                 family_members: 2,
                 worked_people_in_round14: 0,
                 goods_harvested_in_round14: 0,
+                mastermind_bonus_icon_plays: 0,
                 external_crops: Inventory::new(),
                 farm: &reeve_farms[player],
                 inventory: &reeve_inventories[player],
@@ -26126,6 +26147,7 @@ mod tests {
                 family_members: 2,
                 worked_people_in_round14: 0,
                 goods_harvested_in_round14: 0,
+                mastermind_bonus_icon_plays: 0,
                 external_crops: Inventory::new(),
                 farm: &farms[player],
                 inventory: &inventories[player],
@@ -26202,6 +26224,7 @@ mod tests {
                 family_members: 2,
                 worked_people_in_round14: 0,
                 goods_harvested_in_round14: 0,
+                mastermind_bonus_icon_plays: 0,
                 hand_size: 0,
                 external_crops: Inventory::new(),
                 farm: &farm,
@@ -26251,6 +26274,7 @@ mod tests {
                     family_members: 2,
                     worked_people_in_round14: 0,
                     goods_harvested_in_round14: 0,
+                    mastermind_bonus_icon_plays: 0,
                     farm: &farm,
                     inventory: &inventory,
                     housing: &[],

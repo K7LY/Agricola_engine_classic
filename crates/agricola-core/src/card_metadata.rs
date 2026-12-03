@@ -152,6 +152,36 @@ pub fn has_pan_icon(id: CardId) -> bool {
     metadata(id).pan_icon
 }
 
+pub(crate) fn has_bonus_point_icon(id: CardId) -> bool {
+    BONUS_POINT_ICON_CARDS.binary_search(&id.numeric()).is_ok()
+}
+
+// Classic print icon flags, including the Gardening Enthusiast and Turkey Breeder corrections.
+#[rustfmt::skip]
+const BONUS_POINT_ICON_CARDS: &[u32] = &[
+    101007, 101008, 101009, 101021, 101023, 101028, 101076, 101083,
+    101089, 101094, 101098, 101100, 101110, 101122, 101123, 101133,
+    101135, 101144, 101146, 101156, 101170, 101172, 101173, 101174,
+    101177, 101189, 101197, 101217, 101221, 101227, 101236, 101246,
+    101273, 101274, 101276, 101280, 101282, 101337, 101339, 103315,
+    103317, 103319, 103320, 103321, 103323, 103330, 103333, 103335,
+    105009, 105011, 105012, 105014, 105015, 105016, 105018, 105023,
+    107009, 107015, 107017, 107018, 107023, 108002, 108003, 108007,
+    108019, 108021, 108023, 108027, 108028, 108030, 108058, 108066,
+    108067, 108070, 108081, 108088, 108098, 108109, 108111, 108114,
+    110010, 110026, 110030, 110031, 110038, 110046, 110050, 110051,
+    110052, 110053, 110060, 110063, 110065, 110068, 110071, 110072,
+    110081, 110083, 110086, 110087, 110097, 110098, 110104, 110114,
+    111018, 111020, 111034, 111035, 111050, 111065, 111066, 111075,
+    111082, 111087, 111089, 111090, 111091, 111101, 111107, 111120,
+    112004, 112013, 112016, 112023, 112024, 112039, 112047, 112059,
+    112105, 112109, 112115, 112121, 112125, 112128, 112139, 112146,
+    112150, 112152, 113002, 113009, 113013, 113018, 114005, 114006,
+    114007, 114010, 114012, 114021, 114023, 115004, 115008, 115041,
+    115043, 115052, 115058, 115059, 115064, 115067, 115073, 115082,
+    115085, 115086, 115093,
+];
+
 include!("card_metadata_static.rs");
 
 #[allow(non_upper_case_globals)]
@@ -292,6 +322,7 @@ impl CardId {
     pub const LemonTrader: Self = Self(115090);
     pub const ManualLabourer: Self = Self(115091);
     pub const MartialArtist: Self = Self(115092);
+    pub const Mastermind: Self = Self(115093);
     pub const Oceanographer: Self = Self(115096);
     pub const ParquetSetter: Self = Self(115097);
     pub const PasteurizationExpert: Self = Self(115098);
@@ -1160,7 +1191,7 @@ impl CardId {
     pub const UnicycleDriver: Self = Self(115115);
     pub const FencingMaster: Self = Self(115080);
     pub const TurkeyBreeder: Self = Self(115114);
-    pub const IMPLEMENTED: [Self; 1001] = [
+    pub const IMPLEMENTED: [Self; 1002] = [
         Self::TurkeyBreeder,
         Self::FencingMaster,
         Self::Miser,
@@ -2075,6 +2106,7 @@ impl CardId {
         Self::PasteurizationExpert,
         Self::CowboyAndMother,
         Self::GardeningEnthusiast,
+        Self::Mastermind,
         Self::Harvester,
         Self::HeadOfTheRevolution,
         Self::ImmigrantsSon,
@@ -2260,7 +2292,7 @@ mod tests {
         assert_eq!(counts, [(53, 73), (43, 48), (43, 48)]);
         assert_eq!(Deck::ALL_ACTIVE.len(), 18);
         assert_eq!(all_metadata().len(), 1033);
-        assert_eq!(CardId::IMPLEMENTED.len(), 1001);
+        assert_eq!(CardId::IMPLEMENTED.len(), 1002);
         assert_eq!(CardId::MAJORS.len(), 10);
         assert_eq!(
             CardId::IMPLEMENTED
@@ -2334,7 +2366,7 @@ mod tests {
                 .iter()
                 .filter(|&&id| metadata(id).kind == CardKind::Occupation)
                 .count(),
-            502
+            503
         );
         assert_eq!(
             CardId::IMPLEMENTED
@@ -2343,7 +2375,7 @@ mod tests {
                 .count(),
             489
         );
-        assert_eq!(CardId::IMPLEMENTED.len() - CardId::MAJORS.len(), 991);
+        assert_eq!(CardId::IMPLEMENTED.len() - CardId::MAJORS.len(), 992);
         for id in CardId::MAJORS {
             assert_eq!(metadata(id).kind, CardKind::MajorImprovement);
         }
