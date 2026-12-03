@@ -468,6 +468,7 @@ pub enum Condition {
         sheep_per: u32,
         cattle_per: u32,
     },
+    OwnerCheeseHerdMeetsRound,
     RoundAtLeastAndSharedCardNotPlayed {
         minimum: u8,
         card: CardId,
@@ -3921,7 +3922,9 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
         CardId::Swineherd => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::Stableman => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::Stockman => (CardKind::Occupation, Inventory::new(), 0, 0),
-        CardId::FieldWorker | CardId::Navvy => (CardKind::Occupation, Inventory::new(), 0, 0),
+        CardId::FieldWorker | CardId::Navvy | CardId::CheeseSeller => {
+            (CardKind::Occupation, Inventory::new(), 0, 0)
+        }
         CardId::CornProfiteer => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::Sycophant => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::Layabout => (CardKind::Occupation, Inventory::new(), 0, 0),
@@ -9286,6 +9289,21 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
                 goods: goods(&[(Food, 1)]),
             };
             d.abilities.push(a);
+        }
+        CardId::CheeseSeller => {
+            for animal in [Sheep, Cattle] {
+                let mut purchase = ability(Target::CardPlay, Selector::OwnerSourcePlay, vec![]);
+                purchase.execution = Execution::Optional;
+                purchase.effect = AbilityEffect::PayThenReceive {
+                    cost: goods(&[(Food, 1)]),
+                    gains: vec![gain(animal, 1)],
+                };
+                d.abilities.push(purchase);
+            }
+            let mut reward = ability(Target::Round, Selector::Owner, vec![gain(Food, 1)]);
+            reward.trigger.boundary = Boundary::End;
+            reward.condition = Condition::OwnerCheeseHerdMeetsRound;
+            d.abilities.push(reward);
         }
         CardId::Navvy => {
             let mut purchase = ability(Target::CardPlay, Selector::OwnerSourcePlay, vec![]);
@@ -15357,6 +15375,13 @@ pub fn trigger_effect(
             if ctx.round.is_multiple_of(2) || !ctx.owner_farm.center_three_unused =>
         {
             return Ok(None);
+        }
+        Condition::OwnerCheeseHerdMeetsRound => {
+            let sheep = ctx.owner_inventory.get(&Good::Sheep).copied().unwrap_or(0);
+            let cattle = ctx.owner_inventory.get(&Good::Cattle).copied().unwrap_or(0);
+            if sheep.saturating_add(cattle.saturating_mul(2)) < u32::from(ctx.round) {
+                return Ok(None);
+            }
         }
         Condition::OwnerHasAnimalDivisor {
             sheep_per,

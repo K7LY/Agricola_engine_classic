@@ -24264,6 +24264,98 @@ mod tests {
     }
 
     #[test]
+    fn cheese_seller_buys_both_animals_and_counts_cattle_twice_at_round_end() {
+        use crate::farm::{CellId, FarmPlan};
+        let card = CardId::CheeseSeller;
+        let mut game = fixture(0, [vec![card], vec![], vec![], vec![], vec![]]);
+        let actor = &mut game.state.players[0];
+        actor.farm = actor
+            .farm
+            .plan(FarmPlan::Build {
+                rooms: vec![],
+                stables: vec![CellId::new(2, 0).unwrap()],
+            })
+            .unwrap()
+            .0;
+        apply(
+            &mut game,
+            Command::Place {
+                player: 0,
+                worker: 0,
+                space: "occupation".into(),
+            },
+        );
+        until(&mut game, |game| {
+            game.legal_actions().iter().any(|command| {
+            matches!(command, Command::ChooseCard { card: candidate, .. } if *candidate == card)
+        })
+        });
+        apply(
+            &mut game,
+            Command::ChooseCard {
+                player: 0,
+                card,
+                cost: CostChoice::Resources,
+            },
+        );
+        until(&mut game, |game| game.timing_observation().is_some());
+        assert_eq!(game.timing_observation().unwrap().choices.len(), 2);
+        let food = game.state.players[0].inventory[&Good::Food];
+        for animal in [Good::Cattle, Good::Sheep] {
+            let buy = |game: &Game| {
+                let window = game.timing_observation()?;
+                window.choices.iter().find_map(|choice| {
+                    (choice.source_card == card
+                        && matches!(&choice.effect,
+                            TimingEffect::PayThenReceive { goods: reward, .. }
+                            if *reward == goods(&[(animal, 1)])
+                        ))
+                    .then_some(Command::ChooseEffect {
+                        player: 0,
+                        key: choice.key,
+                    })
+                    .filter(|command| game.legal_actions().contains(command))
+                })
+            };
+            for _ in 0..60 {
+                if let Some(command) = buy(&game) {
+                    apply(&mut game, command);
+                    break;
+                }
+                let next = game.recommend().expect("continue animal purchase");
+                apply(&mut game, next);
+            }
+        }
+        finish_retention_take(&mut game);
+        assert_eq!(game.state.players[0].inventory[&Good::Food], food - 2);
+        assert_eq!(game.state.players[0].inventory[&Good::Sheep], 1);
+        assert_eq!(game.state.players[0].inventory[&Good::Cattle], 1);
+
+        game.state.round = 3;
+        game.state.phase = Phase::WorkPhaseComplete;
+        game.state.current_player = None;
+        for player in &mut game.state.players {
+            player.workers.fill(Some("forest".into()));
+        }
+        until(&mut game, |game| game.timing_observation().is_some());
+        let window = game.timing_observation().unwrap();
+        assert_eq!(window.operation.target, "round");
+        assert_eq!(window.boundary, Boundary::End);
+        let choice = &window.choices[0];
+        assert_eq!(choice.source_card, card);
+        apply(
+            &mut game,
+            Command::ChooseEffect {
+                player: 0,
+                key: choice.key,
+            },
+        );
+        until(&mut game, |game| {
+            game.state.players[0].inventory[&Good::Food] == food - 1
+        });
+    }
+
+    #[test]
     fn navvy_buys_seed_on_play_and_plows_once_after_a_completed_sow() {
         use crate::farm::{CellId, Crop, FarmPlan, Planting};
         let card = CardId::Navvy;
