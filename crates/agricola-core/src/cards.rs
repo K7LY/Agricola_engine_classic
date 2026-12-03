@@ -2280,6 +2280,7 @@ pub enum CardAnimalPenRule {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum FarmCellAnimalPenRule {
+    UnusedOneAnimalNoBreeding,
     EmptyHouseAdjacentFields {
         capacity: u32,
     },
@@ -2369,6 +2370,17 @@ pub fn animal_capacities(
                 }
                 Modifier::FarmCellAnimalPen { rule } => {
                     let (cells, species_capacities, constraint) = match rule {
+                        FarmCellAnimalPenRule::UnusedOneAnimalNoBreeding => {
+                            capacities.extend(farm.empty_cells().into_iter().map(|cell| {
+                                AnimalCapacity {
+                                    pen: AnimalPen::NonbreedingFarmCell { cell },
+                                    capacities: [1; 3],
+                                    constraint: None,
+                                    sharing: AnimalSharing::SingleSpecies,
+                                }
+                            }));
+                            continue;
+                        }
                         FarmCellAnimalPenRule::EmptyHouseAdjacentFields { capacity } => {
                             (empty_house_adjacent_fields(farm), [capacity; 3], None)
                         }
@@ -3816,6 +3828,7 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
         CardId::AppleMan => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::Survivalist => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::ChiefEditor => (CardKind::Occupation, Inventory::new(), 0, 0),
+        CardId::ProtestSinger => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::SchlachterChurch => (
             CardKind::MinorImprovement,
             goods(&[(Wood, 1), (Clay, 1), (Stone, 1)]),
@@ -11451,6 +11464,9 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
             points.effect = AbilityEffect::AwardPointsBySourceUses { first: 2, later: 1 };
             d.abilities.push(points);
         }
+        CardId::ProtestSinger => d.modifiers.push(Modifier::FarmCellAnimalPen {
+            rule: FarmCellAnimalPenRule::UnusedOneAnimalNoBreeding,
+        }),
         CardId::Alm => {
             d.modifiers.push(Modifier::CardAnimalPen {
                 rule: CardAnimalPenRule::SingleSpecies {

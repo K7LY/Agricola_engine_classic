@@ -8995,6 +8995,65 @@ mod tests {
         game
     }
     #[test]
+    fn bi_protest_singer_keeps_unused_cells_open_and_does_not_breed_their_animals() {
+        use crate::farm::{Animal, AnimalPen, AnimalPlacement};
+
+        let card = CardId::ProtestSinger;
+        let mut game = harvest_card_fixture(card);
+        let farm = &game.state.players[0].farm;
+        let unused = farm.unused_cells();
+        let pens: Vec<_> = unused
+            .iter()
+            .copied()
+            .take(2)
+            .map(|cell| AnimalPen::NonbreedingFarmCell { cell })
+            .collect();
+        let actor = &mut game.state.players[0];
+        actor.inventory = goods(&[(Good::Sheep, 2)]);
+        actor.housing = pens
+            .iter()
+            .map(|&pen| AnimalPlacement {
+                pen,
+                animal: Animal::Sheep,
+                count: 1,
+            })
+            .collect();
+        assert_eq!(actor.farm.unused_cells(), unused);
+        run_until(&mut game, "protest-feeding", |game| {
+            game.feeding_observation().is_some()
+        });
+        let breeding = game.operation("harvest-breeding", None).unwrap();
+        game.state.lifecycle = VecDeque::from([LifecycleStep::new(
+            Phase::Harvest,
+            4,
+            &breeding,
+            None,
+            Some(0),
+            LifecycleEffect::AwaitBreeding {
+                player: 0,
+                scope: BreedingScope::Normal,
+            },
+        )]);
+        game.refresh_lifecycle_state();
+        assert!(game.breeding_observation().is_none());
+
+        let actor = &game.state.players[0];
+        let capacities = cards::animal_capacities(&actor.farm, &[card, CardId::Cowboy]).unwrap();
+        let census = goods(&[(Good::Sheep, 15)]);
+        let plan = crate::livestock::recommend_housing(&capacities, &census).unwrap();
+        assert!(plan.released.is_empty());
+        let cowboy = plan
+            .placements
+            .iter()
+            .find(|placement| matches!(placement.pen, AnimalPen::CowboyCell { .. }))
+            .unwrap()
+            .clone();
+        assert_eq!(cowboy.count, 2);
+        game.state.players[0].housing = vec![cowboy];
+        assert_eq!(game.breeding_observation().unwrap().eligible, [Good::Sheep]);
+    }
+
+    #[test]
     fn bi_survivalist_routes_only_one_food_per_feeding_opportunity_across_all_materials() {
         let card = CardId::Survivalist;
         let mut game = harvest_card_fixture(card);

@@ -66,6 +66,11 @@ pub fn validate_animal_layout(
     capacities: &[AnimalCapacity],
     placements: &[AnimalPlacement],
 ) -> Result<Inventory, HousingError> {
+    if shared_farm_cell(placements).is_some() {
+        return Err(HousingError::InvalidLayout(
+            "one farm cell cannot serve two livestock pens".into(),
+        ));
+    }
     let mut occupied = BTreeMap::new();
     let mut total = Inventory::new();
     for placement in placements {
@@ -139,6 +144,13 @@ pub fn validate_animal_layout(
         ));
     }
     Ok(total)
+}
+
+fn shared_farm_cell(placements: &[AnimalPlacement]) -> Option<(AnimalPen, AnimalPen)> {
+    placements.iter().find_map(|placement| {
+        let AnimalPen::NonbreedingFarmCell { cell } = placement.pen else { return None };
+        placements.iter().find(|other| matches!(other.pen, AnimalPen::FarmCell { cell: other_cell } | AnimalPen::CowboyCell { cell: other_cell } if other_cell == cell)).map(|other| (placement.pen, other.pen))
+    })
 }
 fn shared_species_capacities_fit(
     capacities: &[AnimalCapacity],
@@ -272,12 +284,15 @@ fn enumerate_housing(
         }
         let length = placements.len();
         let next = place_assignment(&pens[index], counts, remaining, placements);
-        let allowed = counts == [0; 3]
-            || if designated_cells {
-                validate_animal_layout(pens, placements).is_ok()
-            } else {
-                shared_species_capacities_fit(pens, placements)
-            };
+        let separated = !matches!(pens[index].pen, AnimalPen::NonbreedingFarmCell { .. })
+            || shared_farm_cell(placements).is_none();
+        let allowed = separated
+            && (counts == [0; 3]
+                || if designated_cells {
+                    validate_animal_layout(pens, placements).is_ok()
+                } else {
+                    shared_species_capacities_fit(pens, placements)
+                });
         if !allowed {
             placements.truncate(length);
             continue;
@@ -614,19 +629,38 @@ fn recommend_projected_housing(
     for (pen, counts) in pens.iter().zip(best_counts) {
         remaining = place_assignment(pen, counts, remaining, &mut placements);
     }
-    let housed = validate_animal_layout(capacities, &placements)?;
     let released = ANIMALS
         .into_iter()
-        .filter_map(|animal| {
-            let good = animal.good();
-            let count = amount(owned, good) - amount(&housed, good);
-            (count > 0).then_some((good, count))
-        })
+        .zip(remaining)
+        .filter_map(|(animal, count)| (count > 0).then_some((animal.good(), count)))
         .collect();
     let plan = HousingPlan {
         placements,
         released,
     };
+    if let Some((nonbreeding, ordinary)) = shared_farm_cell(&plan.placements) {
+        // The unconstrained plan bounds both choices for this shared space.
+        let released =
+            |plan: &HousingPlan| plan.released.values().copied().map(u64::from).sum::<u64>();
+        let quote = |removed| {
+            let choices: Vec<_> = capacities
+                .iter()
+                .filter(|capacity| capacity.pen != removed)
+                .cloned()
+                .collect();
+            recommend_projected_housing(&choices, owned, receipt)
+        };
+        let ordinary_plan = quote(nonbreeding)?;
+        if released(&ordinary_plan) == released(&plan) {
+            return Ok(ordinary_plan);
+        }
+        let nonbreeding_plan = quote(ordinary)?;
+        return Ok(if released(&ordinary_plan) <= released(&nonbreeding_plan) {
+            ordinary_plan
+        } else {
+            nonbreeding_plan
+        });
+    }
     validate_housing(capacities, owned, &plan)?;
     Ok(plan)
 }

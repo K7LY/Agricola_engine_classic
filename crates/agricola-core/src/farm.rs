@@ -516,10 +516,14 @@ pub enum AnimalPen {
     Card { card: crate::cards::CardId },
     FarmCell { cell: CellId },
     CowboyCell { cell: CellId },
+    NonbreedingFarmCell { cell: CellId },
 }
 impl AnimalPen {
     pub(crate) fn is_farm_cell(self) -> bool {
-        matches!(self, Self::FarmCell { .. } | Self::CowboyCell { .. })
+        matches!(
+            self,
+            Self::FarmCell { .. } | Self::CowboyCell { .. } | Self::NonbreedingFarmCell { .. }
+        )
     }
 }
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

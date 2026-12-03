@@ -666,7 +666,20 @@ impl Game {
     }
 
     fn breeding_parent_count(&self, player: usize, animal: Good) -> u32 {
-        self.state.players[player]
+        let actor = &self.state.players[player];
+        let nonbreeding_farm_animals = actor
+            .housing
+            .iter()
+            .filter(|placement| {
+                placement.animal.good() == animal
+                    && matches!(
+                        placement.pen,
+                        crate::farm::AnimalPen::NonbreedingFarmCell { .. }
+                    )
+            })
+            .map(|placement| placement.count)
+            .sum();
+        actor
             .inventory
             .get(&animal)
             .copied()
@@ -677,6 +690,7 @@ impl Game {
                     .copied()
                     .unwrap_or(0),
             )
+            .saturating_sub(nonbreeding_farm_animals)
             .saturating_add(u32::from(
                 animal == Good::Sheep
                     && self
