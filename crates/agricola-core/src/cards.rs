@@ -4555,6 +4555,7 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
         CardId::Badger => (CardKind::MinorImprovement, goods(&[(Clay, 1)]), 0, 0),
         CardId::Brickyard => (CardKind::MinorImprovement, Inventory::new(), 2, 0),
         CardId::Camembert => (CardKind::MinorImprovement, Inventory::new(), 2, 1),
+        CardId::FiveRings => (CardKind::MinorImprovement, Inventory::new(), 0, 0),
         CardId::CoffeeBreak => (CardKind::MinorImprovement, goods(&[(Clay, 1)]), 0, 1),
         CardId::EncirclingWall => (CardKind::MinorImprovement, goods(&[(Stone, 4)]), 0, 2),
         CardId::Chocolade | CardId::EveningPrayer => {
@@ -5127,6 +5128,9 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
         _ => return Err(CardError::UnsupportedCard(id)),
     };
     let cost = match id {
+        CardId::FiveRings => CardCost::ResourceAlternatives {
+            options: vec![goods(&[(Wood, 1)]), goods(&[(Stone, 1)])],
+        },
         CardId::HolidayPresent => CardCost::ResourceAlternatives {
             options: vec![goods(&[(Wood, 1)]), goods(&[(Clay, 1)])],
         },
@@ -12010,6 +12014,7 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
         | CardId::CoffeeBreak
         | CardId::EncirclingWall
         | CardId::EveningPrayer
+        | CardId::FiveRings
         | CardId::PigWallow
         | CardId::MiniPasture
         | CardId::Lover
@@ -12713,6 +12718,8 @@ pub struct PlayPlanContext<'a> {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct FarmFacts {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub five_rings_material: Option<Good>,
     #[serde(default)]
     pub banked_stone: u32,
     #[serde(default)]
@@ -12769,6 +12776,7 @@ impl Default for FarmFacts {
     fn default() -> Self {
         Self {
             banked_stone: 0,
+            five_rings_material: None,
             begging_cards: 0,
             owned_sheep: 0,
             opponent_owns_well: false,
@@ -12878,6 +12886,24 @@ impl PlayQuote {
 }
 pub(crate) fn is_occupation_food_card(card: CardId) -> bool {
     matches!(card, CardId::Headmaster | CardId::Chocolade)
+}
+
+pub(crate) fn five_rings_material(choice: &CostChoice) -> Option<Good> {
+    match choice {
+        // A substitution starts with one of the two original resource options.
+        CostChoice::ResourceSubstitution {
+            from: good @ (Good::Wood | Good::Stone),
+            ..
+        } => Some(*good),
+        CostChoice::ResourceAlternative { goods } => goods
+            .keys()
+            .copied()
+            .find(|good| matches!(good, Good::Wood | Good::Stone)),
+        CostChoice::ResourceReduction { base, .. }
+        | CostChoice::CardMaterials { base, .. }
+        | CostChoice::WoodCarver { base } => five_rings_material(base),
+        _ => None,
+    }
 }
 
 pub(crate) fn split_card_food_budget(
@@ -13569,6 +13595,15 @@ pub fn plan_play(
             CostOperation::Improvement { card: id },
             ctx.owned_cards,
         )?;
+        if ctx.owned_cards.contains(&CardId::FiveRings)
+            && let Some(good @ (Good::Wood | Good::Stone)) = ctx.farm.five_rings_material
+            && let Some(cost) = pay.get_mut(&good)
+        {
+            *cost -= 1;
+            if *cost == 0 {
+                pay.remove(&good);
+            }
+        }
         if ctx.owned_cards.contains(&CardId::StoneBank)
             && let Some(stone) = pay.get_mut(&Good::Stone)
         {
@@ -15364,6 +15399,7 @@ pub enum Effect {
         source: CardId,
     },
     PlaceBadgerMarker,
+    PlaceFiveRingsMarker,
     DistributeVisitorFood,
     MoveBadgerMarker,
     OfferTableConversion {
@@ -16016,6 +16052,9 @@ pub fn on_play_with_facts(
                 resolution: ReservationResolution::PlaceNextVisitorFood,
             })
             .collect());
+    }
+    if id == CardId::FiveRings {
+        return Ok(vec![Effect::PlaceFiveRingsMarker]);
     }
     if id == CardId::EveningPrayer {
         return Ok((0..facts.farm.fields.min(2))

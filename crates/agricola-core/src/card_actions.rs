@@ -401,6 +401,22 @@ impl Game {
             unused_cells.contains(&farm::CellId::new(x, 1).expect("center farm coordinate"))
         });
         cards::FarmFacts {
+            five_rings_material: self
+                .state
+                .card_table
+                .rule_source(player.id, CardId::FiveRings)
+                .and_then(|source| {
+                    self.state
+                        .card_animal_states
+                        .iter()
+                        .find(|state| state.source == source)
+                })
+                .and_then(|state| match &state.holding {
+                    crate::card_animals::CardAnimalHolding::DistinctMarkers { goods } => {
+                        goods.iter().copied().next()
+                    }
+                    _ => None,
+                }),
             banked_stone: self
                 .stored_good_source(player.id, CardId::StoneBank)
                 .map_or(0, |source| self.stored_good_remaining(source, Good::Stone)),
@@ -3482,6 +3498,17 @@ impl Game {
                             let options = self.camembert_food_options(source_activation_event_id);
                             self.queue_immediate_card_choice(pending.player, CardId::Camembert,
                                 source_activation_event_id, options, pending.action_event_id, pending.action_cause());
+                        }
+                        cards::Effect::PlaceFiveRingsMarker => {
+                            let material = cards::five_rings_material(prepared.cost_choice())
+                                .ok_or_else(|| RuleError::InvalidDecision("Five Rings needs its material selection".into()))?;
+                            let source = self.state.card_table.physical_rule_source(pending.player, CardId::FiveRings)
+                                .filter(|source| source.activation_event_id == source_activation_event_id)
+                                .ok_or_else(|| RuleError::InvalidDecision("Five Rings lost its card activation".into()))?;
+                            self.state.card_animal_states.push(crate::card_animals::CardAnimalState {
+                                source: crate::occupation_sources::RuleSource::Physical { source },
+                                holding: crate::card_animals::CardAnimalHolding::DistinctMarkers { goods: [material].into() },
+                            });
                         }
                         cards::Effect::PlaceBadgerMarker => {
                             let options = self.badger_initial_spaces()
@@ -7954,6 +7981,63 @@ mod tests {
         assert_eq!(
             game.state.players[0].workers[0].as_deref(),
             Some("starting_player")
+        );
+    }
+
+    #[test]
+    fn fr_five_rings_stores_the_chosen_material_and_discounts_only_improvements() {
+        let card = CardId::FiveRings;
+        let mut game = fixture();
+        game.state.card_table = CardTable::new([
+            vec![card, CardId::Millstone],
+            vec![],
+            vec![],
+            vec![],
+            vec![],
+        ])
+        .unwrap();
+        game.state.players[0].inventory = goods(&[(Good::Stone, 1)]);
+        acquire_at(
+            &mut game,
+            "starting_player",
+            card,
+            CostChoice::ResourceAlternative {
+                goods: goods(&[(Good::Stone, 1)]),
+            },
+        );
+        assert_eq!(
+            game.card_farm_facts(0).five_rings_material,
+            Some(Good::Stone)
+        );
+        assert_eq!(game.state.players[0].inventory.get(&Good::Stone), None);
+        let stock = Inventory::new();
+        let cost = game
+            .state
+            .card_table
+            .prepare_play_with_conditions(
+                0,
+                CardId::Millstone,
+                &stock,
+                CostChoice::Resources,
+                game.card_play_conditions(0, None),
+                game.state.round,
+            )
+            .unwrap();
+        assert!(cost.quote().pay.is_empty());
+        let well = game
+            .state
+            .card_table
+            .plan_play_with_conditions(
+                0,
+                CardId::Well,
+                CostChoice::Resources,
+                game.card_play_conditions(0, None),
+                game.state.round,
+            )
+            .unwrap();
+        assert_eq!(
+            well.quote().pay,
+            goods(&[(Good::Wood, 1), (Good::Stone, 2)])
         );
     }
 
