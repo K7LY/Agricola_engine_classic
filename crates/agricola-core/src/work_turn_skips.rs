@@ -92,6 +92,25 @@ impl Game {
         Ok(())
     }
 
+    fn skip_rewards(source: RuleSource) -> &'static [Good] {
+        match source.card() {
+            CardId::Robber => &[Good::Food, Good::Wood],
+            CardId::SunriseHerder => &[Good::Sheep, Good::Boar, Good::Cattle],
+            _ => &[],
+        }
+    }
+
+    fn skip_reward_affordable(&self, player: usize, source: RuleSource, good: Good) -> bool {
+        Self::skip_rewards(source).contains(&good)
+            && (good != Good::Cattle
+                || self.state.players[player]
+                    .inventory
+                    .get(&Good::Food)
+                    .copied()
+                    .unwrap_or_default()
+                    >= 1)
+    }
+
     fn due_docker_work_deferral(&self, player: usize) -> Option<RuleSource> {
         let mut first_turn_elapsed = self.has_placed_person_this_round(player);
         for event in self
@@ -150,30 +169,12 @@ impl Game {
         Ok(())
     }
 
-    fn skip_turn_source(&self, player: usize) -> Option<RuleSource> {
-        self.state
-            .card_table
-            .rule_cards(player)
-            .ok()?
-            .into_iter()
-            .find_map(|card| {
-                cards::card(card)
-                    .is_ok_and(|definition| {
-                        definition
-                            .modifiers
-                            .contains(&cards::Modifier::SkipWorkTurn)
-                    })
-                    .then(|| self.state.card_table.rule_source(player, card))
-                    .flatten()
-            })
-    }
-
     fn skip_turn_eligible(&self, player: usize, source: RuleSource) -> bool {
         self.state.phase == Phase::Work
             && self.state.current_player == Some(player)
             && self.state.pending.is_none()
             && self.active_work_movement_window().is_none()
-            && self.skip_turn_source(player) == Some(source)
+            && self.state.card_table.rule_source(player, source.card()) == Some(source)
             && (self.has_committed_temporary_guest(player)
                 || self.state.players[player]
                     .people()
@@ -183,7 +184,16 @@ impl Game {
                             .is_ok_and(|a| a.is_available())
                             && self.early_work_worker_allowed(player, person)
                     }))
-            && (0..PLAYER_COUNT).any(|other| other != player && self.has_qualified_person(other))
+            && match source.card() {
+                CardId::SunriseHerder => {
+                    !self.placed_family_this_round(player)
+                        && self.has_available_family(player)
+                        && (0..PLAYER_COUNT).all(|other| self.has_qualified_person(other))
+                }
+                CardId::Robber => (0..PLAYER_COUNT)
+                    .any(|other| other != player && self.has_qualified_person(other)),
+                _ => false,
+            }
             && source.user() == player
             && self.state.card_table.rule_source_live(source)
             && !self.source_used_in_round(source.use_key())
@@ -193,18 +203,20 @@ impl Game {
         if !self.state.lifecycle.is_empty() {
             return vec![];
         }
-        let Some(source) = self
-            .skip_turn_source(player)
-            .filter(|source| self.skip_turn_eligible(player, *source))
-        else {
-            return vec![];
-        };
-        [Good::Food, Good::Wood]
+        [CardId::Robber, CardId::SunriseHerder]
             .into_iter()
-            .map(|good| Command::SkipWorkTurn {
-                player,
-                source,
-                good,
+            .filter_map(|card| self.state.card_table.rule_source(player, card))
+            .filter(|&source| self.skip_turn_eligible(player, source))
+            .flat_map(|source| {
+                Self::skip_rewards(source)
+                    .iter()
+                    .copied()
+                    .filter(move |&good| self.skip_reward_affordable(player, source, good))
+                    .map(move |good| Command::SkipWorkTurn {
+                        player,
+                        source,
+                        good,
+                    })
             })
             .collect()
     }
@@ -218,7 +230,7 @@ impl Game {
         check_player(player)?;
         if !self.state.lifecycle.is_empty()
             || !self.skip_turn_eligible(player, source)
-            || !matches!(good, Good::Food | Good::Wood)
+            || !self.skip_reward_affordable(player, source, good)
         {
             return Err(RuleError::InvalidDecision(
                 "work-turn skip is unavailable".into(),
@@ -262,15 +274,33 @@ impl Game {
         good: Good,
         operation: &OperationRef,
     ) -> Result<LifecycleResult, RuleError> {
-        if !self.skip_turn_eligible(player, source) || !matches!(good, Good::Food | Good::Wood) {
+        if !self.skip_turn_eligible(player, source)
+            || !self.skip_reward_affordable(player, source, good)
+        {
             return Err(RuleError::InvalidDecision(
                 "work-turn skip source or permission changed".into(),
             ));
         }
+        let mut steps = std::collections::VecDeque::new();
+        if good == Good::Cattle {
+            let payment = self.operation("goods-pay", Some(operation.event_id))?;
+            Self::queue_operation(
+                &mut steps,
+                Phase::Work,
+                self.state.round,
+                &payment,
+                Some(player),
+                LifecycleEffect::PaySunriseCattle {
+                    player,
+                    source,
+                    skip_event_id: operation.event_id,
+                },
+            );
+        }
         let receive = self.operation("goods-receive", Some(operation.event_id))?;
         let bundle_id = self.allocate_id()?;
         let goods = goods(&[(good, 1)]);
-        let mut steps = std::collections::VecDeque::new();
+        let receipt_start = steps.len();
         Self::queue_operation(
             &mut steps,
             Phase::Work,
@@ -285,7 +315,7 @@ impl Game {
                 good,
             },
         );
-        for step in &mut steps {
+        for step in steps.iter_mut().skip(receipt_start) {
             step.event.subject = Some(LifecycleSubject::WorkTurnSkipReceipt {
                 bundle_id,
                 source,
@@ -312,16 +342,14 @@ impl Game {
         Ok(LifecycleResult::WorkTurnSkipped { source, good })
     }
 
-    pub(crate) fn receive_work_turn_skip(
-        &mut self,
+    fn skip_succeeded(
+        &self,
         player: usize,
         source: RuleSource,
         skip_event_id: u64,
         good: Good,
-        operation: &OperationRef,
-    ) -> Result<Inventory, RuleError> {
-        check_player(player)?;
-        let successful_skip = self.state.lifecycle_trace.iter().any(|event| {
+    ) -> bool {
+        self.state.lifecycle_trace.iter().any(|event| {
             event.operation.event_id == skip_event_id
                 && event.operation.target == "work-turn-skip"
                 && event.boundary.is_none()
@@ -331,7 +359,37 @@ impl Game {
                 && matches!(event.result,
                     Some(LifecycleResult::WorkTurnSkipped { source: used, good: earned })
                         if used == source && earned == good)
-        });
+        })
+    }
+
+    pub(crate) fn pay_sunrise_cattle(
+        &mut self,
+        player: usize,
+        source: RuleSource,
+        skip_event_id: u64,
+    ) -> Result<Inventory, RuleError> {
+        if source.card() != CardId::SunriseHerder
+            || !self.state.card_table.rule_source_live(source)
+            || !self.skip_succeeded(player, source, skip_event_id, Good::Cattle)
+        {
+            return Err(RuleError::InvalidDecision(
+                "cattle requires the successful Sunrise Herder skip".into(),
+            ));
+        }
+        let payment = goods(&[(Good::Food, 1)]);
+        farm_actions::pay_inventory(&mut self.state.players[player].inventory, &payment)?;
+        Ok(payment)
+    }
+
+    pub(crate) fn receive_work_turn_skip(
+        &mut self,
+        player: usize,
+        source: RuleSource,
+        skip_event_id: u64,
+        good: Good,
+        operation: &OperationRef,
+    ) -> Result<Inventory, RuleError> {
+        check_player(player)?;
         let already_received = self.state.lifecycle_trace.iter().any(|event| {
             event.boundary.is_none()
                 && matches!(event.result,
@@ -339,12 +397,16 @@ impl Game {
                         if used == skip_event_id)
         });
         if self.state.phase != Phase::Work
-            || !matches!(good, Good::Food | Good::Wood)
+            || !Self::skip_rewards(source).contains(&good)
+            || (good == Good::Cattle && !self.state.lifecycle_trace.iter().any(|event|
+                event.actor == Some(player) && event.boundary.is_none() && event.operation.target == "goods-pay"
+                && event.operation.parent_event_id == Some(skip_event_id) && matches!(&event.result,
+                    Some(LifecycleResult::Payment { goods: paid }) if paid == &goods(&[(Good::Food, 1)]))))
             || source.user() != player
             || !self.state.card_table.rule_source_live(source)
             || operation.target != "goods-receive"
             || operation.parent_event_id != Some(skip_event_id)
-            || !successful_skip
+            || !self.skip_succeeded(player, source, skip_event_id, good)
             || already_received
         {
             return Err(RuleError::InvalidDecision(

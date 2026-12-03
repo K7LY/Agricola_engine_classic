@@ -5210,6 +5210,7 @@ fn designer_room(
     cards::RoomCostChoice::Modified {
         base_card: None,
         substitutions: cards::HouseCostPlan {
+            spars: None,
             construction_discount: None,
             contractor_resource: None,
             reed,
@@ -5814,6 +5815,7 @@ fn g_stone_crane_designer_bounds_copied_room_options_and_accepts_unlisted_paymen
                 let room = |variant: u32| cards::RoomCostChoice::Modified {
                     base_card: None,
                     substitutions: cards::HouseCostPlan {
+                        spars: None,
                         construction_discount: Some(Good::Wood),
                         contractor_resource: None,
                         reed: cards::ReedCostPlan::Ordinary,

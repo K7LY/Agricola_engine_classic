@@ -13,17 +13,32 @@ pub(crate) fn earned_card_points(
 ) -> i64 {
     let mut operations = BTreeSet::new();
     let played = work.iter().filter_map(|event| {
-        if event.actor != player || event.stage != Stage::CardBody {
+        if event.actor != player {
             return None;
         }
-        let points = event.card.as_ref()?.result.as_ref()?.bonus_points;
+        let points = match event.stage {
+            Stage::CardBody => i64::from(event.card.as_ref()?.result.as_ref()?.bonus_points),
+            Stage::FarmBody => {
+                let fact = event.farm.as_ref()?;
+                fact.result.as_ref()?;
+                let room_waiver = fact.room_costs.iter().any(|choice| matches!(
+                    choice.without_franki_discount(),
+                    crate::cards::RoomCostChoice::Modified {substitutions, ..} if substitutions.spars.is_some()
+                ));
+                if !room_waiver && !fact.renovation_cost.is_some_and(|plan| plan.spars.is_some()) {
+                    return None;
+                }
+                -1
+            }
+            _ => return None,
+        };
         operations
             .insert(event.operation.as_ref()?.event_id)
             .then_some(points)
     });
     let mut total = played.fold(0_i64, |total, points| {
         total
-            .checked_add(i64::from(points))
+            .checked_add(points)
             .expect("accepted card points fit the score domain")
     });
     for event in lifecycle {

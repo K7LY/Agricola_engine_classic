@@ -17,6 +17,7 @@ use std::fmt;
 #[serde(rename_all = "snake_case")]
 pub enum ReservationStatus {
     Pending,
+    Redirected,
     Completed,
     Declined,
     Cancelled,
@@ -43,7 +44,27 @@ pub struct Reservation {
     pub resolution: ReservationResolution,
     pub status: ReservationStatus,
 }
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct FutureFood {
+    pub source_card: CardId,
+    pub source_schedule_ordinal: u32,
+    pub target_round: u8,
+}
 impl Reservation {
+    pub(crate) fn future_food(&self, player: usize, round: u8) -> Option<FutureFood> {
+        (self.owner == player
+            && self.round > round
+            && self.status == ReservationStatus::Pending
+            && self.resolution == ReservationResolution::Receive
+            && self.goods.get(&crate::Good::Food).is_some_and(|&n| n > 0))
+        .then_some(FutureFood {
+            source_card: self.source,
+            source_schedule_ordinal: self.source_schedule_ordinal,
+            target_round: self.round,
+        })
+    }
+
     pub(crate) fn reserves_family(&self) -> bool {
         self.source == CardId::LadyInWaiting
     }
@@ -91,6 +112,8 @@ pub struct CardPlayConditions {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct PreparedPlay {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    meeting_post: Option<crate::occupation_sources::PhysicalRuleSource>,
     player: usize,
     card: CardId,
     round: u8,
@@ -187,8 +210,10 @@ impl From<CardError> for TableError {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(try_from = "TableWire", into = "TableWire")]
 pub struct CardTable {
+    meeting_occupations: Vec<CardId>,
     occupation_pile: Vec<CardId>,
     occupation_draw: Option<crate::governor::OccupationDraw>,
+    geode_draw: Vec<CardId>,
     occupation_lease: Option<crate::occupation_sources::OccupationLease>,
     major_supply: BTreeSet<CardId>,
     hands: [BTreeSet<CardId>; PLAYER_COUNT],
@@ -230,8 +255,12 @@ struct FenceActionMarker {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct TableWire {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    meeting_occupations: Vec<CardId>,
     occupation_pile: Vec<CardId>,
     occupation_draw: Option<crate::governor::OccupationDraw>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    geode_draw: Vec<CardId>,
     occupation_lease: Option<crate::occupation_sources::OccupationLease>,
     major_supply: Vec<CardId>,
     hands: [Vec<CardId>; PLAYER_COUNT],
@@ -292,8 +321,10 @@ impl TryFrom<TableWire> for CardTable {
         }
         let table = Self {
             occupation_markers: wire.occupation_markers,
+            meeting_occupations: wire.meeting_occupations,
             occupation_pile: wire.occupation_pile,
             occupation_draw: wire.occupation_draw,
+            geode_draw: wire.geode_draw,
             occupation_lease: wire.occupation_lease,
             fence_markers,
             baking_marker: wire.baking_marker,
@@ -317,8 +348,10 @@ impl From<CardTable> for TableWire {
     fn from(table: CardTable) -> Self {
         Self {
             occupation_markers: table.occupation_markers,
+            meeting_occupations: table.meeting_occupations,
             occupation_pile: table.occupation_pile,
             occupation_draw: table.occupation_draw,
+            geode_draw: table.geode_draw,
             occupation_lease: table.occupation_lease,
             major_supply: table.major_supply.into_iter().collect(),
             hands: table.hands.map(|set| set.into_iter().collect()),
@@ -374,9 +407,11 @@ impl CardTable {
         let hands = card_sets(hands)?;
         let dealt = hands.iter().flatten().copied().collect();
         let table = Self {
+            meeting_occupations: vec![],
             occupation_pile: vec![],
             occupation_markers: vec![],
             occupation_draw: None,
+            geode_draw: Vec::new(),
             occupation_lease: None,
             major_supply: majors(),
             hands,
@@ -400,6 +435,52 @@ impl CardTable {
         table.occupation_pile = dealt.remaining_occupations;
         table.validate()?;
         Ok(table)
+    }
+    pub(crate) fn meeting_occupations(&self) -> &[CardId] {
+        &self.meeting_occupations
+    }
+    pub(crate) fn meeting_post_source(
+        &self,
+    ) -> Option<crate::occupation_sources::PhysicalRuleSource> {
+        let activation = self.activation(CardId::MeetingPost)?;
+        let owner = self
+            .play_history
+            .iter()
+            .rev()
+            .find(|play| play.event_id == activation.event_id)?
+            .owner;
+        self.physical_rule_source(owner, CardId::MeetingPost)
+    }
+    fn meeting_source_for(
+        &self,
+        card: CardId,
+    ) -> Option<crate::occupation_sources::PhysicalRuleSource> {
+        self.meeting_occupations
+            .contains(&card)
+            .then(|| self.meeting_post_source())
+            .flatten()
+    }
+    pub(crate) fn contribute_meeting_occupation(
+        &mut self,
+        player: usize,
+        card: CardId,
+    ) -> Result<(), TableError> {
+        check_player(player)?;
+        if cards::metadata(card).kind != CardKind::Occupation || !self.hands[player].remove(&card) {
+            return Err(TableError::MissingFromHand(card));
+        }
+        self.meeting_occupations.push(card);
+        Ok(())
+    }
+    pub(crate) fn fill_meeting_occupations(&mut self) -> bool {
+        let count = PLAYER_COUNT
+            .saturating_sub(self.meeting_occupations.len())
+            .min(self.occupation_pile.len());
+        for card in self.occupation_pile.drain(..count) {
+            self.dealt.insert(card);
+            self.meeting_occupations.push(card);
+        }
+        count > 0
     }
     pub(crate) fn occupation_pile(&self) -> &[CardId] {
         &self.occupation_pile
@@ -672,7 +753,7 @@ impl CardTable {
         owner: usize,
         card: CardId,
     ) -> Option<crate::occupation_sources::PhysicalRuleSource> {
-        if !self.active_owned(owner).ok()?.contains(&card) {
+        if !self.owned(owner).ok()?.contains(&card) || !self.effect_is_active(card) {
             return None;
         }
         Some(crate::occupation_sources::PhysicalRuleSource {
@@ -1010,6 +1091,40 @@ impl CardTable {
         }
     }
 
+    pub(crate) fn reserve_geode_draw(&mut self, drawn: &[CardId]) -> Result<(), TableError> {
+        if !self.geode_draw.is_empty()
+            || drawn.len() > 3
+            || drawn.iter().copied().collect::<BTreeSet<_>>().len() != drawn.len()
+            || drawn.iter().any(|card| {
+                self.dealt.contains(card)
+                    || cards::metadata(*card).kind != CardKind::MinorImprovement
+            })
+        {
+            return Err(TableError::InvalidState("invalid Geode draw"));
+        }
+        self.dealt.extend(drawn.iter().copied());
+        self.geode_draw = drawn.to_vec();
+        Ok(())
+    }
+    pub(crate) fn keep_geode_draw(
+        &mut self,
+        player: usize,
+        drawn: &[CardId],
+        position: u8,
+    ) -> Result<(), TableError> {
+        check_player(player)?;
+        if self.geode_draw != drawn || usize::from(position) >= drawn.len() {
+            return Err(TableError::InvalidState("invalid Geode selection"));
+        }
+        for (index, card) in self.geode_draw.drain(..).enumerate() {
+            if index == usize::from(position) {
+                self.hands[player].insert(card);
+            } else {
+                self.discarded.insert(card);
+            }
+        }
+        Ok(())
+    }
     pub(crate) fn undealt_minors(&self, decks: &[cards::Deck]) -> Vec<CardId> {
         cards::all_metadata()
             .iter()
@@ -1039,23 +1154,43 @@ impl CardTable {
                 "replacement hand must contain seven undealt minor improvements",
             ));
         }
+        let mut next = self.clone();
+        let discarded = next.replace_hand_kind(player, CardKind::MinorImprovement, drawn)?;
+        next.validate()?;
+        *self = next;
+        Ok(discarded)
+    }
+
+    pub(crate) fn redraw_occupation_hand(
+        &mut self,
+        player: usize,
+    ) -> Result<(usize, usize), TableError> {
+        check_player(player)?;
+        let drawn: Vec<_> = self.occupation_pile.iter().copied().take(7).collect();
+        let discarded = self.replace_hand_kind(player, CardKind::Occupation, &drawn)?;
+        self.occupation_pile.drain(..drawn.len());
+        Ok((discarded.len(), drawn.len()))
+    }
+
+    fn replace_hand_kind(
+        &mut self,
+        player: usize,
+        kind: CardKind,
+        drawn: &[CardId],
+    ) -> Result<Vec<CardId>, TableError> {
         let discarded: Vec<_> = self.hands[player]
             .iter()
-            .filter(|&&id| cards::metadata(id).kind == CardKind::MinorImprovement)
+            .filter(|&&id| cards::metadata(id).kind == kind)
             .copied()
             .collect();
         if !discarded.is_empty() {
             self.require_hand_discard(player)?;
         }
-        let mut next = self.clone();
-        for id in &discarded {
-            next.hands[player].remove(id);
+        for &id in &discarded {
+            self.move_hand_card_to_archive(player, id);
         }
-        next.discarded.extend(discarded.iter().copied());
-        next.hands[player].extend(drawn.iter().copied());
-        next.dealt.extend(drawn.iter().copied());
-        next.validate()?;
-        *self = next;
+        self.hands[player].extend(drawn.iter().copied());
+        self.dealt.extend(drawn.iter().copied());
         Ok(discarded)
     }
 
@@ -1126,6 +1261,32 @@ impl CardTable {
         Ok(())
     }
 
+    pub(crate) fn take_future_food(
+        &mut self,
+        player: usize,
+        round: u8,
+        target: FutureFood,
+    ) -> Result<(), TableError> {
+        let receipt = self
+            .reservations
+            .values_mut()
+            .find(|r| r.future_food(player, round) == Some(target))
+            .ok_or(TableError::InvalidState(
+                "scheduled food is no longer available",
+            ))?;
+        let quantity = receipt
+            .goods
+            .get_mut(&crate::Good::Food)
+            .expect("eligible food");
+        *quantity -= 1;
+        if *quantity == 0 {
+            receipt.goods.remove(&crate::Good::Food);
+        }
+        if receipt.goods.is_empty() {
+            receipt.status = ReservationStatus::Redirected;
+        }
+        Ok(())
+    }
     pub fn reservations(&self) -> impl Iterator<Item = &Reservation> {
         self.reservations.values()
     }
@@ -1157,10 +1318,10 @@ impl CardTable {
     }
     fn validate_play_source(&self, player: usize, id: CardId) -> Result<(), TableError> {
         check_player(player)?;
-        if id == CardId::Broom
+        if matches!(id, CardId::Broom | CardId::Professor)
             && !self.may_discard_hand_cards(player)
             && self.hands[player].iter().any(|&other| {
-                other != id && cards::metadata(other).kind == CardKind::MinorImprovement
+                other != id && cards::metadata(other).kind == cards::metadata(id).kind
             })
         {
             return Err(CardError::PrerequisiteNotMet.into());
@@ -1169,7 +1330,10 @@ impl CardTable {
             if !self.major_supply.contains(&id) {
                 return Err(TableError::MajorUnavailable(id));
             }
-        } else if !self.hands[player].contains(&id) {
+        } else if !(self.hands[player].contains(&id)
+            || (self.meeting_occupations.contains(&id)
+                && self.effect_is_active(CardId::MeetingPost)))
+        {
             return Err(TableError::MissingFromHand(id));
         }
         Ok(())
@@ -1367,6 +1531,7 @@ impl CardTable {
         let resource_reduction_sources =
             self.chosen_resource_reduction_sources(player, id, &choice, farm)?;
         Ok(PreparedPlay {
+            meeting_post: self.meeting_source_for(id),
             resource_reduction_sources,
             player,
             card: id,
@@ -1570,7 +1735,8 @@ impl CardTable {
             &prepared.cost_choice,
             farm,
         )?;
-        if expected != prepared.resource_reduction_sources
+        if self.meeting_source_for(prepared.card) != prepared.meeting_post
+            || expected != prepared.resource_reduction_sources
             || expected
                 .iter()
                 .any(|&source| !self.rule_source_live(source))
@@ -1606,6 +1772,7 @@ impl CardTable {
     ) -> Result<PlayOutcome, TableError> {
         self.validate_resource_reduction_sources(&prepared, farm)?;
         let PreparedPlay {
+            meeting_post: _,
             resource_reduction_sources: _,
             player,
             card: id,
@@ -1683,8 +1850,8 @@ impl CardTable {
         let mut next = self.clone();
         if definition.kind == CardKind::MajorImprovement {
             next.major_supply.remove(&id);
-        } else {
-            next.hands[player].remove(&id);
+        } else if !next.hands[player].remove(&id) {
+            next.meeting_occupations.retain(|&card| card != id);
         }
         for &returned in &quote.return_cards {
             next.owned[player].remove(&returned);
@@ -1709,6 +1876,16 @@ impl CardTable {
                 next.major_supply.insert(returned);
             } else {
                 next.discarded.insert(returned);
+            }
+        }
+        if id == CardId::Retirement {
+            for card in next
+                .active_owned(player)?
+                .into_iter()
+                .filter(|&card| cards::counts_as_occupation(card))
+            {
+                let event = next.activations[&card].event_id;
+                next.deactivate_occupation(player, card, event, activation_event_id)?;
             }
         }
         if definition.kind == CardKind::Occupation {
@@ -2230,6 +2407,17 @@ impl CardTable {
                 nonmajor_all.insert(card);
             }
         }
+        if self.meeting_occupations.len() > PLAYER_COUNT
+            || (!self.meeting_occupations.is_empty() && !self.has_been_played(CardId::MeetingPost))
+        {
+            return Err(TableError::InvalidState("invalid Meeting Post pool"));
+        }
+        for &card in &self.meeting_occupations {
+            if cards::metadata(card).kind != CardKind::Occupation || !located.insert(card) {
+                return Err(TableError::InvalidState("invalid public occupation"));
+            }
+            nonmajor_all.insert(card);
+        }
         for &card in &self.occupation_pile {
             if cards::metadata(card).kind != CardKind::Occupation
                 || self.dealt.contains(&card)
@@ -2237,6 +2425,17 @@ impl CardTable {
             {
                 return Err(TableError::InvalidState("invalid undealt occupation pile"));
             }
+        }
+        if self.geode_draw.len() > 3
+            || (!self.geode_draw.is_empty() && !self.effect_is_active(CardId::Geode))
+        {
+            return Err(TableError::InvalidState("invalid Geode draw"));
+        }
+        for &card in &self.geode_draw {
+            if cards::metadata(card).kind != CardKind::MinorImprovement || !located.insert(card) {
+                return Err(TableError::InvalidState("invalid minor in Geode draw"));
+            }
+            nonmajor_all.insert(card);
         }
         if let Some(draw) = &self.occupation_draw {
             if !draw.valid() {
@@ -2368,13 +2567,28 @@ impl CardTable {
                     "face-down occupation retains a pending reservation",
                 ));
             }
+            if reservation.status == ReservationStatus::Redirected
+                && (reservation.resolution != ReservationResolution::Receive
+                    || !self.play_history.iter().any(|play| {
+                        play.card == CardId::AngryDuck
+                            && play.owner == reservation.owner
+                            && play.round >= reservation.source_played_round
+                            && play.round < reservation.round
+                    }))
+            {
+                return Err(TableError::InvalidState(
+                    "redirected food requires an earlier Angry Duck play",
+                ));
+            }
             if reservation.cause_event_id == 0
                 || reservation.source_activation_event_id == 0
                 || reservation.source_schedule_ordinal == 0
                 || match &reservation.resolution {
-                    ReservationResolution::Receive | ReservationResolution::Auction => {
+                    ReservationResolution::Receive => {
                         reservation.goods.is_empty()
+                            != (reservation.status == ReservationStatus::Redirected)
                     }
+                    ReservationResolution::Auction => reservation.goods.is_empty(),
                     ReservationResolution::MatureWine => !crate::wine_closet::wine_payload_valid(
                         reservation.source,
                         &reservation.goods,

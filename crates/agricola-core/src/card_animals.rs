@@ -5,6 +5,9 @@ use crate::occupation_sources::RuleSource;
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum CardAnimalHolding {
+    RoundCardFences {
+        remaining: BTreeSet<String>,
+    },
     DistinctMarkers {
         goods: BTreeSet<Good>,
     },
@@ -36,6 +39,9 @@ pub struct CardAnimalState {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum CardAnimalMovement {
+    ReturnRoundFence {
+        space: String,
+    },
     HoldStablePiece,
     StoreDistinctMarker {
         good: Good,
@@ -129,6 +135,53 @@ impl Game {
         (amount > 0 && personal.checked_add(amount).is_some()).then_some(amount)
     }
 
+    pub(crate) fn round_card_fences(&self, source: RuleSource) -> Option<&BTreeSet<String>> {
+        self.state
+            .card_animal_states
+            .iter()
+            .find_map(|state| match &state.holding {
+                CardAnimalHolding::RoundCardFences { remaining } if state.source == source => {
+                    Some(remaining)
+                }
+                _ => None,
+            })
+    }
+    pub(crate) fn place_round_card_fences(&mut self, player: usize) {
+        let Some(source) = self
+            .state
+            .card_table
+            .rule_source(player, CardId::PestExterminator)
+        else {
+            return;
+        };
+        let farm = &self.state.players[player].farm;
+        if !farm.fences().is_empty()
+            || farm.hops_fence_count() > 0
+            || self.available_fence_pieces(player, None) < 14
+            || self.round_card_fences(source).is_some()
+        {
+            return;
+        }
+        self.state.card_animal_states.push(CardAnimalState {
+            source,
+            holding: CardAnimalHolding::RoundCardFences {
+                remaining: self.round_order.iter().cloned().collect(),
+            },
+        });
+    }
+
+    pub(crate) fn stored_goods_for_source(&self, source: RuleSource) -> Option<&Inventory> {
+        let state = self
+            .state
+            .card_animal_states
+            .iter()
+            .find(|state| state.source == source)?;
+        match &state.holding {
+            card_animals::CardAnimalHolding::StoredGoods { goods } => Some(goods),
+            _ => None,
+        }
+    }
+
     pub(crate) fn queue_follow_up_receipt(
         &mut self,
         player: usize,
@@ -154,7 +207,11 @@ impl Game {
                 goods: goods.clone(),
             },
         );
+        let action_cause = self.active_action_conversion_cause(player).filter(|cause| {
+            cause.action_event_id == source.trigger_event_id && cause.player == player
+        });
         for step in &mut steps {
+            step.event.action_cause = action_cause;
             step.event.subject = Some(rounds::LifecycleSubject::AbilityReceipt {
                 bundle_id,
                 source: source.clone(),
@@ -314,6 +371,24 @@ impl Game {
                     count: std::num::NonZeroU8::new(u8::try_from(count).map_err(|_| invalid())?)
                         .ok_or_else(invalid)?,
                 }
+            }
+            (
+                CardAnimalMovement::ReturnRoundFence { space },
+                cards::AbilityEffect::ReturnRoundFence,
+            ) => {
+                let frame = self.state.timing_frames.last().ok_or_else(invalid)?;
+                if !matches!(self.timing_effect(frame, source.key)?, Some(cards::Effect::ReturnRoundFence { space: expected }) if expected == *space)
+                {
+                    return Err(invalid());
+                }
+                let mut remaining = self
+                    .round_card_fences(source.source)
+                    .cloned()
+                    .ok_or_else(invalid)?;
+                if !remaining.remove(space) {
+                    return Err(invalid());
+                }
+                CardAnimalHolding::RoundCardFences { remaining }
             }
             (
                 CardAnimalMovement::MoveStorehouseGoods { operation, goods },

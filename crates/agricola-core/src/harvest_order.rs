@@ -224,9 +224,19 @@ impl Game {
         }) {
             return None;
         }
+        let available = self.retained_offspring(player, ancestor);
+        Some(self.minimal_newborn_releases(
+            player,
+            &available,
+            &self.state.players[player].inventory,
+        ))
+    }
+
+    pub(crate) fn retained_offspring(&self, player: usize, ancestor: u64) -> Inventory {
         let mut available = Inventory::new();
         for event in self.state.lifecycle_trace.iter().filter(|event| {
-            event.boundary.is_none()
+            event.round == self.state.round
+                && event.boundary.is_none()
                 && event.actor == Some(player)
                 && self.operation_descends_from(&event.operation, ancestor)
         }) {
@@ -261,11 +271,7 @@ impl Game {
         available.retain(|good, amount| {
             *amount > 0 && matches!(good, Good::Sheep | Good::Boar | Good::Cattle)
         });
-        Some(self.minimal_newborn_releases(
-            player,
-            &available,
-            &self.state.players[player].inventory,
-        ))
+        available
     }
 
     fn newborn_releases(

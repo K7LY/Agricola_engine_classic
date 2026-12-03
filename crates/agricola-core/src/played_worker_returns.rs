@@ -558,6 +558,11 @@ impl Game {
                         index: removed.worker,
                     })
                 }
+                Some(LifecycleResult::MovedToBothy { source, person })
+                    if source.source.user() == player =>
+                {
+                    Some(*person)
+                }
                 Some(LifecycleResult::CardWorkerPlacement { source, person, .. })
                     if source.user() == player && source.card() != CardId::Chef =>
                 {

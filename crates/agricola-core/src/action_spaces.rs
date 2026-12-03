@@ -1829,6 +1829,10 @@ impl crate::Game {
                         && !self.jeanneke_well_active(source))
             })
             .map(|space| crate::ActionSpaceObservation {
+                chisel_arrow: self
+                    .live_chisel_arrow()
+                    .filter(|arrow| arrow.space == space.id)
+                    .cloned(),
                 wood_worker_food: self.state.next_visitor_food.get(&space.id).copied(),
                 returnee_grain: self.returnee_grain_observations(space),
                 early_access: self.early_round_access(&space.id),

@@ -995,6 +995,25 @@ impl CardId {
     pub const DiamondTradingPost: Self = Self(112107);
     pub const GiftTable: Self = Self(112113);
     pub const WoodenDraisine: Self = Self(112108);
+    pub const FishingPier: Self = Self(113015);
+    pub const WoundedVeteran: Self = Self(113012);
+    pub const LandscapeDesign: Self = Self(113018);
+    pub const MarriageCounselor: Self = Self(113007);
+    pub const PestExterminator: Self = Self(113009);
+    pub const Retirement: Self = Self(113022);
+    pub const Professor: Self = Self(113010);
+    pub const AngryDuck: Self = Self(113013);
+    pub const Altruist: Self = Self(113002);
+    pub const ChiselMaker: Self = Self(113004);
+    pub const GardenersBothy: Self = Self(113016);
+    pub const Contortionist: Self = Self(113005);
+    pub const Spars: Self = Self(113024);
+    pub const SunriseHerder: Self = Self(113011);
+    pub const FertilityShrine: Self = Self(113014);
+    pub const Pitchfork: Self = Self(113021);
+    pub const Alchemist: Self = Self(113001);
+    pub const MarketSquare: Self = Self(113019);
+    pub const Geode: Self = Self(113017);
     pub const StuckCart: Self = Self(112110);
     pub const JeannekePis: Self = Self(112116);
     pub const LoversTryst: Self = Self(112124);
@@ -1030,6 +1049,10 @@ impl CardId {
     pub const SchoolDropout: Self = Self(112145);
     pub const Chaplain: Self = Self(112157);
     pub const VirtuousHero: Self = Self(112160);
+    pub const MeetingPost: Self = Self(113020);
+    pub const MasterCarpenter: Self = Self(113008);
+    pub const Backpacker: Self = Self(113003);
+    pub const Footman: Self = Self(113006);
     pub const SparrenCastle: Self = Self(114001);
     pub const BielefeldCards: Self = Self(114002);
     pub const BakingPowder: Self = Self(114003);
@@ -1053,7 +1076,30 @@ impl CardId {
     pub const ProtestSinger: Self = Self(114022);
     pub const SystemsTheorist: Self = Self(114023);
     pub const MemberOfCooperative: Self = Self(114024);
-    pub const IMPLEMENTED: [Self; 894] = [
+    pub const IMPLEMENTED: [Self; 917] = [
+        Self::Footman,
+        Self::Backpacker,
+        Self::MasterCarpenter,
+        Self::MeetingPost,
+        Self::Geode,
+        Self::MarketSquare,
+        Self::Alchemist,
+        Self::Pitchfork,
+        Self::FertilityShrine,
+        Self::SunriseHerder,
+        Self::Spars,
+        Self::Contortionist,
+        Self::GardenersBothy,
+        Self::ChiselMaker,
+        Self::Altruist,
+        Self::AngryDuck,
+        Self::Professor,
+        Self::Retirement,
+        Self::PestExterminator,
+        Self::MarriageCounselor,
+        Self::LandscapeDesign,
+        Self::WoundedVeteran,
+        Self::FishingPier,
         Self::MemberOfCooperative,
         Self::SystemsTheorist,
         Self::ProtestSinger,
@@ -2046,7 +2092,7 @@ mod tests {
         assert_eq!(counts, [(53, 73), (43, 48), (43, 48)]);
         assert_eq!(Deck::ALL_ACTIVE.len(), 18);
         assert_eq!(all_metadata().len(), 1033);
-        assert_eq!(CardId::IMPLEMENTED.len(), 894);
+        assert_eq!(CardId::IMPLEMENTED.len(), 917);
         assert_eq!(CardId::MAJORS.len(), 10);
         assert_eq!(
             CardId::IMPLEMENTED
@@ -2119,16 +2165,16 @@ mod tests {
                 .iter()
                 .filter(|&&id| metadata(id).kind == CardKind::Occupation)
                 .count(),
-            454
+            466
         );
         assert_eq!(
             CardId::IMPLEMENTED
                 .iter()
                 .filter(|&&id| metadata(id).kind == CardKind::MinorImprovement)
                 .count(),
-            430
+            441
         );
-        assert_eq!(CardId::IMPLEMENTED.len() - CardId::MAJORS.len(), 884);
+        assert_eq!(CardId::IMPLEMENTED.len() - CardId::MAJORS.len(), 907);
         for id in CardId::MAJORS {
             assert_eq!(metadata(id).kind, CardKind::MajorImprovement);
         }

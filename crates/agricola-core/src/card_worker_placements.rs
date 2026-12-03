@@ -45,17 +45,25 @@ impl Game {
             return true;
         }
         matches!(worker, WorkerRef::Family { .. })
-            && !self.state.trace[self.state.round_context.work_trace_start..].iter().any(|entry| {
+            && !self.placed_family_this_round(player)
+            && self
+                .state
+                .players
+                .iter()
+                .any(|other| other.id != player && self.has_work_turn_opportunity(other.id))
+    }
+
+    pub(crate) fn placed_family_this_round(&self, player: usize) -> bool {
+        self.state.trace[self.state.round_context.work_trace_start..].iter().any(|entry| {
                 entry.actor == player && entry.stage == Stage::WorkerPlaceBody
                     && entry.action_use.as_ref().and_then(|action| action.placement)
                         .is_some_and(|placement| matches!(placement.worker, WorkerRef::Family { .. }))
             })
-            && !self.state.lifecycle_trace.iter().rev().take_while(|event| event.round == self.state.round).any(|event| {
+            || self.state.lifecycle_trace.iter().rev().take_while(|event| event.round == self.state.round).any(|event| {
                 event.boundary.is_none() && matches!(event.result,
                     Some(LifecycleResult::CardWorkerPlacement { source, person: WorkerIdentity::Family { .. }, .. }) if source.user() == player
                 )
             })
-            && self.state.players.iter().any(|other| other.id != player && self.has_work_turn_opportunity(other.id))
     }
 
     pub(crate) fn deposit_golden_earring_grain(
@@ -196,6 +204,27 @@ impl Game {
             })?;
         Ok((source, points))
     }
+    pub(crate) fn bothy_visitor(&self, player: usize, action_id: u64) -> Option<(WorkerRef, Good)> {
+        let pending = self.state.pending.as_ref()?;
+        if pending.action_event_id != action_id || pending.player != player {
+            return None;
+        }
+        let crop = match pending.space.as_str() {
+            "plow_field" => Good::Grain,
+            "plow_and_sow" => Good::Vegetable,
+            _ => return None,
+        };
+        let worker = pending.action_use.placement.map(|p| p.worker).or_else(|| {
+            pending.action_use.movement.as_ref().and_then(|movement| {
+                self.resolve_worker_identity(player, movement.worker.identity())
+            })
+        })?;
+        (self.state.players[player]
+            .person_location(worker)?
+            .as_deref()
+            == Some(pending.space.as_str()))
+        .then_some((worker, crop))
+    }
     pub(crate) fn person_on_card(
         &self,
         player: usize,
@@ -235,23 +264,24 @@ impl Game {
             if event.round != self.state.round || event.boundary.is_some() {
                 return None;
             }
-            match event.result.as_ref()? {
+            let (source, placed) = match event.result.as_ref()? {
+                LifecycleResult::MovedToBothy { source, person } => (source.source, *person),
                 LifecycleResult::CardWorkerPlacement {
                     source,
                     person: placed,
                     ..
-                } if source.user() == player
-                    && (*placed == person || Some(*placed) == admitted_resident) =>
-                {
-                    let physical = source.physical();
-                    self.state.card_table.successful_plays().find(|played| {
-                        played.card == physical.card
-                            && played.owner == physical.owner
-                            && played.event_id == physical.activation_event_id
-                    })
-                }
-                _ => None,
+                } => (*source, *placed),
+                _ => return None,
+            };
+            if source.user() != player || (placed != person && Some(placed) != admitted_resident) {
+                return None;
             }
+            let physical = source.physical();
+            self.state.card_table.successful_plays().find(|played| {
+                played.card == physical.card
+                    && played.owner == physical.owner
+                    && played.event_id == physical.activation_event_id
+            })
         })
     }
     pub(crate) fn place_person_on_card(

@@ -25,6 +25,9 @@ pub struct ActionUseFact {
     pub round_stock_matches: Vec<occupation_sources::PhysicalRuleSource>,
     /// Successful regular placement, captured before its action effects.
     pub placement: Option<WorkerPlacementFact>,
+    /// A person already on the action space whose action is resolving now.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub retained_worker: Option<WorkerRef>,
     pub movement: Option<crate::work_movements::WorkerMovementFact>,
     pub completed_branches: Vec<ActionBranch>,
     pub taken: Inventory,
@@ -307,15 +310,13 @@ impl Game {
             || (matches!(space, "sow_and_bake" | "plow_and_sow")
                 && self.has_legal_sow_plan(player, &stock, None))
             || (space == "fences"
-                && actor.farm.has_legal_fence_plan(self.fence_piece_budget(
+                && self.has_player_fence_plan(
                     player,
-                    &stock,
-                    None,
-                    self.farm_work_turn(),
-                )))
+                    self.fence_piece_budget(player, &stock, None, self.farm_work_turn()),
+                ))
             || (space == "sow_and_bake" && !self.begin_bake_candidates(player).is_empty())
             || self
-                .next_visitor_food_projection(player, space)
+                .next_visitor_projection(player, space)
                 .is_some_and(|projected| projected.has_farm_action(player, space))
     }
     pub(crate) fn has_payable_simple_farm_plan(

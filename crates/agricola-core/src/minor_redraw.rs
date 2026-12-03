@@ -1,10 +1,11 @@
-//! Broom's physical hand replacement at the information-revealing draw Body.
+//! Private hand replacements at their information-revealing draw operation.
 use super::*;
 use crate::rounds::{LifecycleEffect, LifecycleEvent, LifecycleResult, LifecycleSubject};
 
 fn redact_private_lifecycle_results(events: &mut [LifecycleEvent], viewer: usize) {
     for event in events {
-        if matches!(&event.result, Some(LifecycleResult::MinorHandRedraw { player, .. }) if *player != viewer)
+        if matches!(&event.result, Some(LifecycleResult::GeodeDraw {source,..}) if source.owner != viewer)
+            || matches!(&event.result, Some(LifecycleResult::MinorHandRedraw { player, .. }) if *player != viewer)
         {
             event.result = None;
         }
@@ -22,19 +23,49 @@ impl Transition {
 }
 
 impl Game {
-    pub(crate) fn queue_minor_redraw(
+    pub(crate) fn queue_hand_redraw(
         &mut self,
         player: usize,
         card: CardId,
         activation_event_id: u64,
         cause: Option<ActionUseCause>,
     ) -> Result<(), RuleError> {
-        let candidates = self.state.card_table.undealt_minors(&self.decks);
-        if candidates.len() < 7 {
-            return Err(RuleError::InvalidDecision(
-                "fewer than seven undealt minor improvements".into(),
-            ));
-        }
+        let (effect, subject) = if card == CardId::Professor {
+            let source = crate::occupation_sources::PhysicalRuleSource {
+                card,
+                owner: player,
+                activation_event_id,
+            };
+            (
+                LifecycleEffect::RedrawOccupationHand { source },
+                LifecycleSubject::OccupationHandRedraw { source },
+            )
+        } else {
+            let candidates = self.state.card_table.undealt_minors(&self.decks);
+            if card == CardId::Broom && candidates.len() < 7 {
+                return Err(RuleError::InvalidDecision(
+                    "fewer than seven undealt minor improvements".into(),
+                ));
+            }
+            let count = if card == CardId::Geode {
+                candidates.len().min(3) as u8
+            } else {
+                7
+            };
+            (
+                LifecycleEffect::RedrawMinorHand {
+                    player,
+                    card,
+                    activation_event_id,
+                    candidates,
+                },
+                LifecycleSubject::MinorHandRedraw {
+                    card,
+                    activation_event_id,
+                    count,
+                },
+            )
+        };
         let operation = self.operation("card-random-draw", Some(activation_event_id))?;
         let mut steps = std::collections::VecDeque::new();
         Self::queue_operation(
@@ -43,24 +74,157 @@ impl Game {
             self.state.round,
             &operation,
             Some(player),
-            LifecycleEffect::RedrawMinorHand {
-                player,
-                card,
-                activation_event_id,
-                candidates,
-            },
+            effect,
         );
         for step in &mut steps {
             step.event.action_cause = cause;
-            step.event.subject = Some(LifecycleSubject::MinorHandRedraw {
-                card,
-                activation_event_id,
-                count: 7,
-            });
+            step.event.subject = Some(subject.clone());
         }
         steps.append(&mut self.state.lifecycle);
         self.state.lifecycle = steps;
         Ok(())
+    }
+
+    pub(crate) fn draw_geode_minors(
+        &mut self,
+        player: usize,
+        activation: u64,
+        candidates: &[CardId],
+        cause: Option<ActionUseCause>,
+    ) -> Result<LifecycleResult, RuleError> {
+        let invalid =
+            || RuleError::InvalidDecision("Geode draw lost its current play or deck".into());
+        let pending = self
+            .state
+            .pending
+            .as_ref()
+            .filter(|pending| {
+                pending.player == player
+                    && pending.card_event_id == Some(activation)
+                    && pending
+                        .card_result
+                        .as_ref()
+                        .is_some_and(|result| result.card == CardId::Geode)
+            })
+            .ok_or_else(invalid)?;
+        let parent = pending.action_event_id;
+        let source = self
+            .state
+            .card_table
+            .successful_plays()
+            .find(|play| {
+                play.card == CardId::Geode && play.owner == player && play.event_id == activation
+            })
+            .ok_or_else(invalid)?;
+        if self.state.card_table.rule_source(player, CardId::Geode).is_none_or(|s| s.activation_event_id() != activation)
+            || self.state.card_table.undealt_minors(&self.decks) != candidates
+            || self.state.lifecycle_trace.iter().any(|e| matches!(&e.result,Some(LifecycleResult::GeodeDraw {source:s,..}) if *s == source)) {
+            return Err(invalid());
+        }
+        let count = candidates.len().min(3) as u8;
+        let mut drawn = Vec::new();
+        if count > 0 {
+            for index in self
+                .state
+                .card_random
+                .draw_indices(candidates.len() as u32, count)?
+            {
+                drawn.push(candidates[index as usize]);
+            }
+            self.state
+                .card_table
+                .reserve_geode_draw(&drawn)
+                .map_err(card_actions::card_error)?;
+            let choices = (0..count)
+                .map(|position| ImmediateCardOption::KeepGeodeMinor { position })
+                .collect();
+            self.queue_immediate_card_choice(
+                player,
+                CardId::Geode,
+                activation,
+                choices,
+                parent,
+                cause,
+            );
+            self.undo = None;
+        }
+        Ok(LifecycleResult::GeodeDraw {
+            source,
+            cards: drawn,
+        })
+    }
+
+    pub(crate) fn geode_draw_for_play(&self, player: usize, activation: u64) -> Option<&[CardId]> {
+        self.state.lifecycle_trace.iter().rev().find_map(|event| {
+            if event.boundary.is_some()
+                || event.actor != Some(player)
+                || event.operation.parent_event_id != Some(activation)
+            {
+                return None;
+            }
+            match &event.result {
+                Some(LifecycleResult::GeodeDraw { source, cards })
+                    if source.event_id == activation
+                        && source.card == CardId::Geode
+                        && source.owner == player =>
+                {
+                    Some(cards.as_slice())
+                }
+                _ => None,
+            }
+        })
+    }
+
+    pub(crate) fn keep_geode_minor(
+        &mut self,
+        player: usize,
+        activation: u64,
+        position: u8,
+    ) -> Result<(), RuleError> {
+        let invalid =
+            || RuleError::InvalidDecision("the selected Geode minor is unavailable".into());
+        if self
+            .state
+            .card_table
+            .rule_source(player, CardId::Geode)
+            .is_none_or(|s| s.activation_event_id() != activation)
+        {
+            return Err(invalid());
+        }
+        let drawn = self
+            .geode_draw_for_play(player, activation)
+            .ok_or_else(invalid)?
+            .to_vec();
+        self.state
+            .card_table
+            .keep_geode_draw(player, &drawn, position)
+            .map_err(card_actions::card_error)?;
+        self.begin_immediate_granted_action(
+            player,
+            activation,
+            cards::GrantedAction::PlayGeodeMinor {
+                activation_event_id: activation,
+                position,
+            },
+            true,
+        )
+    }
+
+    pub(crate) fn geode_kept_minor(
+        &self,
+        player: usize,
+        activation: u64,
+        position: u8,
+    ) -> Option<CardId> {
+        if self.state.card_table.rule_source(player,CardId::Geode)?.activation_event_id() != activation
+            || !self.state.lifecycle_trace.iter().rev().any(|event| event.operation.event_id == activation
+                && event.actor == Some(player) && matches!(&event.result,
+                    Some(LifecycleResult::ImmediateCardChoice {source_card:CardId::Geode, option:ImmediateCardOption::KeepGeodeMinor {position:p}}) if *p == position)) {
+            return None;
+        }
+        self.geode_draw_for_play(player, activation)?
+            .get(usize::from(position))
+            .copied()
     }
 
     pub(crate) fn commit_minor_redraw(

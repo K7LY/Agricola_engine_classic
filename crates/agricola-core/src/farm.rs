@@ -305,6 +305,13 @@ pub(crate) fn room_marker_material(card: crate::cards::CardId) -> Option<Good> {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum LandscapeFields {
+    IndependentPlowing,
+    ExistingGroups,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct CosmographyMarkers {
     pub reed: Option<CellId>,
@@ -314,11 +321,15 @@ pub struct CosmographyMarkers {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct FarmState {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    landscape_fields: Option<LandscapeFields>,
     detached_pastures: Vec<DetachedPasture>,
     material: HouseMaterial,
     cells: [Cell; 15],
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     stone_rooms: BTreeSet<CellId>,
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    fenced_rooms: BTreeSet<CellId>,
     stables: BTreeSet<CellId>,
     stable_family_room: Option<CellId>,
     #[serde(deserialize_with = "deserialize_purpose_markers")]
@@ -388,10 +399,12 @@ pub enum RenovationRoute {
     #[default]
     NextMaterial,
     DirectToStone,
+    StoneToWood,
 }
 impl RenovationRoute {
     fn destination(self, from: HouseMaterial) -> Result<HouseMaterial, FarmError> {
         match (self, from) {
+            (Self::StoneToWood, HouseMaterial::Stone) => Ok(HouseMaterial::Wood),
             (Self::NextMaterial, HouseMaterial::Wood) => Ok(HouseMaterial::Clay),
             (Self::NextMaterial, HouseMaterial::Clay)
             | (Self::DirectToStone, HouseMaterial::Wood) => Ok(HouseMaterial::Stone),
@@ -781,9 +794,11 @@ impl Farm {
         cells[0] = Cell::Room;
         cells[1] = Cell::Room;
         Self(FarmState {
+            landscape_fields: None,
             material: HouseMaterial::Wood,
             cells,
             stone_rooms: BTreeSet::new(),
+            fenced_rooms: BTreeSet::new(),
             stables: BTreeSet::new(),
             stable_family_room: None,
             purpose_markers: BTreeMap::new(),
@@ -1148,6 +1163,9 @@ impl Farm {
         }
         let mut next = self.clone();
         next.0.fences = fences;
+        next.0
+            .fenced_rooms
+            .retain(|room| room.edges().iter().all(|edge| next.0.fences.contains(edge)));
         self.validate_poppy_transition(&mut next)?;
         Ok(next)
     }
@@ -1158,16 +1176,43 @@ impl Farm {
         }
         let mut empty = self.clone();
         empty.0.fences.clear();
-        empty
-            .legal_fence_plans(count as u32)
-            .into_iter()
-            .filter_map(|plan| {
-                let FarmPlan::Fence { edges } = plan else {
-                    return None;
-                };
-                (edges.len() == count && self.rearrange_fences(&edges).is_ok()).then_some(edges)
-            })
-            .collect()
+        empty.0.fenced_rooms.clear();
+        let mut layouts = vec![empty];
+        for &room in &self.0.fenced_rooms {
+            let retained: Vec<_> = layouts
+                .iter()
+                .map(|base| {
+                    let mut base = base.clone();
+                    base.0.fenced_rooms.insert(room);
+                    base.0.fences.extend(room.edges());
+                    base
+                })
+                .collect();
+            layouts.extend(retained);
+        }
+        let mut moves = BTreeSet::new();
+        for base in layouts {
+            let remaining = count - base.fences().len();
+            if remaining == 0 {
+                let edges: Vec<_> = base.fences().iter().copied().collect();
+                if self.rearrange_fences(&edges).is_ok() {
+                    moves.insert(edges);
+                }
+                continue;
+            }
+            for plan in base.legal_fence_plans(remaining as u32) {
+                if let FarmPlan::Fence { mut edges } = plan
+                    && edges.len() == remaining
+                {
+                    edges.extend(base.fences());
+                    edges.sort_unstable();
+                    if self.rearrange_fences(&edges).is_ok() {
+                        moves.insert(edges);
+                    }
+                }
+            }
+        }
+        moves.into_iter().collect()
     }
     pub fn material(&self) -> HouseMaterial {
         self.0.material
@@ -1264,6 +1309,9 @@ impl Farm {
             .iter()
             .filter(|c| matches!(c, Cell::Room))
             .count()
+    }
+    pub(crate) fn fenced_room_count(&self) -> usize {
+        self.0.fenced_rooms.len()
     }
     pub fn family_room_count(&self) -> usize {
         self.room_count() + usize::from(self.0.stable_family_room.is_some())
@@ -1517,9 +1565,10 @@ impl Farm {
             .iter()
             .copied()
             .filter(|edge| {
-                edge.cells()
-                    .iter()
-                    .any(|cell| pastures.iter().any(|pasture| pasture.cells.contains(cell)))
+                edge.cells().iter().any(|cell| {
+                    self.0.fenced_rooms.contains(cell)
+                        || pastures.iter().any(|pasture| pasture.cells.contains(cell))
+                })
             })
             .collect()
     }
@@ -1611,7 +1660,21 @@ impl Farm {
             .filter(|&cell| self.adjacent_to_room(cell))
             .collect()
     }
+    pub(crate) fn independent_field_plowing(&self) -> bool {
+        self.0.landscape_fields == Some(LandscapeFields::IndependentPlowing)
+    }
+    pub(crate) fn set_independent_field_plowing(&mut self, active: bool) {
+        if active {
+            self.0.landscape_fields = Some(LandscapeFields::IndependentPlowing);
+        } else if self.independent_field_plowing() {
+            self.0.landscape_fields = (!connected(&self.fields().into_iter().collect()))
+                .then_some(LandscapeFields::ExistingGroups);
+        }
+    }
     pub fn legal_field_cells(&self) -> Vec<CellId> {
+        if self.independent_field_plowing() {
+            return self.construction_empty_cells();
+        }
         let fields = self.fields();
         self.construction_empty_cells()
             .into_iter()
@@ -2022,6 +2085,60 @@ impl Farm {
             .collect()
     }
 
+    pub(crate) fn room_fence_plans(
+        &self,
+        maximum: u32,
+    ) -> impl Iterator<Item = (Vec<EdgeId>, Farm)> + '_ {
+        CellId::all().filter_map(move |room| {
+            if !matches!(self.cell(room), Cell::Room) || self.0.fenced_rooms.contains(&room) {
+                return None;
+            }
+            let mut edges: Vec<_> = room
+                .edges()
+                .into_iter()
+                .filter(|edge| !self.0.fences.contains(edge))
+                .collect();
+            if edges.is_empty() || edges.len() > maximum as usize {
+                return None;
+            }
+            edges.sort_unstable();
+            let (after, _) = self
+                .plan_with_room_fencing(
+                    FarmPlan::Fence {
+                        edges: edges.clone(),
+                    },
+                    true,
+                )
+                .ok()?;
+            Some((edges, after))
+        })
+    }
+
+    pub(crate) fn carpenter_fence_plans(&self, maximum: u32) -> Vec<FarmPlan> {
+        let mut all = BTreeSet::new();
+        for plan in self.legal_fence_plans(maximum) {
+            if let FarmPlan::Fence { edges } = plan {
+                all.insert(edges);
+            }
+        }
+        for (perimeter, after) in self.room_fence_plans(maximum) {
+            let remaining = maximum - perimeter.len() as u32;
+            if remaining > 0 {
+                for plan in after.legal_fence_plans(remaining) {
+                    if let FarmPlan::Fence { mut edges } = plan {
+                        edges.extend(&perimeter);
+                        edges.sort_unstable();
+                        all.insert(edges);
+                    }
+                }
+            }
+            all.insert(perimeter);
+        }
+        all.into_iter()
+            .map(|edges| FarmPlan::Fence { edges })
+            .collect()
+    }
+
     /// Exact short-circuiting existence check used while listing action spaces.
     pub fn has_legal_fence_plan(&self, maximum_new_fences: u32) -> bool {
         let eligible: Vec<_> = CellId::all()
@@ -2163,6 +2280,14 @@ impl Farm {
         self.plan(plan).map(|(_, cost)| cost)
     }
     pub fn plan(&self, plan: FarmPlan) -> Result<(Self, Inventory), FarmError> {
+        self.plan_with_room_fencing(plan, false)
+    }
+
+    pub(crate) fn plan_with_room_fencing(
+        &self,
+        plan: FarmPlan,
+        may_fence_room: bool,
+    ) -> Result<(Self, Inventory), FarmError> {
         let mut next = self.clone();
         let mut cost = Inventory::new();
         match plan {
@@ -2229,7 +2354,7 @@ impl Farm {
                 }
                 unique(&cells)?;
                 let empty = self.empty_cells();
-                for cell in cells {
+                for &cell in &cells {
                     if !empty.contains(&cell) {
                         return Err(invalid(
                             "field requires an empty unfenced cell without a stable",
@@ -2243,8 +2368,17 @@ impl Farm {
                         .ok_or_else(|| invalid("field IDs exhausted"))?;
                     next.0.cells[cell.index()] = Cell::Field { id, stacks: vec![] };
                 }
-                if !connected(&next.fields().into_iter().collect()) {
-                    return Err(invalid("all fields must be orthogonally connected"));
+                let legal = match self.0.landscape_fields {
+                    Some(LandscapeFields::IndependentPlowing) => {
+                        connected(&cells.into_iter().collect())
+                    }
+                    Some(LandscapeFields::ExistingGroups) if !self.fields().is_empty() => {
+                        connected_from(&next.fields().into_iter().collect(), self.fields())
+                    }
+                    _ => connected(&next.fields().into_iter().collect()),
+                };
+                if !legal {
+                    return Err(invalid("new fields must satisfy field adjacency"));
                 }
             }
             FarmPlan::ReplaceStablesWithFields { stables, cells } => {
@@ -2291,6 +2425,20 @@ impl Farm {
                 for edge in &edges {
                     if !next.0.fences.insert(*edge) {
                         return Err(invalid("cannot rebuild an existing fence"));
+                    }
+                }
+                if may_fence_room {
+                    let mut completed = CellId::all().filter(|&room| {
+                        matches!(self.cell(room), Cell::Room)
+                            && !self.0.fenced_rooms.contains(&room)
+                            && room.edges().iter().any(|edge| edges.contains(edge))
+                            && room.edges().iter().all(|edge| next.0.fences.contains(edge))
+                    });
+                    if let Some(room) = completed.next() {
+                        if completed.next().is_some() {
+                            return Err(invalid("at most one room may be fenced in a round"));
+                        }
+                        next.0.fenced_rooms.insert(room);
                     }
                 }
                 let bound = next.pasture_boundary_fences();
@@ -2510,7 +2658,9 @@ impl Farm {
         let ordinary_stables = self.stables();
         let mut unseen: BTreeSet<_> = CellId::all()
             .filter(|cell| {
-                self.0.shared_wall_source.is_none() || !matches!(self.cell(*cell), Cell::Room)
+                !self.0.fenced_rooms.contains(cell)
+                    && (self.0.shared_wall_source.is_none()
+                        || !matches!(self.cell(*cell), Cell::Room))
             })
             .collect();
         let mut result = vec![];
@@ -2817,7 +2967,7 @@ impl Farm {
                 "house must contain the two original rooms and remain connected".into(),
             ));
         }
-        if !connected(&self.fields().into_iter().collect()) {
+        if self.0.landscape_fields.is_none() && !connected(&self.fields().into_iter().collect()) {
             return Err(FarmError::InvalidState(
                 "fields must remain connected".into(),
             ));
@@ -2902,6 +3052,12 @@ impl Farm {
         {
             return Err(invalid("invalid pasture boundary provenance"));
         }
+        if self.0.fenced_rooms.iter().any(|&cell| {
+            !matches!(self.cell(cell), Cell::Room)
+                || !cell.edges().iter().all(|edge| self.0.fences.contains(edge))
+        }) {
+            return Err(invalid("a fenced room requires four physical fences"));
+        }
         let mut detached_cells = BTreeSet::new();
         for pasture in &self.0.detached_pastures {
             if pasture.cells.is_empty()
@@ -2935,7 +3091,9 @@ impl Farm {
         }
         for edge in &self.0.fences {
             let cells = edge.cells();
-            if !cells.iter().any(|c| pasture_cells.contains(c))
+            if !cells
+                .iter()
+                .any(|c| pasture_cells.contains(c) || self.0.fenced_rooms.contains(c))
                 && !self.0.incomplete_fences.contains(edge)
             {
                 return Err(invalid("every new fence must bound a complete pasture"));
@@ -3014,8 +3172,10 @@ fn connected(cells: &BTreeSet<CellId>) -> bool {
     let Some(first) = cells.first() else {
         return true;
     };
-    let mut pending = vec![*first];
-    let mut seen = BTreeSet::from([*first]);
+    connected_from(cells, vec![*first])
+}
+fn connected_from(cells: &BTreeSet<CellId>, mut pending: Vec<CellId>) -> bool {
+    let mut seen = pending.iter().copied().collect::<BTreeSet<_>>();
     while let Some(cell) = pending.pop() {
         for next in cell.neighbors() {
             if cells.contains(&next) && seen.insert(next) {

@@ -2,7 +2,7 @@
 //!
 //! This is deliberately not a complete Agricola engine. Unsupported action
 //! branches remain visible and reject execution. The trace exposes extension
-//! points. Ten majors and 884 handcards execute through explicit effects;
+//! points. Ten majors and 907 handcards execute through explicit effects;
 //! the remaining physical cards are dealt but reject unsupported play.
 
 use serde::{Deserialize, Serialize};
@@ -27,17 +27,20 @@ mod mailman;
 pub mod year_of_disaster;
 pub use mailman::MailLot;
 pub mod card_random;
+pub mod chisel_maker;
 pub use begging::BeggingOrigin;
 mod card_resource_storage;
 mod conversion_batches;
 mod conversion_permissions;
 pub mod crop_storage;
 pub use crop_storage::{StoredCropConversionMethod, StoredCropConversionQuote};
+mod contortionist;
 mod east_india_company;
 pub mod individual_feeding;
 pub mod irrigation;
 pub mod late_sleep;
 pub mod marked_baking;
+mod meeting_post;
 mod minor_redraw;
 pub mod mooch;
 mod occupation_fees;
@@ -107,6 +110,7 @@ mod minimum_wage;
 mod mother_of_two;
 mod neutrality;
 mod pelt_roof;
+mod pitchfork;
 mod resource_lender;
 mod spittoon;
 mod stone_bank;
@@ -265,11 +269,18 @@ pub const WORKERS_PER_PLAYER: usize = 2;
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum ImmediateCardOption {
+    KeepGeodeMinor { position: u8 },
+    StockMarketSquare { goods: Inventory },
+    StoreFutureFood { target: card_table::FutureFood },
+    KeepFutureFood,
+    KeepDrawnResource { good: Good },
+    PlaceChiselArrow { space: String },
     SpittoonNeighbor { player: usize },
     FarmLawyerRecipient { player: usize },
     ParlorRoom { cell: Option<farm::CellId> },
     MarkNeighborCell { owner: usize, cell: farm::CellId },
     BeggingLetterCard { position: usize },
+    ContributeOccupation { position: usize },
     FrankiStone { cell: farm::CellId },
     FinishFrankiStones,
     FishPondSite { cell: farm::CellId },
@@ -425,6 +436,10 @@ pub enum Command {
     },
     DeclineCoffeePriority {
         player: usize,
+    },
+    PayPitchforkReed {
+        player: usize,
+        piles: std::collections::BTreeMap<String, u32>,
     },
     ChooseFamilyGrowthDestination {
         player: usize,
@@ -728,6 +743,10 @@ impl<'de> Deserialize<'de> for Command {
             },
             DeclineCoffeePriority {
                 player: usize,
+            },
+            PayPitchforkReed {
+                player: usize,
+                piles: std::collections::BTreeMap<String, u32>,
             },
             ChooseFamilyGrowthDestination {
                 player: usize,
@@ -1059,6 +1078,7 @@ impl<'de> Deserialize<'de> for Command {
             },
             Input::FinishWorkMovements { player } => Self::FinishWorkMovements { player },
             Input::DeclineCoffeePriority { player } => Self::DeclineCoffeePriority { player },
+            Input::PayPitchforkReed { player, piles } => Self::PayPitchforkReed { player, piles },
             Input::ChooseFamilyGrowthDestination {
                 player,
                 destination,
@@ -1560,6 +1580,8 @@ pub struct ActionSpaceObservation {
     pub early_access: Option<future_rounds::EarlyRoundAccess>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub grand_pensionary_marked_by: Vec<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub chisel_arrow: Option<chisel_maker::ChiselArrow>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub grand_pensionary_reserved_for: Vec<usize>,
     pub id: String,
@@ -1653,6 +1675,7 @@ pub struct TraceEntry {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 enum PendingCompletion {
+    DeferredBoardAction,
     BackDoor {
         activation_event_id: u64,
         turn_event_id: u64,
@@ -1724,6 +1747,7 @@ impl PendingCompletion {
         matches!(
             self,
             Self::WorkHandoff
+                | Self::DeferredBoardAction
                 | Self::BackDoor { .. }
                 | Self::CarriagePlacement { .. }
                 | Self::PersonPairSecond { .. }
@@ -2004,6 +2028,8 @@ struct State {
     timing_frames: Vec<rule_actions::TimingFrame>,
     outcome: Option<GameOutcome>,
     card_table: CardTable,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    chisel_arrow: Option<chisel_maker::ChiselArrow>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     mail_lots: Vec<mailman::MailLot>,
     card_random: card_random::CardRandomStream,
@@ -2047,6 +2073,8 @@ struct StateWire {
     timing_frames: Vec<rule_actions::TimingFrame>,
     outcome: Option<GameOutcome>,
     card_table: CardTable,
+    #[serde(default)]
+    chisel_arrow: Option<chisel_maker::ChiselArrow>,
     #[serde(default)]
     mail_lots: Vec<mailman::MailLot>,
     card_random: card_random::CardRandomStream,
@@ -2094,6 +2122,7 @@ impl From<StateWire> for State {
             timing_frames: wire.timing_frames,
             outcome: wire.outcome,
             card_table: wire.card_table,
+            chisel_arrow: wire.chisel_arrow,
             mail_lots: wire.mail_lots,
             card_random: wire.card_random,
             conversion_usage: wire.conversion_usage,
@@ -2377,6 +2406,7 @@ impl Game {
                 outcome: None,
                 card_table: CardTable::from_deal(dealt)
                     .map_err(|error| RuleError::InvalidSetup(error.to_string()))?,
+                chisel_arrow: None,
                 mail_lots: Vec::new(),
                 card_random: card_random::CardRandomStream::new(seed),
                 conversion_usage: Vec::new(),
@@ -2530,6 +2560,7 @@ impl Game {
         let previous_lease = self.state.card_table.occupation_lease();
         let previous_feeding_order = self.feeding_order();
         let work_stock = self.work_resource_stock_before(command);
+        let receipt_stock = self.open_receipt_stock();
         if self.repeat_projection.is_none()
             && self.golem_first_choice_needs_check(command)
             && !self.golem_choice_preserves_repeat(command)
@@ -2696,6 +2727,9 @@ impl Game {
             Command::DeclineCoffeePriority { player } => {
                 self.decline_coffee_priority(*player)?;
                 Vec::new()
+            }
+            Command::PayPitchforkReed { player, piles } => {
+                vec![self.pay_with_pitchfork(*player, piles)?]
             }
             Command::ChooseFamilyGrowthDestination {
                 player,
@@ -2990,6 +3024,7 @@ impl Game {
             }
         };
         if !matches!(command, Command::Undo { .. }) {
+            self.consume_receipt_stock(receipt_stock);
             self.collect_farm_site_food(&events, lifecycle_start)?;
             self.reconcile_backyard_residences()?;
             self.queue_courtyard_adults(previous_courtyard, &events, lifecycle_start)?;
@@ -3488,6 +3523,7 @@ impl Game {
             }
             Stage::WorkerPlaceAfter => Stage::ActionUseBefore,
             Stage::ActionUseBefore => {
+                self.point_chisel_arrow(&pending)?;
                 pending.action_use.round_stock_matches =
                     self.action_round_stock_matches(pending.player, &pending.space);
                 self.queue_next_visitor_food(&pending)?;
@@ -3783,6 +3819,15 @@ impl Game {
                     self.retire_speculoos_guest(pending.player, pending.worker);
                 }
                 match pending.completion {
+                    PendingCompletion::DeferredBoardAction => {
+                        self.state
+                            .lifecycle
+                            .append(&mut pending.suspended_lifecycle);
+                        self.state.trace.push(event.clone());
+                        self.state.pending = pending.suspended_pending.map(|pending| *pending);
+                        self.refresh_lifecycle_state();
+                        return Ok(event);
+                    }
                     PendingCompletion::TimingEffect { frame_id, key }
                     | PendingCompletion::RepeatedAction { frame_id, key }
                     | PendingCompletion::MovedAction { frame_id, key, .. }
@@ -4099,6 +4144,11 @@ impl Game {
             return actions;
         }
         if let Some(pending) = &self.state.pending {
+            if pending.stage == Stage::PaymentBody
+                && let Some(choices) = self.pitchfork_payment_choices(pending)
+            {
+                return choices;
+            }
             if pending.stage == Stage::FamilyGrowthChoice {
                 let destinations = self.pending_growth_destinations(pending);
                 return if destinations.len() == 1 {
@@ -4580,6 +4630,17 @@ impl Game {
             }) {
                 return Err(RuleError::InvalidSnapshot(
                     "retained pasture source is absent from card history".into(),
+                ));
+            }
+            if actor.farm.independent_field_plowing()
+                != self
+                    .state
+                    .card_table
+                    .owned(player)
+                    .is_ok_and(|owned| owned.contains(&CardId::LandscapeDesign))
+            {
+                return Err(RuleError::InvalidSnapshot(
+                    "field plowing rule differs from its improvement".into(),
                 ));
             }
             if actor.farm.shared_wall_source()

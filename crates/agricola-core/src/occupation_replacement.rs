@@ -145,11 +145,17 @@ impl Game {
         };
         let stock = stock
             .saturating_add(self.remaining_occupation_before_food(player, source_event(pending)));
+        let public = if random || self.governor_grant().is_some() {
+            &[][..]
+        } else {
+            self.state.card_table.meeting_occupations()
+        };
         self.state
             .card_table
             .hand(player)
             .expect("known player")
             .iter()
+            .chain(public)
             .copied()
             .filter(|&card| {
                 card != original

@@ -33,6 +33,7 @@ pub fn command_player(command: &Command) -> Option<usize> {
         | Command::PlaceGuest { player, .. }
         | Command::ChooseDelayedGuest { player, .. }
         | Command::PlaceReedHut { player, .. }
+        | Command::PayPitchforkReed { player, .. }
         | Command::ChooseFamilyGrowthDestination { player, .. }
         | Command::ChooseFarm { player, .. }
         | Command::FeedWithClay { player, .. }

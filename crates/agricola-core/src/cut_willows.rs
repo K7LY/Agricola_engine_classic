@@ -67,7 +67,14 @@ impl Game {
         if cost.get(&Good::Wood).copied().unwrap_or(0) == 0 {
             return None;
         }
-        let held = &self.state.players[player].inventory;
+        let funded = self.pitchfork_stock(
+            player,
+            &self.state.players[player].inventory,
+            pending
+                .farm_fact()
+                .is_some_and(|fact| crate::pitchfork::supports(&fact.plan)),
+        );
+        let held = funded.as_ref();
         let can_skip = farm_actions::affordable(held, &cost)
             && self.following_farm_payments_fit(
                 pending,

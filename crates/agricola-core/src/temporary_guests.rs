@@ -10,11 +10,23 @@ pub enum TemporaryGuestRule {
 }
 
 impl Game {
-    pub(crate) fn create_speculoos_guest(
+    pub(crate) fn marriage_counselor_eligible(&self, player: usize) -> bool {
+        let owner = self.state.players[player].family_count();
+        let mut others = self
+            .state
+            .players
+            .iter()
+            .filter(|other| other.id != player)
+            .map(Player::family_count);
+        others.clone().any(|n| n >= owner + 2) || others.all(|n| n > owner)
+    }
+
+    pub(crate) fn create_paid_guest(
         &mut self,
         source: RuleSource,
         payment: &OperationRef,
         cause: Option<ActionUseCause>,
+        timing: worker_availability::GuestPlacementTiming,
     ) -> Result<(), RuleError> {
         let player = source.user();
         let round = self.state.round;
@@ -22,13 +34,13 @@ impl Game {
         let guest_workers = &mut self.state.players[player].guest_workers;
         let index = guest_workers.len();
         guest_workers.push(GuestWorker {
-            timing: worker_availability::GuestPlacementTiming::CardGranted { source },
+            timing,
             use_decision: worker_availability::GuestUseDecision::Accepted,
             round,
             space: None,
         });
         let mut event = LifecycleStep::new(
-            Phase::Work,
+            self.state.phase,
             round,
             &operation,
             None,

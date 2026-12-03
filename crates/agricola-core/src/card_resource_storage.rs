@@ -166,7 +166,9 @@ impl Game {
             };
             if matches!(
                 source.card,
-                CardId::FishPond
+                CardId::MarketSquare
+                    | CardId::AngryDuck
+                    | CardId::FishPond
                     | CardId::Hoarder
                     | CardId::StorehouseMinder
                     | CardId::SodaProducer

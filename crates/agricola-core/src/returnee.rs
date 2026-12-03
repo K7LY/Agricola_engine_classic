@@ -122,7 +122,7 @@ impl Game {
         Ok(())
     }
 
-    fn returnee_grain_index(&self, player: usize, space_id: &str) -> Option<usize> {
+    pub(crate) fn returnee_grain_index(&self, player: usize, space_id: &str) -> Option<usize> {
         if self.state.returnee_grain.is_empty() {
             return None;
         }
@@ -137,18 +137,6 @@ impl Game {
                 && marker.space_source == space.source
                 && marker.due_round == self.state.round
         })
-    }
-
-    pub(crate) fn returnee_grain_projection(&self, player: usize, space: &str) -> Option<Game> {
-        let index = self.returnee_grain_index(player, space)?;
-        let mut projection = self.clone();
-        projection.state.returnee_grain.remove(index);
-        crate::shared_conversions::checked_receive(
-            &mut projection.state.players[player].inventory,
-            &goods(&[(Good::Grain, 1)]),
-        )
-        .ok()?;
-        Some(projection)
     }
 
     pub(crate) fn returnee_grain_observations(&self, space: &ActionSpace) -> Vec<ReservedGrain> {

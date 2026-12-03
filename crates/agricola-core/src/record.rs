@@ -250,6 +250,10 @@ pub enum RecordDecision {
         worker: usize,
         space: String,
     },
+    PayPitchforkReed {
+        player: usize,
+        piles: std::collections::BTreeMap<String, u32>,
+    },
     ChooseFamilyGrowthDestination {
         player: usize,
         destination: crate::FamilyGrowthDestination,
@@ -587,6 +591,10 @@ impl<'de> Deserialize<'de> for RecordDecision {
                 player: usize,
                 worker: usize,
                 space: String,
+            },
+            PayPitchforkReed {
+                player: usize,
+                piles: std::collections::BTreeMap<String, u32>,
             },
             ChooseFamilyGrowthDestination {
                 player: usize,
@@ -962,6 +970,7 @@ impl<'de> Deserialize<'de> for RecordDecision {
                 buyer,
             },
             Input::Continue { player } => Self::Continue { player },
+            Input::PayPitchforkReed { player, piles } => Self::PayPitchforkReed { player, piles },
             Input::ChooseFamilyGrowthDestination {
                 player,
                 destination,
@@ -1710,6 +1719,10 @@ impl Game {
                 worker: *worker,
                 card: *card,
             },
+            Command::PayPitchforkReed { player, piles } => RecordDecision::PayPitchforkReed {
+                player: *player,
+                piles: piles.clone(),
+            },
             Command::ChooseFamilyGrowthDestination {
                 player,
                 destination,
@@ -2329,6 +2342,10 @@ impl RecordDecision {
                 }
                 Command::Advance
             }
+            Self::PayPitchforkReed { player, piles } => Command::PayPitchforkReed {
+                player: *player,
+                piles: piles.clone(),
+            },
             Self::ChooseFamilyGrowthDestination {
                 player,
                 destination,
@@ -3518,6 +3535,7 @@ mod tests {
     #[test]
     fn mixed_house_wire_is_strict_and_round_trips() {
         let plan = cards::HouseCostPlan {
+            spars: None,
             construction_discount: None,
             contractor_resource: None,
             designer: None,
@@ -3553,6 +3571,7 @@ mod tests {
     #[test]
     fn clay_roof_renovation_choice_round_trips_through_semantic_record() {
         let choice = cards::HouseCostPlan {
+            spars: None,
             construction_discount: None,
             contractor_resource: None,
             designer: None,
