@@ -146,7 +146,7 @@ impl Game {
             return None;
         }
         let player = self
-            .growth_food_funding_player()
+            .card_food_funding_player()
             .or(self.state.current_player)
             .or_else(|| {
                 actions.iter().find_map(|command| match command {

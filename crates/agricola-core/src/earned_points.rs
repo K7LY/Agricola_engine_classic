@@ -42,6 +42,7 @@ pub(crate) fn earned_card_points(
                 trade: crate::cards::FoodPointTrade { bonus_points, .. },
                 ..
             })
+            | Some(LifecycleResult::NightWatchExchange { bonus_points, .. })
             | Some(LifecycleResult::AbilityConversion { bonus_points, .. })
             | Some(LifecycleResult::TableConversion { bonus_points, .. })
             | Some(LifecycleResult::CardConversion { bonus_points, .. }) => {

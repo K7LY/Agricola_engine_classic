@@ -10,23 +10,26 @@ pub struct PersonalReturnDomain {
     pub maximums: Inventory,
     pub truncated: bool,
 }
+fn returnable_goods(card: CardId) -> &'static [Good] {
+    match card {
+        CardId::Pilgrim => &[
+            Good::Wood,
+            Good::Clay,
+            Good::Reed,
+            Good::Stone,
+            Good::Grain,
+            Good::Vegetable,
+        ],
+        CardId::Stockpile => &[Good::Food],
+        _ => &[],
+    }
+}
+
 impl Game {
     pub(crate) fn personal_return_window(&self, actions: &[Command]) -> bool {
         if self.state.phase == Phase::GameComplete
-            || !(0..PLAYER_COUNT).any(|player| {
-                self.state
-                    .card_table
-                    .owned(player)
-                    .is_ok_and(|owned| owned.contains(&CardId::Pilgrim))
-                    || self
-                        .state
-                        .card_table
-                        .occupation_lease()
-                        .is_some_and(|lease| {
-                            lease.source.jack.owner == player
-                                && lease.source.copied.card == CardId::Pilgrim
-                        })
-            })
+            || !(0..PLAYER_COUNT)
+                .any(|player| self.personal_return_sources(player).next().is_some())
             || self
                 .state
                 .lifecycle
@@ -65,16 +68,31 @@ impl Game {
         self.state.phase == Phase::RoundStart
             && self.state.lifecycle.front().is_some_and(|step| {
                 step.event.operation.target == "round"
-                    && step.event.boundary == Some(Boundary::Start)
+                    && (step.event.boundary == Some(Boundary::Start)
+                        || step.event.boundary == Some(Boundary::Before)
+                            && (0..PLAYER_COUNT).any(|player| {
+                                self.state
+                                    .card_table
+                                    .rule_source(player, CardId::Stockpile)
+                                    .is_some()
+                            }))
             })
     }
-    fn personal_return_source(&self, player: usize, source: RuleSource) -> bool {
-        source.user() == player
-            && source.card() == CardId::Pilgrim
-            && self.state.card_table.rule_source(player, CardId::Pilgrim) == Some(source)
-            && self.state.card_table.rule_source_live(source)
+    fn personal_return_sources(&self, player: usize) -> impl Iterator<Item = RuleSource> + '_ {
+        [CardId::Pilgrim, CardId::Stockpile]
+            .into_iter()
+            .filter_map(move |card| {
+                let source = self.state.card_table.rule_source(player, card)?;
+                self.state
+                    .card_table
+                    .rule_source_live(source)
+                    .then_some(source)
+            })
     }
     fn personal_return_available(&self, player: usize, good: Good) -> u32 {
+        if good == Good::Food {
+            return self.unreserved_action_food(player);
+        }
         let stock = self.state.players[player]
             .inventory
             .get(&good)
@@ -94,49 +112,38 @@ impl Game {
         amount: u32,
     ) -> bool {
         amount > 0
-            && matches!(
-                good,
-                Good::Wood | Good::Clay | Good::Reed | Good::Stone | Good::Grain | Good::Vegetable
-            )
-            && self.personal_return_source(player, source)
+            && returnable_goods(source.card()).contains(&good)
+            && self
+                .personal_return_sources(player)
+                .any(|candidate| candidate == source)
             && self.personal_return_available(player, good) >= amount
     }
     pub(crate) fn personal_return_choices(&self, player: usize, window: bool) -> Vec<Command> {
         if !window || self.state.card_table.owned(player).is_err() {
             return vec![];
         }
-        let Some(source) = self.state.card_table.rule_source(player, CardId::Pilgrim) else {
-            return vec![];
-        };
-        if !self.personal_return_source(player, source) {
-            return vec![];
-        }
         let mut choices = Vec::new();
-        for good in [
-            Good::Wood,
-            Good::Clay,
-            Good::Reed,
-            Good::Stone,
-            Good::Grain,
-            Good::Vegetable,
-        ] {
-            let count = self.personal_return_available(player, good);
-            let amounts: Vec<u32> = if count > 8 {
-                vec![1, count]
-            } else {
-                (1..=count).collect()
-            };
-            choices.extend(
-                amounts
-                    .into_iter()
-                    .filter(|&amount| self.personal_return_payment(player, source, good, amount))
-                    .map(|amount| Command::ReturnPersonalGood {
-                        player,
-                        source,
-                        good,
-                        amount,
-                    }),
-            );
+        for source in self.personal_return_sources(player) {
+            for &good in returnable_goods(source.card()) {
+                let count = self.personal_return_available(player, good);
+                let amounts: Vec<u32> = if count <= 8 {
+                    (1..=count).collect()
+                } else if good == Good::Food {
+                    vec![1, count - 5, count - 3, count - 1, count]
+                } else {
+                    vec![1, count]
+                };
+                choices.extend(
+                    amounts
+                        .into_iter()
+                        .map(|amount| Command::ReturnPersonalGood {
+                            player,
+                            source,
+                            good,
+                            amount,
+                        }),
+                );
+            }
         }
         choices
     }
@@ -151,21 +158,15 @@ impl Game {
             }
             _ => None,
         })?;
-        let maximums: Inventory = [
-            Good::Wood,
-            Good::Clay,
-            Good::Reed,
-            Good::Stone,
-            Good::Grain,
-            Good::Vegetable,
-        ]
-        .into_iter()
-        .filter_map(|good| {
-            let count = self.personal_return_available(viewer, good);
-            (count > 0 && self.personal_return_payment(viewer, source, good, count))
-                .then_some((good, count))
-        })
-        .collect();
+        let maximums: Inventory = returnable_goods(source.card())
+            .iter()
+            .copied()
+            .filter_map(|good| {
+                let count = self.personal_return_available(viewer, good);
+                (count > 0 && self.personal_return_payment(viewer, source, good, count))
+                    .then_some((good, count))
+            })
+            .collect();
         let truncated = maximums.values().any(|&amount| amount > 8);
         Some(PersonalReturnDomain {
             player: viewer,

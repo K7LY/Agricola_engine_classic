@@ -302,6 +302,13 @@ impl Game {
                 },
             ) => cells.len() == 1,
             (
+                cards::GrantedAction::SowInFields { cells, crop },
+                FarmPlan::Sow { plantings } | FarmPlan::SowWithSmallholder { plantings },
+            ) => !plantings.is_empty() && plantings.iter().all(|planting| {
+                planting.crop == *crop
+                    && matches!(planting.site, SowSite::FarmCell { cell } if cells.contains(&cell))
+            }),
+            (
                 cards::GrantedAction::SowGrainInNewField { cell },
                 FarmPlan::Sow { plantings } | FarmPlan::SowWithSmallholder { plantings },
             ) => {
@@ -465,6 +472,7 @@ impl Game {
             (
                 cards::GrantedAction::Fence
                 | cards::GrantedAction::FenceAfterAction
+                | cards::GrantedAction::FenceAfterCrate
                 | cards::GrantedAction::FenceDelivery { .. },
                 FarmPlan::Fence { edges },
             ) => !edges.is_empty(),
@@ -619,6 +627,7 @@ impl Game {
             }
             cards::GrantedAction::Sow { .. }
             | cards::GrantedAction::RotateCrops { .. }
+            | cards::GrantedAction::SowInFields { .. }
             | cards::GrantedAction::SowFiveYearPlan => {
                 self.legal_sow_plans(player, stock, Some(action))
             }
@@ -651,6 +660,7 @@ impl Game {
             ),
             cards::GrantedAction::Fence
             | cards::GrantedAction::FenceAfterAction
+            | cards::GrantedAction::FenceAfterCrate
             | cards::GrantedAction::FenceDelivery { .. }
             | cards::GrantedAction::FenceSingleSpace
             | cards::GrantedAction::FenceNewStable { .. } => actor.farm.legal_fence_plans(
@@ -1480,6 +1490,7 @@ impl Game {
                         | cards::GrantedAction::RenovateAtFixedCost { .. }
                         | cards::GrantedAction::Fence
                         | cards::GrantedAction::FenceAfterAction
+                        | cards::GrantedAction::FenceAfterCrate
                         | cards::GrantedAction::FenceDelivery { .. }
                         | cards::GrantedAction::FenceNewStable { .. }
                         | cards::GrantedAction::FenceSingleSpace
@@ -1663,12 +1674,6 @@ impl Game {
         player: usize,
         grant: Option<&cards::GrantedAction>,
     ) -> u32 {
-        let delivery = grant.is_some_and(|action| {
-            matches!(
-                action.base_action(),
-                cards::GrantedAction::FenceDelivery { .. }
-            )
-        });
         let held: u32 = self
             .state
             .card_table
@@ -1677,15 +1682,22 @@ impl Game {
                 reservation.owner == player
                     && reservation.status == crate::card_table::ReservationStatus::Pending
             })
-            .filter(|reservation| !(delivery && reservation.round == self.state.round))
-            .filter_map(|reservation| match &reservation.resolution {
-                cards::ReservationResolution::GrantAction { action } => {
-                    match action.base_action() {
-                        cards::GrantedAction::FenceDelivery { maximum } => Some(*maximum),
-                        _ => None,
-                    }
+            .filter_map(|reservation| {
+                let cards::ReservationResolution::GrantAction { action } = &reservation.resolution
+                else {
+                    return None;
+                };
+                let action = action.base_action();
+                if reservation.round == self.state.round
+                    && grant.is_some_and(|grant| grant.base_action() == action)
+                {
+                    return None;
                 }
-                _ => None,
+                match action {
+                    cards::GrantedAction::FenceDelivery { maximum } => Some(*maximum),
+                    cards::GrantedAction::FenceAfterCrate => Some(12),
+                    _ => None,
+                }
             })
             .sum();
         15_u32
@@ -2702,6 +2714,7 @@ impl Game {
                 }
                 cards::GrantedAction::Sow { .. }
                 | cards::GrantedAction::RotateCrops { .. }
+                | cards::GrantedAction::SowInFields { .. }
                 | cards::GrantedAction::SowReducedGrain
                 | cards::GrantedAction::SowFiveYearPlan => {
                     plans.extend(self.granted_farm_candidates_for_stock(
@@ -2718,6 +2731,7 @@ impl Game {
                 }
                 cards::GrantedAction::Fence
                 | cards::GrantedAction::FenceAfterAction
+                | cards::GrantedAction::FenceAfterCrate
                 | cards::GrantedAction::FenceDelivery { .. }
                 | cards::GrantedAction::FenceSingleSpace
                 | cards::GrantedAction::FenceNewStable { .. } => {

@@ -2,7 +2,7 @@
 //!
 //! This is deliberately not a complete Agricola engine. Unsupported action
 //! branches remain visible and reject execution. The trace exposes extension
-//! points. Ten majors and 713 handcards execute through explicit effects;
+//! points. Ten majors and 733 handcards execute through explicit effects;
 //! the remaining physical cards are dealt but reject unsupported play.
 
 use serde::{Deserialize, Serialize};
@@ -32,6 +32,7 @@ mod conversion_batches;
 mod conversion_permissions;
 pub mod crop_storage;
 pub use crop_storage::{StoredCropConversionMethod, StoredCropConversionQuote};
+mod east_india_company;
 pub mod individual_feeding;
 pub mod irrigation;
 pub mod late_sleep;
@@ -43,6 +44,7 @@ mod occupation_replacement;
 mod offspring;
 mod opportunist;
 mod personal_returns;
+mod poorhouse;
 pub use personal_returns::PersonalReturnDomain;
 mod played_worker_returns;
 mod random_occupation;
@@ -77,6 +79,7 @@ pub mod card_metadata;
 pub mod card_table;
 mod card_worker_placements;
 pub mod cards;
+mod carriage_trip;
 pub mod crop_fields;
 pub mod deferred_conversions;
 mod early_work_turns;
@@ -135,7 +138,8 @@ pub use action_receipts::{
     ActionAdvanceStatus, ActionReceiptAdvance, ActionReceiptFacts, ActionUseCause, AdvanceBacking,
 };
 pub use rule_actions::{
-    AbilityReceiptSource, EffectOption, TimingChoice, TimingEffect, TimingObservation,
+    AbilityReceiptSource, EffectOption, PhaseGuestDestination, TimingChoice, TimingEffect,
+    TimingObservation,
 };
 #[cfg(test)]
 mod e_crop_tests;
@@ -237,9 +241,12 @@ pub enum ImmediateCardOption {
     FishPondSite { cell: farm::CellId },
     ReturnEmptyField { cell: farm::CellId },
     BackDoorFamily { worker: WorkerRef },
+    CarriageBoardPlacement { worker: WorkerRef, space: String },
+    CarriageCardPlacement { worker: WorkerRef, card: CardId },
     LeaveWildAnimals,
     TakeWildAnimal { space: String, animal: farm::Animal },
     RaspberrySites { cells: Vec<farm::CellId> },
+    PlaceTulipFood { cell: farm::CellId },
     MedalCategory { category: MedalCategory },
     Receive { goods: Inventory },
     DiscardBegging { amount: u32 },
@@ -1460,6 +1467,10 @@ pub enum GoodsSource {
         player: usize,
         sources: Vec<CropStackRef>,
     },
+    FarmFieldStock {
+        player: usize,
+        cell: farm::CellId,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -1509,6 +1520,9 @@ enum PendingCompletion {
         activation_event_id: u64,
         turn_event_id: u64,
     },
+    CarriagePlacement {
+        turn_event_id: u64,
+    },
     WorkHandoff,
     WorkMovement {
         source: crate::occupation_sources::RuleSource,
@@ -1526,20 +1540,37 @@ enum PendingCompletion {
         frame_id: u64,
         key: BoundaryKey,
     },
+    PhaseGuestAction {
+        frame_id: u64,
+        key: BoundaryKey,
+        guest_index: usize,
+        phase_event_id: u64,
+    },
     ImmediateCardEffect {
         optional: bool,
     },
 }
 
 impl PendingCompletion {
+    fn enclosing_work_turn(self) -> Option<u64> {
+        match self {
+            Self::BackDoor { turn_event_id, .. } | Self::CarriagePlacement { turn_event_id } => {
+                Some(turn_event_id)
+            }
+            _ => None,
+        }
+    }
+
     fn is_work_turn(self) -> bool {
         matches!(
             self,
             Self::WorkHandoff
                 | Self::BackDoor { .. }
+                | Self::CarriagePlacement { .. }
                 | Self::PersonPairSecond { .. }
                 | Self::WorkMovement { .. }
                 | Self::RepeatedAction { .. }
+                | Self::PhaseGuestAction { .. }
         )
     }
 }
@@ -1763,7 +1794,12 @@ impl Pending {
             action_cause: self.action_cause(),
             work_turn: OperationRef {
                 event_id: self.work_turn_event_id,
-                parent_event_id: None,
+                parent_event_id: match self.completion {
+                    PendingCompletion::PhaseGuestAction { phase_event_id, .. } => {
+                        Some(phase_event_id)
+                    }
+                    _ => None,
+                },
                 target: "work-turn".into(),
             },
             operation,
@@ -2856,7 +2892,8 @@ impl Game {
         }
         self.require_available_person(player, worker)?;
         // The next queued early permission belongs to a later turn, after this pair.
-        if !matches!(completion, PendingCompletion::PersonPairSecond { .. })
+        if completion.enclosing_work_turn().is_none()
+            && !matches!(completion, PendingCompletion::PersonPairSecond { .. })
             && !self.early_work_worker_allowed(player, worker)
         {
             return Err(RuleError::InvalidDecision(
@@ -2942,17 +2979,18 @@ impl Game {
         });
         let space_id = space.id.clone();
         let (work_turn_event_id, worker_event_id) =
-            if let PendingCompletion::BackDoor { turn_event_id, .. } = completion {
+            if let Some(turn_event_id) = completion.enclosing_work_turn() {
                 (turn_event_id, self.allocate_id()?)
             } else if let Some(ids) = existing_placement {
                 ids
             } else {
-                // The attempt covers the physical person's complete pair of uses.
-                self.begin_attempt(player);
+                // A phase guest belongs to the attempt that accepted the card effect.
+                if !matches!(completion, PendingCompletion::PhaseGuestAction { .. }) {
+                    self.begin_attempt(player);
+                }
                 (self.allocate_id()?, self.allocate_id()?)
             };
-        if existing_placement.is_none() && !matches!(completion, PendingCompletion::BackDoor { .. })
-        {
+        if existing_placement.is_none() && completion.enclosing_work_turn().is_none() {
             self.state.card_table.bind_occupation_lease_turn(
                 self.state.round_context.work_id,
                 player,
@@ -3125,11 +3163,17 @@ impl Game {
                 *self.state.players[pending.player]
                     .person_location_mut(pending.worker)
                     .expect("qualified person") = Some(pending.space.clone());
+                let in_work = !matches!(
+                    pending.completion,
+                    PendingCompletion::PhaseGuestAction { .. }
+                );
                 pending.action_use.placement = Some(WorkerPlacementFact {
                     worker: pending.worker,
-                    last_person: !self.has_remaining_placement_person(pending.player),
+                    last_person: in_work && !self.has_remaining_placement_person(pending.player),
                 });
-                self.capture_regular_placement(pending.player);
+                if in_work {
+                    self.capture_regular_placement(pending.player);
+                }
                 event = pending.trace();
                 Stage::WorkerPlaceAfter
             }
@@ -3349,6 +3393,11 @@ impl Game {
                 }
             }
             Stage::GoodsReceiveAfter => {
+                self.queue_night_watch_exchange(
+                    pending.player,
+                    &pending.bundles[pending.receive_index],
+                    0,
+                )?;
                 if animal_actions::has_animals(&pending.bundles[pending.receive_index].goods) {
                     let cause = OperationRef {
                         event_id: pending.bundles[pending.receive_index].receive_event_id,
@@ -3393,7 +3442,18 @@ impl Game {
                         self.refresh_lifecycle_state();
                         return Ok(event);
                     }
+                    PendingCompletion::PhaseGuestAction {
+                        frame_id,
+                        key,
+                        guest_index,
+                        ..
+                    } => {
+                        self.state.trace.push(event.clone());
+                        self.finish_phase_guest_action(pending.player, guest_index, frame_id, key)?;
+                        return Ok(event);
+                    }
                     PendingCompletion::BackDoor { .. }
+                    | PendingCompletion::CarriagePlacement { .. }
                     | PendingCompletion::ImmediateCardEffect { .. } => {
                         self.state
                             .lifecycle
@@ -4689,6 +4749,7 @@ mod cz_seeress_tests;
 #[cfg(test)]
 mod cz_jack_round_tests;
 
+mod night_watch;
 pub mod occupation_sources;
 pub use occupation_sources::AbilityUseKey;
 #[cfg(test)]

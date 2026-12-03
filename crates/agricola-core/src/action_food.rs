@@ -48,6 +48,10 @@ impl Game {
         player: usize,
         payment: &Inventory,
     ) -> bool {
+        payment.get(&Good::Food).copied().unwrap_or(0) <= self.unreserved_action_food(player)
+    }
+
+    pub(crate) fn unreserved_action_food(&self, player: usize) -> u32 {
         let mut reserved = self.unpaid_action_food_fee_food(player);
         let mut pending = self.state.pending.as_ref();
         while let Some(action) = pending {
@@ -79,13 +83,12 @@ impl Game {
             }
             pending = action.suspended_pending.as_deref();
         }
-        let available = self.state.players[player]
+        self.state.players[player]
             .inventory
             .get(&Good::Food)
             .copied()
             .unwrap_or(0)
-            .saturating_sub(reserved);
-        payment.get(&Good::Food).copied().unwrap_or(0) <= available
+            .saturating_sub(reserved)
     }
 
     fn action_food_payments(

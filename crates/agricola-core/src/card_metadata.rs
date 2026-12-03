@@ -882,7 +882,47 @@ impl CardId {
     pub const RowBoat: Self = Self(111015);
     pub const WoodenShoes: Self = Self(111032);
     pub const StoneBank: Self = Self(111023);
-    pub const IMPLEMENTED: [Self; 723] = [
+    pub const LumberMill: Self = Self(111049);
+    pub const WoodenGable: Self = Self(111035);
+    pub const Bottles: Self = Self(111043);
+    pub const Canal: Self = Self(111041);
+    pub const Employer: Self = Self(111061);
+    pub const EarlyGrain: Self = Self(111047);
+    pub const Stockpile: Self = Self(111039);
+    pub const Poorhouse: Self = Self(111046);
+    pub const EastIndiaCompany: Self = Self(111052);
+    pub const BeanBasket: Self = Self(111059);
+    pub const ConArtist: Self = Self(111062);
+    pub const ImpossibleCrate: Self = Self(111056);
+    pub const SingleSidedPlow: Self = Self(111036);
+    pub const GoldenEarring: Self = Self(111034);
+    pub const OxCart: Self = Self(111040);
+    pub const TulipField: Self = Self(111048);
+    pub const CarriageTrip: Self = Self(111051);
+    pub const NightWatch: Self = Self(111050);
+    pub const HouseBoat: Self = Self(111053);
+    pub const MonasticVows: Self = Self(111017);
+    pub const IMPLEMENTED: [Self; 743] = [
+        Self::MonasticVows,
+        Self::HouseBoat,
+        Self::NightWatch,
+        Self::CarriageTrip,
+        Self::TulipField,
+        Self::OxCart,
+        Self::GoldenEarring,
+        Self::SingleSidedPlow,
+        Self::ImpossibleCrate,
+        Self::ConArtist,
+        Self::BeanBasket,
+        Self::EastIndiaCompany,
+        Self::Poorhouse,
+        Self::Stockpile,
+        Self::EarlyGrain,
+        Self::Employer,
+        Self::Canal,
+        Self::Bottles,
+        Self::WoodenGable,
+        Self::LumberMill,
         Self::StoneBank,
         Self::WoodenShoes,
         Self::RowBoat,
@@ -1704,7 +1744,7 @@ mod tests {
         assert_eq!(counts, [(53, 73), (43, 48), (43, 48)]);
         assert_eq!(Deck::ALL_ACTIVE.len(), 18);
         assert_eq!(all_metadata().len(), 1033);
-        assert_eq!(CardId::IMPLEMENTED.len(), 723);
+        assert_eq!(CardId::IMPLEMENTED.len(), 743);
         assert_eq!(CardId::MAJORS.len(), 10);
         assert_eq!(
             CardId::IMPLEMENTED
@@ -1772,16 +1812,16 @@ mod tests {
                 .iter()
                 .filter(|&&id| metadata(id).kind == CardKind::Occupation)
                 .count(),
-            375
+            377
         );
         assert_eq!(
             CardId::IMPLEMENTED
                 .iter()
                 .filter(|&&id| metadata(id).kind == CardKind::MinorImprovement)
                 .count(),
-            338
+            356
         );
-        assert_eq!(CardId::IMPLEMENTED.len() - CardId::MAJORS.len(), 713);
+        assert_eq!(CardId::IMPLEMENTED.len() - CardId::MAJORS.len(), 733);
         for id in CardId::MAJORS {
             assert_eq!(metadata(id).kind, CardKind::MajorImprovement);
         }

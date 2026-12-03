@@ -59,6 +59,15 @@ pub enum LifecycleResult {
         source: crate::occupation_sources::PhysicalRuleSource,
         outcome: crate::year_of_disaster::DisasterPayment,
     },
+    EastIndiaCompanyDraw {
+        source: AbilityReceiptSource,
+        good: Good,
+    },
+    PoorhouseDraw {
+        source: AbilityReceiptSource,
+        recipient: usize,
+        random: bool,
+    },
     MailPurchase {
         lot: MailLot,
     },
@@ -487,6 +496,14 @@ pub enum LifecycleResult {
         input: Inventory,
         output: Inventory,
     },
+    NightWatchExchange {
+        source: crate::action_spaces::CardActionSpaceRef,
+        bonus_points: u32,
+    },
+    FarmFieldStockReceipt {
+        from: GoodsSource,
+        goods: Inventory,
+    },
     FieldReceipt {
         from: GoodsSource,
         goods: Inventory,
@@ -551,6 +568,19 @@ pub enum LifecycleResult {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum LifecycleSubject {
+    FarmFieldStock {
+        cell: crate::farm::CellId,
+    },
+    TravelingFoodFee {
+        payer: usize,
+        source: AbilityReceiptSource,
+    },
+    EastIndiaCompanyDraw {
+        source: RuleSource,
+    },
+    PoorhouseDraw {
+        source: RuleSource,
+    },
     RenovationRemodel {
         source: AbilityReceiptSource,
         choice: crate::remodeling::RemodelChoice,
@@ -933,6 +963,26 @@ pub(crate) enum LifecycleEffect {
     RowToFishing {
         source: AbilityReceiptSource,
         worker: WorkerRef,
+    },
+    AwaitNightWatchExchange {
+        player: usize,
+        source: crate::action_spaces::CardActionSpaceRef,
+        grain: u32,
+    },
+    HarvestTulipFood {
+        player: usize,
+        cell: crate::farm::CellId,
+    },
+    CollectTravelingFood {
+        payer: usize,
+        source: AbilityReceiptSource,
+        bundle_id: u64,
+    },
+    EastIndiaCompanyDraw {
+        source: AbilityReceiptSource,
+    },
+    PoorhouseDraw {
+        source: AbilityReceiptSource,
     },
     BuyMail {
         player: usize,
@@ -1347,6 +1397,13 @@ pub(crate) enum LifecycleEffect {
     ReceiveBegging {
         source: crate::card_table::CardPlayHistory,
         amount: u32,
+    },
+    ReceiveMonasticBegging {
+        source: AbilityReceiptSource,
+    },
+    AwaitMonasticGuest {
+        source: AbilityReceiptSource,
+        frame_id: u64,
     },
     ReceiveActionAdvance {
         player: usize,
@@ -1838,7 +1895,7 @@ impl Game {
         // same-owner attempt; a foreign decision's checkpoint stays closed.
         let first_timing_conversion = (self.timing_observation().is_some()
             || self.table_conversion_observation().is_some()
-            || self.growth_food_funding_player() == Some(player))
+            || self.card_food_funding_player() == Some(player))
             && self.undo.is_none();
         let preserves_extra_field_attempt = self.has_in_flight_extra_field_harvest(player)
             && self
@@ -2757,11 +2814,41 @@ impl Game {
         player: usize,
         harvest_reed: bool,
     ) -> Result<(), RuleError> {
-        for source in self.harvest_sources(player) {
-            // Manure does not treat Reed Nursery's crop as grain.
-            if !harvest_reed && self.crop_good(player, source) == Ok(Good::Reed) {
-                continue;
+        // Manure does not treat Reed Nursery's crop as grain.
+        let sources = self
+            .harvest_sources(player)
+            .into_iter()
+            .filter(|&source| harvest_reed || self.crop_good(player, source) != Ok(Good::Reed))
+            .collect::<Vec<_>>();
+        self.queue_crop_harvest_sources(queue, phase, round, field_phase, player, sources)?;
+        for cell in self.state.players[player].farm.tulip_food_fields() {
+            let first = queue.len();
+            let receive = self.operation("goods-receive", Some(field_phase.event_id))?;
+            Self::queue_operation(
+                queue,
+                phase,
+                round,
+                &receive,
+                Some(player),
+                LifecycleEffect::HarvestTulipFood { player, cell },
+            );
+            for step in queue.iter_mut().skip(first) {
+                step.event.subject = Some(LifecycleSubject::FarmFieldStock { cell });
             }
+        }
+        Ok(())
+    }
+
+    fn queue_crop_harvest_sources(
+        &mut self,
+        queue: &mut VecDeque<LifecycleStep>,
+        phase: Phase,
+        round: u8,
+        field_phase: &OperationRef,
+        player: usize,
+        sources: Vec<CropStackRef>,
+    ) -> Result<(), RuleError> {
+        for source in sources {
             if matches!(
                 source,
                 CropStackRef::Card {
@@ -2959,6 +3046,39 @@ impl Game {
         Ok(())
     }
 
+    pub(crate) fn queue_early_grain(
+        &mut self,
+        player: usize,
+        origin: &OperationRef,
+        action_cause: Option<ActionUseCause>,
+    ) -> Result<(), RuleError> {
+        let mut sites = BTreeSet::new();
+        let sources = self
+            .harvest_sources(player)
+            .into_iter()
+            .filter(|&source| {
+                self.crop_good(player, source) == Ok(Good::Grain)
+                    && self
+                        .crop_site(player, source)
+                        .is_some_and(|site| sites.insert(site))
+            })
+            .collect();
+        let mut steps = VecDeque::new();
+        self.queue_crop_harvest_sources(
+            &mut steps,
+            self.state.phase,
+            self.state.round,
+            origin,
+            player,
+            sources,
+        )?;
+        for step in &mut steps {
+            step.event.action_cause = action_cause;
+        }
+        steps.append(&mut self.state.lifecycle);
+        self.state.lifecycle = steps;
+        Ok(())
+    }
     pub(crate) fn queue_owner_field_and_breeding_harvest(
         &mut self,
         source: crate::card_table::CardPlayHistory,
@@ -3444,6 +3564,8 @@ impl Game {
                     | LifecycleEffect::AwaitTableConversion { .. }
                     | LifecycleEffect::AwaitFenceMarker { .. }
                     | LifecycleEffect::AwaitImmediateCardChoice { .. }
+                    | LifecycleEffect::AwaitNightWatchExchange { .. }
+                    | LifecycleEffect::AwaitMonasticGuest { .. }
                     | LifecycleEffect::AwaitImmediateRemodel { .. }
                     | LifecycleEffect::AwaitImmediateAnimalPurchase { .. }
                     | LifecycleEffect::AwaitCropWithdrawal { .. }
@@ -3716,6 +3838,14 @@ impl Game {
                         "card placement source changed".into(),
                     ));
                 }
+                if source.card() == CardId::GoldenEarring {
+                    if !self.card_person_eligible(source.user(), worker, source.card()) {
+                        return Err(RuleError::InvalidDecision(
+                            "Golden Earring requires the second person placement".into(),
+                        ));
+                    }
+                    self.deposit_golden_earring_grain(source)?;
+                }
                 if source.card() == CardId::Chef {
                     if pair_source.is_some()
                         || !self.card_person_eligible(source.user(), worker, source.card())
@@ -3753,10 +3883,22 @@ impl Game {
                     person,
                     bonus_points,
                 });
-                self.capture_regular_placement(source.user());
+                if self.state.phase == Phase::Work {
+                    self.capture_regular_placement(source.user());
+                }
             }
             LifecycleEffect::EndCardWorkTurn { source, completion } => {
-                self.finish_lifecycle_work_turn(&step, source.user(), completion)?;
+                if let PendingCompletion::PhaseGuestAction {
+                    frame_id,
+                    key,
+                    guest_index,
+                    ..
+                } = completion
+                {
+                    self.finish_phase_guest_action(source.user(), guest_index, frame_id, key)?;
+                } else {
+                    self.finish_lifecycle_work_turn(&step, source.user(), completion)?;
+                }
                 emit = false;
             }
             LifecycleEffect::AwardCardPoints {
@@ -3963,6 +4105,46 @@ impl Game {
                     }
                 });
             }
+            LifecycleEffect::CollectTravelingFood {
+                payer,
+                source,
+                bundle_id,
+            } => {
+                if !self.traveling_food_fee_active(payer, &source) {
+                    return Err(RuleError::InvalidDecision(
+                        "Traveling Players fee lost its action".into(),
+                    ));
+                }
+                let player = source.source.user();
+                let paid = u32::from(self.unreserved_action_food(payer) > 0);
+                self.state.players[player]
+                    .inventory
+                    .get(&Good::Food)
+                    .copied()
+                    .unwrap_or(0)
+                    .checked_add(paid + 1)
+                    .ok_or_else(|| {
+                        RuleError::InvalidDecision("Traveling Players receipt overflow".into())
+                    })?;
+                let food = goods(&[(Good::Food, 1)]);
+                if paid > 0 {
+                    farm_actions::pay_inventory(&mut self.state.players[payer].inventory, &food)?;
+                    add_goods(&mut self.state.players[player].inventory, &food);
+                    step.event.result = Some(LifecycleResult::AbilityReceipt {
+                        bundle_id,
+                        source: source.clone(),
+                        from: GoodsSource::PlayerStock { player: payer },
+                        goods: food.clone(),
+                    });
+                }
+                self.queue_follow_up_receipt(
+                    player,
+                    source,
+                    food,
+                    GoodsSource::GeneralStock,
+                    &step.event.operation,
+                )?;
+            }
             LifecycleEffect::CollectGrowthFood {
                 player,
                 payer,
@@ -4076,13 +4258,27 @@ impl Game {
                 }
                 step.event.result = Some(result);
             }
+            LifecycleEffect::EastIndiaCompanyDraw { source } => {
+                let good = self.draw_east_india_company(&source, &step.event.operation)?;
+                step.event.result = Some(LifecycleResult::EastIndiaCompanyDraw { source, good });
+            }
+            LifecycleEffect::PoorhouseDraw { source } => {
+                let (recipient, random) =
+                    self.poorhouse_draw(source.clone(), &step.event.operation)?;
+                step.event.result = Some(LifecycleResult::PoorhouseDraw {
+                    source,
+                    recipient,
+                    random,
+                });
+            }
             LifecycleEffect::DrawAnimals { player, source } => {
                 let (drawn, kept) = self.draw_veterinarian(player, &source)?;
                 if let Some(animal) = kept {
-                    self.queue_veterinarian_receipt(
+                    self.queue_follow_up_receipt(
                         player,
                         source.clone(),
-                        animal,
+                        goods(&[(animal, 1)]),
+                        GoodsSource::GeneralStock,
                         &step.event.operation,
                     )?;
                 }
@@ -4348,6 +4544,31 @@ impl Game {
                             "invalid begging retirement".into(),
                         ));
                     }
+                });
+            }
+            LifecycleEffect::ReceiveMonasticBegging { source } => {
+                let player = source.source.user();
+                let played = self
+                    .state
+                    .card_table
+                    .successful_plays()
+                    .find(|played| {
+                        played.card == CardId::MonasticVows
+                            && played.owner == player
+                            && played.event_id == source.activation_event_id()
+                    })
+                    .filter(|_| {
+                        source.key_matches_source()
+                            && self.timing_effect_in_flight(source.key)
+                            && step.event.operation.parent_event_id == Some(source.trigger_event_id)
+                    })
+                    .ok_or_else(|| {
+                        RuleError::InvalidDecision("Monastic Vows lost its accepted pledge".into())
+                    })?;
+                self.receive_begging(player, BeggingOrigin::Other, 1)?;
+                step.event.result = Some(LifecycleResult::BeggingReceipt {
+                    source: played,
+                    amount: 1,
                 });
             }
             LifecycleEffect::ReceiveBegging { source, amount } => {
@@ -5186,9 +5407,13 @@ impl Game {
             }
             LifecycleEffect::TransferActionSpaceFee { payer, fee } => {
                 self.transfer_action_space_fee(payer, &fee)?;
-                step.event.result = Some(LifecycleResult::PlayerTransfer {
-                    recipient: fee.source.owner,
-                    goods: fee.goods,
+                step.event.result = Some(if fee.to_general_supply {
+                    LifecycleResult::Payment { goods: fee.goods }
+                } else {
+                    LifecycleResult::PlayerTransfer {
+                        recipient: fee.source.owner,
+                        goods: fee.goods,
+                    }
                 });
             }
             LifecycleEffect::TransferSharedConversionFee {
@@ -5478,6 +5703,8 @@ impl Game {
             | LifecycleEffect::AwaitTableConversion { .. }
             | LifecycleEffect::AwaitFenceMarker { .. }
             | LifecycleEffect::AwaitImmediateCardChoice { .. }
+            | LifecycleEffect::AwaitNightWatchExchange { .. }
+            | LifecycleEffect::AwaitMonasticGuest { .. }
             | LifecycleEffect::AwaitImmediateRemodel { .. }
             | LifecycleEffect::AwaitImmediateAnimalPurchase { .. }
             | LifecycleEffect::AwaitCropWithdrawal { .. }
@@ -5816,6 +6043,17 @@ impl Game {
                     opportunity_id,
                     step.event.operation.clone(),
                 )?);
+            }
+            LifecycleEffect::HarvestTulipFood { player, cell } => {
+                let owner = &mut self.state.players[player];
+                if owner.farm.take_tulip_food(cell) {
+                    let received = goods(&[(Good::Food, 1)]);
+                    add_goods(&mut owner.inventory, &received);
+                    step.event.result = Some(LifecycleResult::FarmFieldStockReceipt {
+                        from: GoodsSource::FarmFieldStock { player, cell },
+                        goods: received,
+                    });
+                }
             }
             LifecycleEffect::ReceiveHarvest { player } => {
                 let received = self
@@ -6413,6 +6651,9 @@ impl Game {
             self.state.current_player = match next.effect {
                 LifecycleEffect::AwaitCropWithdrawal { player, .. } => Some(player),
                 LifecycleEffect::AwaitImmediateRemodel { source } => Some(source.owner),
+                LifecycleEffect::AwaitMonasticGuest { ref source, .. } => {
+                    Some(source.source.user())
+                }
                 LifecycleEffect::AwaitImmediateAnimalPurchase { source } => Some(source.owner),
                 LifecycleEffect::AwaitLateSleep { source } => Some(source.user()),
                 LifecycleEffect::AwaitPrivateRoundOrder { source } => Some(source.user()),
@@ -6438,6 +6679,7 @@ impl Game {
                 | LifecycleEffect::AwaitFenceMarker { player, .. }
                 | LifecycleEffect::AwaitDelayedGuest { player, .. }
                 | LifecycleEffect::AwaitImmediateCardChoice { player, .. }
+                | LifecycleEffect::AwaitNightWatchExchange { player, .. }
                 | LifecycleEffect::AwaitHarvestUse { player, .. }
                 | LifecycleEffect::AwaitPartialHarvestConversion { player }
                 | LifecycleEffect::AwaitFeed { player }
@@ -6960,24 +7202,31 @@ impl Game {
         }
     }
 
-    pub(crate) fn growth_food_funding_player(&self) -> Option<usize> {
-        let LifecycleEffect::CollectGrowthFood {
-            player,
-            payer,
-            source,
-            ..
-        } = &self.state.lifecycle.front()?.effect
-        else {
-            return None;
-        };
-        (self.growth_food_fee_active(*player, *payer, source)
-            && self.state.players[*payer]
-                .inventory
-                .get(&Good::Food)
-                .copied()
-                .unwrap_or(0)
-                == 0)
-            .then_some(*payer)
+    pub(crate) fn card_food_funding_player(&self) -> Option<usize> {
+        match &self.state.lifecycle.front()?.effect {
+            LifecycleEffect::CollectGrowthFood {
+                player,
+                payer,
+                source,
+                ..
+            } if self.growth_food_fee_active(*player, *payer, source)
+                && self.state.players[*payer]
+                    .inventory
+                    .get(&Good::Food)
+                    .copied()
+                    .unwrap_or(0)
+                    == 0 =>
+            {
+                Some(*payer)
+            }
+            LifecycleEffect::CollectTravelingFood { payer, source, .. }
+                if self.traveling_food_fee_active(*payer, source)
+                    && self.unreserved_action_food(*payer) == 0 =>
+            {
+                Some(*payer)
+            }
+            _ => None,
+        }
     }
 
     pub(crate) fn raw_conversion_allowed(&self, player: usize) -> bool {
@@ -6986,7 +7235,7 @@ impl Game {
         {
             return *owner == player;
         }
-        if let Some(payer) = self.growth_food_funding_player() {
+        if let Some(payer) = self.card_food_funding_player() {
             return payer == player;
         }
         if let Some(offer) = self.table_conversion_observation() {
@@ -7205,7 +7454,7 @@ impl Game {
     }
     pub(crate) fn lifecycle_observation(&self) -> Option<LifecycleObservation> {
         let next = self.state.lifecycle.front()?;
-        let funding_choice = self.growth_food_funding_player().is_some_and(|payer| {
+        let funding_choice = self.card_food_funding_player().is_some_and(|payer| {
             !self.raw_conversion_candidates(payer).is_empty()
                 || self.has_conversion_draft_opportunity(payer)
         });
@@ -7231,6 +7480,8 @@ impl Game {
                         | LifecycleEffect::AwaitTableConversion { .. }
                         | LifecycleEffect::AwaitFenceMarker { .. }
                         | LifecycleEffect::AwaitImmediateCardChoice { .. }
+                        | LifecycleEffect::AwaitNightWatchExchange { .. }
+                        | LifecycleEffect::AwaitMonasticGuest { .. }
                         | LifecycleEffect::AwaitImmediateRemodel { .. }
                         | LifecycleEffect::AwaitImmediateAnimalPurchase { .. }
                         | LifecycleEffect::AwaitCropWithdrawal { .. }
@@ -7319,6 +7570,12 @@ impl Game {
         }
     }
     pub(crate) fn round_legal_actions(&self) -> Vec<Command> {
+        if let Some(choices) = self.night_watch_choices() {
+            return choices;
+        }
+        if let Some(choices) = self.monastic_guest_commands() {
+            return choices;
+        }
         if self.active_auction().is_some() {
             return self.auction_choices();
         }
@@ -7359,7 +7616,7 @@ impl Game {
             actions.extend(self.card_conversion_candidates(player));
             return actions;
         }
-        if let Some(payer) = self.growth_food_funding_player() {
+        if let Some(payer) = self.card_food_funding_player() {
             let mut actions = self.raw_conversion_candidates(payer);
             actions.extend(self.card_conversion_candidates(payer));
             actions.push(Command::Advance);

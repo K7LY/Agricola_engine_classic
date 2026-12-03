@@ -1498,9 +1498,13 @@ impl CardTable {
                     && cards::sunrise_admirer_rounds(played_round).any(|round| round == due)
             }
             (CardId::SunriseAdmirer, _) => false,
+            (CardId::ImpossibleCrate, ReservationResolution::GrantAction { action }) => {
+                *action == cards::GrantedAction::FenceAfterCrate && played_round + 3 == due
+            }
+            (CardId::ImpossibleCrate, _) => false,
             (_, ReservationResolution::GrantAction { action }) => !matches!(
                 action.base_action(),
-                cards::GrantedAction::StableDelivery { .. }
+                cards::GrantedAction::StableDelivery { .. } | cards::GrantedAction::FenceAfterCrate
             ),
             _ => true,
         }

@@ -527,7 +527,7 @@ fn o_oak_interaction_final_round_free_purchase_waits_for_ski_fee_and_cooking_chi
             )
         })
     });
-    assert_eq!(game.growth_food_funding_player(), Some(0));
+    assert_eq!(game.card_food_funding_player(), Some(0));
     assert!(!game.legal_actions().contains(&free_offer));
     let before_rejected = game.clone();
     assert!(

@@ -1055,6 +1055,14 @@ impl crate::Game {
             }
         }
         match grant.map(crate::cards::GrantedAction::base_action) {
+            Some(crate::cards::GrantedAction::SowInFields { cells, crop }) => {
+                sites.retain(
+                    |site| matches!(site.site, SowSite::FarmCell { cell } if cells.contains(&cell)),
+                );
+                for site in &mut sites {
+                    site.crops.retain(|candidate| candidate == crop);
+                }
+            }
             Some(crate::cards::GrantedAction::Sow {
                 crop: Some(crop), ..
             }) => {

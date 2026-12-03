@@ -220,6 +220,9 @@ pub enum FarmPurposeMarker {
     HopsField {
         fences: u8,
     },
+    TulipFood {
+        remaining: u8,
+    },
 }
 impl FarmPurposeMarker {
     fn fence_pieces(self) -> usize {
@@ -227,7 +230,8 @@ impl FarmPurposeMarker {
             Self::CardSite { .. }
             | Self::WineCellar {}
             | Self::ClaimedField {}
-            | Self::BeeStable { .. } => 0,
+            | Self::BeeStable { .. }
+            | Self::TulipFood { .. } => 0,
             Self::WagonFort {} => 1,
             Self::HopsField { fences } => usize::from(fences),
         }
@@ -823,6 +827,39 @@ impl Farm {
         next.validate()?;
         Ok(next)
     }
+    pub(crate) fn place_tulip_food(&mut self, cell: CellId) -> Result<(), FarmError> {
+        if !self.empty_fields().contains(&cell) {
+            return Err(invalid("Tulip Field requires an empty physical field"));
+        }
+        self.0
+            .purpose_markers
+            .insert(cell, FarmPurposeMarker::TulipFood { remaining: 4 });
+        Ok(())
+    }
+
+    pub(crate) fn tulip_food_fields(&self) -> Vec<CellId> {
+        self.0
+            .purpose_markers
+            .iter()
+            .filter_map(|(&cell, marker)| {
+                matches!(marker, FarmPurposeMarker::TulipFood { .. }).then_some(cell)
+            })
+            .collect()
+    }
+
+    pub(crate) fn take_tulip_food(&mut self, cell: CellId) -> bool {
+        let Some(FarmPurposeMarker::TulipFood { remaining }) =
+            self.0.purpose_markers.get_mut(&cell)
+        else {
+            return false;
+        };
+        *remaining -= 1;
+        if *remaining == 0 {
+            self.0.purpose_markers.remove(&cell);
+        }
+        true
+    }
+
     fn is_bee_stable(&self, cell: CellId) -> bool {
         matches!(
             self.0.purpose_markers.get(&cell),
@@ -2345,6 +2382,10 @@ impl Farm {
                     matches!(self.cell(cell), Cell::Empty)
                         && !self.0.stables.contains(&cell)
                         && !self.is_pasture_cell(cell)
+                }
+                FarmPurposeMarker::TulipFood { remaining } => {
+                    (1..=4).contains(remaining)
+                        && matches!(self.cell(cell), Cell::Field { stacks, .. } if stacks.is_empty())
                 }
                 FarmPurposeMarker::HopsField { fences } => {
                     (1..=4).contains(fences)

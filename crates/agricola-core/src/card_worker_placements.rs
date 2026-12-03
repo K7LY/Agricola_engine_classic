@@ -3,6 +3,7 @@ use crate::card_table::CardPlayHistory;
 use crate::occupation_sources::RuleSource;
 use crate::rounds::LifecycleEffect;
 use crate::*;
+use std::collections::VecDeque;
 impl Game {
     pub(crate) fn card_person_eligible(
         &self,
@@ -14,6 +15,9 @@ impl Game {
             return false;
         }
 
+        if card == CardId::GoldenEarring {
+            return self.current_round_placements(player).take(2).count() == 1;
+        }
         if card != CardId::Chef {
             return true;
         }
@@ -29,6 +33,36 @@ impl Game {
                 )
             })
             && self.state.players.iter().any(|other| other.id != player && self.has_work_turn_opportunity(other.id))
+    }
+
+    pub(crate) fn deposit_golden_earring_grain(
+        &mut self,
+        source: RuleSource,
+    ) -> Result<(), RuleError> {
+        if let Some(state) = self
+            .state
+            .card_animal_states
+            .iter_mut()
+            .find(|state| state.source == source)
+        {
+            let card_animals::CardAnimalHolding::StoredGoods { goods } = &mut state.holding else {
+                return Err(RuleError::InvalidDecision(
+                    "Golden Earring lost its grain stock".into(),
+                ));
+            };
+            let grain = goods.entry(Good::Grain).or_default();
+            *grain = grain
+                .checked_add(1)
+                .ok_or_else(|| RuleError::InvalidDecision("grain marker overflow".into()))?;
+        } else {
+            self.state.card_animal_states.push(CardAnimalState {
+                source,
+                holding: card_animals::CardAnimalHolding::StoredGoods {
+                    goods: goods(&[(Good::Grain, 1)]),
+                },
+            });
+        }
+        Ok(())
     }
 
     pub(crate) fn card_worker_quote(
@@ -63,6 +97,21 @@ impl Game {
         player: usize,
         worker: WorkerRef,
     ) -> Option<CardPlayHistory> {
+        if let WorkerRef::Guest { index } = worker
+            && self
+                .state
+                .players
+                .get(player)
+                .and_then(|actor| actor.guest_workers.get(index))
+                .is_some_and(|guest| {
+                    matches!(
+                        guest.timing,
+                        worker_availability::GuestPlacementTiming::PhaseAction { .. }
+                    ) && guest.use_decision == worker_availability::GuestUseDecision::Declined
+                })
+        {
+            return None;
+        }
         let person = self.worker_identity(player, worker)?;
         // Admission changes family membership without granting the resident a second turn.
         let admitted_resident = match person {
@@ -125,10 +174,16 @@ impl Game {
         completion: PendingCompletion,
     ) -> Result<(), RuleError> {
         check_player(player)?;
-        if self.state.pending.is_some() || !self.state.lifecycle.is_empty() {
+        let enclosing_turn = completion.enclosing_work_turn();
+        let phase_guest = matches!(completion, PendingCompletion::PhaseGuestAction { .. });
+        if enclosing_turn.is_none()
+            && (self.state.pending.is_some() || !self.state.lifecycle.is_empty())
+        {
             return Err(RuleError::ResolutionPending);
         }
-        if self.state.phase != Phase::Work || self.active_work_movement_window().is_some() {
+        if !phase_guest
+            && (self.state.phase != Phase::Work || self.active_work_movement_window().is_some())
+        {
             return Err(RuleError::InvalidDecision(
                 "card placement requires ordinary work".into(),
             ));
@@ -142,7 +197,9 @@ impl Game {
         }
         self.require_available_person(player, worker)?;
         // The next queued early permission belongs to a later turn, after this pair.
-        if !matches!(completion, PendingCompletion::PersonPairSecond { .. })
+        if enclosing_turn.is_none()
+            && !phase_guest
+            && !matches!(completion, PendingCompletion::PersonPairSecond { .. })
             && !self.early_work_worker_allowed(player, worker)
         {
             return Err(RuleError::InvalidDecision(
@@ -151,21 +208,33 @@ impl Game {
         }
         if !self.card_person_eligible(player, worker, card) {
             return Err(RuleError::InvalidDecision(
-                "Chef requires the first Family member and a separate turn".into(),
+                "this person is not in the placement order required by the card".into(),
             ));
         }
         let (source, bonus_points) = self.card_worker_quote(player, card)?;
         let person = self
             .worker_identity(player, worker)
             .expect("qualified person has an identity");
-        self.begin_attempt(player);
-        let turn = self.operation("work-turn", None)?;
-        self.state.card_table.bind_occupation_lease_turn(
-            self.state.round_context.work_id,
-            player,
-            turn.event_id,
-        );
+        let turn = if let Some(event_id) = enclosing_turn {
+            OperationRef {
+                event_id,
+                parent_event_id: None,
+                target: "work-turn".into(),
+            }
+        } else if let PendingCompletion::PhaseGuestAction { phase_event_id, .. } = completion {
+            self.operation("work-turn", Some(phase_event_id))?
+        } else {
+            self.begin_attempt(player);
+            let turn = self.operation("work-turn", None)?;
+            self.state.card_table.bind_occupation_lease_turn(
+                self.state.round_context.work_id,
+                player,
+                turn.event_id,
+            );
+            turn
+        };
         let placement = self.operation("worker-place", Some(turn.event_id))?;
+        let mut steps = VecDeque::new();
         for (boundary, effect) in [
             (Some(Boundary::Before), LifecycleEffect::None),
             (
@@ -183,7 +252,7 @@ impl Game {
             (Some(Boundary::After), LifecycleEffect::None),
         ] {
             let mut step = LifecycleStep::new(
-                Phase::Work,
+                self.state.phase,
                 self.state.round,
                 &placement,
                 boundary,
@@ -191,16 +260,20 @@ impl Game {
                 effect,
             );
             step.event.subject = Some(LifecycleSubject::CardWorkerPlacement { source, person });
-            self.state.lifecycle.push_back(step);
+            steps.push_back(step);
         }
-        self.state.lifecycle.push_back(LifecycleStep::new(
-            Phase::Work,
-            self.state.round,
-            &turn,
-            None,
-            Some(player),
-            LifecycleEffect::EndCardWorkTurn { source, completion },
-        ));
+        if enclosing_turn.is_none() {
+            steps.push_back(LifecycleStep::new(
+                self.state.phase,
+                self.state.round,
+                &turn,
+                None,
+                Some(player),
+                LifecycleEffect::EndCardWorkTurn { source, completion },
+            ));
+        }
+        steps.append(&mut self.state.lifecycle);
+        self.state.lifecycle = steps;
         Ok(())
     }
     pub(crate) fn card_worker_placement_actions(&self, player: usize) -> Vec<Command> {

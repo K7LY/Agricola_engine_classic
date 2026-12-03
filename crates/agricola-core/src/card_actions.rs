@@ -403,6 +403,7 @@ impl Game {
                 .map_or(0, |source| self.stored_good_remaining(source, Good::Stone)),
             back_door_possible: false,
             pig_wallow_possible: false,
+            extra_person_placement_possible: false,
             remodeling_possible: None,
             built_stables: player.farm.stables().len() as u32,
             has_bee_stable: bee_keeper.is_some_and(|source| player.farm.has_bee_stable(source)),
@@ -501,6 +502,9 @@ impl Game {
         }
         if card == CardId::BackDoor {
             farm.back_door_possible = !self.back_door_people(player).is_empty();
+        }
+        if card == CardId::CarriageTrip {
+            farm.extra_person_placement_possible = !self.carriage_trip_options(player).is_empty();
         }
         if card == CardId::Remodeling {
             farm.remodeling_possible = Some(crate::remodeling::has_remodel_choice(
@@ -604,9 +608,12 @@ impl Game {
                 | ImmediateCardOption::FishPondSite { .. }
                 | ImmediateCardOption::ReturnEmptyField { .. }
                 | ImmediateCardOption::BackDoorFamily { .. }
+                | ImmediateCardOption::CarriageBoardPlacement { .. }
+                | ImmediateCardOption::CarriageCardPlacement { .. }
                 | ImmediateCardOption::LeaveWildAnimals
                 | ImmediateCardOption::TakeWildAnimal { .. }
                 | ImmediateCardOption::RaspberrySites { .. }
+                | ImmediateCardOption::PlaceTulipFood { .. }
                 | ImmediateCardOption::MedalCategory { .. }
                 | ImmediateCardOption::Receive { .. }
                 | ImmediateCardOption::ScheduleGoods { .. }
@@ -871,6 +878,10 @@ impl Game {
             ImmediateCardOption::BackDoorFamily { worker } => {
                 self.start_back_door_placement(player, worker, activation_event_id)?
             }
+            choice @ (ImmediateCardOption::CarriageBoardPlacement { .. }
+            | ImmediateCardOption::CarriageCardPlacement { .. }) => {
+                self.start_carriage_placement(player, source_card, activation_event_id, choice)?;
+            }
             ImmediateCardOption::LeaveWildAnimals => {}
             ImmediateCardOption::TakeWildAnimal { space, animal } => {
                 self.queue_card_receipts_from(
@@ -901,6 +912,23 @@ impl Game {
                         cells,
                     });
                 }
+            }
+            ImmediateCardOption::PlaceTulipFood { cell } => {
+                if source_card != CardId::TulipField
+                    || !self.state.card_table.successful_plays().any(|source| {
+                        source.card == source_card
+                            && source.owner == player
+                            && source.event_id == activation_event_id
+                    })
+                {
+                    return Err(RuleError::InvalidDecision(
+                        "Tulip Field activation changed".into(),
+                    ));
+                }
+                self.state.players[player]
+                    .farm
+                    .place_tulip_food(cell)
+                    .map_err(|error| RuleError::InvalidFarmPlan(error.to_string()))?;
             }
             ImmediateCardOption::MedalCategory { .. } => {}
             ImmediateCardOption::HarvestCropRotatorField { source } => {
@@ -2605,6 +2633,14 @@ impl Game {
                 }
                 self.invalidate_housing(pending.player);
                 let source_activation_event_id = pending.card_event_id.expect("card activation ID");
+                if outcome.quote.card == CardId::EastIndiaCompany {
+                    self.initialize_east_india_company(
+                        self.state
+                            .card_table
+                            .rule_source(pending.player, outcome.quote.card)
+                            .expect("just played East India Company source"),
+                    );
+                }
                 if outcome.quote.card == CardId::Veterinarian {
                     self.initialize_veterinarian(
                         self.state
@@ -2800,6 +2836,17 @@ impl Game {
                                 pending.action_cause(),
                             )?;
                         }
+                        cards::Effect::HarvestOwnerGrainFields { .. } => {
+                            self.queue_early_grain(
+                                pending.player,
+                                &OperationRef {
+                                    event_id: source_activation_event_id,
+                                    parent_event_id: Some(pending.action_event_id),
+                                    target: "card-play".into(),
+                                },
+                                pending.action_cause(),
+                            )?;
+                        }
                         cards::Effect::HarvestOwnerFieldAndBreeding { source } => {
                             self.queue_owner_field_and_breeding_harvest(
                                 crate::card_table::CardPlayHistory {
@@ -2870,6 +2917,23 @@ impl Game {
                                 space: None,
                             });
                         }
+                        cards::Effect::ReserveGuests { source, ref rounds } => {
+                            let source = crate::occupation_sources::RuleSource::Physical {
+                                source: crate::occupation_sources::PhysicalRuleSource {
+                                    card: source,
+                                    owner: pending.player,
+                                    activation_event_id: source_activation_event_id,
+                                },
+                            };
+                            self.state.players[pending.player].guest_workers.extend(
+                                rounds.iter().copied().map(|round| GuestWorker {
+                                    timing: worker_availability::GuestPlacementTiming::CardGranted { source },
+                                    use_decision: worker_availability::GuestUseDecision::Accepted,
+                                    round,
+                                    space: None,
+                                }),
+                            );
+                        }
                         cards::Effect::CreateGuest { round, timing, .. } => self.state.players
                             [pending.player]
                             .guest_workers
@@ -2879,6 +2943,7 @@ impl Game {
                                     worker_availability::GuestPlacementTiming::Ordinary
                                     | worker_availability::GuestPlacementTiming::RoundGranted { .. }
                                     | worker_availability::GuestPlacementTiming::CardGranted { .. }
+                                    | worker_availability::GuestPlacementTiming::PhaseAction { .. }
                                     | worker_availability::GuestPlacementTiming::Chef { .. }
                                     | worker_availability::GuestPlacementTiming::RoomResident { .. } => {
                                         worker_availability::GuestUseDecision::Accepted
@@ -3069,6 +3134,13 @@ impl Game {
                             self.state.players[pending.player].fruitcake_harvest = (round..=14)
                                 .find(|&candidate| rounds::is_harvest_round(candidate) && (candidate!=round || !started));
                         }
+                        cards::Effect::ChooseCarriagePlacement => {
+                            let options = self.carriage_trip_options(pending.player);
+                            if !options.is_empty() {
+                                self.queue_immediate_card_choice(pending.player, CardId::CarriageTrip,
+                                    source_activation_event_id, options, pending.action_event_id, pending.action_cause());
+                            }
+                        }
                         cards::Effect::PlaceBackDoorFamily => {
                             let options = self.back_door_people(pending.player).into_iter().map(|worker| ImmediateCardOption::BackDoorFamily {worker}).collect();
                             self.queue_immediate_card_choice(pending.player, CardId::BackDoor, source_activation_event_id, options, pending.action_event_id, pending.action_cause());
@@ -3079,6 +3151,12 @@ impl Game {
                                 self.queue_immediate_card_choice(pending.player, CardId::WildBreeding,
                                     source_activation_event_id, options, pending.action_event_id, pending.action_cause());
                             }
+                        }
+                        cards::Effect::ChooseTulipField => {
+                            let options = self.state.players[pending.player].farm.empty_fields()
+                                .into_iter().map(|cell| ImmediateCardOption::PlaceTulipFood { cell }).collect();
+                            self.queue_immediate_card_choice(pending.player, CardId::TulipField,
+                                source_activation_event_id, options, pending.action_event_id, pending.action_cause());
                         }
                         cards::Effect::PlaceRaspberries { source } => self.queue_immediate_card_choice(
                             pending.player, source, pending.card_event_id.expect("card activation ID"),
@@ -3816,6 +3894,37 @@ mod tests {
             serde_json::to_value(&restored.state.trace).unwrap(),
             serde_json::to_value(&game.state.trace).unwrap()
         );
+    }
+
+    #[test]
+    fn bottles_prices_the_current_family_through_the_normal_improvement_cost() {
+        let mut game = fixture();
+        let card = CardId::Bottles;
+        game.state.card_table = crate::card_table::CardTable::new([
+            vec![card, CardId::Bricklayer],
+            vec![],
+            vec![],
+            vec![],
+            vec![],
+        ])
+        .unwrap();
+        direct_play(&mut game, 0, CardId::Bricklayer, CostChoice::Resources);
+        game.state.players[0].workers.push(None);
+        game.state.players[0].guest_workers.push(GuestWorker {
+            timing: worker_availability::GuestPlacementTiming::Ordinary,
+            use_decision: worker_availability::GuestUseDecision::Accepted,
+            round: game.state.round,
+            space: None,
+        });
+        game.state.players[0].inventory = goods(&[(Good::Food, 2), (Good::Clay, 2)]);
+        assert!(
+            game.card_choices_for_card_at(0, "major_or_minor", card)
+                .is_empty()
+        );
+        game.state.players[0].inventory.insert(Good::Food, 3);
+        acquire_at(&mut game, "major_or_minor", card, CostChoice::Resources);
+        assert!(game.state.players[0].inventory.is_empty());
+        assert_eq!(game.calculate_outcome().scores[0].cards, 4);
     }
 
     #[test]

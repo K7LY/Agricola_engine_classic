@@ -1391,6 +1391,7 @@ impl Game {
             .during_ability_sources()
             .into_iter()
             .chain(self.action_advance_settlement_source())
+            .chain(self.monastic_guest_effect_source())
             .find(|(_, _, candidate)| *candidate == key)
         {
             return Ok(EffectReference::Ability {
@@ -1456,6 +1457,7 @@ impl Game {
             .during_ability_sources()
             .into_iter()
             .chain(self.action_advance_settlement_source())
+            .chain(self.monastic_guest_effect_source())
             .filter_map(|(owner, source_card, key)| {
                 let ability_index = key.ability_index()?;
                 (owner == player).then_some((
