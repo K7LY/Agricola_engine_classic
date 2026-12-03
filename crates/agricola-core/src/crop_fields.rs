@@ -165,7 +165,7 @@ impl CardCropState {
             .filter(|stack| stack.crop == crop)
             .count() as u32
     }
-    fn empty(&self, card: CardId, slot: u8) -> bool {
+    pub(crate) fn empty(&self, card: CardId, slot: u8) -> bool {
         self.stacks
             .get(&card)
             .is_none_or(|slots| !slots.contains_key(&slot))
@@ -353,28 +353,49 @@ pub(crate) fn emptied_crop_field_count(
     cards_before: &CardCropState,
     cards_after: &CardCropState,
 ) -> u32 {
+    emptied_crop_fields(sources, farm_before, farm_after, cards_before, cards_after)
+        .into_iter()
+        .map(|(_, site, _)| site)
+        .collect::<BTreeSet<_>>()
+        .len() as u32
+}
+
+pub(crate) fn emptied_crop_fields(
+    sources: &[CropStackRef],
+    farm_before: &Farm,
+    farm_after: &Farm,
+    cards_before: &CardCropState,
+    cards_after: &CardCropState,
+) -> Vec<(CropStackRef, SowSite, Crop)> {
     sources
         .iter()
         .filter_map(|&source| match source {
-            CropStackRef::Farm { cell, stack, .. } => (farm_before
-                .field_stacks(cell)
-                .iter()
-                .any(|crop| crop.id == stack)
-                && farm_after.field_stacks(cell).is_empty())
-            .then_some(SowSite::FarmCell { cell }),
+            CropStackRef::Farm { cell, stack, .. } => {
+                let crop = farm_before
+                    .field_stacks(cell)
+                    .iter()
+                    .find(|crop| crop.id == stack)?
+                    .crop;
+                farm_after.field_stacks(cell).is_empty().then_some((
+                    source,
+                    SowSite::FarmCell { cell },
+                    crop,
+                ))
+            }
             CropStackRef::Card { card, stack, .. } => {
-                let (&slot, _) = cards_before
+                let (&slot, crop) = cards_before
                     .stacks
                     .get(&card)?
                     .iter()
                     .find(|(_, crop)| crop.id == stack)?;
-                cards_after
-                    .empty(card, slot)
-                    .then_some(SowSite::Card { card, slot })
+                cards_after.empty(card, slot).then_some((
+                    source,
+                    SowSite::Card { card, slot },
+                    crop.crop,
+                ))
             }
         })
-        .collect::<BTreeSet<_>>()
-        .len() as u32
+        .collect()
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -993,6 +1014,12 @@ impl crate::Game {
             }) => {
                 for site in &mut sites {
                     site.crops.retain(|candidate| candidate == crop);
+                }
+            }
+            Some(crate::cards::GrantedAction::RotateCrops { sites: allowed }) => {
+                for site in &mut sites {
+                    site.crops
+                        .retain(|crop| allowed.contains(&(site.site, *crop)));
                 }
             }
             Some(crate::cards::GrantedAction::SowReducedGrain) => {

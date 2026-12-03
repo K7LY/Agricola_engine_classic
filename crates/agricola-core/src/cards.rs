@@ -1024,6 +1024,7 @@ pub enum AbilityEffect {
     GemHunter,
     RemodelBeforeRenovation,
     CovetousFarmer,
+    RotateCrops,
     ChooseMoochPeer,
     ClaimMinerStone,
     SeekOccupation,
@@ -1276,6 +1277,9 @@ pub enum GrantedAction {
     PlowThenSowGrain,
     SowGrainInNewField {
         cell: crate::farm::CellId,
+    },
+    RotateCrops {
+        sites: Vec<(crate::SowSite, crate::farm::Crop)>,
     },
     Barbecue {
         maximum_animals: u32,
@@ -3539,7 +3543,7 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
         CardId::Mailman => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::Politician => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::BargainingBaker => (CardKind::Occupation, Inventory::new(), 0, 0),
-        CardId::Chemist | CardId::CovetousFarmer | CardId::GemHunter => {
+        CardId::Chemist | CardId::CovetousFarmer | CardId::CropRotator | CardId::GemHunter => {
             (CardKind::Occupation, Inventory::new(), 0, 0)
         }
         CardId::ClearCutting => (CardKind::MinorImprovement, goods(&[(Wood, 1)]), 1, 0),
@@ -5286,6 +5290,14 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
             );
             grain.trigger.boundary = Boundary::Before;
             d.abilities.push(grain);
+        }
+        CardId::CropRotator => {
+            let mut a = ability(Target::GoodsReceive, Selector::Owner, vec![]);
+            a.execution = Execution::Optional;
+            a.effect = AbilityEffect::RotateCrops;
+            d.abilities.push(a.clone());
+            a.trigger.target = Target::CropHarvest;
+            d.abilities.push(a);
         }
         CardId::CovetousFarmer => {
             let mut a = ability(Target::Game, Selector::Owner, vec![]);
@@ -12489,6 +12501,9 @@ pub enum Effect {
     HarvestOwnerFieldAndBreeding {
         source: CardId,
     },
+    HarvestGrainAndVegetableFields {
+        source: CardId,
+    },
     Auction {
         source: CardId,
     },
@@ -13088,6 +13103,9 @@ pub fn on_play_with_facts(
             source: id,
             options,
         }]);
+    }
+    if id == CardId::CropRotator {
+        return Ok(vec![Effect::HarvestGrainAndVegetableFields { source: id }]);
     }
     if id == CardId::ResourceCollector {
         return Ok(vec![Effect::ChooseImmediate {
@@ -14318,6 +14336,7 @@ pub struct TriggerFacts<'a> {
     pub owner_births_before_play: u32,
     pub owner_grain_harvested_in_phase: u32,
     pub owner_emptied_crop_fields: u32,
+    pub crop_rotation_sites: Vec<(crate::SowSite, crate::farm::Crop)>,
     pub room_marker_choices: &'a [crate::farm::CellId],
 }
 #[derive(Clone, Default)]
@@ -15814,6 +15833,17 @@ pub fn trigger_effect(
                 return Ok(None);
             }
             Effect::DoubleActionFood { source: id, food }
+        }
+        AbilityEffect::RotateCrops => {
+            if ctx.card_facts.crop_rotation_sites.is_empty() {
+                return Ok(None);
+            }
+            Effect::GrantAction {
+                source: id,
+                action: GrantedAction::RotateCrops {
+                    sites: ctx.card_facts.crop_rotation_sites.clone(),
+                },
+            }
         }
         AbilityEffect::CovetousFarmer => {
             let options = covetous_farmer_resources(ctx.card_facts.owner, ctx.card_facts.players);

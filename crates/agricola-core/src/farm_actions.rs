@@ -313,6 +313,15 @@ impl Game {
                 },
             ) => self.state.players[player].farm.material() == *from,
             (
+                cards::GrantedAction::RotateCrops { sites },
+                FarmPlan::Sow { plantings } | FarmPlan::SowWithSmallholder { plantings },
+            ) => {
+                !plantings.is_empty()
+                    && plantings
+                        .iter()
+                        .all(|planting| sites.contains(&(planting.site, planting.crop)))
+            }
+            (
                 cards::GrantedAction::ReclaimStableSites,
                 FarmPlan::ReplaceStablesWithFields { .. },
             ) => true,
@@ -546,7 +555,9 @@ impl Game {
                 })
                 .collect()
             }
-            cards::GrantedAction::Sow { .. } | cards::GrantedAction::SowFiveYearPlan => {
+            cards::GrantedAction::Sow { .. }
+            | cards::GrantedAction::RotateCrops { .. }
+            | cards::GrantedAction::SowFiveYearPlan => {
                 self.legal_sow_plans(player, stock, Some(action))
             }
             cards::GrantedAction::SowReducedGrain => {
@@ -2540,6 +2551,7 @@ impl Game {
                     plans.retain(|plan| !matches!(plan, FarmPlan::Build { .. }));
                 }
                 cards::GrantedAction::Sow { .. }
+                | cards::GrantedAction::RotateCrops { .. }
                 | cards::GrantedAction::SowReducedGrain
                 | cards::GrantedAction::SowFiveYearPlan => {
                     plans.extend(self.granted_farm_candidates_for_stock(

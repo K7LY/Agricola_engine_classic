@@ -580,6 +580,7 @@ impl Game {
                 | ImmediateCardOption::MedalCategory { .. }
                 | ImmediateCardOption::Receive { .. }
                 | ImmediateCardOption::ScheduleGoods { .. }
+                | ImmediateCardOption::HarvestCropRotatorField { .. }
                 | ImmediateCardOption::PlaceMail { .. } => true,
                 ImmediateCardOption::ReserveStableDeliveries { rounds } => {
                     available_stables.is_some_and(|pieces| rounds.len() <= pieces)
@@ -794,6 +795,14 @@ impl Game {
                 }
             }
             ImmediateCardOption::MedalCategory { .. } => {}
+            ImmediateCardOption::HarvestCropRotatorField { source } => {
+                self.choose_crop_rotator_harvest(
+                    player,
+                    activation_event_id,
+                    source,
+                    action_cause,
+                )?;
+            }
             ImmediateCardOption::Receive { goods } => self.queue_card_receipts(
                 source_card,
                 activation_event_id,
@@ -2567,6 +2576,17 @@ impl Game {
                                 source_activation_event_id,
                                 source_activation_event_id,
                                 receipts,
+                                pending.action_cause(),
+                            )?;
+                        }
+                        cards::Effect::HarvestGrainAndVegetableFields { source } => {
+                            self.queue_crop_rotator_harvest(
+                                crate::card_table::CardPlayHistory {
+                                    card: source,
+                                    owner: pending.player,
+                                    event_id: source_activation_event_id,
+                                    round: self.state.round,
+                                },
                                 pending.action_cause(),
                             )?;
                         }

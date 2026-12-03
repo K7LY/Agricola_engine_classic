@@ -522,6 +522,14 @@ pub(crate) struct TimingContext {
     matched_accumulation: Vec<crate::matched_accumulation::AccumulationChoice>,
     requested: Vec<Good>,
 }
+struct EmptiedCropReceipt<'a> {
+    sources: &'a [CropStackRef],
+    farm_before: &'a farm::Farm,
+    farm_after: &'a farm::Farm,
+    cards_before: &'a CardCropState,
+    cards_after: &'a CardCropState,
+}
+
 impl TimingContext {
     fn tax_collector_window(&self, owner: usize) -> bool {
         self.target() == Some(Target::CardPlay)
@@ -2196,22 +2204,24 @@ impl Game {
         ordinary + immediate
     }
 
-    fn owner_emptied_crop_fields(&self, owner: usize, context: &TimingContext) -> u32 {
+    fn emptied_crop_receipt<'a>(
+        &'a self,
+        owner: usize,
+        context: &'a TimingContext,
+    ) -> Option<EmptiedCropReceipt<'a>> {
         if context.target() != Some(Target::GoodsReceive)
             || context.boundary != Boundary::After
             || context.actor != Some(owner)
         {
-            return 0;
+            return None;
         }
-        let Some(receipt) = &context.goods_receipt else {
-            return 0;
-        };
+        let receipt = context.goods_receipt.as_ref()?;
         let sources = match &receipt.from {
             GoodsSource::CropField { player, source } if *player == owner => {
                 std::slice::from_ref(source)
             }
             GoodsSource::CropFields { player, sources } if *player == owner => sources.as_slice(),
-            _ => return 0,
+            _ => return None,
         };
         // Use the committing body's snapshots. Later reactions can change the
         // field again before the inventory receipt settles.
@@ -2238,15 +2248,150 @@ impl Game {
                     after_card_crops,
                     ..
                 }) if *player == owner => (before, after, before_card_crops, after_card_crops),
-                _ => return 0,
+                _ => return None,
             };
-        crate::crop_fields::emptied_crop_field_count(
+        Some(EmptiedCropReceipt {
             sources,
             farm_before,
             farm_after,
             cards_before,
             cards_after,
+        })
+    }
+
+    fn owner_emptied_crop_fields(&self, owner: usize, context: &TimingContext) -> u32 {
+        self.emptied_crop_receipt(owner, context)
+            .map_or(0, |receipt| {
+                crate::crop_fields::emptied_crop_field_count(
+                    receipt.sources,
+                    receipt.farm_before,
+                    receipt.farm_after,
+                    receipt.cards_before,
+                    receipt.cards_after,
+                )
+            })
+    }
+
+    fn emptied_cash_crop<'a>(
+        &'a self,
+        owner: usize,
+        context: &TimingContext,
+    ) -> Option<EmptiedCropReceipt<'a>> {
+        if context.target() != Some(Target::CropHarvest)
+            || context.boundary != Boundary::After
+            || context.actor != Some(owner)
+        {
+            return None;
+        }
+        let harvest = context.operation.event_id;
+        let mut recent = self.state.lifecycle_trace.iter().rev();
+        let paid_as_points = recent
+            .clone()
+            .take_while(|event| event.operation.event_id != harvest || event.boundary.is_some())
+            .any(|event| {
+                event.operation.parent_event_id == Some(harvest)
+                    && matches!(&event.result, Some(LifecycleResult::CardPoints { source, bonus_points })
+                        if source.card == CardId::CashCrop && source.owner == owner && *bonus_points > 0)
+            });
+        if !paid_as_points {
+            return None;
+        }
+        let event =
+            recent.find(|event| event.operation.event_id == harvest && event.boundary.is_none());
+        let Some(LifecycleResult::CropHarvest {
+            source,
+            source_player,
+            before,
+            after,
+            before_card_crops,
+            after_card_crops,
+            ..
+        }) = event.and_then(|event| event.result.as_ref())
+        else {
+            return None;
+        };
+        if *source_player != owner
+            || !matches!(
+                source,
+                CropStackRef::Card {
+                    card: CardId::CashCrop,
+                    ..
+                }
+            )
+        {
+            return None;
+        }
+        Some(EmptiedCropReceipt {
+            sources: std::slice::from_ref(source),
+            farm_before: before,
+            farm_after: after,
+            cards_before: before_card_crops,
+            cards_after: after_card_crops,
+        })
+    }
+
+    fn crop_rotation_sites(
+        &self,
+        owner: usize,
+        context: &TimingContext,
+    ) -> Vec<(SowSite, farm::Crop)> {
+        let Some(receipt) = self
+            .emptied_crop_receipt(owner, context)
+            .or_else(|| self.emptied_cash_crop(owner, context))
+        else {
+            return vec![];
+        };
+        let candidates = self.sow_candidates(owner, None);
+        let actor = &self.state.players[owner];
+        crate::crop_fields::emptied_crop_fields(
+            receipt.sources,
+            receipt.farm_before,
+            receipt.farm_after,
+            receipt.cards_before,
+            receipt.cards_after,
         )
+        .into_iter()
+        .filter_map(|(source, site, crop)| {
+            match source {
+                CropStackRef::Farm { cell, field, .. } => {
+                    if !matches!(actor.farm.cell(cell), farm::Cell::Field { id, .. } if *id == field)
+                        || !actor.farm.field_stacks(cell).is_empty()
+                    {
+                        return None;
+                    }
+                }
+                CropStackRef::Card {
+                    card,
+                    activation_event_id,
+                    ..
+                } => {
+                    let SowSite::Card { slot, .. } = site else {
+                        return None;
+                    };
+                    if !crate::crop_fields::is_card_field(card)
+                        || !self.active_card_cultivations(owner).iter().any(|sow| {
+                            sow.source.card() == card
+                                && sow.source.activation_event_id() == activation_event_id
+                        })
+                        || !actor.card_crops.empty(card, slot)
+                    {
+                        return None;
+                    }
+                }
+            }
+            let opposite = match crop {
+                farm::Crop::Grain => farm::Crop::Vegetable,
+                farm::Crop::Vegetable => farm::Crop::Grain,
+                _ => return None,
+            };
+            candidates
+                .iter()
+                .any(|candidate| candidate.site == site && candidate.crops.contains(&opposite))
+                .then_some((site, opposite))
+        })
+        .collect::<BTreeSet<_>>()
+        .into_iter()
+        .collect()
     }
 
     fn owner_grain_harvested_in_phase(&self, owner: usize, context: &TimingContext) -> u32 {
@@ -5148,6 +5293,11 @@ impl Game {
                         && self.family_took_one_accumulated_building_resource(owner, context),
                     owner_grain_harvested_in_phase: self
                         .owner_grain_harvested_in_phase(owner, context),
+                    crop_rotation_sites: if card == CardId::CropRotator {
+                        self.crop_rotation_sites(owner, context)
+                    } else {
+                        vec![]
+                    },
                     owner_emptied_crop_fields: if card == CardId::EdibleRoots {
                         self.owner_emptied_crop_fields(owner, context)
                     } else {
@@ -6043,6 +6193,12 @@ impl Game {
                         .card_table
                         .rule_source(owner, CardId::BountifulHarvest)
                         .is_none()
+                        && (self
+                            .state
+                            .card_table
+                            .rule_source(owner, CardId::CropRotator)
+                            .is_none()
+                            || self.emptied_cash_crop(owner, &context).is_none())
                 }))
         {
             return Ok(());
@@ -7445,6 +7601,7 @@ impl Game {
                                                 binding.owner(),
                                                 &frame.context,
                                             ),
+                                        crop_rotation_sites: vec![],
                                         owner_emptied_crop_fields: 0,
                                         room_marker_choices: &[],
                                         normal_family_feed_completed: self
@@ -18691,6 +18848,133 @@ mod tests {
             apply(game, command);
         }
         panic!("retained take did not finish");
+    }
+
+    #[test]
+    fn crop_rotator_harvests_each_field_once_and_resows_only_a_depleted_field() {
+        use crate::farm::{CellId, Crop, FarmPlan, Planting};
+        let card = CardId::CropRotator;
+        let mut game = fixture(0, [vec![card], vec![], vec![], vec![], vec![]]);
+        let single = CellId::new(2, 0).unwrap();
+        let paired = CellId::new(3, 0).unwrap();
+        let spare = CellId::new(4, 0).unwrap();
+        let farm = &mut game.state.players[0].farm;
+        *farm = farm
+            .plan(FarmPlan::Plow {
+                cells: vec![single, paired, spare],
+                source: crate::PlowSource::Ordinary,
+            })
+            .unwrap()
+            .0;
+        *farm = farm
+            .plan(FarmPlan::SowWithScarecrow {
+                plantings: vec![single, paired]
+                    .into_iter()
+                    .map(|cell| Planting {
+                        site: cell.into(),
+                        crop: Crop::Grain,
+                    })
+                    .collect(),
+                cell: paired,
+                smallholder: false,
+            })
+            .unwrap()
+            .0;
+        let stack = farm.field_stacks(single)[0].id;
+        farm.harvest_stack(stack).unwrap();
+        farm.harvest_stack(stack).unwrap();
+        game.state.players[0].inventory = goods(&[(Good::Food, 2), (Good::Vegetable, 1)]);
+
+        apply(
+            &mut game,
+            Command::Place {
+                player: 0,
+                worker: 0,
+                space: "occupation".into(),
+            },
+        );
+        until(&mut game, |g| {
+            g.state
+                .pending
+                .as_ref()
+                .is_some_and(|p| p.stage == Stage::ActionChoice)
+        });
+        apply(
+            &mut game,
+            Command::ChooseCard {
+                player: 0,
+                card,
+                cost: CostChoice::Resources,
+            },
+        );
+        until(&mut game, |g| g.timing_observation().is_some());
+        let timing = game.timing_observation().unwrap();
+        let [choice] = timing.choices.as_slice() else {
+            panic!("one rotation choice")
+        };
+        assert_eq!(choice.source_card, card);
+        assert_eq!(
+            choice.effect,
+            TimingEffect::GrantAction {
+                action: cards::GrantedAction::RotateCrops {
+                    sites: vec![(single.into(), Crop::Vegetable)]
+                },
+            }
+        );
+        assert_eq!(game.state.players[0].inventory.get(&Good::Grain), Some(&1));
+        apply(
+            &mut game,
+            Command::ChooseEffect {
+                player: 0,
+                key: choice.key,
+            },
+        );
+        let command = game
+            .legal_actions()
+            .into_iter()
+            .find(|command| {
+                matches!(command, Command::ChooseFarm { plan: FarmPlan::Sow { plantings }, .. }
+                if plantings == &[Planting { site: single.into(), crop: Crop::Vegetable }])
+            })
+            .expect("may sow only the opposite crop on the depleted field");
+        apply(&mut game, command);
+        for _ in 0..80 {
+            if game.immediate_card_choice_observation().is_some() {
+                break;
+            }
+            let next = game.recommend().unwrap();
+            apply(&mut game, next);
+        }
+        let choice = game.immediate_card_choice_observation().unwrap();
+        assert_eq!(choice.source_card, card);
+        assert_eq!(choice.options.len(), 2);
+        let chosen = choice.options.into_iter().nth(1).unwrap();
+        apply(
+            &mut game,
+            Command::ChooseImmediateCardEffect {
+                player: 0,
+                source_card: card,
+                option: chosen,
+            },
+        );
+        finish_retention_take(&mut game);
+        let farm = &game.state.players[0].farm;
+        assert_eq!(farm.field_stacks(single)[0].crop, Crop::Vegetable);
+        assert_eq!(farm.field_stacks(single)[0].count, 2);
+        assert_eq!(
+            farm.field_stacks(paired)
+                .iter()
+                .map(|stack| stack.count)
+                .collect::<Vec<_>>(),
+            [3, 2]
+        );
+        assert!(farm.field_stacks(spare).is_empty());
+        assert_eq!(game.state.players[0].inventory.get(&Good::Grain), Some(&2));
+        assert!(
+            !game.state.players[0]
+                .inventory
+                .contains_key(&Good::Vegetable)
+        );
     }
 
     #[test]

@@ -2614,8 +2614,6 @@ impl Game {
             if !harvest_reed && self.crop_good(player, source) == Ok(Good::Reed) {
                 continue;
             }
-            let first = queue.len();
-            let crop = self.operation("crop-harvest", Some(field_phase.event_id))?;
             if matches!(
                 source,
                 CropStackRef::Card {
@@ -2623,6 +2621,8 @@ impl Game {
                     ..
                 }
             ) {
+                let first = queue.len();
+                let crop = self.operation("crop-harvest", Some(field_phase.event_id))?;
                 Self::queue_operation(
                     queue,
                     phase,
@@ -2636,56 +2636,181 @@ impl Game {
                 }
                 continue;
             }
-            let receive = self.operation("goods-receive", Some(crop.event_id))?;
-            Self::queue_operation(
-                queue,
-                phase,
-                round,
-                &crop,
-                Some(player),
-                LifecycleEffect::HarvestCrop {
-                    player,
-                    source,
-                    receive_id: receive.event_id,
-                },
-            );
-            if matches!(
-                source,
-                CropStackRef::Card {
-                    card: CardId::LettucePatch,
-                    ..
-                }
-            ) {
-                queue.push_back(LifecycleStep::new(
-                    phase,
-                    round,
-                    &crop,
-                    None,
-                    Some(player),
-                    LifecycleEffect::AwaitHarvestUse {
-                        player,
-                        receipt: HarvestReceiptRef {
-                            source,
-                            harvest_event_id: crop.event_id,
-                        },
-                        receive_id: receive.event_id,
-                    },
-                ));
-            }
-            Self::queue_operation(
-                queue,
-                phase,
-                round,
-                &receive,
-                Some(player),
-                LifecycleEffect::ReceiveHarvest { player },
-            );
-            for step in queue.iter_mut().skip(first) {
-                step.event.subject = Some(LifecycleSubject::CropStack { source });
-            }
+            self.queue_crop_harvest(queue, phase, round, field_phase.event_id, player, source)?;
         }
         Ok(())
     }
+
+    fn queue_crop_harvest(
+        &mut self,
+        queue: &mut VecDeque<LifecycleStep>,
+        phase: Phase,
+        round: u8,
+        parent_event_id: u64,
+        player: usize,
+        source: CropStackRef,
+    ) -> Result<(), RuleError> {
+        let first = queue.len();
+        let crop = self.operation("crop-harvest", Some(parent_event_id))?;
+        let receive = self.operation("goods-receive", Some(crop.event_id))?;
+        Self::queue_operation(
+            queue,
+            phase,
+            round,
+            &crop,
+            Some(player),
+            LifecycleEffect::HarvestCrop {
+                player,
+                source,
+                receive_id: receive.event_id,
+            },
+        );
+        if matches!(
+            source,
+            CropStackRef::Card {
+                card: CardId::LettucePatch,
+                ..
+            }
+        ) {
+            queue.push_back(LifecycleStep::new(
+                phase,
+                round,
+                &crop,
+                None,
+                Some(player),
+                LifecycleEffect::AwaitHarvestUse {
+                    player,
+                    receipt: HarvestReceiptRef {
+                        source,
+                        harvest_event_id: crop.event_id,
+                    },
+                    receive_id: receive.event_id,
+                },
+            ));
+        }
+        Self::queue_operation(
+            queue,
+            phase,
+            round,
+            &receive,
+            Some(player),
+            LifecycleEffect::ReceiveHarvest { player },
+        );
+        for step in queue.iter_mut().skip(first) {
+            step.event.subject = Some(LifecycleSubject::CropStack { source });
+        }
+        Ok(())
+    }
+
+    pub(crate) fn queue_crop_rotator_harvest(
+        &mut self,
+        source: crate::card_table::CardPlayHistory,
+        cause: Option<ActionUseCause>,
+    ) -> Result<(), RuleError> {
+        if source.card != CardId::CropRotator
+            || !self
+                .state
+                .card_table
+                .successful_plays()
+                .any(|played| played == source)
+        {
+            return Err(RuleError::InvalidDecision(
+                "crop harvest requires the completed Crop Rotator play".into(),
+            ));
+        }
+        let mut fields = BTreeMap::<SowSite, Vec<CropStackRef>>::new();
+        for source_crop in self.harvest_sources(source.owner) {
+            if matches!(source_crop, CropStackRef::Card { card, .. } if !crate::crop_fields::is_card_field(card))
+                || !matches!(
+                    self.crop_good(source.owner, source_crop),
+                    Ok(Good::Grain | Good::Vegetable)
+                )
+            {
+                continue;
+            }
+            if let Some(site) = self.crop_site(source.owner, source_crop) {
+                fields.entry(site).or_default().push(source_crop);
+            }
+        }
+        let mut queue = VecDeque::new();
+        for crops in fields.into_values() {
+            if let [crop] = crops.as_slice() {
+                self.queue_crop_harvest(
+                    &mut queue,
+                    self.state.phase,
+                    self.state.round,
+                    source.event_id,
+                    source.owner,
+                    *crop,
+                )?;
+            } else {
+                let choice =
+                    self.operation("crop-rotator-harvest-choice", Some(source.event_id))?;
+                let options = crops
+                    .into_iter()
+                    .map(|source| ImmediateCardOption::HarvestCropRotatorField { source })
+                    .collect();
+                queue.push_back(LifecycleStep::new(
+                    self.state.phase,
+                    self.state.round,
+                    &choice,
+                    None,
+                    Some(source.owner),
+                    LifecycleEffect::AwaitImmediateCardChoice {
+                        player: source.owner,
+                        source_card: source.card,
+                        activation_event_id: source.event_id,
+                        options,
+                    },
+                ));
+            }
+        }
+        for step in &mut queue {
+            step.event.action_cause = cause;
+        }
+        queue.append(&mut self.state.lifecycle);
+        self.state.lifecycle = queue;
+        Ok(())
+    }
+
+    pub(crate) fn choose_crop_rotator_harvest(
+        &mut self,
+        player: usize,
+        activation_event_id: u64,
+        source: CropStackRef,
+        cause: Option<ActionUseCause>,
+    ) -> Result<(), RuleError> {
+        if self
+            .state
+            .card_table
+            .physical_rule_source(player, CardId::CropRotator)
+            .is_none_or(|source| source.activation_event_id != activation_event_id)
+            || !matches!(
+                self.crop_good(player, source),
+                Ok(Good::Grain | Good::Vegetable)
+            )
+        {
+            return Err(RuleError::InvalidDecision(
+                "Crop Rotator lost its selected field".into(),
+            ));
+        }
+        let mut queue = VecDeque::new();
+        self.queue_crop_harvest(
+            &mut queue,
+            self.state.phase,
+            self.state.round,
+            activation_event_id,
+            player,
+            source,
+        )?;
+        for step in &mut queue {
+            step.event.action_cause = cause;
+        }
+        queue.append(&mut self.state.lifecycle);
+        self.state.lifecycle = queue;
+        Ok(())
+    }
+
     pub(crate) fn queue_owner_field_and_breeding_harvest(
         &mut self,
         source: crate::card_table::CardPlayHistory,
@@ -7562,6 +7687,96 @@ mod tests {
         let event = game.allocate_id().unwrap();
         game.state.card_table.commit_play(prepared, event).unwrap();
         game
+    }
+
+    #[test]
+    fn crop_rotator_resows_cash_crop_after_its_final_points_harvest() {
+        let cash = CardId::CashCrop;
+        let rotator = CardId::CropRotator;
+        let active = [CardId::Academic, rotator, cash];
+        let mut game = work_end_fixture(4, 0);
+        game.state.card_table =
+            crate::card_table::CardTable::new([active.to_vec(), vec![], vec![], vec![], vec![]])
+                .unwrap();
+        for card in active {
+            let plan = game
+                .state
+                .card_table
+                .prepare_play(
+                    0,
+                    card,
+                    &Inventory::new(),
+                    cards::CostChoice::Resources,
+                    Some(0),
+                    4,
+                )
+                .unwrap();
+            let event = game.allocate_id().unwrap();
+            game.state.card_table.commit_play(plan, event).unwrap();
+        }
+        let field = SowSite::Card {
+            card: cash,
+            slot: 0,
+        };
+        let source = game.state.card_table.rule_source(0, cash).unwrap();
+        let crops = &mut game.state.players[0].card_crops;
+        let stack = crops.sow(source, 0, Crop::Grain, 0).unwrap();
+        crops.harvest(stack).unwrap();
+        crops.harvest(stack).unwrap();
+        game.state.players[0].inventory = goods(&[(Good::Vegetable, 1)]);
+
+        run_until(&mut game, "rotate-cash-harvest", |game| {
+            game.timing_observation().is_some()
+        });
+        let window = game.timing_observation().unwrap();
+        let [choice] = window.choices.as_slice() else {
+            panic!("expected a single rotation choice");
+        };
+        assert_eq!(choice.source_card, rotator);
+        assert_eq!(
+            choice.effect,
+            crate::rule_actions::TimingEffect::GrantAction {
+                action: cards::GrantedAction::RotateCrops {
+                    sites: vec![(field, Crop::Vegetable)]
+                },
+            }
+        );
+        assert_eq!(
+            game.state.players[0].inventory,
+            goods(&[(Good::Vegetable, 1)])
+        );
+        assert_eq!(
+            crate::earned_points::earned_card_points(
+                &game.state.trace,
+                &game.state.lifecycle_trace,
+                0
+            ),
+            1
+        );
+        game.apply(
+            "rotate-cash-accept",
+            Command::ChooseEffect {
+                player: 0,
+                key: choice.key,
+            },
+        )
+        .unwrap();
+        let planting = Planting {
+            site: field,
+            crop: Crop::Vegetable,
+        };
+        let command = game
+            .legal_actions()
+            .into_iter()
+            .find(|command| {
+                matches!(command, Command::ChooseFarm { plan: FarmPlan::Sow { plantings }, .. }
+                if plantings.as_slice() == std::slice::from_ref(&planting))
+            })
+            .expect("the same field accepts the opposite crop");
+        game.apply("rotate-cash-sow", command).unwrap();
+        run_until(&mut game, "rotate-cash-sown", |game| {
+            game.state.players[0].card_crops.goods() == goods(&[(Good::Vegetable, 2)])
+        });
     }
 
     #[test]
