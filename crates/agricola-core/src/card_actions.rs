@@ -11055,6 +11055,96 @@ mod tests {
         .0
     }
     #[test]
+    fn pi_field_shelter_houses_one_real_child_who_only_works_on_the_four_printed_spaces() {
+        let mut game = fixture();
+        let shelter = CardId::ShelterInTheField;
+        game.state.card_table =
+            CardTable::new([vec![shelter], vec![], vec![], vec![], vec![]]).unwrap();
+        let cost = CostChoice::ResourceAlternative {
+            goods: goods(&[(Good::Clay, 3), (Good::Reed, 1)]),
+        };
+        assert!(
+            game.card_choices_for_card_at(0, "major_or_minor", shelter)
+                .is_empty()
+        );
+        game.state.players[0].farm = farm_with_planted_fields();
+        acquire(&mut game, shelter, cost);
+        assert_eq!(game.state.players[0].family_count(), 2);
+        assert_eq!(game.vacant_family_rooms(0), 1);
+        game.state.current_player = Some(0);
+        game.state.round = 5;
+        crate::set_current_round_space_for_test(&mut game, "family_growth_then_minor");
+        apply(
+            &mut game,
+            Command::Place {
+                player: 0,
+                worker: 1,
+                space: "family_growth_then_minor".into(),
+            },
+        );
+        run_until(&mut game, |g| {
+            g.state.players[0].field_shelter_resident.is_some()
+        });
+        assert_eq!(game.state.players[0].field_shelter_resident, Some(2));
+        assert!(game.state.players[0].newborns.contains(&2));
+        assert_eq!(game.state.players[0].family_count(), 3);
+        assert_eq!(game.vacant_family_rooms(0), 0);
+        run_until(&mut game, |g| {
+            g.state.pending.is_none() && g.state.lifecycle.is_empty()
+        });
+        let mut game: Game = serde_json::from_str(&serde_json::to_string(&game).unwrap()).unwrap();
+        let farm = &game.state.players[0].farm;
+        let room = farm.legal_room_cells()[0];
+        game.state.players[0].farm = farm
+            .plan(FarmPlan::Build {
+                rooms: vec![room],
+                stables: vec![],
+            })
+            .unwrap()
+            .0;
+        assert_eq!(game.vacant_family_rooms(0), 1);
+        assert_eq!(game.state.players[0].field_shelter_resident, Some(2));
+        let worker = WorkerRef::Family { index: 2 };
+        game.state.current_player = Some(0);
+        game.state.players[0].newborns.remove(&2);
+        game.state.players[0].workers[2] = None;
+        for (seat, space) in [
+            (1, "grain_seeds"),
+            (2, "vegetable"),
+            (3, "plow_field"),
+            (4, "sow_and_bake"),
+        ] {
+            if !game.state.spaces.iter().any(|action| action.id == space) {
+                game.state.spaces.push(round_space(space));
+            }
+            game.state.players[seat].workers[0] = Some(space.into());
+        }
+        assert!(!game.has_work_turn_opportunity(0));
+        assert!(!game.card_person_eligible(0, worker, CardId::GoldenEarring));
+        assert!(game.placement_permission(0, worker, "forest").is_err());
+        game.state.players[1].workers[0] = None;
+        let collect = Command::Place {
+            player: 0,
+            worker: 2,
+            space: "grain_seeds".into(),
+        };
+        assert!(game.legal_actions().contains(&collect));
+        let grain = game.state.players[0]
+            .inventory
+            .get(&Good::Grain)
+            .copied()
+            .unwrap_or(0);
+        apply(&mut game, collect);
+        run_until(&mut game, |g| {
+            g.state.pending.is_none() && g.state.lifecycle.is_empty()
+        });
+        assert_eq!(
+            game.state.players[0].inventory.get(&Good::Grain),
+            Some(&(grain + 1))
+        );
+    }
+
+    #[test]
     fn each_of_the_ten_majors_activates_through_staged_card_play() {
         for card in CardId::ALL
             .into_iter()

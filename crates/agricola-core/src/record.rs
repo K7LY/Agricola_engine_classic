@@ -165,6 +165,8 @@ pub enum RecordDecision {
         source_card: CardId,
         #[serde(skip_serializing_if = "Option::is_none")]
         backyard_corner: Option<crate::farm::CellId>,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        field_shelter: bool,
     },
     ReturnChoirBoyResource {
         player: usize,
@@ -507,6 +509,8 @@ impl<'de> Deserialize<'de> for RecordDecision {
                 source_card: CardId,
                 #[serde(default)]
                 backyard_corner: Option<crate::farm::CellId>,
+                #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+                field_shelter: bool,
             },
             ReturnChoirBoyResource {
                 player: usize,
@@ -852,10 +856,12 @@ impl<'de> Deserialize<'de> for RecordDecision {
                 player,
                 source_card,
                 backyard_corner,
+                field_shelter,
             } => Self::GrowAdultFamily {
                 player,
                 source_card,
                 backyard_corner,
+                field_shelter,
             },
             Input::ReturnChoirBoyResource {
                 player,
@@ -1629,10 +1635,12 @@ impl Game {
                 player,
                 source,
                 backyard_corner,
+                field_shelter,
             } => RecordDecision::GrowAdultFamily {
                 player: *player,
                 source_card: source.card(),
                 backyard_corner: *backyard_corner,
+                field_shelter: *field_shelter,
             },
             Command::ActivateTemporaryGuest {
                 player,
@@ -2229,9 +2237,11 @@ impl RecordDecision {
                 player,
                 source_card,
                 backyard_corner,
+                field_shelter,
             } => Command::GrowAdultFamily {
                 player: *player,
                 backyard_corner: *backyard_corner,
+                field_shelter: *field_shelter,
                 source: game
                     .state
                     .card_table

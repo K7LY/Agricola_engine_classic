@@ -23,6 +23,11 @@ pub enum FamilyGrowthOrigin {
 pub enum FamilyGrowthDestination {
     Supply,
     ReedHutResident,
+    FieldShelter {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        backyard_corner: Option<farm::CellId>,
+        reed_hut: bool,
+    },
     Backyard {
         corner: farm::CellId,
         reed_hut: bool,
@@ -32,7 +37,9 @@ impl FamilyGrowthDestination {
     pub(crate) fn uses_reed_hut(self) -> bool {
         matches!(
             self,
-            Self::ReedHutResident | Self::Backyard { reed_hut: true, .. }
+            Self::ReedHutResident
+                | Self::FieldShelter { reed_hut: true, .. }
+                | Self::Backyard { reed_hut: true, .. }
         )
     }
 }
@@ -1282,6 +1289,8 @@ pub(crate) enum LifecycleEffect {
         source: RuleSource,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         backyard_corner: Option<farm::CellId>,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        field_shelter: bool,
     },
     TransferIrrigationSeeds {
         quote: crate::irrigation::IrrigationQuote,
@@ -2432,7 +2441,7 @@ impl Game {
         };
         self.growth_destinations_with_room_quota(player, person, room_rule, count, count)
     }
-    fn growth_destinations_with_room_quota(
+    pub(crate) fn growth_destinations_with_room_quota(
         &self,
         player: usize,
         person: Option<WorkerRef>,
@@ -2466,28 +2475,49 @@ impl Game {
             room_rule == cards::FamilyGrowthRoomRule::Ordinary
                 && self.next_growth_without_room_source(player).is_some(),
         );
-        if room_rule.requires_room()
-            && room_quota > rooms_without_new_backyard + extra_room_exception
-        {
-            return self
-                .backyard_growth_corners(player)
-                .into_iter()
-                .flat_map(|corner| {
-                    [(false, supply_available), (true, reed_hut_available)]
-                        .into_iter()
-                        .filter_map(move |(reed_hut, available)| {
-                            available
-                                .then_some(FamilyGrowthDestination::Backyard { corner, reed_hut })
-                        })
-                })
-                .collect();
-        }
+        let needed = if room_rule.requires_room() {
+            room_quota.saturating_sub(rooms_without_new_backyard + extra_room_exception)
+        } else {
+            0
+        };
+        let corners = if needed > 0 {
+            self.backyard_growth_corners(player)
+        } else {
+            vec![]
+        };
+        let shelter = self.shelter_room_free(player);
         let mut destinations = Vec::new();
-        if supply_available {
-            destinations.push(FamilyGrowthDestination::Supply);
-        }
-        if reed_hut_available {
-            destinations.push(FamilyGrowthDestination::ReedHutResident);
+        for (reed_hut, available) in [(false, supply_available), (true, reed_hut_available)] {
+            if !available {
+                continue;
+            }
+            if needed == 0 {
+                destinations.push(if reed_hut {
+                    FamilyGrowthDestination::ReedHutResident
+                } else {
+                    FamilyGrowthDestination::Supply
+                });
+            }
+            if needed == 1 {
+                destinations.extend(
+                    corners
+                        .iter()
+                        .map(|&corner| FamilyGrowthDestination::Backyard { corner, reed_hut }),
+                );
+            }
+            if shelter && needed <= 1 {
+                destinations.push(FamilyGrowthDestination::FieldShelter {
+                    backyard_corner: None,
+                    reed_hut,
+                });
+            } else if shelter && needed == 2 && count >= 2 {
+                destinations.extend(corners.iter().map(|&corner| {
+                    FamilyGrowthDestination::FieldShelter {
+                        backyard_corner: Some(corner),
+                        reed_hut,
+                    }
+                }));
+            }
         }
         destinations
     }
@@ -2869,9 +2899,20 @@ impl Game {
             actor.workers.push(newborn_location);
             actor.newborns.insert(worker);
         }
-        if let FamilyGrowthDestination::Backyard { corner, .. } = destination {
-            let resident = newborn_workers[room_quota as usize - 1];
-            self.admit_backyard_resident(pending.player, resident, corner)?;
+        let last_required = newborn_workers[room_quota as usize - 1];
+        match destination {
+            FamilyGrowthDestination::FieldShelter {
+                backyard_corner, ..
+            } => {
+                self.state.players[pending.player].field_shelter_resident = Some(last_required);
+                if let Some(corner) = backyard_corner {
+                    self.admit_backyard_resident(pending.player, last_required - 1, corner)?;
+                }
+            }
+            FamilyGrowthDestination::Backyard { corner, .. } => {
+                self.admit_backyard_resident(pending.player, last_required, corner)?
+            }
+            _ => {}
         }
         if origin
             == (FamilyGrowthOrigin::CardEffect {
@@ -4527,8 +4568,10 @@ impl Game {
                 player,
                 source,
                 backyard_corner,
+                field_shelter,
             } => {
-                let fact = self.grow_adult_family_body(player, source, backyard_corner)?;
+                let fact =
+                    self.grow_adult_family_body(player, source, backyard_corner, field_shelter)?;
                 step.event.result = Some(LifecycleResult::FamilyGrowth {
                     fact,
                     prior_work_trace_len: self.state.trace.len(),
@@ -8414,6 +8457,7 @@ impl Game {
     pub(crate) fn vacant_family_rooms(&self, player: usize) -> u32 {
         let actor = &self.state.players[player];
         (self.family_room_capacity_in_home(player)
+            + u32::from(self.shelter_room_free(player))
             + u32::from(
                 actor.backyard_residence.is_some()
                     || !self.backyard_growth_corners(player).is_empty(),

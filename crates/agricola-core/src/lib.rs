@@ -2,7 +2,7 @@
 //!
 //! This is deliberately not a complete Agricola engine. Unsupported action
 //! branches remain visible and reject execution. The trace exposes extension
-//! points. Ten majors and 884 handcards execute through explicit effects;
+//! points. Ten majors and 885 handcards execute through explicit effects;
 //! the remaining physical cards are dealt but reject unsupported play.
 
 use serde::{Deserialize, Serialize};
@@ -36,6 +36,7 @@ pub mod crop_storage;
 pub use crop_storage::{StoredCropConversionMethod, StoredCropConversionQuote};
 mod contortionist;
 mod east_india_company;
+mod field_shelter;
 pub mod individual_feeding;
 pub mod irrigation;
 pub mod late_sleep;
@@ -341,6 +342,8 @@ pub enum Command {
         source: crate::occupation_sources::RuleSource,
         #[serde(skip_serializing_if = "Option::is_none")]
         backyard_corner: Option<farm::CellId>,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        field_shelter: bool,
     },
     ReturnChoirBoyResource {
         player: usize,
@@ -648,6 +651,8 @@ impl<'de> Deserialize<'de> for Command {
                 source: crate::occupation_sources::RuleSource,
                 #[serde(default)]
                 backyard_corner: Option<farm::CellId>,
+                #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+                field_shelter: bool,
             },
             ReturnChoirBoyResource {
                 player: usize,
@@ -955,10 +960,12 @@ impl<'de> Deserialize<'de> for Command {
                 player,
                 source,
                 backyard_corner,
+                field_shelter,
             } => Self::GrowAdultFamily {
                 player,
                 source,
                 backyard_corner,
+                field_shelter,
             },
             Input::VegetableSellerLoan { player, action } => {
                 Self::VegetableSellerLoan { player, action }
@@ -1536,6 +1543,8 @@ pub struct Player {
     pub family_absences: BTreeMap<usize, FamilyAbsence>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub backyard_residence: Option<BackyardResidence>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub field_shelter_resident: Option<usize>,
     pub newborns: BTreeSet<usize>,
     pub guest_workers: Vec<GuestWorker>,
     pub reed_hut_resident: Option<ReedHutResident>,
@@ -2372,6 +2381,7 @@ impl Game {
                 workers: vec![None; WORKERS_PER_PLAYER],
                 family_absences: BTreeMap::new(),
                 backyard_residence: None,
+                field_shelter_resident: None,
                 farm: Farm::new(),
                 raspberries: None,
                 islands_food: None,
@@ -2602,8 +2612,9 @@ impl Game {
                 player,
                 source,
                 backyard_corner,
+                field_shelter,
             } => {
-                self.grow_adult_family(*player, *source, *backyard_corner)?;
+                self.grow_adult_family(*player, *source, *backyard_corner, *field_shelter)?;
                 Vec::new()
             }
             Command::VegetableSellerLoan { player, action } => {
@@ -4609,6 +4620,7 @@ impl Game {
             self.validate_family_absences(player)?;
             self.validate_family_retirement(player, actor)?;
             self.validate_backyard_residence(player)?;
+            self.validate_field_shelter_resident(player)?;
             if let Some(patch) = &actor.raspberries {
                 patch.validate(self, player)?;
             }

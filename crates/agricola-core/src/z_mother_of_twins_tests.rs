@@ -664,7 +664,10 @@ fn z_mother_of_twins_reed_hut_supply_suppresses_twins_but_admission_uses_five_di
                 assert_eq!(facts(&game)[0].newborn_workers, vec![3, 4]);
                 assert!(facts(&game)[0].reed_hut_admission.is_some());
             }
-            FamilyGrowthDestination::Backyard { .. } => unreachable!("fixture has no Backyard"),
+            FamilyGrowthDestination::Backyard { .. }
+            | FamilyGrowthDestination::FieldShelter { .. } => {
+                unreachable!("fixture has no card room")
+            }
         }
     }
 }

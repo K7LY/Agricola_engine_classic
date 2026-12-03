@@ -166,12 +166,14 @@ impl Player {
                 .count()
     }
     pub(crate) fn room_occupant_count(&self) -> usize {
-        self.family_count()
-            + self
-                .guest_workers
-                .iter()
-                .filter(|guest| guest.is_room_resident())
-                .count()
+        self.family_count().saturating_sub(usize::from(
+            self.field_shelter_resident
+                .is_some_and(|index| self.family_present(index)),
+        )) + self
+            .guest_workers
+            .iter()
+            .filter(|guest| guest.is_room_resident())
+            .count()
     }
     pub(crate) fn people(&self) -> Vec<WorkerRef> {
         self.family_worker_indexes()
@@ -555,6 +557,22 @@ impl Game {
         worker: WorkerRef,
     ) -> Result<WorkerAvailability, RuleError> {
         let basic = self.unrestricted_person_availability(player, worker)?;
+        if basic.is_available()
+            && self.is_shelter_worker(player, worker)
+            && !self.shelter_work_available(player, worker)
+            && let Some(source) = self
+                .state
+                .card_table
+                .physical_rule_source(player, CardId::ShelterInTheField)
+        {
+            return Ok(WorkerAvailability::CardRestricted {
+                source: WorkerRestrictionSource {
+                    card: source.card,
+                    owner: player,
+                    activation_event_id: source.activation_event_id,
+                },
+            });
+        }
         if basic.is_available()
             && let Some(source) = self.hired_guest_debt(player)
             && self.state.players[player]
