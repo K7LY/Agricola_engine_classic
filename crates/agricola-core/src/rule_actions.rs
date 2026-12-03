@@ -5051,6 +5051,21 @@ impl Game {
         {
             return Ok(None);
         }
+        if card == CardId::MasterStableman
+            && !self.state.pending.as_ref().is_some_and(|pending| {
+                pending.player == owner
+                    && pending.action_cause() == context.action_cause
+                    && pending.take_event_id == Some(context.operation.event_id)
+                    && matches!(pending.worker, WorkerRef::Family { .. })
+                    && (pending.action_use.placement.is_some()
+                        || pending.action_use.movement.is_some())
+                    && self.state.spaces.iter().any(|space| {
+                        space.id == pending.space && animal_actions::has_animals(&space.refill)
+                    })
+            })
+        {
+            return Ok(None);
+        }
         if card == CardId::GemHunter
             && !self.state.spaces.iter().any(|space| {
                 context.action_space.as_deref() == Some(space.id.as_str())
@@ -18848,6 +18863,81 @@ mod tests {
             apply(game, command);
         }
         panic!("retained take did not finish");
+    }
+
+    #[test]
+    fn master_stableman_builds_two_reduced_cost_stables_before_taking_animals() {
+        use crate::farm::FarmPlan;
+        let card = CardId::MasterStableman;
+        let mut game = fixture(0, [vec![card], vec![], vec![], vec![], vec![]]);
+        activate(&mut game, 0, card);
+        crate::set_current_round_space_for_test(&mut game, "sheep");
+        game.state
+            .spaces
+            .iter_mut()
+            .find(|space| space.id == "sheep")
+            .unwrap()
+            .accumulation = goods(&[(Good::Sheep, 2)]);
+        game.state.players[0].inventory = goods(&[(Good::Wood, 2)]);
+
+        let mut singleton = game.clone();
+        singleton
+            .state
+            .spaces
+            .iter_mut()
+            .find(|space| space.id == "sheep")
+            .unwrap()
+            .accumulation = goods(&[(Good::Sheep, 1)]);
+        begin_retention_take(&mut singleton, "sheep");
+        finish_retention_take(&mut singleton);
+        assert_eq!(
+            singleton.state.players[0].inventory.get(&Good::Wood),
+            Some(&2)
+        );
+        assert_eq!(singleton.state.players[0].farm.used_stable_pieces(), 0);
+
+        begin_retention_take(&mut game, "sheep");
+        until(&mut game, |g| g.timing_observation().is_some());
+        let timing = game.timing_observation().unwrap();
+        let [choice] = timing.choices.as_slice() else {
+            panic!("one Master Stableman choice")
+        };
+        assert_eq!(choice.source_card, card);
+        assert_eq!(timing.boundary, Boundary::Before);
+        assert_eq!(timing.operation.target, "goods-take");
+        apply(
+            &mut game,
+            Command::ChooseEffect {
+                player: 0,
+                key: choice.key,
+            },
+        );
+        let pair = game.legal_actions().into_iter().find(|command| {
+            matches!(command, Command::ChooseFarm { plan: FarmPlan::Build { rooms, stables }, .. }
+                if rooms.is_empty() && stables.len() == 2)
+        }).expect("both stables can be built with two Wood");
+        apply(&mut game, pair);
+        finish_retention_take(&mut game);
+        assert_eq!(game.state.players[0].farm.used_stable_pieces(), 2);
+        assert_eq!(game.state.players[0].inventory, goods(&[(Good::Sheep, 2)]));
+        let built =
+            game.state
+                .trace
+                .iter()
+                .position(|event| {
+                    event.stage == Stage::FarmBody && event.farm.as_ref().is_some_and(|fact| {
+                        matches!(&fact.plan, FarmPlan::Build { stables, .. } if stables.len() == 2)
+                            && fact.cost == goods(&[(Good::Wood, 2)])
+                    })
+                })
+                .unwrap();
+        let taken = game
+            .state
+            .trace
+            .iter()
+            .position(|event| event.stage == Stage::GoodsTakeBody)
+            .unwrap();
+        assert!(built < taken);
     }
 
     #[test]

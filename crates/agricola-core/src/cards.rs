@@ -1024,6 +1024,7 @@ pub enum AbilityEffect {
     GemHunter,
     RemodelBeforeRenovation,
     CovetousFarmer,
+    StablemanBeforeAnimalTake,
     RotateCrops,
     ChooseMoochPeer,
     ClaimMinerStone,
@@ -1298,6 +1299,9 @@ pub enum GrantedAction {
     },
     StableDelivery {
         cost: Inventory,
+    },
+    BuildUpToTwoStables {
+        wood_each: u8,
     },
     CopyExtension {
         maximum_rooms: u32,
@@ -3538,7 +3542,9 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
         CardId::ShepherdsPipe => (CardKind::MinorImprovement, Inventory::new(), 0, 0),
         CardId::AnimalKeeper => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::Stablemaster => (CardKind::Occupation, Inventory::new(), 0, 0),
-        CardId::Shepherd => (CardKind::Occupation, Inventory::new(), 0, 0),
+        CardId::Shepherd | CardId::MasterStableman => {
+            (CardKind::Occupation, Inventory::new(), 0, 0)
+        }
         CardId::Engineer => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::BreadCarrier => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::Mailman => (CardKind::Occupation, Inventory::new(), 0, 0),
@@ -5316,6 +5322,13 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
                 payment: goods(&[(Clay, 1)]),
                 reward: goods(&[(Food, 2)]),
             };
+            d.abilities.push(a);
+        }
+        CardId::MasterStableman => {
+            let mut a = ability(Target::GoodsTake, Selector::Owner, vec![]);
+            a.trigger.boundary = Boundary::Before;
+            a.execution = Execution::Optional;
+            a.effect = AbilityEffect::StablemanBeforeAnimalTake;
             d.abilities.push(a);
         }
         CardId::GemHunter => {
@@ -15856,6 +15869,19 @@ pub fn trigger_effect(
             Effect::ChooseReceive {
                 source: id,
                 options,
+            }
+        }
+        AbilityEffect::StablemanBeforeAnimalTake => {
+            let animals: u64 = [Good::Sheep, Good::Boar, Good::Cattle]
+                .into_iter()
+                .map(|good| u64::from(ctx.taken_from_action_space.get(&good).copied().unwrap_or(0)))
+                .sum();
+            if animals < 2 {
+                return Ok(None);
+            }
+            Effect::GrantAction {
+                source: id,
+                action: GrantedAction::BuildUpToTwoStables { wood_each: 1 },
             }
         }
         AbilityEffect::GemHunter => {

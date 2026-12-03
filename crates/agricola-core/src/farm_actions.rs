@@ -340,6 +340,10 @@ impl Game {
                     ) > 0
             }
             (
+                cards::GrantedAction::BuildUpToTwoStables { .. },
+                FarmPlan::Build { rooms, stables },
+            ) => rooms.is_empty() && !stables.is_empty() && stables.len() <= 2,
+            (
                 cards::GrantedAction::BuildRoom {
                     forbidden_material, ..
                 }
@@ -559,6 +563,22 @@ impl Game {
             | cards::GrantedAction::RotateCrops { .. }
             | cards::GrantedAction::SowFiveYearPlan => {
                 self.legal_sow_plans(player, stock, Some(action))
+            }
+            cards::GrantedAction::BuildUpToTwoStables { .. } => {
+                let cells = actor.farm.legal_stable_cells();
+                let plan = |stables| FarmPlan::Build {
+                    rooms: vec![],
+                    stables,
+                };
+                let mut choices: Vec<_> = cells.iter().map(|&cell| plan(vec![cell])).collect();
+                for (index, &first) in cells.iter().enumerate() {
+                    choices.extend(
+                        cells[index + 1..]
+                            .iter()
+                            .map(|&second| plan(vec![first, second])),
+                    );
+                }
+                choices
             }
             cards::GrantedAction::SowReducedGrain => {
                 self.legal_sow_plans(player, &Self::grain_sowing_stock(stock), Some(action))
@@ -785,13 +805,24 @@ impl Game {
             wood: stables * amount,
         })
     }
-    fn stable_wood_cost(&self, player: usize, stable_count: usize) -> u32 {
+    fn stable_wood_cost(
+        &self,
+        player: usize,
+        stable_count: usize,
+        grant: Option<&cards::GrantedAction>,
+    ) -> u32 {
         let free =
             usize::from(stable_count > 0 && self.sawhorse_unused_activation(player).is_some());
         let discount = self
-            .gimlet_stable_discount(player, stable_count, None)
+            .gimlet_stable_discount(player, stable_count, grant)
             .map_or(0, |usage| usage.wood);
-        (stable_count - free) as u32 * 2 - discount
+        let wood_each = match grant.map(cards::GrantedAction::base_action) {
+            Some(cards::GrantedAction::BuildUpToTwoStables { wood_each, .. }) => {
+                u32::from(*wood_each)
+            }
+            _ => 2,
+        };
+        ((stable_count - free) as u32 * wood_each).saturating_sub(discount)
     }
 
     fn construction_discount_cost(
@@ -1158,7 +1189,10 @@ impl Game {
                         if let Some(cost) = grant.and_then(cards::GrantedAction::fixed_cost) {
                             cost.clone()
                         } else {
-                            goods(&[(Good::Wood, self.stable_wood_cost(player, stables.len()))])
+                            goods(&[(
+                                Good::Wood,
+                                self.stable_wood_cost(player, stables.len(), grant),
+                            )])
                         }
                     }
                     FarmPlan::Fence { .. } => self
@@ -1292,7 +1326,8 @@ impl Game {
                     .expect("valid base choice")
             })
             .collect();
-        let stable_wood_costs = std::array::from_fn(|count| self.stable_wood_cost(player, count));
+        let stable_wood_costs =
+            std::array::from_fn(|count| self.stable_wood_cost(player, count, None));
         let stable_choices = (0..=self.available_stable_pieces(player, farm, None))
             .map(|count| {
                 cards::wood_replacement_choices(
@@ -1373,6 +1408,7 @@ impl Game {
                         | cards::GrantedAction::BuildStable { .. }
                         | cards::GrantedAction::BuildBeeStable
                         | cards::GrantedAction::StableDelivery { .. }
+                        | cards::GrantedAction::BuildUpToTwoStables { .. }
                         | cards::GrantedAction::BuildRoom { .. }
                         | cards::GrantedAction::BuildRoomAtOrdinaryCost { .. }
                         | cards::GrantedAction::BuildRoomAfterRenovation { .. }
@@ -1455,7 +1491,7 @@ impl Game {
                 (0..=4)
                     .map(|count| {
                         cards::wood_replacement_choices(
-                            &goods(&[(Good::Wood, self.stable_wood_cost(player, count))]),
+                            &goods(&[(Good::Wood, self.stable_wood_cost(player, count, grant))]),
                             &owned,
                         )
                         .into_iter()
@@ -2006,7 +2042,10 @@ impl Game {
                     );
                 }
                 let stable_cost = cards::quote_wood_replacement(
-                    goods(&[(Good::Wood, self.stable_wood_cost(player, stables.len()))]),
+                    goods(&[(
+                        Good::Wood,
+                        self.stable_wood_cost(player, stables.len(), grant),
+                    )]),
                     wood_substitution,
                     &owned,
                 )
@@ -2560,7 +2599,8 @@ impl Game {
                         &actor.inventory,
                     ));
                 }
-                cards::GrantedAction::SplitPastures { .. } => {
+                cards::GrantedAction::SplitPastures { .. }
+                | cards::GrantedAction::BuildUpToTwoStables { .. } => {
                     plans =
                         self.granted_farm_candidates_for_stock(player, action, &actor.inventory);
                 }
