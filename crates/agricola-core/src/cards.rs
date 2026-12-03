@@ -4556,6 +4556,7 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
         CardId::Brickyard => (CardKind::MinorImprovement, Inventory::new(), 2, 0),
         CardId::Camembert => (CardKind::MinorImprovement, Inventory::new(), 2, 1),
         CardId::CoffeeBreak => (CardKind::MinorImprovement, goods(&[(Clay, 1)]), 0, 1),
+        CardId::EncirclingWall => (CardKind::MinorImprovement, goods(&[(Stone, 4)]), 0, 2),
         CardId::Chocolade => (CardKind::MinorImprovement, Inventory::new(), 0, 0),
         CardId::Chameleon => (CardKind::MinorImprovement, goods(&[(Sheep, 1)]), 0, 0),
         CardId::FishPond => (CardKind::MinorImprovement, goods(&[(Clay, 1)]), 0, 0),
@@ -12004,6 +12005,7 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
         | CardId::Camembert
         | CardId::Chocolade
         | CardId::CoffeeBreak
+        | CardId::EncirclingWall
         | CardId::PigWallow
         | CardId::MiniPasture
         | CardId::Lover
@@ -16356,6 +16358,7 @@ pub fn on_play_with_facts(
         )),
         CardId::HedgeMaster => Some((GrantedAction::Fence, true)),
         CardId::MiniPasture => Some((GrantedAction::FenceSingleSpace, false)),
+        CardId::EncirclingWall => Some((GrantedAction::FenceSingleSpaceOnly, true)),
         CardId::Apprenticeship if facts.uniquely_fewest_occupations => Some((
             GrantedAction::PlayCard {
                 occupation_food_cost: 0,

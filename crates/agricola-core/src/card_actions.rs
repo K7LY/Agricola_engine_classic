@@ -7958,6 +7958,46 @@ mod tests {
     }
 
     #[test]
+    fn fr_encircling_wall_optionally_fences_exactly_one_cell_without_wood() {
+        let card = CardId::EncirclingWall;
+        let mut game = fixture();
+        game.state.card_table =
+            CardTable::new([vec![card], vec![], vec![], vec![], vec![]]).unwrap();
+        game.state.players[0].inventory = goods(&[(Good::Stone, 4)]);
+        apply(
+            &mut game,
+            Command::Place {
+                player: 0,
+                worker: 0,
+                space: "starting_player".into(),
+            },
+        );
+        let play = Command::ChooseCard {
+            player: 0,
+            card,
+            cost: CostChoice::Resources,
+        };
+        run_until(&mut game, |g| g.legal_actions().contains(&play));
+        apply(&mut game, play);
+        let is_fence = |cmd: &Command| matches!(cmd, Command::ChooseFarm { plan: FarmPlan::Fence { edges }, .. } if edges.len() == 4);
+        run_until(&mut game, |g| g.legal_actions().iter().any(is_fence));
+        assert!(
+            game.legal_actions()
+                .contains(&Command::FinishAction { player: 0 })
+        );
+        let fence = game.legal_actions().into_iter().find(is_fence).unwrap();
+        apply(&mut game, fence);
+        run_until(&mut game, |g| {
+            g.state.pending.is_none() && g.state.lifecycle.is_empty()
+        });
+        assert_eq!(game.state.players[0].farm.pastures().len(), 1);
+        assert_eq!(game.state.players[0].farm.pastures()[0].cells.len(), 1);
+        assert_eq!(game.state.players[0].inventory.get(&Good::Stone), None);
+        assert_eq!(game.state.players[0].inventory.get(&Good::Wood), None);
+        assert_eq!(game.calculate_outcome().scores[0].cards, 2);
+    }
+
+    #[test]
     fn fr_chocolade_food_pays_only_occupation_charges() {
         let card = CardId::Chocolade;
         let occupation = CardId::Woodcutter;
