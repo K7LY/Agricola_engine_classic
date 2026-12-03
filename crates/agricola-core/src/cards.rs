@@ -675,6 +675,7 @@ pub enum Duration {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Quantity {
+    BySourceStock,
     ByOccupiedFishingNeighborhood,
     TakeMinimumShortfall {
         good: Good,
@@ -782,6 +783,7 @@ pub struct QuantityThreshold {
 impl Quantity {
     fn resolve(self, ctx: &TriggerContext<'_>) -> u32 {
         match self {
+            Self::BySourceStock => ctx.card_facts.finite_stock_remaining,
             Self::ByOccupiedFishingNeighborhood => ctx.card_facts.occupied_fishing_neighborhood,
             Self::Fixed { amount } => amount,
             Self::ByRoundsAfterPlay { first_three } => ctx
@@ -3732,6 +3734,12 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
             0,
             0,
         ),
+        CardId::JeneverDistillery => (
+            CardKind::MinorImprovement,
+            goods(&[(Clay, 3), (Stone, 1)]),
+            0,
+            1,
+        ),
         CardId::Towhead => (CardKind::MinorImprovement, goods(&[(Food, 1)]), 0, 0),
         CardId::LoveGarden => (CardKind::MinorImprovement, goods(&[(Food, 2)]), 0, 0),
         CardId::LionsMound => (CardKind::MinorImprovement, goods(&[(Clay, 5)]), 0, 1),
@@ -5284,6 +5292,22 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
                 };
                 d.abilities.push(empty);
             }
+        }
+        CardId::JeneverDistillery => {
+            let mut income = ability(
+                Target::HarvestField,
+                Selector::Owner,
+                vec![Gain {
+                    good: Food,
+                    quantity: Quantity::BySourceStock,
+                }],
+            );
+            income.trigger.boundary = Boundary::During;
+            income.condition = Condition::CardStockCount {
+                minimum: 1,
+                maximum: None,
+            };
+            d.abilities.push(income);
         }
         CardId::OakCask => {
             for (target, selector) in [
@@ -12841,23 +12865,24 @@ pub(crate) fn required_play_stock(
             timing: CardPlayTiming::Ordinary,
         },
     )? {
-        if let Effect::ImmediateAction {
-            action: GrantedAction::RenovateAtFixedCost { cost, .. },
-            optional: false,
-            ..
-        } = effect
-        {
-            // The farm operation pays this cost after activation; accepting the
-            // card must already leave enough stock for its mandatory instruction.
-            for (good, amount) in cost {
-                let total = required
-                    .get(&good)
-                    .copied()
-                    .unwrap_or(0)
-                    .checked_add(amount)
-                    .ok_or(CardError::QuantityOverflow)?;
-                required.insert(good, total);
+        let additional = match effect {
+            Effect::ImmediateAction {
+                action: GrantedAction::RenovateAtFixedCost { cost, .. },
+                optional: false,
+                ..
+            } => cost,
+            Effect::ChooseStoreGood { source, .. } => {
+                let (good, amounts) =
+                    crate::stored_goods::on_play_deposit(source).expect("on-play deposit");
+                goods(&[(good, *amounts.start())])
             }
+            _ => continue,
+        };
+        for (good, amount) in additional {
+            let quantity = required.entry(good).or_default();
+            *quantity = quantity
+                .checked_add(amount)
+                .ok_or(CardError::QuantityOverflow)?;
         }
     }
     Ok(required)
@@ -14924,10 +14949,10 @@ pub fn on_play_with_facts(
             food: 2,
         }]);
     }
-    if id == CardId::Bureaucrat {
+    if let Some((_, amounts)) = crate::stored_goods::on_play_deposit(id) {
         return Ok(vec![Effect::ChooseStoreGood {
             source: id,
-            maximum: 3,
+            maximum: *amounts.end(),
         }]);
     }
     if id == CardId::Matchmaker {

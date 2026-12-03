@@ -2044,6 +2044,12 @@ impl Game {
         let Some(source) = source else {
             return 0;
         };
+        if let Some(good) = crate::stored_goods::ledger_card_stock_good(card) {
+            return self
+                .stored_good_source(source.user(), card)
+                .filter(|play| play.event_id == source.activation_event_id())
+                .map_or(0, |play| self.stored_good_remaining(play, good));
+        }
         let definition = cards::card(card).expect("stock source has an enabled definition");
         let (good, quantity) = match definition
             .abilities
@@ -2051,13 +2057,6 @@ impl Game {
             .map(|ability| &ability.effect)
         {
             Some(cards::AbilityEffect::BuyCardStock { good, quantity, .. }) => (good, quantity),
-            Some(cards::AbilityEffect::RemoveFromCardStock { good, .. })
-            | Some(cards::AbilityEffect::DepositSupplyToCardStock { good, .. }) => {
-                return self
-                    .stored_good_source(source.user(), card)
-                    .filter(|play| play.event_id == source.activation_event_id())
-                    .map_or(0, |play| self.stored_good_remaining(play, *good));
-            }
             _ => return 0,
         };
         let received: u32 = self
@@ -27301,6 +27300,73 @@ mod tests {
         apply(&mut game, next);
         finish_retention_take(&mut game);
         assert_eq!(game.state.players[1].inventory[&Good::Stone], 23);
+    }
+
+    #[test]
+    fn fl_jenever_distillery_keeps_only_deposited_wood_and_feeds_for_the_remaining_balance() {
+        use crate::stored_goods::StoredGoodAction;
+        let card = CardId::JeneverDistillery;
+        let mut game = fixture(0, [vec![card], vec![], vec![], vec![], vec![]]);
+        game.state.round = 4;
+        game.state.players[0].inventory = goods(&[(Good::Stone, 1), (Good::Clay, 3)]);
+        let can_play = |g: &Game| {
+            g.card_choices_at(0, "starting_player")
+                .iter()
+                .any(|cmd| matches!(cmd, Command::ChooseCard { card: found, .. } if *found == card))
+        };
+        assert!(!can_play(&game));
+        game.state.players[0].inventory.insert(Good::Wood, 3);
+        assert!(can_play(&game));
+        apply(
+            &mut game,
+            Command::Place {
+                player: 0,
+                worker: 0,
+                space: "starting_player".into(),
+            },
+        );
+        extra_card_play_select(&mut game, card);
+        until(&mut game, |g| g.stored_good_deposit_choices().is_some());
+        let source = game.stored_good_source(0, card).unwrap();
+        let use_stock = |action| Command::UseStoredGood {
+            player: 0,
+            source,
+            action,
+        };
+        assert_eq!(
+            game.stored_good_deposit_choices().unwrap(),
+            (1..=3)
+                .map(|amount| use_stock(StoredGoodAction::Deposit { amount }))
+                .collect::<Vec<_>>()
+        );
+        assert!(
+            game.apply(
+                "empty-deposit",
+                use_stock(StoredGoodAction::Deposit { amount: 0 })
+            )
+            .is_err()
+        );
+        apply(
+            &mut game,
+            use_stock(StoredGoodAction::Deposit { amount: 3 }),
+        );
+        finish_retention_take(&mut game);
+        assert_eq!(game.stored_good_remaining(source, Good::Wood), 3);
+        assert!(game.state.players[0].inventory.is_empty());
+        let withdraw = use_stock(StoredGoodAction::Withdraw { amount: 1 });
+        assert!(game.legal_actions_for(0).unwrap().contains(&withdraw));
+        apply(&mut game, withdraw);
+        until(&mut game, |g| g.state.lifecycle.is_empty());
+        assert_eq!(game.state.players[0].inventory, goods(&[(Good::Wood, 1)]));
+        assert_eq!(game.state.current_player, Some(1));
+        game.state.phase = Phase::WorkPhaseComplete;
+        game.state.current_player = None;
+        crate::e_crop_tests::drive(&mut game, |g| g.feeding_observation().is_some());
+        assert_eq!(
+            game.state.players[0].inventory,
+            goods(&[(Good::Wood, 1), (Good::Food, 2)])
+        );
+        assert_eq!(game.stored_good_remaining(source, Good::Wood), 2);
     }
 
     #[test]
