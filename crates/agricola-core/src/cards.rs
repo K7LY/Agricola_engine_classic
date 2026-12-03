@@ -3921,7 +3921,7 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
         CardId::Swineherd => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::Stableman => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::Stockman => (CardKind::Occupation, Inventory::new(), 0, 0),
-        CardId::FieldWorker => (CardKind::Occupation, Inventory::new(), 0, 0),
+        CardId::FieldWorker | CardId::Navvy => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::CornProfiteer => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::Sycophant => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::Layabout => (CardKind::Occupation, Inventory::new(), 0, 0),
@@ -9286,6 +9286,27 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
                 goods: goods(&[(Food, 1)]),
             };
             d.abilities.push(a);
+        }
+        CardId::Navvy => {
+            let mut purchase = ability(Target::CardPlay, Selector::OwnerSourcePlay, vec![]);
+            purchase.execution = Execution::Optional;
+            purchase.effect = AbilityEffect::PayThenReceive {
+                cost: goods(&[(Food, 1)]),
+                gains: vec![gain(Grain, 1)],
+            };
+            d.abilities.push(purchase);
+            let mut plow = granted_action_ability(
+                Target::CropSow,
+                Boundary::After,
+                Selector::Owner,
+                Condition::Always,
+                GrantedAction::Plow {
+                    maximum_fields: 1,
+                    cost: Inventory::new(),
+                },
+            );
+            plow.limit = Limit::OncePerRound;
+            d.abilities.push(plow);
         }
         CardId::FieldWorker => d.abilities.push(ability(
             Target::CropSow,

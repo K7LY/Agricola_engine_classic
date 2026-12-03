@@ -24264,6 +24264,116 @@ mod tests {
     }
 
     #[test]
+    fn navvy_buys_seed_on_play_and_plows_once_after_a_completed_sow() {
+        use crate::farm::{CellId, Crop, FarmPlan, Planting};
+        let card = CardId::Navvy;
+        let mut game = fixture(0, [vec![card], vec![], vec![], vec![], vec![]]);
+        let field = CellId::new(2, 0).unwrap();
+        let next_field = CellId::new(3, 0).unwrap();
+        let actor = &mut game.state.players[0];
+        actor.farm = actor
+            .farm
+            .plan(FarmPlan::Plow {
+                cells: vec![field],
+                source: crate::PlowSource::Ordinary,
+            })
+            .unwrap()
+            .0;
+        apply(
+            &mut game,
+            Command::Place {
+                player: 0,
+                worker: 0,
+                space: "occupation".into(),
+            },
+        );
+        until(&mut game, |game| {
+            game.legal_actions().iter().any(|command| {
+            matches!(command, Command::ChooseCard { card: candidate, .. } if *candidate == card)
+        })
+        });
+        apply(
+            &mut game,
+            Command::ChooseCard {
+                player: 0,
+                card,
+                cost: CostChoice::Resources,
+            },
+        );
+        until(&mut game, |game| game.timing_observation().is_some());
+        let choice = &game.timing_observation().unwrap().choices[0];
+        assert_eq!(choice.source_card, card);
+        assert_eq!(
+            choice.effect,
+            TimingEffect::PayThenReceive {
+                cost: goods(&[(Good::Food, 1)]),
+                goods: goods(&[(Good::Grain, 1)]),
+            }
+        );
+        let food = game.state.players[0].inventory[&Good::Food];
+        apply(
+            &mut game,
+            Command::ChooseEffect {
+                player: 0,
+                key: choice.key,
+            },
+        );
+        finish_retention_take(&mut game);
+        assert_eq!(game.state.players[0].inventory[&Good::Food], food - 1);
+        assert_eq!(game.state.players[0].inventory[&Good::Grain], 1);
+
+        game.state.current_player = Some(0);
+        crate::set_current_round_space_for_test(&mut game, "sow_and_bake");
+        apply(
+            &mut game,
+            Command::Place {
+                player: 0,
+                worker: 1,
+                space: "sow_and_bake".into(),
+            },
+        );
+        until(&mut game, |game| {
+            game.state
+                .pending
+                .as_ref()
+                .is_some_and(|p| p.stage == Stage::ActionChoice)
+        });
+        let sow = game
+            .legal_actions()
+            .into_iter()
+            .find(|command| {
+                matches!(command,
+                    Command::ChooseFarm { plan: FarmPlan::Sow { plantings }, .. }
+                    if plantings == &[Planting { site: field.into(), crop: Crop::Grain }]
+                )
+            })
+            .unwrap();
+        apply(&mut game, sow);
+        until(&mut game, |game| game.timing_observation().is_some());
+        let window = game.timing_observation().unwrap();
+        assert_eq!(window.operation.target, "crop-sow");
+        let choice = &window.choices[0];
+        assert_eq!(choice.source_card, card);
+        assert_eq!(game.state.players[0].farm.field_stacks(field)[0].count, 3);
+        apply(
+            &mut game,
+            Command::ChooseEffect {
+                player: 0,
+                key: choice.key,
+            },
+        );
+        let plow = game.legal_actions().into_iter().find(|command| matches!(command,
+            Command::ChooseFarm { plan: FarmPlan::Plow { cells, .. }, .. } if cells == &[next_field]
+        )).unwrap();
+        apply(&mut game, plow);
+        until(&mut game, |game| {
+            game.state.players[0].farm.fields().contains(&next_field)
+        });
+        let source = game.state.card_table.rule_source(0, card).unwrap();
+        assert!(game.source_used_in_round(source.use_key()));
+    }
+
+    #[test]
     fn seed_spreader_grant_never_lists_multi_field_sow_plans() {
         let mut game = fixture(
             0,
