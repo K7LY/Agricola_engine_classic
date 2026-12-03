@@ -1025,6 +1025,7 @@ pub enum AbilityEffect {
     ScheduleWine,
     BuyMail,
     VillageSchoolDiscount,
+    ResourceLender,
     WoodWorkerTrade,
     GemHunter,
     RemodelBeforeRenovation,
@@ -4158,6 +4159,7 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
             2,
         ),
         CardId::SunriseAdmirer => (CardKind::Occupation, Inventory::new(), 0, 0),
+        CardId::ResourceLender => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::WoodWorker => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::TavernKeeper => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::BoundaryStones => (CardKind::MinorImprovement, goods(&[(Stone, 1)]), 0, 0),
@@ -5604,6 +5606,13 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
                 action: crate::z_animal_fences::FarmCardAction::PlaceBackyardWell,
             };
             d.abilities.push(place);
+        }
+        CardId::ResourceLender => {
+            let mut lend = ability(Target::GoodsTake, Selector::Owner, vec![]);
+            lend.trigger.boundary = Boundary::During;
+            lend.execution = Execution::Optional;
+            lend.effect = AbilityEffect::ResourceLender;
+            d.abilities.push(lend);
         }
         CardId::WoodWorker => {
             let mut trade = ability(Target::ActionUse, Selector::Owner, vec![]);
@@ -12602,6 +12611,7 @@ pub enum Effect {
     RemodelBeforeRenovation {
         source: CardId,
     },
+    ResourceLender,
     WoodWorkerTrade,
     ReceiveAnimalOrAlternate {
         source: CardId,
@@ -16059,6 +16069,7 @@ pub fn trigger_effect(
                 action: GrantedAction::BuildUpToTwoStables { wood_each: 1 },
             }
         }
+        AbilityEffect::ResourceLender => Effect::ResourceLender,
         AbilityEffect::WoodWorkerTrade => {
             if !ctx.cause_is_action
                 || ctx.owner_inventory.get(&Good::Food).copied().unwrap_or(0) == 0

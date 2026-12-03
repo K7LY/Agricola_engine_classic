@@ -36,6 +36,9 @@ pub enum EffectOption {
     PawnImprovement {
         card: CardId,
     },
+    LendActionResource {
+        good: Good,
+    },
     ConversionOutput {
         goods: Inventory,
     },
@@ -152,6 +155,12 @@ pub enum TimingEffect {
     VillageSchoolDiscount {
         positions: Vec<usize>,
         resources: Vec<Good>,
+    },
+    LendActionResources {
+        resources: Inventory,
+        choices: Vec<Good>,
+        bonus: Option<Good>,
+        order: Vec<Good>,
     },
     WoodWorkerTrade {
         space: String,
@@ -847,7 +856,7 @@ impl TimingContext {
         if boundary == Boundary::During
             && !matches!(
                 event.operation.target.as_str(),
-                "harvest-field" | "harvest-feeding" | "harvest-breeding"
+                "harvest-field" | "harvest-feeding" | "harvest-breeding" | "goods-take"
             )
         {
             return None;
@@ -1360,6 +1369,8 @@ pub(crate) struct TimingFrame {
     #[serde(default)]
     suspended_lifecycle: VecDeque<LifecycleStep>,
     converted_animal_claims: Vec<crate::card_animals::ConvertedAnimalClaim>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    resource_loan: Option<crate::resource_lender::ResourceLoanDraft>,
 }
 impl TimingFrame {
     pub(crate) fn suspended_operations(&self) -> impl Iterator<Item = &OperationRef> {
@@ -5639,6 +5650,17 @@ impl Game {
                     self.is_between_actions_for_timing(frame),
                 )?;
                 let effect = effect.and_then(|effect| match &effect {
+                    Effect::ResourceLender
+                        if self
+                            .resource_loan_quote(
+                                binding.source,
+                                &frame.context.operation,
+                                frame.context.action_cause,
+                            )
+                            .is_none() =>
+                    {
+                        None
+                    }
                     Effect::WoodWorkerTrade
                         if self
                             .wood_worker_trade_space(
@@ -6800,6 +6822,7 @@ impl Game {
             only_binding,
             suspended_lifecycle: VecDeque::new(),
             converted_animal_claims: Vec::new(),
+            resource_loan: None,
             context,
             window,
             bindings,
@@ -7241,6 +7264,29 @@ impl Game {
                     Effect::GrantAction { action, .. } => TimingEffect::GrantAction { action },
                     Effect::ChooseGrantAction { actions, .. } => {
                         TimingEffect::ChooseGrantAction { actions }
+                    }
+                    Effect::ResourceLender => {
+                        let binding = frame
+                            .bindings
+                            .iter()
+                            .find(|binding| binding.key == candidate.key)
+                            .expect("resource lender binding");
+                        let quote = self
+                            .resource_loan_quote(
+                                binding.source,
+                                &frame.context.operation,
+                                frame.context.action_cause,
+                            )
+                            .expect("applicable resource lender");
+                        TimingEffect::LendActionResources {
+                            resources: quote.resources.clone(),
+                            choices: quote.choices(frame.resource_loan.as_ref()),
+                            bonus: frame.resource_loan.as_ref().map(|draft| draft.bonus),
+                            order: frame
+                                .resource_loan
+                                .as_ref()
+                                .map_or_else(Vec::new, |draft| draft.order.clone()),
+                        }
                     }
                     Effect::WoodWorkerTrade => TimingEffect::WoodWorkerTrade {
                         space: self
@@ -8000,6 +8046,7 @@ impl Game {
             take_event_id: None,
             bundles: vec![],
             original_take_snapshot: None,
+            resource_lender_source: None,
             pieceworker: None,
             take_retentions: vec![],
             action_food_double: None,
@@ -8255,6 +8302,7 @@ impl Game {
             take_event_id: None,
             bundles: vec![],
             original_take_snapshot: None,
+            resource_lender_source: None,
             pieceworker: None,
             take_retentions: vec![],
             action_food_double: None,
@@ -8748,6 +8796,50 @@ impl Game {
         let effect = self
             .timing_effect(frame, key)?
             .ok_or_else(|| invalid("effect is not currently applicable"))?;
+        if matches!(effect, Effect::ResourceLender) {
+            let Some(EffectOption::LendActionResource { good }) = option else {
+                return Err(invalid(
+                    "resource lending requires a building-resource choice",
+                ));
+            };
+            let source = frame
+                .bindings
+                .iter()
+                .find(|binding| binding.key == key)
+                .ok_or_else(|| invalid("resource lender binding missing"))?
+                .source;
+            let operation = frame.context.operation.clone();
+            let cause = frame.context.action_cause;
+            let frame_id = frame.id;
+            let quote = self
+                .resource_loan_quote(source, &operation, cause)
+                .ok_or_else(|| invalid("resource loan has no action goods"))?;
+            let (draft, complete) =
+                quote.select(frame.resource_loan.as_ref(), *good, self.state.round)?;
+            let starting_loan = frame.resource_loan.is_none();
+            self.close_foreign_timing_checkpoint(player);
+            if starting_loan && self.undo.is_none() {
+                self.begin_attempt(player);
+            }
+            let frame = self
+                .state
+                .timing_frames
+                .last_mut()
+                .expect("resource lender frame");
+            if complete {
+                frame
+                    .window
+                    .choose(key, &live, |candidate| applicable.contains(&candidate.key))
+                    .map_err(invalid)?;
+                frame.resource_loan = None;
+                self.commit_resource_loan(source, &operation, quote.target, &draft.order)?;
+                self.complete_timing_effect(frame_id, key)?;
+                self.refresh_lifecycle_state();
+            } else {
+                frame.resource_loan = Some(draft);
+            }
+            return Ok(());
+        }
         if matches!(effect, Effect::Irrigate { .. }) {
             let Some(EffectOption::Irrigate { choice }) = option else {
                 return Err(invalid(
@@ -11786,6 +11878,13 @@ impl Game {
         let mut actions = vec![];
         for choice in &timing.choices {
             match &choice.effect {
+                TimingEffect::LendActionResources { choices, .. } => {
+                    actions.extend(choices.iter().map(|&good| Command::ChooseEffectOption {
+                        player: timing.player,
+                        key: choice.key,
+                        option: EffectOption::LendActionResource { good },
+                    }));
+                }
                 TimingEffect::Irrigate { choices } => {
                     actions.extend(choices.iter().map(|option| Command::ChooseEffectOption {
                         player: timing.player,
@@ -24036,6 +24135,79 @@ mod tests {
             goods(&[(Good::Food, 1), (Good::Grain, 1)])
         );
         assert_eq!(game.calculate_outcome().scores[0].cards, 2);
+    }
+
+    #[test]
+    fn resource_lender_replaces_one_combined_receipt_after_a_buyer_and_retains_its_bonus_type() {
+        let card = CardId::ResourceLender;
+        let buyer = CardId::ReedBuyer;
+        for round in [1, 13] {
+            let mut game = fixture(0, [vec![card], vec![buyer], vec![], vec![], vec![]]);
+            game.state.round = round;
+            activate(&mut game, 0, card);
+            activate(&mut game, 1, buyer);
+            game.state.players[0].inventory.clear();
+            game.state.players[1].inventory = goods(&[(Good::Food, 1)]);
+            apply(
+                &mut game,
+                Command::Place {
+                    player: 0,
+                    worker: 0,
+                    space: "p5_reed_stone_wood".into(),
+                },
+            );
+            let key = extra_card_play_offer(&mut game, buyer);
+            apply(&mut game, Command::ChooseEffect { player: 1, key });
+            let key = extra_card_play_offer(&mut game, card);
+            assert_eq!(game.state.players[0].inventory, goods(&[(Good::Food, 2)]));
+            assert_eq!(game.state.players[1].inventory, goods(&[(Good::Reed, 1)]));
+
+            let mut declined = game.clone();
+            apply(&mut declined, Command::FinishTiming { player: 0 });
+            finish_retention_take(&mut declined);
+            assert_eq!(
+                declined.state.players[0].inventory,
+                goods(&[(Good::Food, 2), (Good::Wood, 1), (Good::Stone, 1)])
+            );
+            assert!(declined.state.card_table.reservations().next().is_none());
+
+            let choose = |good| Command::ChooseEffectOption {
+                player: 0,
+                key,
+                option: EffectOption::LendActionResource { good },
+            };
+            assert!(game.legal_actions().contains(&choose(Good::Reed)));
+            apply(&mut game, choose(Good::Reed));
+            assert!(game.legal_actions().contains(&choose(Good::Stone)));
+            game = serde_json::from_value(serde_json::to_value(&game).unwrap()).unwrap();
+            for good in [Good::Stone, Good::Reed, Good::Wood]
+                .into_iter()
+                .take(usize::from((14 - round).min(3)))
+            {
+                apply(&mut game, choose(good));
+            }
+            finish_retention_take(&mut game);
+            assert_eq!(game.state.players[0].inventory, goods(&[(Good::Food, 2)]));
+            let reservations: Vec<_> = game
+                .state
+                .card_table
+                .reservations()
+                .filter(|reservation| reservation.source == card)
+                .map(|reservation| (reservation.round, reservation.goods.clone()))
+                .collect();
+            assert_eq!(
+                reservations,
+                if round == 13 {
+                    vec![(14, goods(&[(Good::Stone, 1)]))]
+                } else {
+                    vec![
+                        (2, goods(&[(Good::Stone, 1)])),
+                        (3, goods(&[(Good::Reed, 1)])),
+                        (4, goods(&[(Good::Wood, 1)])),
+                    ]
+                }
+            );
+        }
     }
 
     #[test]

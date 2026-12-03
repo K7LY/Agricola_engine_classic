@@ -231,12 +231,38 @@ impl Game {
         Some(goods)
     }
 
-    pub(crate) fn queue_mail_coach_receipts(
+    pub(crate) fn deferred_resource_loan_goods(
         &self,
+        cause: ActionUseCause,
+    ) -> Option<(Inventory, Inventory)> {
+        let original = self
+            .state
+            .round_context
+            .deferred_action_receipts
+            .iter()
+            .find(|receipt| receipt.cause == cause)?;
+        let unbought = self.remaining_deferred_receipt(original);
+        Some((
+            resource_lender::building_resources(&original.bundles),
+            resource_lender::building_resources(&unbought.bundles),
+        ))
+    }
+
+    pub(crate) fn queue_mail_coach_receipts(
+        &mut self,
         queue: &mut std::collections::VecDeque<LifecycleStep>,
         round: u8,
-    ) {
+    ) -> Result<(), RuleError> {
         for receipt in self.deferred_action_receipts() {
+            let loan_possible = self
+                .state
+                .card_table
+                .rule_source(receipt.player, CardId::ResourceLender)
+                .is_some()
+                && self
+                    .deferred_resource_loan_goods(receipt.cause)
+                    .is_some_and(|(original, _)| !original.is_empty());
+            let mut bodies = vec![];
             let mut after = vec![];
             for bundle in &receipt.bundles {
                 let operation = OperationRef {
@@ -270,9 +296,29 @@ impl Game {
                 // The original action delivers all its bundles before its receipt
                 // reactions, including Resource Seller's combined opportunity.
                 after.push(queue.pop_back().expect("receipt after boundary"));
+                if loan_possible {
+                    bodies.push(queue.pop_back().expect("receipt body"));
+                }
+            }
+            if loan_possible {
+                // Settle every buyer before the lender orders the remaining take.
+                let operation =
+                    self.operation("goods-take", Some(receipt.cause.action_event_id))?;
+                let mut step = LifecycleStep::new(
+                    Phase::ReturnHome,
+                    round,
+                    &operation,
+                    Some(Boundary::During),
+                    Some(receipt.player),
+                    LifecycleEffect::None,
+                );
+                step.event.action_cause = Some(receipt.cause);
+                queue.push_back(step);
+                queue.extend(bodies);
             }
             queue.extend(after);
         }
+        Ok(())
     }
 
     pub(crate) fn receive_deferred_action_bundle(
@@ -296,9 +342,23 @@ impl Game {
                 "deferred action receipt is no longer held".into(),
             ));
         }
-        let receipt = self.remaining_deferred_receipt(original.ok_or_else(|| {
+        let mut receipt = self.remaining_deferred_receipt(original.ok_or_else(|| {
             RuleError::InvalidDecision("deferred action receipt source changed".into())
         })?);
+        if self
+            .state
+            .round_context
+            .deferred_resource_loans
+            .contains(&receipt.cause.action_event_id)
+        {
+            for bundle in receipt
+                .bundles
+                .iter_mut()
+                .filter(|bundle| resource_lender::eligible_bundle(bundle))
+            {
+                resource_lender::remove_building_resources(&mut bundle.goods);
+            }
+        }
         let bundle = receipt
             .bundles
             .iter()

@@ -144,7 +144,7 @@ fn seller_and_wood_buyer(accumulation: Inventory, immediate: Inventory) -> Game 
 }
 fn begin_receipts(game: &mut Game) {
     let mut queue: VecDeque<LifecycleStep> = VecDeque::new();
-    game.queue_mail_coach_receipts(&mut queue, 1);
+    game.queue_mail_coach_receipts(&mut queue, 1).unwrap();
     game.state.lifecycle = queue;
     game.refresh_lifecycle_state();
 }
@@ -794,4 +794,55 @@ fn z_mail_normal_e_z_deal_actual_home_save_retry_undo_public_record() {
     let replay = record.replay().unwrap();
     assert_eq!(replay.game().state, game.state);
     assert_eq!(replay.record(), record);
+}
+
+#[test]
+fn resource_lender_replaces_the_mail_coach_receipt_when_the_goods_arrive() {
+    let card = CardId::ResourceLender;
+    let mut game = fixture(
+        &[card],
+        goods(&[(Good::Wood, 1)]),
+        goods(&[(Good::Clay, 1), (Good::Food, 1)]),
+    );
+    take(&mut game);
+    assert_eq!(game.state.players[1].inventory, goods(&[(Good::Food, 1)]));
+    assert!(game.state.card_table.reservations().next().is_none());
+    begin_receipts(&mut game);
+    until(&mut game, |game| {
+        game.timing_observation().is_some_and(|timing| {
+            timing
+                .choices
+                .iter()
+                .any(|choice| choice.source_card == card)
+        })
+    });
+    let key = game.timing_observation().unwrap().choices[0].key;
+    for good in [Good::Wood, Good::Wood, Good::Clay, Good::Wood] {
+        apply(
+            &mut game,
+            Command::ChooseEffectOption {
+                player: 1,
+                key,
+                option: crate::rule_actions::EffectOption::LendActionResource { good },
+            },
+        );
+    }
+    until(&mut game, |game| game.state.lifecycle.is_empty());
+    assert_eq!(game.state.players[1].inventory, goods(&[(Good::Food, 1)]));
+    assert_eq!(received_ids(&game).len(), 2);
+    let scheduled: Vec<_> = game
+        .state
+        .card_table
+        .reservations()
+        .filter(|reservation| reservation.source == card)
+        .map(|reservation| (reservation.round, reservation.goods.clone()))
+        .collect();
+    assert_eq!(
+        scheduled,
+        [
+            (2, goods(&[(Good::Wood, 1)])),
+            (3, goods(&[(Good::Clay, 1)])),
+            (4, goods(&[(Good::Wood, 1)])),
+        ]
+    );
 }

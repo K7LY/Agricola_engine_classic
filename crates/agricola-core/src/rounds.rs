@@ -852,6 +852,8 @@ pub(crate) struct RoundContext {
     pub(crate) late_sleep: Vec<crate::late_sleep::LateSleepDecision>,
     pub(crate) action_space_claim: Option<crate::action_space_claims::ActionSpaceClaim>,
     pub(crate) deferred_action_receipts: Vec<crate::mail_coach::DeferredActionReceipt>,
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub(crate) deferred_resource_loans: BTreeSet<u64>,
     pub(crate) early_work_turns: VecDeque<crate::early_work_turns::EarlyWorkTurn>,
     pub(crate) terminal_animal_receipts: BTreeMap<usize, Inventory>,
     pub(crate) round_id: u64,
@@ -2441,7 +2443,7 @@ impl Game {
                 }
             }
         }
-        self.queue_mail_coach_receipts(&mut queue, r);
+        self.queue_mail_coach_receipts(&mut queue, r)?;
         Self::queue_boundary(&mut queue, Phase::ReturnHome, r, &home, Boundary::End);
         if is_harvest_round(r) {
             let harvest = self.operation("harvest", Some(round.event_id))?;
@@ -3160,6 +3162,7 @@ impl Game {
             late_sleep: vec![],
             action_space_claim: None,
             deferred_action_receipts: vec![],
+            deferred_resource_loans: BTreeSet::new(),
             early_work_turns: coffee.into_iter().collect(),
             round_id: round.event_id,
             work_id: work.event_id,

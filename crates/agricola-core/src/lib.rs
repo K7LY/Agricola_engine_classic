@@ -2,7 +2,7 @@
 //!
 //! This is deliberately not a complete Agricola engine. Unsupported action
 //! branches remain visible and reject execution. The trace exposes extension
-//! points. Ten majors and 661 handcards execute through explicit effects;
+//! points. Ten majors and 662 handcards execute through explicit effects;
 //! the remaining physical cards are dealt but reject unsupported play.
 
 use serde::{Deserialize, Serialize};
@@ -88,6 +88,7 @@ mod headmaster;
 pub mod matched_accumulation;
 mod neutrality;
 mod pelt_roof;
+mod resource_lender;
 pub mod styrian_oak;
 pub mod table_conversions;
 mod wood_worker;
@@ -1537,6 +1538,8 @@ struct Pending {
     take_event_id: Option<u64>,
     bundles: Vec<GoodsFact>,
     original_take_snapshot: Option<Vec<GoodsFact>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    resource_lender_source: Option<occupation_sources::RuleSource>,
     pieceworker: Option<pieceworker::Opportunity>,
     #[serde(default)]
     take_retentions: Vec<rule_actions::TakeRetention>,
@@ -3007,6 +3010,7 @@ impl Game {
             take_event_id,
             bundles,
             original_take_snapshot: None,
+            resource_lender_source: None,
             pieceworker: None,
             take_retentions: vec![],
             action_food_double: None,
@@ -3249,6 +3253,7 @@ impl Game {
                     pending.action_use.complete(ActionBranch::TravelingPlayers);
                 }
                 self.defer_mail_coach_goods(&mut pending)?;
+                pending.resource_lender_source = self.resource_lender_source(&pending);
                 let next = Self::receive_stage(&mut pending);
                 if next == Stage::ActionUseAfter {
                     Stage::GoodsTakeDuring
@@ -3258,6 +3263,7 @@ impl Game {
             }
             Stage::GoodsTakeDuring => Stage::GoodsReceiptReactions,
             Stage::GoodsReceiptReactions => {
+                self.release_resource_lender_hold(&mut pending);
                 pending.receive_index = 0;
                 Self::original_receipt_after_stage(&mut pending)
             }
@@ -3275,25 +3281,26 @@ impl Game {
             }
             Stage::GoodsReceiveBefore => Stage::GoodsReceiveBody,
             Stage::GoodsReceiveBody => {
-                add_goods(
-                    &mut self.state.players[pending.player].inventory,
-                    &pending.bundles[pending.receive_index].goods,
-                );
-                if animal_actions::has_animals(&pending.bundles[pending.receive_index].goods) {
+                let bundle = &pending.bundles[pending.receive_index];
+                let mut received = bundle.goods.clone();
+                if pending.resource_lender_source.is_some()
+                    && resource_lender::eligible_bundle(bundle)
+                {
+                    resource_lender::remove_building_resources(&mut received);
+                    event.goods[0].goods = received.clone();
+                }
+                add_goods(&mut self.state.players[pending.player].inventory, &received);
+                if animal_actions::has_animals(&received) {
                     self.state.players[pending.player].housing_pending = true;
                 }
                 if pending.bundles[pending.receive_index].base
                     && let Some(opportunity) = &mut pending.pieceworker
                 {
-                    add_goods(
-                        &mut opportunity.funding,
-                        &pending.bundles[pending.receive_index].goods,
-                    );
+                    add_goods(&mut opportunity.funding, &received);
                 }
                 pending.received_count += 1;
                 if let Some(cause) = pending.action_cause() {
-                    let goods = pending.bundles[pending.receive_index].goods.clone();
-                    pending.record_receipt(cause, pending.player, &goods);
+                    pending.record_receipt(cause, pending.player, &received);
                 }
                 pending.receive_index += 1;
                 let next = Self::receive_stage(&mut pending);
