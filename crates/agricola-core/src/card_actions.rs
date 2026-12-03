@@ -8875,6 +8875,94 @@ mod tests {
     }
 
     #[test]
+    fn fr_boatswain_plants_one_supply_grain_on_each_empty_physical_field_without_sowing() {
+        let card = CardId::Boatswain;
+        let mut game = fixture();
+        game.state.card_table =
+            CardTable::new([vec![card, CardId::Acreage], vec![], vec![], vec![], vec![]]).unwrap();
+        setup_owned(&mut game, card);
+        setup_owned(&mut game, CardId::Acreage);
+        let cells = [(2, 0), (2, 1), (3, 1)].map(|(x, y)| CellId::new(x, y).unwrap());
+        for cell in cells {
+            game.state.players[0].farm = game.state.players[0]
+                .farm
+                .plan(FarmPlan::Plow {
+                    source: crate::PlowSource::Ordinary,
+                    cells: vec![cell],
+                })
+                .unwrap()
+                .0;
+        }
+        game.state.players[0].farm = game.state.players[0]
+            .farm
+            .plan(FarmPlan::Sow {
+                plantings: vec![Planting {
+                    site: cells[2].into(),
+                    crop: Crop::Vegetable,
+                }],
+            })
+            .unwrap()
+            .0;
+        game.state.players[0].inventory = Inventory::new();
+        apply(
+            &mut game,
+            Command::Place {
+                player: 0,
+                worker: 0,
+                space: "fishing".into(),
+            },
+        );
+        run_until(&mut game, |g| {
+            g.timing_observation().is_some_and(|timing| {
+                timing
+                    .choices
+                    .iter()
+                    .any(|choice| choice.source_card == card)
+            })
+        });
+        let offer = game.timing_observation().unwrap();
+        assert!(
+            matches!(&offer.choices[0].effect, TimingEffect::PlantSupplyGrain { fields } if fields == &cells[..2])
+        );
+        apply(
+            &mut game,
+            Command::ChooseEffect {
+                player: 0,
+                key: offer.choices[0].key,
+            },
+        );
+        run_until(&mut game, |g| {
+            g.state.pending.is_none() && g.state.lifecycle.is_empty()
+        });
+        let actor = &game.state.players[0];
+        assert!(!actor.inventory.contains_key(&Good::Grain));
+        assert_eq!(actor.farm.planted_field_count(Crop::Grain), 2);
+        assert_eq!(actor.farm.planted_field_count(Crop::Vegetable), 1);
+        assert_eq!(game.harvest_sources(0).len(), 3);
+        for cell in &cells[..2] {
+            let [stack] = actor.farm.field_stacks(*cell) else {
+                panic!("one stack on the field")
+            };
+            assert_eq!((stack.crop, stack.count), (Crop::Grain, 1));
+        }
+        assert!(
+            game.state
+                .lifecycle_trace
+                .iter()
+                .any(|event| event.boundary.is_none()
+                    && matches!(
+            &event.result, Some(LifecycleResult::CropPlacement { source, stacks, amount: 1, .. })
+                if source.card() == card && stacks.len() == 2))
+        );
+        assert!(game.state.trace.iter().all(|entry| {
+            entry
+                .operation
+                .as_ref()
+                .is_none_or(|operation| operation.target != "sow")
+        }));
+    }
+
+    #[test]
     fn fr_unicycle_driver_spends_real_fences_and_shares_the_work_end_movement_window() {
         use crate::board_layout::RoadChoice;
         let card = CardId::UnicycleDriver;

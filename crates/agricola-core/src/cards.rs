@@ -1166,6 +1166,7 @@ pub struct FoodPointTrade {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum AbilityEffect {
+    PlantSupplyGrain,
     BankOneStone,
     RowToFishing,
     CollectDisasterDues,
@@ -5102,7 +5103,7 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
         CardId::Priest => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::Recluse => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::Necklace => (CardKind::MinorImprovement, goods(&[(Stone, 1)]), 1, 0),
-        CardId::Musketeer | CardId::UnicycleDriver => {
+        CardId::Boatswain | CardId::Musketeer | CardId::UnicycleDriver => {
             (CardKind::Occupation, Inventory::new(), 0, 0)
         }
         CardId::AnimalWelfarist => (CardKind::Occupation, Inventory::new(), 0, 0),
@@ -6114,6 +6115,16 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
             baking.execution = Execution::Optional;
             baking.effect = AbilityEffect::BakeOpportunity;
             d.abilities.push(baking);
+        }
+        CardId::Boatswain => {
+            let mut grain = ability(
+                Target::ActionUse,
+                Selector::OwnerActionSpace { space: "fishing" },
+                vec![],
+            );
+            grain.execution = Execution::Optional;
+            grain.effect = AbilityEffect::PlantSupplyGrain;
+            d.abilities.push(grain);
         }
         CardId::FishermansApprentice => d.abilities.push(granted_action_ability(
             Target::ActionUse,
@@ -15666,6 +15677,7 @@ pub fn evaluate_end_score(
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Effect {
+    PlantSupplyGrain,
     RowToFishing,
     CollectDisasterDues,
     ChooseSpittoonNeighbor,
@@ -19704,6 +19716,7 @@ pub fn trigger_effect(
         AbilityEffect::HarvestOneField => Effect::HarvestOneField,
         AbilityEffect::MoveBadgerMarker => Effect::MoveBadgerMarker,
         AbilityEffect::BuildUnicycleRoad => Effect::BuildUnicycleRoad,
+        AbilityEffect::PlantSupplyGrain => Effect::PlantSupplyGrain,
         AbilityEffect::HarvestWinterRoom => Effect::HarvestWinterRoom { source: id },
         AbilityEffect::ExtraFieldHarvest => Effect::ExtraFieldHarvest { source: id },
         AbilityEffect::HarvestOtherGrainField => Effect::HarvestOtherGrainField { source: id },
