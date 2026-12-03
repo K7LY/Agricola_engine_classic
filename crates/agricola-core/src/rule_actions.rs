@@ -1388,6 +1388,57 @@ impl TimingContext {
         })
     }
 }
+fn building_food_conversion_sources(result: Option<&LifecycleResult>) -> BTreeSet<CardId> {
+    let qualifies = |input: &Inventory, output: &Inventory| {
+        input
+            .iter()
+            .any(|(&good, &quantity)| quantity > 0 && cards::is_building_resource(good))
+            && output.get(&Good::Food).copied().unwrap_or(0) > 0
+    };
+    let source = match result {
+        Some(
+            LifecycleResult::CardConversion {
+                source_card,
+                input,
+                output,
+                ..
+            }
+            | LifecycleResult::HarvestConversion {
+                source_card,
+                input,
+                output,
+                ..
+            },
+        ) if qualifies(input, output) => *source_card,
+        Some(LifecycleResult::AbilityConversion {
+            source,
+            input,
+            output,
+            ..
+        }) if qualifies(input, output) => source.card(),
+        Some(LifecycleResult::SettledCardPlayConversion {
+            source,
+            input,
+            output,
+        }) if qualifies(input, output) => source.card,
+        Some(LifecycleResult::TableConversion {
+            source,
+            input,
+            output,
+            ..
+        }) if qualifies(input, output) => source.card,
+        Some(LifecycleResult::CardConversionBatch { contributions, .. }) => {
+            return contributions
+                .iter()
+                .filter(|conversion| qualifies(&conversion.input, &conversion.output))
+                .map(|conversion| conversion.card)
+                .collect();
+        }
+        _ => return BTreeSet::new(),
+    };
+    BTreeSet::from([source])
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 struct Binding {
     decision_player: usize,
@@ -5409,6 +5460,51 @@ impl Game {
                 })
     }
 
+    fn new_harvest_building_food_converters(&self, context: &TimingContext) -> u32 {
+        if context.target() != Some(Target::GoodsConvert) || context.boundary != Boundary::After {
+            return 0;
+        }
+        let Some(actor) = context.actor else {
+            return 0;
+        };
+        let Some(harvest) = self.conversion_harvest_ancestor(actor, &context.operation) else {
+            return 0;
+        };
+        let trace = &self.state.lifecycle_trace;
+        let Some(index) = trace.iter().rposition(|event| {
+            event.operation == context.operation
+                && event.boundary.is_none()
+                && event.actor == Some(actor)
+        }) else {
+            return 0;
+        };
+        let mut sources = building_food_conversion_sources(trace[index].result.as_ref());
+        if sources.is_empty() {
+            return 0;
+        }
+        for event in trace[..index]
+            .iter()
+            .rev()
+            .take_while(|event| event.round == context.round)
+        {
+            if event.boundary.is_some() || event.operation.target != "goods-convert" {
+                continue;
+            }
+            let previous = building_food_conversion_sources(event.result.as_ref());
+            if !previous.is_disjoint(&sources)
+                && event.actor.is_some_and(|actor| {
+                    self.conversion_harvest_ancestor(actor, &event.operation) == Some(harvest)
+                })
+            {
+                sources.retain(|source| !previous.contains(source));
+                if sources.is_empty() {
+                    break;
+                }
+            }
+        }
+        sources.len() as u32
+    }
+
     pub(crate) fn full_harvest_ancestor(&self, operation: &OperationRef) -> Option<u64> {
         self.operation_ancestor(operation, |target| target == "harvest")
     }
@@ -6255,6 +6351,11 @@ impl Game {
                     stroller_material: source.filter(|_| card == CardId::Stroller)
                         .and_then(|source| self.stroller_stock(owner, source.activation_event_id())
                             .get(self.source_uses(source.use_key()) as usize).copied()),
+                    new_harvest_building_food_converters: if card == CardId::Prefect {
+                        self.new_harvest_building_food_converters(context)
+                    } else {
+                        0
+                    },
                     owner_construction_wood_paid: if card == CardId::WoodGatherers {
                         self.round_construction_wood_paid(owner)
                     } else {
@@ -9338,6 +9439,7 @@ impl Game {
                                         largest_action_space_goods: vec![],
                                         only_round_building_material: None,
                                         owner_construction_wood_paid: 0,
+                                        new_harvest_building_food_converters: 0,
                                         stroller_material: None,
                                         workaholic_materials: None,
                                         good_friend_materials: Vec::new(),
@@ -30830,6 +30932,63 @@ mod tests {
                 .card_choices_for_card_at(0, "starting_player", broom)
                 .is_empty()
         );
+    }
+
+    #[test]
+    fn fr_prefect_rewards_distinct_building_food_converters_used_during_harvest() {
+        let prefect = CardId::Prefect;
+        let occupation = CardId::PotteryMaker;
+        let improvement = CardId::Joinery;
+        let mut game = fixture(0, [vec![occupation], vec![prefect], vec![], vec![], vec![]]);
+        for (player, card) in [(0, occupation), (0, improvement), (1, prefect)] {
+            activate(&mut game, player, card);
+        }
+        let food = game.state.players[1].inventory[&Good::Food];
+        let convert_occupation = Command::ConvertCard {
+            player: 0,
+            card: occupation,
+            recipe_index: 0,
+            units: 1,
+        };
+        apply(&mut game, convert_occupation.clone());
+        finish_retention_take(&mut game);
+        assert_eq!(game.state.players[1].inventory[&Good::Food], food);
+
+        game.state.round = 4;
+        game.state.phase = Phase::WorkPhaseComplete;
+        game.state.current_player = None;
+        apply(&mut game, Command::Advance);
+        until(&mut game, |game| game.feeding_observation().is_some());
+        apply(
+            &mut game,
+            Command::ConvertCardBatch {
+                player: 0,
+                selections: [occupation, improvement]
+                    .into_iter()
+                    .map(|card| CardConversionSelection {
+                        card,
+                        recipe_index: 0,
+                        units: 1,
+                    })
+                    .collect(),
+            },
+        );
+        let key = extra_card_play_offer(&mut game, prefect);
+        apply(&mut game, Command::ChooseEffect { player: 1, key });
+        until(&mut game, |game| game.feeding_observation().is_some());
+        assert_eq!(game.state.players[1].inventory[&Good::Food], food + 2);
+
+        apply(&mut game, convert_occupation);
+        until(&mut game, |game| {
+            assert!(!game.timing_observation().is_some_and(|timing| {
+                timing
+                    .choices
+                    .iter()
+                    .any(|choice| choice.source_card == prefect)
+            }));
+            game.feeding_observation().is_some()
+        });
+        assert_eq!(game.state.players[1].inventory[&Good::Food], food + 2);
     }
 
     #[test]

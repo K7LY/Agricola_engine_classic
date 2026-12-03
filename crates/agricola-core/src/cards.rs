@@ -733,6 +733,7 @@ pub enum Duration {
 pub enum Quantity {
     BySourceStock,
     ByOccupiedFishingNeighborhood,
+    ByNewHarvestBuildingFoodConverters,
     TakeMinimumShortfall {
         good: Good,
         minimum: u32,
@@ -842,6 +843,9 @@ impl Quantity {
             Self::BySourceStock => ctx.card_facts.finite_stock_remaining,
             Self::ByOccupiedFishingNeighborhood => ctx.card_facts.occupied_fishing_neighborhood,
             Self::Fixed { amount } => amount,
+            Self::ByNewHarvestBuildingFoodConverters => {
+                ctx.card_facts.new_harvest_building_food_converters
+            }
             Self::ByRoundsAfterPlay { first_three } => ctx
                 .card_facts
                 .source_play
@@ -5169,7 +5173,8 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
         | CardId::PasteurizationExpert
         | CardId::CowboyAndMother
         | CardId::GardeningEnthusiast
-        | CardId::Mastermind => (CardKind::Occupation, Inventory::new(), 0, 0),
+        | CardId::Mastermind
+        | CardId::Prefect => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::DoveHunter
         | CardId::HeadOfTheRevolution
         | CardId::ParquetSetter
@@ -11493,6 +11498,14 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
             };
             d.abilities.push(a);
         }
+        CardId::Prefect => d.abilities.push(ability(
+            Target::GoodsConvert,
+            Selector::AnyPlayer,
+            vec![Gain {
+                good: Food,
+                quantity: Quantity::ByNewHarvestBuildingFoodConverters,
+            }],
+        )),
         CardId::Mastermind => d.modifiers.push(Modifier::EndScore {
             rule: EndScoreRule::BonusPointIconPlaysAfterSource,
         }),
@@ -18557,6 +18570,7 @@ pub struct TriggerFacts<'a> {
     pub largest_action_space_goods: Vec<Good>,
     pub only_round_building_material: Option<Good>,
     pub owner_construction_wood_paid: u32,
+    pub new_harvest_building_food_converters: u32,
     pub stroller_material: Option<Good>,
     pub workaholic_materials: Option<Inventory>,
     pub good_friend_materials: Vec<Inventory>,
