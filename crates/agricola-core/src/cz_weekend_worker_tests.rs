@@ -63,6 +63,7 @@ fn cz_weekend_worker_room_base_keeps_both_materials_and_normal_cost_budgets() {
             spars: None,
             construction_discount: None,
             contractor_resource: None,
+            expert_builder: Default::default(),
             designer: None,
             reed: cards::ReedCostPlan::Ordinary,
             frame: Some(cards::FrameMaterial::Clay),
@@ -690,6 +691,7 @@ fn modified(
             frame,
             construction_discount: None,
             contractor_resource: None,
+            expert_builder: Default::default(),
         },
     }
 }

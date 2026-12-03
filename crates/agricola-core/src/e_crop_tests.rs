@@ -138,6 +138,164 @@ fn choose(game: &mut Game, plan: FarmPlan) {
 }
 
 #[test]
+fn permaculturist_sows_and_disposes_of_temporary_physical_grain() {
+    use crate::z_animal_fences::FarmCardMovement;
+    let card = CardId::Permaculturist;
+    let mut game = fixture(
+        &[card, CardId::PlanterBox, CardId::GrainMarket],
+        goods(&[(Good::Grain, 3)]),
+    );
+    for active in [card, CardId::PlanterBox] {
+        let plan = game
+            .state
+            .card_table
+            .prepare_play(
+                0,
+                active,
+                &Inventory::new(),
+                CostChoice::Resources,
+                Some(0),
+                1,
+            )
+            .unwrap();
+        let activation = game.allocate_id().unwrap();
+        game.state.card_table.commit_play(plan, activation).unwrap();
+    }
+    let permanent = CellId::new(4, 2).unwrap();
+    let remote = CellId::new(0, 1).unwrap();
+    let remote_top = CellId::new(4, 0).unwrap();
+    let beside_permanent = CellId::new(3, 2).unwrap();
+    game.state.players[0].farm = Farm::new()
+        .plan(FarmPlan::Plow {
+            source: PlowSource::Ordinary,
+            cells: vec![permanent],
+        })
+        .unwrap()
+        .0;
+    let sow = FarmPlan::Sow {
+        plantings: [remote_top, remote, beside_permanent]
+            .into_iter()
+            .map(|cell| Planting {
+                site: cell.into(),
+                crop: Crop::Grain,
+            })
+            .collect(),
+    };
+    start(&mut game, "sow_and_bake");
+    assert!(
+        game.farm_choices(0, "sow_and_bake")
+            .iter()
+            .any(|choice| choice.plan == sow)
+    );
+    choose(&mut game, sow);
+    let farm = &game.state.players[0].farm;
+    let source = game.state.card_table.rule_source(0, card).unwrap();
+    assert_eq!(
+        farm.temporary_grain_fields().collect::<Vec<_>>(),
+        vec![
+            (remote_top, source),
+            (remote, source),
+            (beside_permanent, source)
+        ]
+    );
+    assert_eq!(
+        farm.field_stacks(remote)[0].count,
+        3,
+        "Planter Box cannot boost the temporary field next to a room"
+    );
+    assert!(!farm.unused_cells().contains(&remote));
+    assert!(game.state.players[0].inventory.is_empty());
+    assert!(
+        game.state
+            .card_table
+            .prepare_play_with_conditions(
+                0,
+                CardId::GrainMarket,
+                &goods(&[(Good::Wood, 1), (Good::Food, 1)]),
+                CostChoice::Resources,
+                game.card_play_conditions(0, Some(0)),
+                1,
+            )
+            .is_err()
+    );
+
+    let mut harvest = farm.clone();
+    for _ in 0..3 {
+        assert_eq!(harvest.harvest_fields(), goods(&[(Good::Grain, 3)]));
+    }
+    assert_eq!(harvest.fields(), vec![permanent]);
+    assert!(harvest.unused_cells().contains(&remote));
+
+    let mut scoring = game.clone();
+    let operation = scoring.operation("final-scoring", None).unwrap();
+    Game::queue_boundary(
+        &mut scoring.state.lifecycle,
+        Phase::RoundEnd,
+        scoring.state.round,
+        &operation,
+        Boundary::Before,
+    );
+    apply(&mut scoring, Command::Advance);
+    assert_eq!(scoring.state.players[0].farm.fields(), vec![permanent]);
+    assert!(scoring.state.players[0].inventory.is_empty());
+
+    let mut disabled = game.clone();
+    let cause = disabled.allocate_id().unwrap();
+    disabled
+        .state
+        .card_table
+        .deactivate_occupation(0, card, source.activation_event_id(), cause)
+        .unwrap();
+    let placement = disabled
+        .legal_actions()
+        .into_iter()
+        .find(|action| matches!(action, Command::Place { .. }))
+        .unwrap();
+    apply(&mut disabled, placement);
+    assert_eq!(disabled.state.players[0].farm.fields(), vec![permanent]);
+
+    game.state.current_player = Some(0);
+    start(&mut game, "plow_field");
+    for amount in [1, 2] {
+        let command = Command::ChooseEffectOption {
+            player: 0,
+            key: source.boundary_key(0),
+            option: rule_actions::EffectOption::FarmCardMovement {
+                movement: FarmCardMovement::DiscardTemporaryGrain {
+                    cell: beside_permanent,
+                    amount,
+                },
+            },
+        };
+        assert!(game.legal_actions().contains(&command));
+        apply(&mut game, command);
+        drive(&mut game, |game| game.state.lifecycle.is_empty());
+        assert!(
+            game.state
+                .pending
+                .as_ref()
+                .is_some_and(|pending| pending.stage == Stage::ActionChoice)
+        );
+        assert!(game.state.players[0].inventory.is_empty());
+    }
+    choose(
+        &mut game,
+        FarmPlan::Plow {
+            source: PlowSource::Ordinary,
+            cells: vec![beside_permanent],
+        },
+    );
+    assert_eq!(
+        game.state.players[0].farm.empty_fields(),
+        vec![beside_permanent, permanent]
+    );
+    assert_eq!(
+        game.state.players[0].farm.temporary_grain_source(remote),
+        Some(source)
+    );
+}
+
+#[test]
 fn e_card_crop_fields_mixed_sow_potato_counts_and_invalid_plans_are_atomic() {
     let mut game = fixture(&[], goods(&[(Good::Vegetable, 3), (Good::Grain, 1)]));
     let cell = CellId::try_from(2).unwrap();

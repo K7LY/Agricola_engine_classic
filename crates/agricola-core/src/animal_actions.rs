@@ -1,11 +1,60 @@
 //! Ordinary animal acquisition, cooking continuations, housing, and breeding.
 use super::*;
-use crate::farm::AnimalPlacement;
+use crate::farm::{Animal, AnimalPen, AnimalPlacement};
 use crate::livestock::{HousingPlan, legal_housing_plans, recommend_housing, validate_housing};
 use crate::rounds::{LifecycleEffect, LifecycleStep};
-use std::collections::VecDeque;
+use std::{borrow::Cow, collections::VecDeque};
 
 const ANIMAL_GOODS: [Good; 3] = [Good::Sheep, Good::Boar, Good::Cattle];
+const NURSERY: AnimalPen = AnimalPen::Card {
+    card: CardId::AnimalNursery,
+};
+
+fn animal_selections(maximums: &Inventory) -> Vec<Inventory> {
+    let mut selections = vec![Inventory::new()];
+    for (&good, &maximum) in maximums {
+        selections = selections
+            .into_iter()
+            .flat_map(|selection| {
+                (0..=maximum).map(move |count| {
+                    let mut next = selection.clone();
+                    if count > 0 {
+                        next.insert(good, count);
+                    }
+                    next
+                })
+            })
+            .collect();
+    }
+    selections
+}
+
+fn nursery_placements(nursery: &Inventory) -> impl Iterator<Item = AnimalPlacement> + '_ {
+    [Animal::Sheep, Animal::Boar, Animal::Cattle]
+        .into_iter()
+        .filter_map(move |animal| {
+            nursery.get(&animal.good()).map(|&count| AnimalPlacement {
+                pen: NURSERY,
+                animal,
+                count,
+            })
+        })
+}
+
+fn housed_births<'a>(offspring: &'a Inventory, nursery: &Inventory) -> Cow<'a, Inventory> {
+    if nursery.is_empty() {
+        return Cow::Borrowed(offspring);
+    }
+    Cow::Owned(
+        offspring
+            .iter()
+            .filter_map(|(&good, &count)| {
+                let remaining = count - nursery.get(&good).copied().unwrap_or(0);
+                (remaining > 0).then_some((good, remaining))
+            })
+            .collect(),
+    )
+}
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum AnimalChoice {
@@ -806,29 +855,24 @@ impl Game {
             .current_breeding_yields(player)
             .expect("owned supported cards");
         let upgrade = self.livestock_breeding_source(player);
-        let mut vectors = vec![Inventory::new()];
-        for (&good, &maximum) in &yields {
-            let maximum = if upgrade.is_some() && maximum == 1 {
-                2
-            } else {
-                maximum
-            };
-            vectors = vectors
-                .into_iter()
-                .flat_map(|vector| {
-                    (0..=maximum).map(move |count| {
-                        let mut next = vector.clone();
-                        if count > 0 {
-                            next.insert(good, count);
-                        }
-                        next
-                    })
-                })
-                .collect();
+        let mut maximum = yields.clone();
+        if upgrade.is_some() {
+            for count in maximum.values_mut().filter(|count| **count == 1) {
+                *count = 2;
+            }
         }
         let capacities = self.effective_animal_capacities(player);
+        let has_farm_cells = capacities
+            .iter()
+            .any(|capacity| matches!(capacity.pen, AnimalPen::FarmCell { .. }));
+        let early = self.early_breeding_scope(player).is_some();
+        let nursery_available = self
+            .state
+            .card_table
+            .rule_source(player, CardId::AnimalNursery)
+            .is_some();
         let mut feasible = Vec::new();
-        for offspring in vectors {
+        for offspring in animal_selections(&maximum) {
             let mut upgrades = offspring
                 .iter()
                 .filter(|(good, count)| **count > yields[*good]);
@@ -839,48 +883,49 @@ impl Game {
             if upgrades.next().is_some() {
                 continue;
             }
-            let mut owned = actor.inventory.clone();
-            let mut valid = true;
-            for (&good, &count) in &offspring {
-                let Some(after) = owned.get(&good).copied().unwrap_or(0).checked_add(count) else {
-                    valid = false;
-                    break;
-                };
-                owned.insert(good, after);
-            }
-            if !valid {
-                continue;
-            }
-            if self.early_breeding_scope(player).is_some() {
-                if self.can_settle_early_births(player, &offspring, &owned) {
-                    feasible.push(BreedingPlan {
-                        offspring,
-                        placements: Vec::new(),
-                        paid,
-                    });
-                }
-            } else if capacities
-                .iter()
-                .any(|capacity| capacity.pen.is_farm_cell())
-            {
-                let plan = recommend_housing(&capacities, &owned)
-                    .expect("valid farm has a release-all layout");
-                if plan.released.is_empty() {
-                    feasible.push(BreedingPlan {
-                        offspring,
-                        placements: plan.placements,
-                        paid,
-                    });
-                }
+            let nursery_selections = if nursery_available {
+                animal_selections(&offspring)
             } else {
-                for plan in legal_housing_plans(&capacities, &owned) {
-                    if plan.released.is_empty() {
+                vec![Inventory::new()]
+            };
+            for nursery in nursery_selections {
+                let birth_stock = housed_births(&offspring, &nursery);
+                let mut owned = actor.inventory.clone();
+                if birth_stock.iter().any(|(&good, &count)| {
+                    let Some(after) = owned.get(&good).copied().unwrap_or(0).checked_add(count)
+                    else {
+                        return true;
+                    };
+                    owned.insert(good, after);
+                    false
+                }) {
+                    continue;
+                }
+                if early {
+                    if self.can_settle_early_births(player, &birth_stock, &owned) {
                         feasible.push(BreedingPlan {
                             offspring: offspring.clone(),
-                            placements: plan.placements,
+                            placements: nursery_placements(&nursery).collect(),
                             paid,
                         });
                     }
+                    continue;
+                }
+                let housing = if has_farm_cells {
+                    vec![
+                        recommend_housing(&capacities, &owned)
+                            .expect("valid farm has a release-all layout"),
+                    ]
+                } else {
+                    legal_housing_plans(&capacities, &owned)
+                };
+                for mut plan in housing.into_iter().filter(|plan| plan.released.is_empty()) {
+                    plan.placements.extend(nursery_placements(&nursery));
+                    feasible.push(BreedingPlan {
+                        offspring: offspring.clone(),
+                        placements: plan.placements,
+                        paid,
+                    });
                 }
             }
         }
@@ -909,7 +954,7 @@ impl Game {
                      placements,
                      ..
                  }| {
-                    if self.early_breeding_scope(player).is_some() {
+                    if self.early_breeding_scope(player).is_some() && placements.is_empty() {
                         Command::ChooseEarlyBreeding { player, offspring }
                     } else {
                         Command::ChooseBreeding {
@@ -934,9 +979,7 @@ impl Game {
         placements: Vec<AnimalPlacement>,
     ) -> Result<(), RuleError> {
         check_player(player)?;
-        if self.early_breeding_scope(player).is_some() {
-            return Err(invalid("early breeding uses its own birth decision"));
-        }
+        let early = self.early_breeding_scope(player).is_some();
         let observation = self
             .breeding_observation()
             .ok_or(RuleError::DecisionRequired)?;
@@ -948,18 +991,60 @@ impl Game {
         }
         let plan = self.feasible_birth_plans(player).into_iter().find(|plan| plan.offspring == offspring)
             .ok_or_else(|| invalid("birth selection must be feasible and inclusion-maximal while retaining every parent"))?;
+        let mut nursery = Inventory::new();
+        let mut housing = Vec::new();
+        for placement in placements {
+            if placement.pen == NURSERY {
+                let good = placement.animal.good();
+                if placement.count == 0
+                    || placement.count > offspring.get(&good).copied().unwrap_or(0)
+                    || nursery.insert(good, placement.count).is_some()
+                    || self
+                        .state
+                        .card_table
+                        .rule_source(player, CardId::AnimalNursery)
+                        .is_none()
+                {
+                    return Err(invalid(
+                        "Animal Nursery accepts only distinct newborn allocations",
+                    ));
+                }
+            } else {
+                housing.push(placement);
+            }
+        }
+        let birth_stock = housed_births(&offspring, &nursery);
         let mut final_owned = self.state.players[player].inventory.clone();
-        add_goods(&mut final_owned, &offspring);
+        for (&good, &count) in birth_stock.iter() {
+            let sum = final_owned
+                .get(&good)
+                .copied()
+                .unwrap_or(0)
+                .checked_add(count)
+                .ok_or_else(|| invalid("owned animal count overflow"))?;
+            final_owned.insert(good, sum);
+        }
+        if early {
+            if nursery.is_empty()
+                || !housing.is_empty()
+                || !self.can_settle_early_births(player, &birth_stock, &final_owned)
+            {
+                return Err(invalid(
+                    "early breeding binds only the allocation of newborns to Animal Nursery",
+                ));
+            }
+            return self.begin_breeding_births(player, offspring, nursery, None, plan.paid);
+        }
         validate_housing(
             &self.effective_animal_capacities(player),
             &final_owned,
             &HousingPlan {
-                placements: placements.clone(),
+                placements: housing.clone(),
                 released: Inventory::new(),
             },
         )
         .map_err(invalid)?;
-        self.begin_breeding_births(player, offspring, Some(placements), plan.paid)
+        self.begin_breeding_births(player, offspring, nursery, Some(housing), plan.paid)
     }
     pub(crate) fn choose_early_breeding(
         &mut self,
@@ -968,9 +1053,9 @@ impl Game {
     ) -> Result<(), RuleError> {
         check_player(player)?;
         let plan = self.early_breeding_scope(player).and_then(|_| self.feasible_birth_plans(player)
-            .into_iter().find(|plan| plan.offspring == offspring))
+            .into_iter().find(|plan| plan.offspring == offspring && plan.placements.is_empty()))
             .ok_or_else(|| invalid("early births must be feasible and inclusion-maximal while retaining every parent"))?;
-        self.begin_breeding_births(player, offspring, None, plan.paid)
+        self.begin_breeding_births(player, offspring, Inventory::new(), None, plan.paid)
     }
     pub(crate) fn housed_offspring(&self, player: usize, settlement_id: u64) -> Option<&Inventory> {
         self.state
@@ -994,9 +1079,14 @@ impl Game {
         &mut self,
         player: usize,
         offspring: Inventory,
+        nursery: Inventory,
         placements: Option<Vec<AnimalPlacement>>,
         paid: Option<PaidOffspring>,
     ) -> Result<(), RuleError> {
+        let nursery_source = self
+            .state
+            .card_table
+            .rule_source(player, CardId::AnimalNursery);
         self.begin_attempt(player);
         let marker = self.state.lifecycle.pop_front().expect("breeding marker");
         let mut steps = VecDeque::new();
@@ -1039,6 +1129,28 @@ impl Game {
                     parents,
                     offspring: count,
                 });
+            }
+            let stored = nursery.get(&animal).copied().unwrap_or(0);
+            if stored > 0 {
+                let source = nursery_source
+                    .ok_or_else(|| invalid("Animal Nursery allocation lost its active card"))?;
+                let storage = self.operation("animal-nursery-store", Some(breed.event_id))?;
+                Self::queue_operation(
+                    &mut steps,
+                    self.state.phase,
+                    self.state.round,
+                    &storage,
+                    Some(player),
+                    LifecycleEffect::StoreNurseryBirth {
+                        source,
+                        animal,
+                        amount: stored,
+                    },
+                );
+            }
+            let count = count - stored;
+            if count == 0 {
+                continue;
             }
             let receive = self.operation("goods-receive", Some(breed.event_id))?;
             let bundle_id = self.allocate_id()?;
@@ -1469,6 +1581,123 @@ mod tests {
         assert_eq!(game.state.players[0].housing.len(), 2);
         apply(&mut game, Command::Undo { player: 0 });
         assert_eq!(game.state, before);
+    }
+    #[test]
+    fn animal_nursery_accepts_only_real_newborns_and_counts_them_only_at_scoring() {
+        let mut game = Game::new(0, 0).unwrap();
+        let cards = [
+            CardId::AnimalNursery,
+            CardId::Academic,
+            CardId::Woodcutter,
+            CardId::Loom,
+            CardId::LivestockKeeper,
+        ];
+        game.state.card_table =
+            CardTable::new([cards.to_vec(), vec![], vec![], vec![], vec![]]).unwrap();
+        for card in cards {
+            let cost = goods(&[(Good::Wood, 2)]);
+            let prepared = game
+                .state
+                .card_table
+                .prepare_play(0, card, &cost, CostChoice::Resources, Some(0), 1)
+                .unwrap();
+            let activation = game.allocate_id().unwrap();
+            game.state
+                .card_table
+                .commit_play(prepared, activation)
+                .unwrap();
+        }
+        let pasture = c(2, 1);
+        game.state.players[0].farm = Farm::new()
+            .plan(FarmPlan::Build {
+                rooms: vec![],
+                stables: vec![pasture, c(4, 2)],
+            })
+            .unwrap()
+            .0
+            .plan(FarmPlan::Fence {
+                edges: pasture.edges().to_vec(),
+            })
+            .unwrap()
+            .0;
+        assign(
+            &mut game,
+            goods(&[(Good::Sheep, 5), (Good::Boar, 1), (Good::Food, 1)]),
+        );
+        add_fireplace(&mut game);
+        let inventory = game.state.players[0].inventory.clone();
+        let score_before = game.calculate_outcome().scores[0].clone();
+        enter_breeding(&mut game);
+        let choice = |game: &Game, count| {
+            game.breeding_choices(0).into_iter().find(|command| {
+                matches!(command, Command::ChooseBreeding { offspring, placements, .. }
+                    if *offspring == goods(&[(Good::Sheep, count)])
+                        && placements.iter().any(|placement| placement.pen == NURSERY && placement.count == count))
+            })
+        };
+        let mut paid = game.clone();
+        let doubled = choice(&paid, 2).expect("the Nursery can hold both paid births");
+        apply(&mut paid, doubled);
+        advance_until(&mut paid, |game| game.state.lifecycle.is_empty());
+        assert_eq!(paid.nursery_animals(0), Some(&goods(&[(Good::Sheep, 2)])));
+        assert_eq!(
+            paid.state.players[0].inventory,
+            goods(&[(Good::Sheep, 5), (Good::Boar, 1)])
+        );
+        let command = choice(&game, 1).expect("the Nursery can hold the free birth");
+        let Command::ChooseBreeding {
+            offspring,
+            mut placements,
+            ..
+        } = command.clone()
+        else {
+            unreachable!("breeding choice")
+        };
+        assert_eq!(offspring, goods(&[(Good::Sheep, 1)]));
+        placements
+            .iter_mut()
+            .find(|placement| placement.pen == NURSERY)
+            .unwrap()
+            .count = 2;
+        let before = game.clone();
+        assert!(
+            game.apply(
+                "parent-in-nursery",
+                Command::ChooseBreeding {
+                    player: 0,
+                    offspring,
+                    placements
+                }
+            )
+            .is_err()
+        );
+        assert!(game == before);
+        apply(&mut game, command);
+        advance_until(&mut game, |game| game.state.lifecycle.is_empty());
+        assert_eq!(game.nursery_animals(0), Some(&goods(&[(Good::Sheep, 1)])));
+        assert_eq!(game.state.players[0].inventory, inventory);
+        assert_eq!(game.conversion_input_stock(0).get(&Good::Sheep), Some(&5));
+        assert!(
+            game.state.players[0]
+                .housing
+                .iter()
+                .all(|placement| placement.pen != NURSERY)
+        );
+        let score_after = &game.calculate_outcome().scores[0];
+        assert_eq!(score_after.animals, score_before.animals + 1);
+        assert_eq!(score_after.cards, score_before.cards + 1);
+        assert_eq!(score_after.farm, score_before.farm);
+        assert!(game.state.lifecycle_trace.iter().any(|event| {
+            event.boundary.is_none()
+                && matches!(
+                    event.result,
+                    Some(LifecycleResult::NurseryBirth {
+                        animal: Good::Sheep,
+                        amount: 1,
+                        ..
+                    })
+                )
+        }));
     }
     #[test]
     fn sheep_birth_descendant_cannot_cook_newborn_or_parents() {

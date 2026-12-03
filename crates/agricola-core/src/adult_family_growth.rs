@@ -120,6 +120,7 @@ impl Game {
             cards::FamilyGrowthRoomRule::VacantRoomsOnly,
             1,
             1,
+            false,
         )
         .into_iter()
         .filter_map(|room| match room {

@@ -198,28 +198,39 @@ impl Game {
             .collect()
     }
     pub(crate) fn stored_card_resource_points(&self, player: usize) -> i32 {
+        let chicken_points = self
+            .stored_good_source(player, CardId::FreeRangeChickens)
+            .filter(|source| self.state.card_table.effect_is_active(source.card))
+            .map_or(0, |source| {
+                let food = self.stored_good_remaining(source, Good::Food);
+                resource_points(source.card, &goods(&[(Good::Food, food)]))
+            });
         self.bountiful_harvest_points(player)
+            + chicken_points
             + self
                 .stored_card_goods_observations()
                 .iter()
                 .filter(|stored| stored.source.owner == player)
-                .map(|stored| {
-                    cards::card(stored.source.card)
-                        .unwrap()
-                        .modifiers
-                        .iter()
-                        .filter_map(|m| match m {
-                            cards::Modifier::StoredResourceEndBonus {
-                                good,
-                                resources_per_point,
-                            } => Some(
-                                (stored.goods.get(good).copied().unwrap_or(0) / resources_per_point)
-                                    as i32,
-                            ),
-                            _ => None,
-                        })
-                        .sum::<i32>()
-                })
+                .map(|stored| resource_points(stored.source.card, &stored.goods))
                 .sum::<i32>()
     }
+}
+
+fn resource_points(card: CardId, stock: &Inventory) -> i32 {
+    cards::card(card)
+        .expect("stored resource card remains executable")
+        .modifiers
+        .iter()
+        .filter_map(|modifier| match modifier {
+            cards::Modifier::StoredResourceEndBonus {
+                good,
+                resources_per_point,
+                maximum,
+            } => {
+                let points = stock.get(good).copied().unwrap_or(0) / resources_per_point;
+                Some(points.min(maximum.unwrap_or(u32::MAX)) as i32)
+            }
+            _ => None,
+        })
+        .sum()
 }

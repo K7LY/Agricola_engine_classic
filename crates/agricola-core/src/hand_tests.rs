@@ -13708,6 +13708,7 @@ fn clay_roof_real_e_hand_room_payment_save_retry_undo_and_public_record() {
             designer: None,
             construction_discount: None,
             contractor_resource: None,
+            expert_builder: Default::default(),
             reed: cards::ReedCostPlan::Roofs { clay: 2, wood: 0 },
             frame: None,
         },
@@ -22935,7 +22936,7 @@ fn k_mixed_house_cost_normal_hand_build_save_retry_undo_public_record() {
     let command = game.legal_actions().into_iter().find(|command| matches!(command,
         Command::ChooseFarm { plan: FarmPlan::Build { rooms, stables }, room_costs, renovation_cost: None, .. }
         if rooms.len() == 1 && stables.is_empty() && room_costs == &[cards::RoomCostChoice::Modified {
-            base_card: None, substitutions: cards::HouseCostPlan { spars: None, designer: None, construction_discount: None, contractor_resource: None, reed: cards::ReedCostPlan::Roofs { clay: 0, wood: 2 }, frame: None }
+            base_card: None, substitutions: cards::HouseCostPlan { spars: None, expert_builder: Default::default(), designer: None, construction_discount: None, contractor_resource: None, reed: cards::ReedCostPlan::Roofs { clay: 0, wood: 2 }, frame: None }
         }]
     )).expect("actual affordable brushwood roof choice");
     let receipt = game.apply("k-house-build", command.clone()).unwrap();
@@ -22991,6 +22992,7 @@ fn k_mixed_house_cost_actual_room_batch_uses_each_rooms_reduction_budget() {
                 designer: None,
                 construction_discount: None,
                 contractor_resource: None,
+                expert_builder: Default::default(),
                 reed: cards::ReedCostPlan::Roofs { clay: 1, wood: 1 },
                 frame: Some(cards::FrameMaterial::Clay),
             },
@@ -23002,6 +23004,7 @@ fn k_mixed_house_cost_actual_room_batch_uses_each_rooms_reduction_budget() {
                 designer: None,
                 construction_discount: None,
                 contractor_resource: None,
+                expert_builder: Default::default(),
                 reed: cards::ReedCostPlan::Collector,
                 frame: Some(cards::FrameMaterial::Clay),
             },
@@ -23100,6 +23103,7 @@ fn k_mixed_house_cost_live_sources_material_and_stock_are_checked_at_both_bodies
                     designer: None,
                     construction_discount: None,
                     contractor_resource: None,
+                    expert_builder: Default::default(),
                     reed: cards::ReedCostPlan::Roofs { clay: 1, wood: 1 },
                     frame: Some(cards::FrameMaterial::Clay),
                 },

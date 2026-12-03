@@ -4,7 +4,7 @@
 //! Game adapters prepare the payment, debit it at pay.body, and commit card
 //! activation at card-play.body. Effect execution and event dispatch stay outside.
 use crate::cards::{
-    self, CardError, CardId, CardKind, CardPlayTiming, CostChoice, Effect, FarmFacts, PlayContext,
+    self, CardError, CardId, CardKind, CardPlayTiming, CostChoice, Effect, FarmFacts,
     PlayDisposition, PlayPlanContext, PlayQuote, ReservationResolution, ScheduleRepeat,
     ScheduledReceipt,
 };
@@ -66,7 +66,7 @@ impl Reservation {
     }
 
     pub(crate) fn reserves_family(&self) -> bool {
-        self.source == CardId::LadyInWaiting
+        matches!(self.source, CardId::LadyInWaiting | CardId::FamilyPlanner)
     }
 }
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -1336,6 +1336,13 @@ impl CardTable {
         {
             return Err(TableError::MissingFromHand(id));
         }
+        if id == CardId::FarmSchoolGraduate
+            && self.successful_plays().any(|played| {
+                played.owner == player && cards::metadata(played.card).kind == CardKind::Occupation
+            })
+        {
+            return Err(CardError::PrerequisiteNotMet.into());
+        }
         Ok(())
     }
     fn validate_investor_price_source(
@@ -1641,18 +1648,13 @@ impl CardTable {
         inventory: &Inventory,
         farm: FarmFacts,
     ) -> Result<(), TableError> {
-        let owned_cards: Vec<_> = self.rule_cards(prepared.player)?.into_iter().collect();
-        let other_player_occupations = self.other_player_minor_occupation_counts(prepared.player);
-        let context = PlayContext {
+        cards::validate_play_stock(
+            prepared.card,
             inventory,
-            owned_cards: &owned_cards,
-            occupations: self.occupation_count(prepared.player)?,
-            other_player_occupations: &other_player_occupations,
             farm,
-            occupation_food_cost: prepared.occupation_food_cost,
-            round: prepared.round,
-        };
-        cards::validate_play_stock(prepared.card, &context, &prepared.quote)?;
+            prepared.round,
+            &prepared.quote,
+        )?;
         Ok(())
     }
 
@@ -2702,6 +2704,11 @@ impl CardTable {
                 (CardId::LadyInWaiting, ReservationResolution::AdmitAdult { food: 2 }) => {
                     reservation.source_played_round <= 4 && reservation.round == 12
                 }
+                (CardId::FamilyPlanner, resolution) => {
+                    *resolution == cards::family_planner_resolution()
+                        && cards::family_planner_rounds(reservation.source_played_round)
+                            .any(|round| round == reservation.round)
+                }
                 (CardId::LadyInWaiting, _) | (_, ReservationResolution::AdmitAdult { .. }) => false,
                 _ => true,
             };
@@ -2919,6 +2926,28 @@ mod tests {
                 },
                 optional: true,
             }]
+        );
+    }
+
+    #[test]
+    fn delta_farm_school_graduate_requires_no_previously_played_occupation() {
+        let prior = CardId::Fieldsman;
+        let graduate = CardId::FarmSchoolGraduate;
+        let mut table =
+            CardTable::new([vec![prior, graduate], vec![], vec![], vec![], vec![]]).unwrap();
+        let stock = Inventory::new();
+        let prepared = table
+            .prepare_play(0, prior, &stock, CostChoice::Resources, Some(0), 1)
+            .unwrap();
+        table.commit_play(prepared, 1).unwrap();
+        table.discard_owned_card(0, prior);
+        assert_eq!(table.occupation_count(0).unwrap(), 0);
+
+        assert_eq!(
+            table
+                .prepare_play(0, graduate, &stock, CostChoice::Resources, Some(0), 1)
+                .unwrap_err(),
+            TableError::Card(CardError::PrerequisiteNotMet)
         );
     }
 

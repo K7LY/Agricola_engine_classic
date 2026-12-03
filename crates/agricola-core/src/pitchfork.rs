@@ -86,10 +86,13 @@ impl Game {
         if !supports(&fact.plan) {
             return None;
         }
-        let mut cost = crate::pelt_roof::personal_cost(fact.cost.clone(), fact.stored_reed).ok()?;
+        let mut cost = fact.cost.clone();
         self.apply_village_school_discount(pending.player, Some(payment.event_id), &mut cost)
             .ok()?;
-        let required = cost.get(&Good::Reed).copied()?;
+        let personal = self
+            .personal_farm_payment(pending.player, &fact.room_costs, fact.renovation_cost, cost)
+            .ok()?;
+        let required = personal.get(&Good::Reed).copied()?;
         let stock = self.fraudster_materials_stock(
             pending.player,
             &self.state.players[pending.player].inventory,

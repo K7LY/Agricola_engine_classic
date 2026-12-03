@@ -3390,6 +3390,7 @@ mod tests {
             serde_json::from_str::<agricola_core::cards::HouseCostPlan>(&parsed).unwrap(),
             agricola_core::cards::HouseCostPlan {
                 spars: None,
+                expert_builder: Default::default(),
                 construction_discount: None,
                 contractor_resource: None,
                 designer: None,

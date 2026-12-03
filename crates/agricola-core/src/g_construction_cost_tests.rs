@@ -377,6 +377,7 @@ fn discounted(good: Good) -> cards::RoomCostChoice {
             frame: None,
             construction_discount: Some(good),
             contractor_resource: None,
+            expert_builder: Default::default(),
         },
     }
 }
@@ -684,6 +685,7 @@ fn g_stone_crane_renovation_grant_copies_only_next_material_and_whole_cost() {
         frame: None,
         construction_discount: Some(Good::Clay),
         contractor_resource: None,
+        expert_builder: Default::default(),
     };
     assert_eq!(
         game.quote_farm_cost(

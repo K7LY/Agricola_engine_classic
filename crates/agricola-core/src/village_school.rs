@@ -121,10 +121,15 @@ impl Game {
         }
         if let Some(pending) = pending {
             let action = pending.worker_action()?;
+            let family_movement_fee =
+                matches!(action.completion, PendingCompletion::WorkMovement { .. })
+                    && action.stage == Stage::WorkerMoveBody;
             if pending.player != player
                 || action.player != player
                 || !matches!(action.worker, WorkerRef::Family { .. })
-                || (action.action_use.placement.is_none() && action.action_use.movement.is_none())
+                || (action.action_use.placement.is_none()
+                    && action.action_use.movement.is_none()
+                    && !family_movement_fee)
                 || self.source_used_in_turn(source.use_key(), Some(action.work_turn_event_id))
             {
                 return None;
@@ -158,6 +163,29 @@ impl Game {
         })
     }
 
+    pub(crate) fn village_school_preserves_branch_payment(
+        &self,
+        player: usize,
+        event_id: u64,
+    ) -> bool {
+        let Some(resource) = self.village_school_discount(player, Some(event_id)) else {
+            return true;
+        };
+        let Some(pending) = self.state.pending.as_ref() else {
+            return false;
+        };
+        let mut cost = if pending.stage == Stage::CardPaymentBody {
+            pending
+                .card_play
+                .as_ref()
+                .map(|play| play.quote().pay.clone())
+        } else {
+            pending.farm_fact().map(|fact| fact.cost)
+        }
+        .unwrap_or_default();
+        reduce(&mut cost, resource) && crate::branch_collector::uses_clay_or_stone(&cost)
+    }
+
     pub(crate) fn village_school_offer(
         &self,
         player: usize,
@@ -179,39 +207,60 @@ impl Game {
             .enumerate()
             .filter_map(|(position, &card)| (Some(card) != selected_card).then_some(position))
             .collect();
+        let inventory =
+            self.fraudster_materials_stock(player, &self.state.players[player].inventory);
         let funded = self.pitchfork_stock(
             player,
-            &self.state.players[player].inventory,
+            &inventory,
             pending
                 .farm_fact()
                 .is_some_and(|fact| crate::pitchfork::supports(&fact.plan)),
         );
         let held = funded.as_ref();
-        let validate_card_stock = |plan: &crate::card_table::PreparedPlay, willow| {
-            self.state
-                .card_table
-                .validate_prepared_play_stock(
-                    &crate::cut_willows::personal_card_quote(plan, willow),
-                    held,
-                    self.card_farm_facts_for_play(player, plan.card()),
-                )
-                .is_ok()
-        };
+        let farm = (pending.stage == Stage::PaymentBody)
+            .then(|| pending.farm_fact())
+            .flatten();
+        let actual = farm
+            .as_ref()
+            .map_or_else(|| cost.clone(), |fact| fact.cost.clone());
+        let branch_funds = selected_play.map_or_else(
+            || {
+                farm.as_ref()
+                    .is_some_and(|fact| crate::branch_collector::for_farm_plan(&fact.plan, &actual))
+            },
+            |plan| crate::branch_collector::for_improvement(plan.card(), &actual),
+        );
+        let branch_paid = self.branch_collector_paid_wood(Some(event_id));
+        let branch_ready =
+            branch_funds && !branch_paid && self.branch_collector_payment_ready(player, event_id);
+        let projected = self.project_branch_collector(player, held, branch_ready);
+        let validate_card_stock =
+            |plan: &crate::card_table::PreparedPlay, willow, stock: &Inventory| {
+                self.state
+                    .card_table
+                    .validate_prepared_play_stock(
+                        &crate::cut_willows::personal_card_quote(plan, willow),
+                        stock,
+                        self.card_farm_facts_for_play(player, plan.card()),
+                    )
+                    .is_ok()
+            };
         let personal = self
             .personal_wood_payment(player, Some(event_id), cost.clone())
             .ok()?;
         let required = selected_play.map_or_else(
             || {
-                !farm_actions::affordable(held, &personal)
-                    || !self.following_farm_payments_fit(
+                !farm_actions::affordable(&projected, &personal)
+                    || !self.following_farm_payments_fit_with_branch(
                         pending,
-                        held,
+                        &projected,
                         &personal,
                         self.willow_stock(player, Some(pending)),
                         true,
+                        branch_ready,
                     )
             },
-            |plan| !validate_card_stock(plan, used_willow),
+            |plan| !validate_card_stock(plan, used_willow, &projected),
         );
         let resources = MATERIALS
             .into_iter()
@@ -222,14 +271,24 @@ impl Game {
                 {
                     return false;
                 }
+                let mut discounted_actual = actual.clone();
+                if !reduce(&mut discounted_actual, material) {
+                    return false;
+                }
+                let branch_remains =
+                    crate::branch_collector::uses_clay_or_stone(&discounted_actual);
+                if branch_funds && branch_paid && !branch_remains {
+                    return false;
+                }
+                let stock = if branch_remains { &*projected } else { held };
                 if let Some(plan) = selected_play {
                     let mut discounted = plan.clone();
                     return discounted.apply_village_school_discount(material).is_ok()
-                        && validate_card_stock(&discounted, willow_available)
+                        && validate_card_stock(&discounted, willow_available, stock)
                         && self.immediate_player_fees_affordable(
                             player,
                             discounted.card(),
-                            held,
+                            stock,
                             &crate::cut_willows::personal_card_quote(&discounted, willow_available)
                                 .quote()
                                 .pay,
@@ -249,13 +308,14 @@ impl Game {
                 if willow_available && reduce(&mut reduced, Good::Wood) && !used_willow {
                     remaining_willow -= 1;
                 }
-                farm_actions::affordable(held, &reduced)
-                    && self.following_farm_payments_fit(
+                farm_actions::affordable(stock, &reduced)
+                    && self.following_farm_payments_fit_with_branch(
                         pending,
-                        held,
+                        stock,
                         &reduced,
                         remaining_willow,
                         false,
+                        branch_ready && branch_remains,
                     )
             })
             .collect::<Vec<_>>();
@@ -332,6 +392,12 @@ impl Game {
                 {
                     Some(goods.clone())
                 }
+                LifecycleEffect::PayWorkMovement {
+                    source,
+                    action_event_id,
+                } if source.user() == player && *action_event_id == pending.action_event_id => {
+                    crate::work_movements::movement_rule(source.card()).map(|rule| rule.payment())
+                }
                 _ => None,
             }
         })
@@ -342,8 +408,20 @@ impl Game {
         pending: &Pending,
         stock: &Inventory,
         payment: &Inventory,
+        willow: u32,
+        school: bool,
+    ) -> bool {
+        self.following_farm_payments_fit_with_branch(pending, stock, payment, willow, school, false)
+    }
+
+    fn following_farm_payments_fit_with_branch(
+        &self,
+        pending: &Pending,
+        stock: &Inventory,
+        payment: &Inventory,
         mut willow: u32,
         mut school: bool,
+        current_branch: bool,
     ) -> bool {
         use crate::farm_actions::FarmStep;
         if pending.stage != Stage::PaymentBody {
@@ -353,6 +431,13 @@ impl Game {
         if farm_actions::pay_inventory(&mut stock, payment).is_err() {
             return false;
         }
+        let mut branch = self.branch_collector_active(pending.player)
+            && !current_branch
+            && !pending
+                .prior_farm_payments()
+                .any(|id| self.branch_collector_paid_wood(Some(id)))
+            && !self
+                .branch_collector_paid_wood(pending.farm_trace_operation().map(|op| op.event_id));
         for step in pending.farm_steps.iter().skip(pending.farm_step_index + 1) {
             let FarmStep::Operation {
                 fact,
@@ -362,6 +447,10 @@ impl Game {
             else {
                 continue;
             };
+            if branch && crate::branch_collector::for_farm_plan(&fact.plan, &fact.cost) {
+                crate::branch_collector::supply_wood(&mut stock);
+                branch = false;
+            }
             let Ok(cost) = self.personal_farm_payment(
                 pending.player,
                 &fact.room_costs,

@@ -613,6 +613,7 @@ struct SowBonuses {
     scarecrow: Option<CellId>,
     resow: bool,
     mixed_site: Option<SowSite>,
+    permaculturist: Option<RuleSource>,
 }
 
 pub(crate) fn few_fields_bonus(planting_count: usize) -> u32 {
@@ -647,6 +648,8 @@ impl SowBonuses {
         if self.room_adjacent
             && matches!(planting.crop, Crop::Grain | Crop::Vegetable)
             && let SowSite::FarmCell { cell } | SowSite::FarmStack { cell, .. } = planting.site
+            && matches!(farm.cell(cell), Cell::Field { .. })
+            && farm.temporary_grain_source(cell).is_none()
             && farm
                 .neighbors(cell)
                 .any(|neighbor| matches!(farm.cell(neighbor), Cell::Room))
@@ -718,6 +721,7 @@ fn plan_sow(
             bonuses.scarecrow,
             bonuses.resow,
             bonuses.mixed_site.and_then(|site| site.farm_cell().ok()),
+            bonuses.permaculturist,
         )
         .map_err(|e| e.to_string())?
     };
@@ -1042,6 +1046,10 @@ impl crate::Game {
             return vec![];
         };
         let active = self.active_card_cultivations(player);
+        let permaculturist = self
+            .state
+            .card_table
+            .rule_source(player, CardId::Permaculturist);
         let mut sources: Vec<_> = plantings
             .iter()
             .filter_map(|p| match p.site {
@@ -1052,6 +1060,24 @@ impl crate::Game {
                 _ => None,
             })
             .collect();
+        let farm = &self.state.players[player].farm;
+        if let Some(source) = permaculturist
+            && plantings.iter().any(|planting| {
+                planting.crop == Crop::Grain
+                    && match planting.site {
+                        SowSite::FarmCell { cell } => {
+                            matches!(farm.cell(cell), Cell::Empty)
+                                || farm.temporary_grain_source(cell) == Some(source)
+                        }
+                        SowSite::FarmStack { cell, .. } => {
+                            farm.temporary_grain_source(cell) == Some(source)
+                        }
+                        SowSite::Card { .. } => false,
+                    }
+            })
+        {
+            sources.push(SowSourceRef { source });
+        }
         let mixed = self.farm_cart_site(player, plantings).ok().flatten();
         if mixed.is_some()
             && let Some(source) = self.state.card_table.rule_source(player, CardId::FarmCart)
@@ -1168,6 +1194,23 @@ impl crate::Game {
                 crops: physical_crops.clone(),
             })
             .collect::<Vec<_>>();
+        if self
+            .state
+            .card_table
+            .rule_source(player, CardId::Permaculturist)
+            .is_some()
+        {
+            sites.extend(
+                actor
+                    .farm
+                    .empty_cells()
+                    .into_iter()
+                    .map(|cell| SowCandidate {
+                        site: cell.into(),
+                        crops: vec![Crop::Grain],
+                    }),
+            );
+        }
         let resow = self.can_resow(player, grant);
         let farm_cart = self
             .state
@@ -1333,7 +1376,9 @@ impl crate::Game {
                         let SowSite::FarmCell { cell } = planting.site else {
                             return None;
                         };
-                        (planting.crop == Crop::Grain).then(|| FarmPlan::SowWithScarecrow {
+                        (planting.crop == Crop::Grain
+                            && matches!(actor.farm.cell(cell), Cell::Field { .. }))
+                        .then(|| FarmPlan::SowWithScarecrow {
                             plantings: plantings.to_vec(),
                             cell,
                             smallholder: plan.smallholder(),
@@ -1396,6 +1441,23 @@ impl crate::Game {
         }
         actor.farm.has_legal_sow_plan(stock)
             || (reed_nursery && !actor.farm.empty_fields().is_empty())
+            || (stock.get(&Good::Grain).copied().unwrap_or(0) > 0
+                && self
+                    .state
+                    .card_table
+                    .rule_source(player, CardId::Permaculturist)
+                    .is_some()
+                && !actor.farm.empty_cells().is_empty())
+            || (self.can_resow(player, grant)
+                && actor
+                    .farm
+                    .fields()
+                    .into_iter()
+                    .flat_map(|cell| actor.farm.field_stacks(cell))
+                    .any(|stack| {
+                        (stack.crop != Crop::Reed || reed_nursery)
+                            && stock.get(&stack.crop.good()).copied().unwrap_or(0) > 0
+                    }))
             || self.sowable_card_cultivations(player).any(|source| {
                 let rule = card_cultivation(source.source.card()).expect("active cultivation");
                 rule.available_slots(&actor.farm).any(|slot| {
@@ -1690,6 +1752,10 @@ impl crate::Game {
                 ));
             }
             bonuses.scarecrow = scarecrow;
+            bonuses.permaculturist = self
+                .state
+                .card_table
+                .rule_source(player, CardId::Permaculturist);
             bonuses.resow = sow_base.is_none() && self.can_resow(player, grant);
             bonuses.base = sow_base.unwrap_or_else(|| {
                 if grant.is_some_and(|action| {

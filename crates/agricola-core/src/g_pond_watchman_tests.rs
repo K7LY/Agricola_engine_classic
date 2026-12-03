@@ -574,3 +574,120 @@ fn g_pond_watchman_and_acrobat_move_in_starting_player_order() {
         2
     );
 }
+
+#[test]
+fn delta_forest_farmer_spends_wood_on_an_originally_empty_action() {
+    forest_farmer_movement(false);
+}
+
+#[test]
+fn beta_village_school_funds_forest_farmer_before_family_movement() {
+    forest_farmer_movement(true);
+}
+
+fn forest_farmer_movement(village_school: bool) {
+    let card = CardId::ForestFarmer;
+    let mut game = Game::new(7, 0).unwrap();
+    let mut hand = vec![card];
+    if village_school {
+        hand.extend([CardId::VillageSchool, CardId::Spices]);
+    }
+    game.state.card_table = CardTable::new([hand, vec![], vec![], vec![], vec![]]).unwrap();
+    activate(&mut game, 0, card);
+    if village_school {
+        let plan = game
+            .state
+            .card_table
+            .prepare_play(
+                0,
+                CardId::VillageSchool,
+                &goods(&[(Good::Stone, 1), (Good::Reed, 1)]),
+                CostChoice::Resources,
+                None,
+                1,
+            )
+            .unwrap();
+        let activation = game.allocate_id().unwrap();
+        game.state.card_table.commit_play(plan, activation).unwrap();
+    }
+    for player in &mut game.state.players {
+        player.workers.fill(Some(format!("fixture-{}", player.id)));
+    }
+    game.state.players[0].inventory = goods(&[(Good::Wood, u32::from(!village_school))]);
+    game.state.players[0].workers[0] = None;
+    game.state.players[1].workers[0] = Some("forest".into());
+    apply(
+        &mut game,
+        Command::Place {
+            player: 0,
+            worker: 0,
+            space: "plow_field".into(),
+        },
+    );
+    until(&mut game, |game| {
+        game.legal_actions()
+            .iter()
+            .any(|action| matches!(action, Command::ChooseFarm { .. }))
+    });
+    let plow = game
+        .legal_actions()
+        .into_iter()
+        .find(|action| matches!(action, Command::ChooseFarm { .. }))
+        .unwrap();
+    apply(&mut game, plow);
+    until(&mut game, |game| {
+        game.active_work_movement_window().is_some()
+    });
+    assert_eq!(
+        game.active_work_movement_window().unwrap().owner_order,
+        vec![1, 2, 3, 4, 0]
+    );
+    game.state.players[1].workers[0] = Some("vacated-fixture".into());
+    let move_to = |game: &Game, space: &str| {
+        game.legal_actions().into_iter().find(|action| {
+        matches!(action, Command::MoveFamily { source, space: actual, .. } if *source == card && actual == space)
+    })
+    };
+    assert!(move_to(&game, "forest").is_none());
+    let mut unfunded = game.clone();
+    unfunded.state.players[0].inventory = goods(&[(Good::Food, 3)]);
+    assert_eq!(move_to(&unfunded, "day_laborer").is_some(), village_school);
+
+    let move_worker = move_to(&game, "day_laborer").unwrap();
+    apply(&mut game, move_worker);
+    if village_school {
+        until(&mut game, |g| g.timing_observation().is_some());
+        let timing = game.timing_observation().unwrap();
+        assert_eq!(timing.choices[0].source_card, CardId::VillageSchool);
+        assert_eq!(timing.choices[0].execution, abilities::Execution::Mandatory);
+        assert_eq!(
+            game.state.players[0].workers[0].as_deref(),
+            Some("plow_field")
+        );
+        apply(
+            &mut game,
+            Command::ChooseEffectOption {
+                player: 0,
+                key: timing.choices[0].key,
+                option: EffectOption::VillageSchoolDiscount {
+                    position: 0,
+                    resource: Good::Wood,
+                },
+            },
+        );
+    }
+    until(&mut game, |game| {
+        game.state.pending.is_none() && game.state.lifecycle.is_empty()
+    });
+    assert_eq!(
+        game.state.players[0].workers[0].as_deref(),
+        Some("day_laborer")
+    );
+    assert_eq!(game.state.players[0].inventory, goods(&[(Good::Food, 2)]));
+    assert!(
+        !game
+            .legal_actions()
+            .iter()
+            .any(|action| matches!(action, Command::MoveFamily { source, .. } if *source == card))
+    );
+}

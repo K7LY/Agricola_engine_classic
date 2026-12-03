@@ -2,7 +2,7 @@
 //!
 //! This is deliberately not a complete Agricola engine. Unsupported action
 //! branches remain visible and reject execution. The trace exposes extension
-//! points. Ten majors and 955 handcards execute through explicit effects;
+//! points. Ten majors and 974 handcards execute through explicit effects;
 //! the remaining physical cards are dealt but reject unsupported play.
 
 use serde::{Deserialize, Serialize};
@@ -27,6 +27,7 @@ pub mod bountiful_harvest;
 mod mailman;
 pub mod year_of_disaster;
 pub use mailman::MailLot;
+mod branch_collector;
 pub mod card_random;
 pub mod chisel_maker;
 pub use begging::BeggingOrigin;
@@ -60,7 +61,9 @@ pub use backyard::BackyardResidence;
 pub use crown_prince::CrownPrinceChoice;
 pub use played_worker_returns::FamilyAbsence;
 pub use work_movements::TravelingPlayersMovement;
+mod expert_builder;
 mod printed_materials;
+pub use expert_builder::ExpertBuilderMaterials;
 mod random_occupation;
 pub mod veterinarian;
 #[cfg(test)]
@@ -309,6 +312,7 @@ pub enum ImmediateCardOption {
     HarvestCropRotatorField { source: CropStackRef },
     RetireFamily { worker: usize },
     AcceptSpinningMillFood { accept: bool },
+    ReserveFamily { rounds: Vec<u8> },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
@@ -1476,6 +1480,7 @@ pub enum Stage {
     FarmBoundary,
     FarmBefore,
     FarmBody,
+    FarmDuring,
     FarmAfter,
     PaymentBefore,
     PaymentBody,
@@ -1515,7 +1520,7 @@ impl Stage {
             | Self::FamilyGrowAfter
             | Self::CardAfter
             | Self::CardPaymentAfter => Some(Boundary::After),
-            Self::GoodsTakeDuring => Some(Boundary::During),
+            Self::GoodsTakeDuring | Self::FarmDuring => Some(Boundary::During),
             Self::ActionUseEnd => Some(Boundary::End),
             _ => None,
         }
@@ -1942,6 +1947,7 @@ impl Pending {
             Stage::FarmBoundary
             | Stage::FarmBefore
             | Stage::FarmBody
+            | Stage::FarmDuring
             | Stage::FarmAfter
             | Stage::PaymentBefore
             | Stage::PaymentBody
@@ -2581,6 +2587,7 @@ impl Game {
         }
         let ebony_race = self.ebony_shoe_contenders();
         let previous_courtyard = self.occupied_beguine_courtyard();
+        let hunter_stock = self.open_hunter_stock();
         let previous_lease = self.state.card_table.occupation_lease();
         let previous_feeding_order = self.feeding_order();
         let work_stock = self.work_resource_stock_before(command);
@@ -3056,6 +3063,13 @@ impl Game {
             if let Some(contenders) = ebony_race {
                 self.award_ebony_shoe(contenders, &events, lifecycle_start)?;
             }
+            self.consume_hunter_stock(hunter_stock);
+        }
+        let table = &self.state.card_table;
+        for player in &mut self.state.players {
+            player
+                .farm
+                .discard_temporary_grain(|source| !table.rule_source_live(source));
         }
         let current_round_action_space = self
             .state
@@ -3616,7 +3630,10 @@ impl Game {
             | Stage::CardDisposition
             | Stage::CardAfter => {
                 let next = self.advance_card(&mut pending)?;
-                if matches!(pending.stage, Stage::CardBody | Stage::CardPaymentBody) {
+                if matches!(
+                    pending.stage,
+                    Stage::CardBody | Stage::CardPaymentBefore | Stage::CardPaymentBody
+                ) {
                     event = pending.trace();
                 }
                 next
@@ -3624,12 +3641,16 @@ impl Game {
             Stage::FarmBoundary
             | Stage::FarmBefore
             | Stage::FarmBody
+            | Stage::FarmDuring
             | Stage::FarmAfter
             | Stage::PaymentBefore
             | Stage::PaymentBody
             | Stage::PaymentAfter => {
                 let next = self.advance_farm(&mut pending)?;
-                if matches!(pending.stage, Stage::FarmBody | Stage::PaymentBody) {
+                if matches!(
+                    pending.stage,
+                    Stage::FarmBody | Stage::PaymentBefore | Stage::PaymentBody
+                ) {
                     event = pending.trace();
                 }
                 if pending.stage == Stage::FarmBody {
@@ -4655,16 +4676,28 @@ impl Game {
             if let Some(patch) = &actor.islands_food {
                 patch.validate(self, player)?;
             }
-            if actor.farm.detached_pasture_sources().any(|source| {
-                source.owner != player
-                    || !self.state.card_table.successful_plays().any(|played| {
-                        played.card == source.card
-                            && played.owner == source.owner
-                            && played.event_id == source.activation_event_id
-                    })
+            if actor.farm.temporary_grain_fields().any(|(_, source)| {
+                source.user() != player || !self.state.card_table.rule_source_live(source)
             }) {
                 return Err(RuleError::InvalidSnapshot(
-                    "retained pasture source is absent from card history".into(),
+                    "temporary grain field differs from its active source".into(),
+                ));
+            }
+            if actor
+                .farm
+                .detached_pasture_sources()
+                .chain(actor.farm.stored_stable_sources())
+                .any(|source| {
+                    source.owner != player
+                        || !self.state.card_table.successful_plays().any(|played| {
+                            played.card == source.card
+                                && played.owner == source.owner
+                                && played.event_id == source.activation_event_id
+                        })
+                })
+            {
+                return Err(RuleError::InvalidSnapshot(
+                    "farm piece source is absent from card history".into(),
                 ));
             }
             if actor.farm.independent_field_plowing()
