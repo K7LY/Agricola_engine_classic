@@ -28900,6 +28900,59 @@ mod tests {
     }
 
     #[test]
+    fn bi_wooden_buttons_passes_and_closes_only_room_based_growth_for_the_round() {
+        use crate::farm::{CellId, FarmPlan};
+        use crate::worker_availability::GuestPlacementTiming;
+
+        let card = CardId::WoodenButtons;
+        let mut game = fixture(0, [vec![card], vec![], vec![], vec![], vec![]]);
+        assert!(
+            game.card_choices_for_card_at(0, "starting_player", card)
+                .is_empty()
+        );
+        game.state.players[0].farm = game.state.players[0]
+            .farm
+            .plan(FarmPlan::Build {
+                rooms: vec![CellId::new(2, 0).unwrap(), CellId::new(3, 0).unwrap()],
+                stables: vec![],
+            })
+            .unwrap()
+            .0;
+        let normal_growth = "family_growth_then_minor";
+        assert!(game.can_grow_family(0, normal_growth));
+        apply(
+            &mut game,
+            Command::Place {
+                player: 0,
+                worker: 0,
+                space: "starting_player".into(),
+            },
+        );
+        extra_card_play_select(&mut game, card);
+        finish_retention_take(&mut game);
+
+        assert!(game.state.card_table.hand(1).unwrap().contains(&card));
+        let guests = &game.state.players[0].guest_workers;
+        assert_eq!(guests.len(), 2);
+        assert!(
+            guests
+                .iter()
+                .all(|guest| guest.timing == GuestPlacementTiming::Ordinary
+                    && guest.is_active_in_round(game.state.round))
+        );
+        assert!(!game.can_grow_family(0, normal_growth));
+        assert!(game.can_grow_family(0, "family_growth_without_room"));
+        game.state.round += 1;
+        assert!(
+            game.state.players[0]
+                .guest_workers
+                .iter()
+                .all(|guest| !guest.is_active_in_round(game.state.round))
+        );
+        assert!(game.can_grow_family(0, normal_growth));
+    }
+
+    #[test]
     fn bi_skybridge_pays_for_each_distinct_room_edge_and_feeds_from_the_same_markers() {
         use crate::farm::{CellId, EdgeId, FarmPlan, RenovationRoute};
         use crate::z_animal_fences::FarmCardMovement;

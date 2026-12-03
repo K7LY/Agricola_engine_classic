@@ -942,6 +942,13 @@ impl CardTable {
     pub(crate) fn successful_plays(&self) -> impl Iterator<Item = CardPlayHistory> + '_ {
         self.play_history.iter().copied()
     }
+    pub(crate) fn played_in_round(&self, owner: usize, card: CardId, round: u8) -> bool {
+        self.play_history
+            .iter()
+            .rev()
+            .take_while(|play| play.round == round)
+            .any(|play| play.owner == owner && play.card == card)
+    }
     pub fn played_cards(&self) -> impl Iterator<Item = CardId> + '_ {
         self.play_history.iter().map(|played| played.card)
     }

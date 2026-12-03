@@ -2151,7 +2151,7 @@ impl Game {
         if !requires_room {
             return supply;
         }
-        let rooms = self.vacant_family_rooms(player);
+        let rooms = self.vacant_rooms_for_growth(player);
         supply.min(rooms + u32::from(self.next_growth_without_room_source(player).is_some()))
     }
     fn reserved_family_pieces(&self, player: usize) -> usize {
@@ -2235,7 +2235,7 @@ impl Game {
         let supply = 5usize
             .saturating_sub(actor.used_family_pieces() + self.reserved_family_pieces(player))
             as u32;
-        let rooms = self.vacant_family_rooms(player);
+        let rooms = self.vacant_rooms_for_growth(player);
         let room_capacity = match room_rule {
             cards::FamilyGrowthRoomRule::WithoutRoom => supply,
             cards::FamilyGrowthRoomRule::Ordinary => {
@@ -7428,6 +7428,16 @@ impl Game {
                     || !self.backyard_growth_corners(player).is_empty(),
             ))
         .saturating_sub(actor.room_occupant_count() as u32)
+    }
+    fn vacant_rooms_for_growth(&self, player: usize) -> u32 {
+        if self
+            .state
+            .card_table
+            .played_in_round(player, CardId::WoodenButtons, self.state.round)
+        {
+            return 0;
+        }
+        self.vacant_family_rooms(player)
     }
     pub(crate) fn family_rooms_without_new_backyard(&self, player: usize) -> u32 {
         let actor = &self.state.players[player];

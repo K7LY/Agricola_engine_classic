@@ -157,6 +157,9 @@ pub enum Prerequisite {
         maximum: u32,
     },
     VacantFamilyRoom,
+    MinimumVacantFamilyRooms {
+        minimum: u32,
+    },
     OtherPlayerOccupationsBelow {
         maximum_exclusive: u32,
     },
@@ -3791,6 +3794,7 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
         CardId::Custard => (CardKind::MinorImprovement, Inventory::new(), 0, 0),
         CardId::Alm => (CardKind::MinorImprovement, goods(&[(Sheep, 1)]), 0, 1),
         CardId::Skybridge => (CardKind::MinorImprovement, Inventory::new(), 0, 0),
+        CardId::WoodenButtons => (CardKind::MinorImprovement, goods(&[(Wood, 1)]), 0, 0),
         CardId::SchlachterChurch => (
             CardKind::MinorImprovement,
             goods(&[(Wood, 1), (Clay, 1), (Stone, 1)]),
@@ -11357,6 +11361,10 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
         CardId::LoversTryst => d.prerequisite = Prerequisite::Occupations { minimum: 2 },
         CardId::BielefeldCards => d.prerequisite = Prerequisite::NoOccupations,
         CardId::Spielwiese => d.prerequisite = Prerequisite::AtMostOccupations { maximum: 1 },
+        CardId::WoodenButtons => {
+            d.prerequisite = Prerequisite::MinimumVacantFamilyRooms { minimum: 2 };
+            d.play_disposition = PlayDisposition::PassLeft;
+        }
         CardId::Alm => {
             d.modifiers.push(Modifier::CardAnimalPen {
                 rule: CardAnimalPenRule::SingleSpecies {
@@ -12633,6 +12641,12 @@ pub fn plan_play(
         Prerequisite::VacantFamilyRoom if ctx.farm.vacant_family_rooms == 0 => {
             return Err(CardError::PrerequisiteNotMet);
         }
+        Prerequisite::MinimumVacantFamilyRooms { minimum }
+            if ctx.farm.vacant_family_rooms < minimum =>
+        {
+            return Err(CardError::PrerequisiteNotMet);
+        }
+        Prerequisite::MinimumVacantFamilyRooms { .. } => None,
         Prerequisite::VacantFamilyRoom => None,
         Prerequisite::None => None,
         Prerequisite::InventoryGood { .. } | Prerequisite::OwnedGrain { .. } => None,
@@ -15588,6 +15602,16 @@ pub fn on_play_with_facts(
             source: id,
             round: round + 1,
         }]);
+    }
+    if id == CardId::WoodenButtons {
+        return Ok(vec![
+            Effect::CreateGuest {
+                source: id,
+                round,
+                timing: crate::worker_availability::GuestPlacementTiming::Ordinary,
+            };
+            facts.farm.vacant_family_rooms as usize
+        ]);
     }
     if id == CardId::EarlyGrain {
         return Ok(vec![Effect::HarvestOwnerGrainFields { source: id }]);
