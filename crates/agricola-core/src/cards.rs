@@ -1090,6 +1090,7 @@ impl ConversionStoreRule {
 #[serde(rename_all = "snake_case")]
 pub enum CropBonusRule {
     NewlySown,
+    OnePlantedStack,
     PlantedByAnimalSpecies,
 }
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -3871,7 +3872,7 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
         CardId::PancakePan => (CardKind::MinorImprovement, goods(&[(Clay, 1)]), 0, 0),
         CardId::SmallFarmer => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::LandscapePainter => (CardKind::Occupation, Inventory::new(), 0, 0),
-        CardId::Freemason | CardId::StableArchitect | CardId::FryCook => {
+        CardId::Freemason | CardId::StableArchitect | CardId::FryCook | CardId::Rainmaker => {
             (CardKind::Occupation, Inventory::new(), 0, 0)
         }
         CardId::PicnicOnGrass => (CardKind::MinorImprovement, Inventory::new(), 0, 1),
@@ -7382,6 +7383,14 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
             };
             bonus.effect = AbilityEffect::ChooseCropBonus {
                 rule: CropBonusRule::NewlySown,
+            };
+            d.abilities.push(bonus);
+        }
+        CardId::Rainmaker => {
+            let mut bonus = ability(Target::CardPlay, Selector::OwnerImprovementPlay, vec![]);
+            bonus.execution = Execution::Optional;
+            bonus.effect = AbilityEffect::ChooseCropBonus {
+                rule: CropBonusRule::OnePlantedStack,
             };
             d.abilities.push(bonus);
         }

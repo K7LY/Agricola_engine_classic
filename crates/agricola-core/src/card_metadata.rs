@@ -932,7 +932,9 @@ impl CardId {
     pub const StableArchitect: Self = Self(112146);
     pub const HashWithFries: Self = Self(112128);
     pub const FryCook: Self = Self(112141);
-    pub const IMPLEMENTED: [Self; 773] = [
+    pub const Rainmaker: Self = Self(112142);
+    pub const IMPLEMENTED: [Self; 774] = [
+        Self::Rainmaker,
         Self::FryCook,
         Self::HashWithFries,
         Self::StableArchitect,

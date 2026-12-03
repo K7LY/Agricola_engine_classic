@@ -28610,6 +28610,91 @@ mod tests {
     }
 
     #[test]
+    fn fl_rainmaker_adds_only_one_matching_crop_after_an_improvement() {
+        use crate::farm::{CellId, Crop, FarmPlan, Planting};
+        let card = CardId::Rainmaker;
+        let improvement = CardId::Spices;
+        let mut game = fixture(0, [vec![card, improvement], vec![], vec![], vec![], vec![]]);
+        activate(&mut game, 0, card);
+        let [grain, vegetable, empty] = [2, 3, 4].map(|x| CellId::new(x, 0).unwrap());
+        let farm = game.state.players[0]
+            .farm
+            .plan(FarmPlan::Plow {
+                source: crate::PlowSource::Ordinary,
+                cells: vec![grain, vegetable, empty],
+            })
+            .unwrap()
+            .0;
+        game.state.players[0].farm = farm
+            .plan(FarmPlan::Sow {
+                plantings: vec![
+                    Planting {
+                        site: grain.into(),
+                        crop: Crop::Grain,
+                    },
+                    Planting {
+                        site: vegetable.into(),
+                        crop: Crop::Vegetable,
+                    },
+                ],
+            })
+            .unwrap()
+            .0;
+
+        apply(
+            &mut game,
+            Command::Place {
+                player: 0,
+                worker: 0,
+                space: "starting_player".into(),
+            },
+        );
+        extra_card_play_select(&mut game, improvement);
+        let key = extra_card_play_offer(&mut game, card);
+        let window = game.timing_observation().unwrap();
+        assert_eq!(window.operation.target, "card-play");
+        assert_eq!(window.boundary, Boundary::After);
+        let TimingEffect::ChooseCropBonus { stacks, maximum } = &window
+            .choices
+            .iter()
+            .find(|choice| choice.key == key)
+            .unwrap()
+            .effect
+        else {
+            panic!("rainmaker needs a planted crop");
+        };
+        assert_eq!((*maximum, stacks.len()), (1, 2));
+        let pick = stacks
+            .iter()
+            .copied()
+            .find(|&stack| game.crop_good(0, stack) == Ok(Good::Vegetable))
+            .unwrap();
+        apply(
+            &mut game,
+            Command::ChooseEffectOption {
+                player: 0,
+                key,
+                option: EffectOption::PlaceCrops { stacks: vec![pick] },
+            },
+        );
+        finish_retention_take(&mut game);
+        let farm = &game.state.players[0].farm;
+        assert_eq!(
+            (
+                farm.field_stacks(grain)[0].count,
+                farm.field_stacks(vegetable)[0].count
+            ),
+            (3, 3)
+        );
+        assert!(farm.field_stacks(empty).is_empty());
+        assert!(
+            !game.state.players[0]
+                .inventory
+                .contains_key(&Good::Vegetable)
+        );
+    }
+
+    #[test]
     fn fl_hash_with_fries_spends_ingredients_once_and_keeps_points_after_passing() {
         let card = CardId::HashWithFries;
         let mut game = fixture(

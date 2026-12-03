@@ -1609,6 +1609,7 @@ impl crate::Game {
             crate::cards::CropBonusRule::NewlySown => {
                 (self.actual_sow_result(player, operation)?.stacks.clone(), 1)
             }
+            crate::cards::CropBonusRule::OnePlantedStack => (self.harvest_sources(player), 1),
             crate::cards::CropBonusRule::PlantedByAnimalSpecies => {
                 let inventory = &self.state.players[player].inventory;
                 let species = [Good::Sheep, Good::Boar, Good::Cattle]
