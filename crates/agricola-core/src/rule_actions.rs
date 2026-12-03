@@ -30935,6 +30935,65 @@ mod record_regression_tests {
     }
 
     #[test]
+    fn nl_schoolmaster_charges_before_real_growth_on_the_combined_action() {
+        let card = CardId::Schoolmaster;
+        let mut game = fixture(
+            1,
+            [vec![card], vec![CardId::Woodcutter], vec![], vec![], vec![]],
+        );
+        activate(&mut game, 0, card);
+        game.state.round = 5;
+        game.state.players[1].farm = game.state.players[1]
+            .farm
+            .plan(FarmPlan::Build {
+                rooms: vec![crate::farm::CellId::new(2, 0).unwrap()],
+                stables: vec![],
+            })
+            .unwrap()
+            .0;
+        apply(
+            &mut game,
+            Command::Place {
+                player: 1,
+                worker: 0,
+                space: "p5_occupation_or_family_growth".into(),
+            },
+        );
+        until(&mut game, |game| {
+            game.state
+                .pending
+                .as_ref()
+                .is_some_and(|action| action.stage == Stage::ActionChoice)
+        });
+        for (food, toll) in [(1, 0), (2, 1), (5, 1), (6, 2)] {
+            let mut branch = game.clone();
+            branch.state.players[1].inventory = goods(&[(Good::Food, food)]);
+            apply(&mut branch, Command::ChooseFamilyGrowth { player: 1 });
+            until(&mut branch, |game| {
+                game.state
+                    .pending
+                    .as_ref()
+                    .is_some_and(|action| action.stage == Stage::FamilyGrowBody)
+            });
+            assert_eq!(branch.state.players[1].workers.len(), 2);
+            assert_eq!(branch.state.players[1].inventory[&Good::Food], food - toll);
+            assert_eq!(branch.state.players[0].inventory[&Good::Food], 20 + toll);
+            until(&mut branch, |game| game.state.players[1].workers.len() == 3);
+            assert_eq!(branch.state.players[0].inventory[&Good::Food], 20 + toll);
+        }
+        apply(
+            &mut game,
+            Command::ChooseCard {
+                player: 1,
+                card: CardId::Woodcutter,
+                cost: CostChoice::Resources,
+            },
+        );
+        until(&mut game, |game| game.state.pending.is_none());
+        assert_eq!(game.state.players[0].inventory[&Good::Food], 20);
+    }
+
+    #[test]
     fn nl_woman_weighing_pearls_pays_the_actual_fisher_and_earns_one_point() {
         let card = CardId::WomanWeighingPearls;
         let mut game = fixture(1, [vec![card], vec![], vec![], vec![], vec![]]);

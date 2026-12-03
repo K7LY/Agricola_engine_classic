@@ -613,6 +613,10 @@ pub enum LifecycleSubject {
         source: AbilityReceiptSource,
         payer: usize,
     },
+    FamilyGrowthFoodToll {
+        source: RuleSource,
+        goods: Inventory,
+    },
     ActionSpaceClaim {
         source: AbilityReceiptSource,
         space: String,
@@ -2162,6 +2166,57 @@ impl Game {
         self.state.pending.as_mut().expect("checked pending").stage = Stage::FamilyGrowthChoice;
         Ok(())
     }
+    pub(crate) fn pay_schoolmaster_growth_toll(
+        &mut self,
+        pending: &Pending,
+    ) -> Result<(), RuleError> {
+        if !Self::family_space(&pending.space) || pending.granted_action.is_some() {
+            return Ok(());
+        }
+        let payer = pending.player;
+        let available_food =
+            |inventory: &Inventory| inventory.get(&Good::Food).copied().unwrap_or(0);
+        for offset in 1..PLAYER_COUNT {
+            let recipient = (payer + offset) % PLAYER_COUNT;
+            let Some(source) = self
+                .state
+                .card_table
+                .rule_source(recipient, CardId::Schoolmaster)
+            else {
+                continue;
+            };
+            let amount =
+                cards::schoolmaster_food_toll(available_food(&self.state.players[payer].inventory));
+            if amount == 0 {
+                break;
+            }
+            let food_after = available_food(&self.state.players[recipient].inventory)
+                .checked_add(amount)
+                .ok_or_else(|| {
+                    RuleError::InvalidDecision("family growth toll exceeds recipient stock".into())
+                })?;
+            let goods = goods(&[(Good::Food, amount)]);
+            let operation = self.operation("goods-transfer", pending.family_event_id)?;
+            farm_actions::pay_inventory(&mut self.state.players[payer].inventory, &goods)?;
+            self.state.players[recipient]
+                .inventory
+                .insert(Good::Food, food_after);
+            self.state.lifecycle_trace.push(LifecycleEvent {
+                action_cause: pending.action_cause(),
+                operation,
+                boundary: None,
+                round: self.state.round,
+                actor: Some(payer),
+                subject: Some(LifecycleSubject::FamilyGrowthFoodToll {
+                    source,
+                    goods: goods.clone(),
+                }),
+                result: Some(LifecycleResult::PlayerTransfer { recipient, goods }),
+            });
+        }
+        Ok(())
+    }
+
     pub(crate) fn grow_family(&mut self, pending: &mut Pending) -> Result<(), RuleError> {
         let (origin, room_rule, count) = match pending
             .granted_action

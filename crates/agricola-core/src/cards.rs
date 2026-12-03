@@ -1816,6 +1816,7 @@ pub enum Modifier {
     DelayOtherActionGoods,
     PrivateRoundOrder,
     SkipWorkTurn,
+    FamilyGrowthFoodToll,
     PrivateNextRound,
     PairedGrainSow,
     StoredCropEndBonus {
@@ -3641,6 +3642,7 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
         CardId::VillageFarmer => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::Apprentice => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::Brewer => (CardKind::Occupation, Inventory::new(), 0, 0),
+        CardId::Schoolmaster => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::Autodidact => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::LeftWinger => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::Maidservant => (CardKind::Occupation, Inventory::new(), 0, 0),
@@ -5592,6 +5594,7 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
                 d.abilities.push(exchange);
             }
         }
+        CardId::Schoolmaster => d.modifiers.push(Modifier::FamilyGrowthFoodToll),
         CardId::Autodidact => d.abilities.push(granted_action_ability(
             Target::Round,
             Boundary::Start,
@@ -12469,6 +12472,7 @@ pub fn evaluate_end_score(
                 | Modifier::PairedGrainSow
                 | Modifier::PrivateRoundOrder
                 | Modifier::SkipWorkTurn
+                | Modifier::FamilyGrowthFoodToll
                 | Modifier::PrivateNextRound
                 | Modifier::OtherPlayerWorkerRestriction { .. }
                 | Modifier::MixedPastures
@@ -13096,6 +13100,14 @@ pub struct OnPlayFacts {
     pub active_ploughs: u32,
     pub uniquely_fewest_occupations: bool,
     pub timing: CardPlayTiming,
+}
+
+pub(crate) fn schoolmaster_food_toll(personal_food: u32) -> u32 {
+    match personal_food {
+        0..=1 => 0,
+        2..=5 => 1,
+        _ => 2,
+    }
 }
 
 pub(crate) fn play_bonus_points(id: CardId, round: u8) -> Result<u32, CardError> {
