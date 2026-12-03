@@ -761,6 +761,7 @@ pub enum Quantity {
     },
     ByHarvestOrdinal,
     ByRemainingFullHarvests,
+    BySkybridges,
     ByFarmCount {
         fact: FarmCountFact,
         thresholds: [QuantityThreshold; 4],
@@ -946,6 +947,7 @@ impl Quantity {
                 ctx.owner_farm.count(fact).saturating_mul(per_count)
             }
             Self::ByRemainingFullHarvests => ctx.card_facts.remaining_full_harvests,
+            Self::BySkybridges => ctx.card_facts.skybridges,
             Self::ByHarvestOrdinal => match ctx.round {
                 4 => 1,
                 7 => 2,
@@ -1842,6 +1844,7 @@ pub enum EndScoreRule {
     },
     SheepAndBoarPairsWithAllAnimals,
     RoomMarkers,
+    Skybridges,
     OwnedCardBonus {
         any_of: &'static [CardId],
         points: u32,
@@ -3787,6 +3790,7 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
         CardId::Conspiracy => (CardKind::MinorImprovement, Inventory::new(), 0, 0),
         CardId::Custard => (CardKind::MinorImprovement, Inventory::new(), 0, 0),
         CardId::Alm => (CardKind::MinorImprovement, goods(&[(Sheep, 1)]), 0, 1),
+        CardId::Skybridge => (CardKind::MinorImprovement, Inventory::new(), 0, 0),
         CardId::SchlachterChurch => (
             CardKind::MinorImprovement,
             goods(&[(Wood, 1), (Clay, 1), (Stone, 1)]),
@@ -11367,6 +11371,30 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
             };
             d.abilities.push(exchange);
         }
+        CardId::Skybridge => {
+            d.prerequisite = Prerequisite::HouseMaterial {
+                material: HouseMaterial::Stone,
+            };
+            let mut place = ability(Target::CardPlay, Selector::OwnerSourcePlay, vec![]);
+            place.execution = Execution::Optional;
+            place.effect = AbilityEffect::FarmCardAction {
+                action: crate::z_animal_fences::FarmCardAction::PlaceSkybridge,
+            };
+            d.abilities.push(place);
+            let mut grain = ability(
+                Target::HarvestFeeding,
+                Selector::Owner,
+                vec![Gain {
+                    good: Grain,
+                    quantity: Quantity::BySkybridges,
+                }],
+            );
+            grain.trigger.boundary = Boundary::Start;
+            d.abilities.push(grain);
+            d.modifiers.push(Modifier::EndScore {
+                rule: EndScoreRule::Skybridges,
+            });
+        }
         CardId::SchlachterChurch => {
             d.prerequisite = Prerequisite::AnimalSpecies { minimum: 2 };
             for animal in [Sheep, Boar, Cattle] {
@@ -13603,6 +13631,20 @@ fn end_score_points(
                         .contains(&(source, marker.source.activation_event_id))
             })
             .count() as u32,
+        EndScoreRule::Skybridges => owner
+            .played_cards
+            .iter()
+            .filter(|&&(card, _)| card == source)
+            .map(|&(_, activation_event_id)| {
+                owner
+                    .farm
+                    .skybridge_count(crate::occupation_sources::PhysicalRuleSource {
+                        card: source,
+                        owner: player,
+                        activation_event_id,
+                    })
+            })
+            .sum(),
         EndScoreRule::SheepAndBoarPairsWithAllAnimals => {
             if missing_animal_count(ctx, player) == 0 {
                 u32::from(animal_count(owner.inventory, Animal::Sheep) >= 2)
@@ -16728,6 +16770,7 @@ pub struct TriggerFacts<'a> {
     pub disaster_dues_due: bool,
     pub grain_matched_birth: Option<Animal>,
     pub remaining_full_harvests: u32,
+    pub skybridges: u32,
     pub just_plowed_cells: &'a [crate::farm::CellId],
     pub round_card_players: [bool; crate::PLAYER_COUNT],
     pub card_worker_source: Option<crate::occupation_sources::RuleSource>,

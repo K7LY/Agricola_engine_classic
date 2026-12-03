@@ -4646,6 +4646,7 @@ impl Game {
                     FarmCardMovement::PlaceBackyardWell { .. }
                         | FarmCardMovement::PlaceBonfire { .. }
                         | FarmCardMovement::BurnBonfire {}
+                        | FarmCardMovement::PlaceSkybridge { .. }
                 ) {
                     self.invalidate_housing(player);
                     if self.state.players[player].housing_pending {

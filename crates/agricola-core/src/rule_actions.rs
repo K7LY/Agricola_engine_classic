@@ -5606,6 +5606,7 @@ impl Game {
                     } else {
                         0
                     },
+                    skybridges: source.filter(|source| source.card() == CardId::Skybridge).map_or(0, |source| self.state.players[owner].farm.skybridge_count(source.physical())),
                     just_plowed_cells: if card == CardId::SingleSidedPlow
                         && context.target() == Some(Target::FieldPlow)
                         && context.boundary == Boundary::After
@@ -8514,6 +8515,7 @@ impl Game {
                                     .expect("a player cannot have more family members than u32"),
                                     cards::TriggerFacts {
                                         remaining_full_harvests: 0,
+                                        skybridges: 0,
                                         just_plowed_cells: &[],
                                         card_worker_source: None,
                                         round_card_players: if binding.card() == CardId::ProlificWriter {
@@ -13979,6 +13981,13 @@ impl Game {
             Some(CardId::Attic | CardId::Cookies) => matches!(
                 self.timing_effect(frame, key)?,
                 Some(Effect::PlaceRoomMarker { .. })
+            ),
+            Some(CardId::Skybridge) => matches!(
+                self.timing_effect(frame, key)?,
+                Some(Effect::FarmCardAction {
+                    action: crate::z_animal_fences::FarmCardAction::PlaceSkybridge,
+                    ..
+                })
             ),
             _ => false,
         };
@@ -28888,6 +28897,79 @@ mod tests {
                 _ => unreachable!("Carriage Trip placement"),
             }
         }
+    }
+
+    #[test]
+    fn bi_skybridge_pays_for_each_distinct_room_edge_and_feeds_from_the_same_markers() {
+        use crate::farm::{CellId, EdgeId, FarmPlan, RenovationRoute};
+        use crate::z_animal_fences::FarmCardMovement;
+
+        let card = CardId::Skybridge;
+        let mut game = fixture(0, [vec![card], vec![], vec![], vec![], vec![]]);
+        assert!(
+            game.card_choices_for_card_at(0, "starting_player", card)
+                .is_empty()
+        );
+        let actor = &mut game.state.players[0];
+        actor.farm = actor
+            .farm
+            .plan(FarmPlan::Build {
+                rooms: vec![CellId::new(2, 0).unwrap()],
+                stables: vec![],
+            })
+            .unwrap()
+            .0;
+        for _ in 0..2 {
+            actor.farm = actor
+                .farm
+                .plan(FarmPlan::Renovate {
+                    route: RenovationRoute::NextMaterial,
+                })
+                .unwrap()
+                .0;
+        }
+        actor.inventory.insert(Good::Stone, 2);
+        let edges = actor.farm.available_skybridge_edges().collect::<Vec<_>>();
+        assert_eq!(edges.len(), 2);
+        apply(
+            &mut game,
+            Command::Place {
+                player: 0,
+                worker: 0,
+                space: "starting_player".into(),
+            },
+        );
+        extra_card_play_select(&mut game, card);
+        let placement = |game: &Game, edge: EdgeId| {
+            game.legal_actions().into_iter().find(|command| matches!(command,
+                Command::ChooseEffectOption {
+                    option: EffectOption::FarmCardMovement { movement: FarmCardMovement::PlaceSkybridge { edge: candidate } }, ..
+                } if *candidate == edge))
+        };
+        for &edge in &edges {
+            extra_card_play_until(&mut game, |game| placement(game, edge).is_some());
+            let command = placement(&game, edge).unwrap();
+            apply(&mut game, command);
+            assert!(placement(&game, edge).is_none());
+        }
+        finish_retention_take(&mut game);
+        assert!(!game.state.players[0].inventory.contains_key(&Good::Stone));
+        assert_eq!(game.calculate_outcome().scores[0].cards, 2);
+
+        let operation = game.operation("harvest-feeding", None).unwrap();
+        game.state.phase = Phase::Feeding;
+        game.state.round = 4;
+        game.state.lifecycle.push_back(LifecycleStep::new(
+            Phase::Feeding,
+            4,
+            &operation,
+            Some(Boundary::Start),
+            Some(0),
+            LifecycleEffect::None,
+        ));
+        game.refresh_lifecycle_state();
+        finish_retention_take(&mut game);
+        assert_eq!(game.state.players[0].inventory[&Good::Grain], 2);
     }
 
     #[test]

@@ -12,6 +12,7 @@ pub enum FarmCardAction {
     ConvertStableToWineCellar,
     ReturnAlmStable,
     PlaceLatitudeStone,
+    PlaceSkybridge,
     PlaceWagonFort,
     ReturnWagonFort,
     PlaceHopsField,
@@ -42,6 +43,9 @@ pub enum FarmCardMovement {
     PlaceLatitudeStone {
         cell: CellId,
     },
+    PlaceSkybridge {
+        edge: EdgeId,
+    },
     PlaceWagonFort {
         cells: Vec<CellId>,
     },
@@ -66,6 +70,9 @@ pub enum FarmCardMovement {
 }
 impl FarmCardMovement {
     pub(crate) fn payment(&self, paired_fences: bool) -> Inventory {
+        if matches!(self, Self::PlaceSkybridge { .. }) {
+            return goods(&[(Good::Stone, 1)]);
+        }
         let amount = match self {
             Self::PlaceWagonFort { cells } => cells.len() as u32,
             Self::PlaceHopsField { fences, .. } => {
@@ -89,6 +96,7 @@ impl FarmCardMovement {
             Self::ConvertStableToWineCellar { .. } => FarmCardAction::ConvertStableToWineCellar,
             Self::ReturnAlmStable { .. } => FarmCardAction::ReturnAlmStable,
             Self::PlaceLatitudeStone { .. } => FarmCardAction::PlaceLatitudeStone,
+            Self::PlaceSkybridge { .. } => FarmCardAction::PlaceSkybridge,
             Self::PlaceWagonFort { .. } => FarmCardAction::PlaceWagonFort,
             Self::ReturnWagonFort { .. } => FarmCardAction::ReturnWagonFort,
             Self::PlaceHopsField { .. } => FarmCardAction::PlaceHopsField,
@@ -107,6 +115,7 @@ impl FarmCardMovement {
             Self::ConvertStableToWineCellar { .. } => "wine-cellar-convert",
             Self::ReturnAlmStable { .. } => "alm-stable-return",
             Self::PlaceLatitudeStone { .. } => "latitude-stone-place",
+            Self::PlaceSkybridge { .. } => "skybridge-place",
             Self::PlaceWagonFort { .. } => "wagon-fort-place",
             Self::ReturnWagonFort { .. } => "wagon-fort-return",
             Self::PlaceHopsField { .. } => "hops-field-place",
@@ -193,6 +202,22 @@ impl Game {
                     .construction_empty_cells()
                     .into_iter()
                     .map(|cell| FarmCardMovement::PlaceLatitudeStone { cell })
+                    .collect()
+            }
+            FarmCardAction::PlaceSkybridge
+                if actor
+                    .inventory
+                    .get(&Good::Stone)
+                    .is_some_and(|&amount| amount > 0)
+                    || self.state.pending.as_ref().is_some_and(|pending| {
+                        self.village_school_source(player, Some(pending), None)
+                            .is_some()
+                    }) =>
+            {
+                actor
+                    .farm
+                    .available_skybridge_edges()
+                    .map(|edge| FarmCardMovement::PlaceSkybridge { edge })
                     .collect()
             }
             FarmCardAction::ConvertStableToWineCellar => actor
@@ -351,6 +376,16 @@ impl Game {
             FarmCardMovement::PlaceLatitudeStone { cell } => before
                 .place_card_site(farm::FarmSiteCard::LatitudeStone, *cell)
                 .map_err(|_| invalid())?,
+            FarmCardMovement::PlaceSkybridge { edge } => {
+                let source = self
+                    .state
+                    .card_table
+                    .rule_source(player, CardId::Skybridge)
+                    .ok_or_else(invalid)?;
+                before
+                    .place_skybridge(*edge, source.physical())
+                    .map_err(|_| invalid())?
+            }
             FarmCardMovement::ConvertStableToWineCellar { cell } => before
                 .convert_stable_to_wine_cellar(*cell)
                 .map_err(|_| invalid())?,
@@ -429,6 +464,7 @@ impl Game {
             FarmCardMovement::ConvertStableToWineCellar { .. } => CardId::WineCellar,
             FarmCardMovement::ReturnAlmStable { .. } => CardId::Alm,
             FarmCardMovement::PlaceLatitudeStone { .. } => CardId::The52ndLatitude,
+            FarmCardMovement::PlaceSkybridge { .. } => CardId::Skybridge,
             FarmCardMovement::PlaceWagonFort { .. } | FarmCardMovement::ReturnWagonFort { .. } => {
                 CardId::WagonFort
             }
