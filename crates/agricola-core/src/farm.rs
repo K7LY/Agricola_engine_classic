@@ -194,9 +194,20 @@ impl<'de> Deserialize<'de> for Cell {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FarmSiteCard {
+    FishPond,
+    BackyardWell,
+    Bonfire,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum FarmPurposeMarker {
+    CardSite {
+        card: FarmSiteCard,
+    },
     ClaimedField {},
     BeeStable {
         source: crate::occupation_sources::PhysicalRuleSource,
@@ -210,7 +221,10 @@ pub enum FarmPurposeMarker {
 impl FarmPurposeMarker {
     fn fence_pieces(self) -> usize {
         match self {
-            Self::WineCellar {} | Self::ClaimedField {} | Self::BeeStable { .. } => 0,
+            Self::CardSite { .. }
+            | Self::WineCellar {}
+            | Self::ClaimedField {}
+            | Self::BeeStable { .. } => 0,
             Self::WagonFort {} => 1,
             Self::HopsField { fences } => usize::from(fences),
         }
@@ -667,6 +681,31 @@ impl Farm {
     }
     pub fn purpose_markers(&self) -> &BTreeMap<CellId, FarmPurposeMarker> {
         &self.0.purpose_markers
+    }
+    pub fn card_site(&self, card: FarmSiteCard) -> Option<CellId> {
+        self.0.purpose_markers.iter().find_map(|(&cell, &marker)| {
+            (marker == FarmPurposeMarker::CardSite { card }).then_some(cell)
+        })
+    }
+    pub fn place_card_site(&self, card: FarmSiteCard, cell: CellId) -> Result<Self, FarmError> {
+        if self.card_site(card).is_some() || !self.empty_cells().contains(&cell) {
+            return Err(invalid("card site requires one unused cell"));
+        }
+        let mut next = self.clone();
+        next.0
+            .purpose_markers
+            .insert(cell, FarmPurposeMarker::CardSite { card });
+        next.validate()?;
+        Ok(next)
+    }
+    pub fn remove_card_site(&self, card: FarmSiteCard) -> Result<Self, FarmError> {
+        let cell = self
+            .card_site(card)
+            .ok_or_else(|| invalid("missing card site"))?;
+        let mut next = self.clone();
+        next.0.purpose_markers.remove(&cell);
+        next.validate()?;
+        Ok(next)
     }
     pub fn place_wagon_fort(&self, cells: &[CellId]) -> Result<Self, FarmError> {
         unique(cells)?;
@@ -1485,7 +1524,7 @@ impl Farm {
                 matches!(self.cell(cell), Cell::Empty)
                     && !matches!(
                         self.0.purpose_markers.get(&cell),
-                        Some(FarmPurposeMarker::WagonFort {})
+                        Some(FarmPurposeMarker::WagonFort {} | FarmPurposeMarker::CardSite { .. })
                     )
             })
             .collect();
@@ -1550,7 +1589,7 @@ impl Farm {
                 matches!(self.cell(cell), Cell::Empty)
                     && !matches!(
                         self.0.purpose_markers.get(&cell),
-                        Some(FarmPurposeMarker::WagonFort {})
+                        Some(FarmPurposeMarker::WagonFort {} | FarmPurposeMarker::CardSite { .. })
                     )
             })
             .collect();
@@ -2035,7 +2074,10 @@ impl Farm {
                         matches!(self.cell(*cell), Cell::Empty)
                             && !matches!(
                                 self.0.purpose_markers.get(cell),
-                                Some(FarmPurposeMarker::WagonFort {})
+                                Some(
+                                    FarmPurposeMarker::WagonFort {}
+                                        | FarmPurposeMarker::CardSite { .. }
+                                )
                             )
                     }))
             {
@@ -2156,8 +2198,15 @@ impl Farm {
         }) {
             return Err(FarmError::InvalidState("invalid room marker".into()));
         }
+        let mut sites = BTreeSet::new();
         for (&cell, marker) in &self.0.purpose_markers {
             let valid = match marker {
+                FarmPurposeMarker::CardSite { card } => {
+                    sites.insert(*card)
+                        && matches!(self.cell(cell), Cell::Empty)
+                        && !self.0.stables.contains(&cell)
+                        && !self.is_pasture_cell(cell)
+                }
                 FarmPurposeMarker::ClaimedField {} => {
                     matches!(self.cell(cell), Cell::Field { stacks, .. } if stacks.is_empty())
                 }

@@ -24035,6 +24035,117 @@ mod tests {
     }
 
     #[test]
+    fn backyard_well_reserves_a_home_neighbor_until_upgraded_and_keeps_its_food() {
+        let card = CardId::BackyardWell;
+        let marker = farm::FarmSiteCard::BackyardWell;
+        let cell = farm::CellId::new(2, 0).unwrap();
+        let mut game = fixture(
+            0,
+            [
+                vec![card, CardId::VillageWell],
+                vec![CardId::Flagon, CardId::WaterCarrier],
+                vec![],
+                vec![],
+                vec![],
+            ],
+        );
+        activate(&mut game, 1, CardId::Flagon);
+        activate(&mut game, 1, CardId::WaterCarrier);
+        let other_food = game.state.players[1].inventory[&Good::Food];
+        apply(
+            &mut game,
+            Command::Place {
+                player: 0,
+                worker: 0,
+                space: "starting_player".into(),
+            },
+        );
+        extra_card_play_select(&mut game, card);
+        until(&mut game, |game| {
+            game.state.pending.is_none() && game.state.lifecycle.is_empty()
+        });
+        assert_eq!(game.state.players[1].inventory[&Good::Food], other_food);
+        assert!(game.state.card_table.reservations().next().is_none());
+
+        game.state.round = 7;
+        game.state.current_player = Some(0);
+        let activation = game.state.card_table.activation(card).unwrap().event_id;
+        let movement = |cell| Command::ChooseEffectOption {
+            player: 0,
+            key: BoundaryKey::Ability {
+                instance_id: activation,
+                ability_index: 0,
+            },
+            option: EffectOption::FarmCardMovement {
+                movement: FarmCardMovement::PlaceBackyardWell { cell },
+            },
+        };
+        assert!(
+            !game
+                .legal_actions()
+                .contains(&movement(farm::CellId::new(4, 2).unwrap()))
+        );
+        assert!(game.legal_actions().contains(&movement(cell)));
+        let stock = game.state.players[0].inventory.clone();
+        apply(&mut game, movement(cell));
+        until(&mut game, |game| game.state.lifecycle.is_empty());
+        assert_eq!(game.state.players[0].inventory, stock);
+        assert_eq!(game.state.players[0].farm.card_site(marker), Some(cell));
+        assert!(!game.state.players[0].farm.unused_cells().contains(&cell));
+        assert!(!game.legal_actions().contains(&movement(cell)));
+        let scheduled = |game: &Game| {
+            game.state
+                .card_table
+                .reservations()
+                .filter(|reservation| reservation.source == card)
+                .map(|reservation| {
+                    (
+                        reservation.round,
+                        reservation.goods.clone(),
+                        reservation.status,
+                    )
+                })
+                .collect::<Vec<_>>()
+        };
+        let expected =
+            [8, 9, 10].map(|round| (round, goods(&[(Good::Food, 1)]), ReservationStatus::Pending));
+        assert_eq!(scheduled(&game), expected);
+        game = serde_json::from_value(serde_json::to_value(&game).unwrap()).unwrap();
+        assert_eq!(game.state.players[0].farm.card_site(marker), Some(cell));
+
+        let space = "major_or_minor";
+        crate::schedule_round_space_for_test(&mut game, space);
+        game.state.spaces.push(round_space(space));
+        apply(
+            &mut game,
+            Command::Place {
+                player: 0,
+                worker: 1,
+                space: space.into(),
+            },
+        );
+        until(&mut game, |game| {
+            game.state
+                .pending
+                .as_ref()
+                .is_some_and(|pending| pending.stage == Stage::ActionChoice)
+        });
+        apply(
+            &mut game,
+            Command::ChooseCard {
+                player: 0,
+                card: CardId::VillageWell,
+                cost: CostChoice::ReturnImprovement { card },
+            },
+        );
+        finish_retention_take(&mut game);
+        assert!(!game.state.card_table.owned(0).unwrap().contains(&card));
+        assert_eq!(game.state.players[0].farm.card_site(marker), None);
+        assert!(game.state.players[0].farm.unused_cells().contains(&cell));
+        assert_eq!(scheduled(&game), expected);
+    }
+
+    #[test]
     fn sunrise_admirer_plows_only_adjacent_east_cells_and_loses_unfinished_reservations() {
         let card = CardId::SunriseAdmirer;
         let mut game = fixture(0, [vec![card], vec![], vec![], vec![], vec![]]);

@@ -71,7 +71,7 @@ impl ImprovementGroup {
                     | CardId::BeehiveOven
                     | CardId::ErrantOven
             ),
-            Self::Well => card == CardId::Well,
+            Self::Well => matches!(card, CardId::Well | CardId::BackyardWell),
             Self::Pottery => card == CardId::Pottery,
             Self::Joinery => card == CardId::Joinery,
             Self::OvenOrCookingHearth => {
@@ -4147,6 +4147,12 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
         CardId::HutBuilder => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::Heiress => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::Chef => (CardKind::Occupation, Inventory::new(), 0, 0),
+        CardId::BackyardWell => (
+            CardKind::MinorImprovement,
+            goods(&[(Stone, 2), (Wood, 1)]),
+            0,
+            2,
+        ),
         CardId::SunriseAdmirer => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::WoodWorker => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::TavernKeeper => (CardKind::Occupation, Inventory::new(), 0, 0),
@@ -5564,6 +5570,16 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
             d.modifiers.push(Modifier::EndScore {
                 rule: EndScoreRule::EmptyHomeRooms,
             });
+        }
+        CardId::BackyardWell => {
+            let mut place = ability(Target::Game, Selector::Owner, vec![]);
+            place.trigger.boundary = Boundary::During;
+            place.execution = Execution::Optional;
+            place.limit = Limit::OncePerSource;
+            place.effect = AbilityEffect::FarmCardAction {
+                action: crate::z_animal_fences::FarmCardAction::PlaceBackyardWell,
+            };
+            d.abilities.push(place);
         }
         CardId::WoodWorker => {
             let mut trade = ability(Target::ActionUse, Selector::Owner, vec![]);
@@ -8038,7 +8054,7 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
                 Target::Game,
                 None,
                 ConversionCondition::NoPlayerOwnsAny {
-                    cards: vec![CardId::Well, CardId::VillageWell],
+                    cards: vec![CardId::Well, CardId::VillageWell, CardId::BackyardWell],
                 },
             ));
             d.conversions.push(inventory_recipe(
@@ -8047,7 +8063,7 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
                 Target::Game,
                 None,
                 ConversionCondition::AnyPlayerOwnsAny {
-                    cards: vec![CardId::Well, CardId::VillageWell],
+                    cards: vec![CardId::Well, CardId::VillageWell, CardId::BackyardWell],
                 },
             ));
         }

@@ -2387,9 +2387,19 @@ impl Game {
                     self.record_source_use(activation.use_key(), Some(pending.work_turn_event_id))?;
                 }
                 for &returned in &outcome.quote.return_cards {
-                    self.state.players[pending.player]
-                        .card_crops
-                        .remove(returned);
+                    let actor = &mut self.state.players[pending.player];
+                    actor.card_crops.remove(returned);
+                    if returned == CardId::BackyardWell
+                        && actor
+                            .farm
+                            .card_site(farm::FarmSiteCard::BackyardWell)
+                            .is_some()
+                    {
+                        actor.farm = actor
+                            .farm
+                            .remove_card_site(farm::FarmSiteCard::BackyardWell)
+                            .map_err(|error| RuleError::InvalidFarmPlan(error.to_string()))?;
+                    }
                 }
                 let wall_source = self
                     .state

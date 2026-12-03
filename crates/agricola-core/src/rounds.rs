@@ -3864,6 +3864,29 @@ impl Game {
                 movement,
             } => {
                 let (before, after) = self.move_card_farm(player, &source, &movement)?;
+                if matches!(movement, FarmCardMovement::PlaceBackyardWell { .. }) {
+                    self.state
+                        .card_table
+                        .create_reservations(card_table::ReservationBatch {
+                            owner: player,
+                            source: CardId::BackyardWell,
+                            source_activation_event_id: source
+                                .source
+                                .physical()
+                                .activation_event_id,
+                            cause_event_id: step.event.operation.event_id,
+                            created_round: self.state.round,
+                            receipts: ((self.state.round + 1)..=(self.state.round + 3).min(14))
+                                .map(|round| cards::ScheduledReceipt {
+                                    round,
+                                    goods: goods(&[(Good::Food, 1)]),
+                                    resolution: cards::ReservationResolution::Receive,
+                                })
+                                .collect(),
+                            repeat: cards::ScheduleRepeat::OncePerSource,
+                        })
+                        .map_err(|error| RuleError::InvalidDecision(error.to_string()))?;
+                }
                 if let FarmCardMovement::PlaceHopsField { fences, .. } = &movement {
                     self.queue_hops_receipt(
                         player,
