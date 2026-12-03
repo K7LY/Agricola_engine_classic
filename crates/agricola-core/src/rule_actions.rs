@@ -23013,6 +23013,61 @@ mod tests {
     }
 
     #[test]
+    fn stockpile_uses_personal_food_bands_before_round_start_and_allows_returning_food_first() {
+        let card = CardId::Stockpile;
+        let mut fixture = fixture(0, [vec![card], vec![], vec![], vec![], vec![]]);
+        activate(&mut fixture, 0, card);
+        fixture.state.round = 2;
+        let source = fixture.state.card_table.rule_source(0, card).unwrap();
+        for (food, returned, good) in [
+            (1, 0, Good::Wood),
+            (2, 0, Good::Clay),
+            (7, 2, Good::Reed),
+            (6, 0, Good::Stone),
+        ] {
+            let mut game = fixture.clone();
+            game.state.players[0].inventory = goods(&[(Good::Food, food)]);
+            let round = game.operation("round", None).unwrap();
+            game.state.lifecycle.push_back(LifecycleStep::new(
+                Phase::RoundStart,
+                2,
+                &round,
+                Some(Boundary::Before),
+                None,
+                LifecycleEffect::None,
+            ));
+            game.refresh_lifecycle_state();
+            if returned > 0 {
+                let discard = Command::ReturnPersonalGood {
+                    player: 0,
+                    source,
+                    good: Good::Food,
+                    amount: returned,
+                };
+                assert!(game.legal_actions().contains(&discard));
+                apply(&mut game, discard);
+            }
+            until(&mut game, |game| game.timing_observation().is_some());
+            let observation = game.timing_observation().unwrap();
+            assert_eq!(observation.operation, round);
+            assert_eq!(observation.boundary, Boundary::Before);
+            assert_eq!(observation.choices[0].source_card, card);
+            apply(
+                &mut game,
+                Command::ChooseEffect {
+                    player: 0,
+                    key: observation.choices[0].key,
+                },
+            );
+            until(&mut game, |game| game.state.lifecycle.is_empty());
+            assert_eq!(
+                game.state.players[0].inventory,
+                goods(&[(Good::Food, food - returned), (good, 1)])
+            );
+        }
+    }
+
+    #[test]
     fn early_grain_harvests_one_per_grain_field_without_a_full_harvest_and_passes_left() {
         let card = CardId::EarlyGrain;
         let mut game = fixture(0, [vec![card], vec![], vec![], vec![], vec![]]);

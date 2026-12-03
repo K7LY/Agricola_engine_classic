@@ -1070,6 +1070,7 @@ pub enum AbilityEffect {
     CopyExtension,
     CopyRenovation,
     ChooseZeroStockReward,
+    StockpileRoundGoods,
     ChooseMissingBuildingResources,
     TakeMatchedAccumulation {
         minimum_round: u8,
@@ -1793,6 +1794,7 @@ pub enum Modifier {
     BreedingBeforeField,
     AdultFamilyGrowthBelowAllOthers,
     ReturnPersonalResources,
+    ReturnPersonalFood,
     ForbidAnimalToFoodConversion,
     WoodConstructionSubstitution,
     BibleFeedingDiscount,
@@ -4135,6 +4137,7 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
         CardId::Heiress => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::Chef => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::WoodenGable => (CardKind::MinorImprovement, goods(&[(Wood, 2)]), 0, 0),
+        CardId::Stockpile => (CardKind::MinorImprovement, goods(&[(Wood, 5)]), 0, 1),
         CardId::EarlyGrain => (CardKind::MinorImprovement, Inventory::new(), 0, 0),
         CardId::Employer => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::Canal => (CardKind::MinorImprovement, Inventory::new(), 2, 0),
@@ -9273,6 +9276,13 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
         }
         CardId::LateSleeper => d.modifiers.push(Modifier::ChooseRoundLatePlacement),
         CardId::LateBloomer => d.modifiers.push(Modifier::AdultFamilyGrowthBelowAllOthers),
+        CardId::Stockpile => {
+            d.modifiers.push(Modifier::ReturnPersonalFood);
+            let mut receive = ability(Target::Round, Selector::Owner, vec![]);
+            receive.trigger.boundary = Boundary::Before;
+            receive.effect = AbilityEffect::StockpileRoundGoods;
+            d.abilities.push(receive);
+        }
         CardId::Pilgrim => {
             d.modifiers.push(Modifier::ReturnPersonalResources);
             let mut a = ability(Target::Round, Selector::Owner, vec![]);
@@ -12395,6 +12405,7 @@ pub fn evaluate_end_score(
                 | Modifier::FrameMaterialSubstitution { .. }
                 | Modifier::TemporaryGuest { .. }
                 | Modifier::ReturnPersonalResources
+                | Modifier::ReturnPersonalFood
                 | Modifier::ForbidAnimalToFoodConversion
                 | Modifier::FamilyRoomCapacity { .. } => Ok(sum),
             },
@@ -16901,6 +16912,19 @@ pub fn trigger_effect(
             Effect::ChooseReceive {
                 source: id,
                 options,
+            }
+        }
+        AbilityEffect::StockpileRoundGoods => {
+            let food = ctx.owner_inventory.get(&Good::Food).copied().unwrap_or(0);
+            let good = match food {
+                0..=1 => Good::Wood,
+                2..=3 => Good::Clay,
+                4..=5 => Good::Reed,
+                _ => Good::Stone,
+            };
+            Effect::Receive {
+                source: id,
+                goods: goods(&[(good, 1)]),
             }
         }
         AbilityEffect::ChooseZeroStockReward => {
