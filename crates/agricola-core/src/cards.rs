@@ -114,6 +114,9 @@ pub enum Prerequisite {
         maximum: u32,
     },
     OpponentOwnsWell,
+    PrintedImprovementPoints {
+        minimum: i32,
+    },
     PlayedCardsIncludingBegging {
         minimum: u32,
     },
@@ -3780,6 +3783,7 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
         CardId::LaGraceFountain => (CardKind::MinorImprovement, goods(&[(Stone, 2)]), 0, 2),
         CardId::MarketFountain => (CardKind::MinorImprovement, goods(&[(Stone, 3)]), 0, 3),
         CardId::MaterneJam => (CardKind::MinorImprovement, Inventory::new(), 1, 0),
+        CardId::PilgrimageSite => (CardKind::MinorImprovement, Inventory::new(), 0, 0),
         CardId::MarlyMachine => (
             CardKind::MinorImprovement,
             goods(&[(Wood, 1), (Food, 1)]),
@@ -4668,6 +4672,7 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
             CardId::IdealLandscape => Prerequisite::MinimumUnusedFarmCells { minimum: 8 },
             CardId::NoPotato => Prerequisite::PlayedCardsIncludingBegging { minimum: 5 },
             CardId::MarlyMachine => Prerequisite::OpponentOwnsWell,
+            CardId::PilgrimageSite => Prerequisite::PrintedImprovementPoints { minimum: 3 },
             CardId::EdibleRoots => Prerequisite::Fields { minimum: 3 },
             CardId::Haystack => Prerequisite::TotalAnimals { minimum: 6 },
             CardId::StarMeal => Prerequisite::HouseMaterial {
@@ -6753,6 +6758,18 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
             Selector::OwnerVegetableReceiptFromActionOrMinor,
             vec![gain(Grain, 2)],
         )),
+        CardId::PilgrimageSite => d.modifiers.push(Modifier::AdditionalActionSpace {
+            rule: crate::action_spaces::AdditionalActionSpaceRule {
+                id: crate::action_spaces::PILGRIMAGE_SITE_SPACE,
+                name: "Pilgrimage Site",
+                reward: crate::action_spaces::AdditionalActionSpaceReward::PayForGoodsAndPoints {
+                    payment: (Grain, 1),
+                    reward: &[(Vegetable, 1), (Stone, 1)],
+                    points: 1,
+                },
+                other_player_food_fee: 0,
+            },
+        }),
         CardId::MaterneJam => {
             let mut discard = ability(Target::Harvest, Selector::Owner, vec![]);
             discard.trigger.boundary = Boundary::Start;
@@ -11357,6 +11374,20 @@ pub fn plan_play(
         }
         Prerequisite::CultivatedFields { minimum } if ctx.farm.crop_plantings() < minimum => {
             return Err(CardError::PrerequisiteNotMet);
+        }
+        Prerequisite::PrintedImprovementPoints { minimum } => {
+            let points = ctx
+                .owned_cards
+                .iter()
+                .copied()
+                .filter(|&id| metadata(id).kind != CardKind::Occupation)
+                .try_fold(0_i64, |sum, id| {
+                    Ok::<_, CardError>(sum + i64::from(card(id)?.printed_points))
+                })?;
+            if points < i64::from(minimum) {
+                return Err(CardError::PrerequisiteNotMet);
+            }
+            None
         }
         Prerequisite::OpponentOwnsWell if !ctx.farm.opponent_owns_well => {
             return Err(CardError::PrerequisiteNotMet);

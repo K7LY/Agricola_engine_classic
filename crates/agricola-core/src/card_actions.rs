@@ -5601,6 +5601,55 @@ mod tests {
     }
 
     #[test]
+    fn wa_pilgrimage_site_pays_grain_to_the_owner_or_supply_before_a_visit_counts() {
+        let mut game = fixture();
+        let site = CardId::PilgrimageSite;
+        let place = |player, worker| Command::Place {
+            player,
+            worker,
+            space: crate::action_spaces::PILGRIMAGE_SITE_SPACE.into(),
+        };
+        game.state.card_table = CardTable::new([
+            vec![site, CardId::CastIronOven],
+            vec![],
+            vec![],
+            vec![],
+            vec![],
+        ])
+        .unwrap();
+        game.state.players[0].inventory = goods(&[(Good::Clay, 5), (Good::Grain, 1)]);
+        direct_play(&mut game, 0, CardId::CastIronOven, CostChoice::Resources);
+        assert!(
+            game.card_choices_for_card_at(0, "starting_player", site)
+                .is_empty()
+        );
+        direct_play(&mut game, 0, CardId::Fireplace2, CostChoice::Resources);
+        acquire_at(&mut game, "starting_player", site, CostChoice::Resources);
+        assert_eq!(game.state.current_player, Some(1));
+        assert!(!game.legal_actions().contains(&place(1, 0)));
+
+        let mut owner_visit = game.clone();
+        owner_visit.state.current_player = Some(0);
+        apply(&mut owner_visit, place(0, 1));
+        run_until(&mut owner_visit, |game| game.state.pending.is_none());
+        let reward = goods(&[(Good::Vegetable, 1), (Good::Stone, 1)]);
+        assert_eq!(owner_visit.state.players[0].inventory, reward);
+        assert_eq!(owner_visit.calculate_outcome().scores[0].cards, 4);
+        assert!(owner_visit.state.lifecycle_trace.iter().any(|event| matches!(&event.result,
+            Some(LifecycleResult::Payment { goods: paid }) if paid == &goods(&[(Good::Grain, 1)])
+        )));
+
+        game.state.players[1].inventory = goods(&[(Good::Grain, 1)]);
+        apply(&mut game, place(1, 0));
+        run_until(&mut game, |game| game.state.pending.is_none());
+        assert_eq!(game.state.players[0].inventory, goods(&[(Good::Grain, 2)]));
+        assert_eq!(game.state.players[1].inventory, reward);
+        assert_eq!(game.calculate_outcome().scores[1].cards, 1);
+        game.state.card_table.discard_owned_card(0, site);
+        assert_eq!(game.calculate_outcome().scores[1].cards, 1);
+    }
+
+    #[test]
     fn wa_la_grace_fountain_schedules_one_food_per_owned_sheep_through_the_last_round() {
         let mut game = fixture();
         game.state.round = 12;

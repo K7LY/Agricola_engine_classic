@@ -16,6 +16,7 @@ pub const TAVERN_SPACE: &str = "tavern";
 pub const SPIELEFEST_SPACE: &str = "spielefest";
 pub const COFFEE_HOUSE_SPACE: &str = "coffee_house";
 pub const PRIVATE_SCHOOL_SPACE: &str = "private_school";
+pub const PILGRIMAGE_SITE_SPACE: &str = "pilgrimage_site";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 pub struct AdditionalActionSpaceRule {
@@ -38,6 +39,11 @@ pub enum AdditionalActionSpaceReward {
         amount: u32,
     },
     BonusPoints {
+        points: u32,
+    },
+    PayForGoodsAndPoints {
+        payment: (Good, u32),
+        reward: &'static [(Good, u32)],
         points: u32,
     },
     Accumulate {
@@ -189,6 +195,9 @@ impl crate::Game {
                     crate::goods(&[(good, amount)]),
                     Inventory::new(),
                 ),
+                AdditionalActionSpaceReward::PayForGoodsAndPoints { reward, .. } => {
+                    (Inventory::new(), Inventory::new(), crate::goods(reward))
+                }
                 AdditionalActionSpaceReward::Receive { good, amount, .. }
                 | AdditionalActionSpaceReward::ReceiveForUserAndOwner { good, amount } => (
                     Inventory::new(),
@@ -317,7 +326,7 @@ impl crate::Game {
             .iter()
             .find(|space| space.id == space_id)
             .ok_or_else(|| crate::RuleError::UnknownSpace(space_id.into()))?;
-        let (source, amount) = match space.source {
+        let (source, good, amount, pay_when_owner) = match space.source {
             ActionSpaceSource::Board => {
                 let mut permission = None;
                 for owner in 0..self.state.players.len() {
@@ -350,10 +359,10 @@ impl crate::Game {
                         }
                     }
                 }
-                let Some(permission) = permission else {
+                let Some((source, amount)) = permission else {
                     return Ok(None);
                 };
-                permission
+                (source, Good::Food, amount, false)
             }
             ActionSpaceSource::Card { source } => {
                 self.validate_owned_action_source(source)?;
@@ -380,32 +389,39 @@ impl crate::Game {
                 {
                     return Err(crate::RuleError::NoLegalAction(space_id.into()));
                 }
-                (source, rule.other_player_food_fee)
+                match rule.reward {
+                    AdditionalActionSpaceReward::PayForGoodsAndPoints { payment, .. } => {
+                        (source, payment.0, payment.1, true)
+                    }
+                    _ => (source, Good::Food, rule.other_player_food_fee, false),
+                }
             }
         };
         self.validate_owned_action_source(source)?;
-        if player == source.owner
-            || amount == 0
-            || self
-                .additional_space_owner_rule_source(player, space_id)
-                .is_some()
+        if amount == 0
+            || (!pay_when_owner
+                && (player == source.owner
+                    || self
+                        .additional_space_owner_rule_source(player, space_id)
+                        .is_some()))
         {
             return Ok(None);
         }
         let fee = ActionSpaceFee {
             space: space_id.into(),
             source,
-            goods: crate::goods(&[(Good::Food, amount)]),
+            goods: crate::goods(&[(good, amount)]),
         };
         let mut payer = self.state.players[player].inventory.clone();
         crate::farm_actions::pay_inventory(&mut payer, &fee.goods)?;
-        if self.state.players[source.owner]
-            .inventory
-            .get(&Good::Food)
-            .copied()
-            .unwrap_or(0)
-            .checked_add(amount)
-            .is_none()
+        if player != source.owner
+            && self.state.players[source.owner]
+                .inventory
+                .get(&good)
+                .copied()
+                .unwrap_or(0)
+                .checked_add(amount)
+                .is_none()
         {
             return Err(crate::RuleError::InvalidDecision(
                 "additional-space payment overflow".into(),
@@ -425,10 +441,12 @@ impl crate::Game {
             ));
         }
         crate::farm_actions::pay_inventory(&mut self.state.players[payer].inventory, &fee.goods)?;
-        crate::add_goods(
-            &mut self.state.players[fee.source.owner].inventory,
-            &fee.goods,
-        );
+        if payer != fee.source.owner {
+            crate::add_goods(
+                &mut self.state.players[fee.source.owner].inventory,
+                &fee.goods,
+            );
+        }
         Ok(())
     }
 
@@ -513,7 +531,12 @@ impl crate::Game {
         let Some(fee) = pending.action_space_fee.as_ref() else {
             return Ok(());
         };
-        let operation = self.operation("goods-transfer", Some(pending.action_event_id))?;
+        let target = if pending.player == fee.source.owner {
+            "goods-pay"
+        } else {
+            "goods-transfer"
+        };
+        let operation = self.operation(target, Some(pending.action_event_id))?;
         let mut queue = std::collections::VecDeque::new();
         Self::queue_operation(
             &mut queue,
@@ -960,8 +983,10 @@ impl crate::Game {
                 if rule.id != space_id {
                     return None;
                 }
-                let AdditionalActionSpaceReward::BonusPoints { points } = rule.reward else {
-                    return None;
+                let points = match rule.reward {
+                    AdditionalActionSpaceReward::BonusPoints { points }
+                    | AdditionalActionSpaceReward::PayForGoodsAndPoints { points, .. } => points,
+                    _ => return None,
                 };
                 Some(CardActionSpaceBonus { source, points })
             })

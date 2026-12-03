@@ -5091,9 +5091,13 @@ impl Game {
             }
             LifecycleEffect::TransferActionSpaceFee { payer, fee } => {
                 self.transfer_action_space_fee(payer, &fee)?;
-                step.event.result = Some(LifecycleResult::PlayerTransfer {
-                    recipient: fee.source.owner,
-                    goods: fee.goods,
+                step.event.result = Some(if payer == fee.source.owner {
+                    LifecycleResult::Payment { goods: fee.goods }
+                } else {
+                    LifecycleResult::PlayerTransfer {
+                        recipient: fee.source.owner,
+                        goods: fee.goods,
+                    }
                 });
             }
             LifecycleEffect::TransferSharedConversionFee {
