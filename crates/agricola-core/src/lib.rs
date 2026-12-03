@@ -78,6 +78,7 @@ pub mod card_metadata;
 pub mod card_table;
 mod card_worker_placements;
 pub mod cards;
+mod carriage_trip;
 pub mod crop_fields;
 pub mod deferred_conversions;
 mod early_work_turns;
@@ -227,6 +228,8 @@ pub const WORKERS_PER_PLAYER: usize = 2;
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum ImmediateCardOption {
     BackDoorFamily { worker: WorkerRef },
+    CarriageBoardPlacement { worker: WorkerRef, space: String },
+    CarriageCardPlacement { worker: WorkerRef, card: CardId },
     LeaveWildAnimals,
     TakeWildAnimal { space: String, animal: farm::Animal },
     RaspberrySites { cells: Vec<farm::CellId> },
@@ -1488,6 +1491,9 @@ enum PendingCompletion {
         activation_event_id: u64,
         turn_event_id: u64,
     },
+    CarriagePlacement {
+        turn_event_id: u64,
+    },
     WorkHandoff,
     WorkMovement {
         source: crate::occupation_sources::RuleSource,
@@ -1511,11 +1517,21 @@ enum PendingCompletion {
 }
 
 impl PendingCompletion {
+    fn enclosing_work_turn(self) -> Option<u64> {
+        match self {
+            Self::BackDoor { turn_event_id, .. } | Self::CarriagePlacement { turn_event_id } => {
+                Some(turn_event_id)
+            }
+            _ => None,
+        }
+    }
+
     fn is_work_turn(self) -> bool {
         matches!(
             self,
             Self::WorkHandoff
                 | Self::BackDoor { .. }
+                | Self::CarriagePlacement { .. }
                 | Self::PersonPairSecond { .. }
                 | Self::WorkMovement { .. }
                 | Self::RepeatedAction { .. }
@@ -2817,7 +2833,8 @@ impl Game {
         }
         self.require_available_person(player, worker)?;
         // The next queued early permission belongs to a later turn, after this pair.
-        if !matches!(completion, PendingCompletion::PersonPairSecond { .. })
+        if completion.enclosing_work_turn().is_none()
+            && !matches!(completion, PendingCompletion::PersonPairSecond { .. })
             && !self.early_work_worker_allowed(player, worker)
         {
             return Err(RuleError::InvalidDecision(
@@ -2903,7 +2920,7 @@ impl Game {
         });
         let space_id = space.id.clone();
         let (work_turn_event_id, worker_event_id) =
-            if let PendingCompletion::BackDoor { turn_event_id, .. } = completion {
+            if let Some(turn_event_id) = completion.enclosing_work_turn() {
                 (turn_event_id, self.allocate_id()?)
             } else if let Some(ids) = existing_placement {
                 ids
@@ -2912,8 +2929,7 @@ impl Game {
                 self.begin_attempt(player);
                 (self.allocate_id()?, self.allocate_id()?)
             };
-        if existing_placement.is_none() && !matches!(completion, PendingCompletion::BackDoor { .. })
-        {
+        if existing_placement.is_none() && completion.enclosing_work_turn().is_none() {
             self.state.card_table.bind_occupation_lease_turn(
                 self.state.round_context.work_id,
                 player,
@@ -3339,6 +3355,7 @@ impl Game {
                         return Ok(event);
                     }
                     PendingCompletion::BackDoor { .. }
+                    | PendingCompletion::CarriagePlacement { .. }
                     | PendingCompletion::ImmediateCardEffect { .. } => {
                         self.state
                             .lifecycle

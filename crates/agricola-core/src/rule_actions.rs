@@ -23295,6 +23295,84 @@ mod tests {
     }
 
     #[test]
+    fn carriage_trip_places_one_person_then_passes_and_resumes_the_original_turn() {
+        let card = CardId::CarriageTrip;
+        let earring = CardId::GoldenEarring;
+        let worker = WorkerRef::Family { index: 1 };
+        for placement in [
+            ImmediateCardOption::CarriageBoardPlacement {
+                worker,
+                space: "day_laborer".into(),
+            },
+            ImmediateCardOption::CarriageCardPlacement {
+                worker,
+                card: earring,
+            },
+        ] {
+            let mut game = fixture(0, [vec![card, earring], vec![], vec![], vec![], vec![]]);
+            game.state.players[0].inventory.insert(Good::Grain, 1);
+            activate(&mut game, 0, earring);
+            game.state.phase = Phase::Harvest;
+            assert!(
+                game.card_choices_for_card_at(0, "starting_player", card)
+                    .is_empty()
+            );
+            game.state.phase = Phase::Work;
+            let start_food = game.state.players[0].inventory[&Good::Food];
+            apply(
+                &mut game,
+                Command::Place {
+                    player: 0,
+                    worker: 0,
+                    space: "starting_player".into(),
+                },
+            );
+            extra_card_play_select(&mut game, card);
+            until(&mut game, |game| {
+                game.immediate_card_choice_observation().is_some()
+            });
+            let observation = game.immediate_card_choice_observation().unwrap();
+            assert!(observation.options.contains(&placement));
+            assert!(observation.options.iter().all(|option| matches!(
+                option,
+                ImmediateCardOption::CarriageBoardPlacement {
+                    worker: WorkerRef::Family { index: 1 },
+                    ..
+                } | ImmediateCardOption::CarriageCardPlacement {
+                    worker: WorkerRef::Family { index: 1 },
+                    ..
+                }
+            )));
+            apply(
+                &mut game,
+                Command::ChooseImmediateCardEffect {
+                    player: 0,
+                    source_card: card,
+                    option: placement.clone(),
+                },
+            );
+            finish_retention_take(&mut game);
+            assert_eq!(game.state.current_player, Some(1));
+            assert_eq!(game.current_round_placements(0).count(), 2);
+            assert!(game.state.card_table.hand(1).unwrap().contains(&card));
+            match placement {
+                ImmediateCardOption::CarriageBoardPlacement { space, .. } => {
+                    assert_eq!(
+                        game.state.players[0].workers[1].as_deref(),
+                        Some(space.as_str())
+                    );
+                    assert_eq!(game.state.players[0].inventory[&Good::Food], start_food + 2);
+                }
+                ImmediateCardOption::CarriageCardPlacement { .. } => {
+                    assert_eq!(game.person_on_card(0, worker).unwrap().card, earring);
+                    assert_eq!(game.state.players[0].inventory[&Good::Food], start_food);
+                }
+                _ => unreachable!("Carriage Trip placement"),
+            }
+        }
+    }
+
+    #[test]
     fn tulip_field_harvests_four_field_food_after_the_card_is_passed() {
         let card = CardId::TulipField;
         let mut game = fixture(0, [vec![card], vec![], vec![], vec![], vec![]]);

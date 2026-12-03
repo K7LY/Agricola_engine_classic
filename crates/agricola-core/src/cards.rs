@@ -115,6 +115,7 @@ pub enum Prerequisite {
         minimum: u32,
     },
     RevealedFamilyGrowthAndAvailablePerson,
+    AvailableExtraPersonPlacement,
     WoodenHouseAndRemovableStable,
     FamilyMembers {
         minimum: u32,
@@ -4165,7 +4166,9 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
         CardId::WoodenGable => (CardKind::MinorImprovement, goods(&[(Wood, 2)]), 0, 0),
         CardId::GoldenEarring => (CardKind::MinorImprovement, goods(&[(Grain, 1)]), 0, 0),
         CardId::OxCart => (CardKind::MinorImprovement, goods(&[(Wood, 2)]), 0, 0),
-        CardId::TulipField => (CardKind::MinorImprovement, Inventory::new(), 0, 0),
+        CardId::TulipField | CardId::CarriageTrip => {
+            (CardKind::MinorImprovement, Inventory::new(), 0, 0)
+        }
         CardId::SingleSidedPlow => (CardKind::MinorImprovement, goods(&[(Wood, 2)]), 2, 0),
         CardId::ImpossibleCrate => (CardKind::MinorImprovement, goods(&[(Wood, 2)]), 0, 2),
         CardId::BeanBasket => (
@@ -4648,6 +4651,7 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
                 | CardId::HolidayPresent
                 | CardId::EarlyGrain
                 | CardId::TulipField
+                | CardId::CarriageTrip
         ) {
             PlayDisposition::PassLeft
         } else {
@@ -6979,6 +6983,7 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
         }
         CardId::StrawThatchedRoof => d.modifiers.push(Modifier::HouseReedExemption),
         CardId::TulipField => d.prerequisite = Prerequisite::EmptyPhysicalFields { minimum: 1 },
+        CardId::CarriageTrip => d.prerequisite = Prerequisite::AvailableExtraPersonPlacement,
         CardId::OxCart => {
             d.prerequisite = Prerequisite::RoundAtLeast { minimum: 11 };
             for (target, selector) in [
@@ -10640,6 +10645,8 @@ pub struct PlayPlanContext<'a> {
 pub struct FarmFacts {
     #[serde(default)]
     pub back_door_possible: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub extra_person_placement_possible: bool,
     pub remodeling_possible: Option<bool>,
     pub built_stables: u32,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -10676,6 +10683,7 @@ impl Default for FarmFacts {
     fn default() -> Self {
         Self {
             back_door_possible: false,
+            extra_person_placement_possible: false,
             remodeling_possible: None,
             built_stables: 0,
             has_bee_stable: false,
@@ -10908,6 +10916,12 @@ pub fn plan_play(
             }
             None
         }
+        Prerequisite::AvailableExtraPersonPlacement
+            if !ctx.farm.extra_person_placement_possible =>
+        {
+            return Err(CardError::PrerequisiteNotMet);
+        }
+        Prerequisite::AvailableExtraPersonPlacement => None,
         Prerequisite::VacantFamilyRoom if ctx.farm.vacant_family_rooms == 0 => {
             return Err(CardError::PrerequisiteNotMet);
         }
@@ -12993,6 +13007,7 @@ pub enum Effect {
         options: Vec<Inventory>,
     },
     PlaceBackDoorFamily,
+    ChooseCarriagePlacement,
     PopulateWildAnimals,
     PlaceRaspberries {
         source: CardId,
@@ -13259,6 +13274,9 @@ pub fn on_play_with_facts(
     }
     if id == CardId::BackDoor {
         return Ok(vec![Effect::PlaceBackDoorFamily]);
+    }
+    if id == CardId::CarriageTrip {
+        return Ok(vec![Effect::ChooseCarriagePlacement]);
     }
     if id == CardId::WildBreeding {
         return Ok(vec![Effect::PopulateWildAnimals]);

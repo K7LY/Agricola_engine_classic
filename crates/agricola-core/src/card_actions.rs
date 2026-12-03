@@ -394,6 +394,7 @@ impl Game {
         });
         cards::FarmFacts {
             back_door_possible: false,
+            extra_person_placement_possible: false,
             remodeling_possible: None,
             built_stables: player.farm.stables().len() as u32,
             has_bee_stable: bee_keeper.is_some_and(|source| player.farm.has_bee_stable(source)),
@@ -476,6 +477,9 @@ impl Game {
     ) {
         if card == CardId::BackDoor {
             farm.back_door_possible = !self.back_door_people(player).is_empty();
+        }
+        if card == CardId::CarriageTrip {
+            farm.extra_person_placement_possible = !self.carriage_trip_options(player).is_empty();
         }
         if card == CardId::Remodeling {
             farm.remodeling_possible = Some(crate::remodeling::has_remodel_choice(
@@ -574,6 +578,8 @@ impl Game {
             .into_iter()
             .filter(|option| match option {
                 ImmediateCardOption::BackDoorFamily { .. }
+                | ImmediateCardOption::CarriageBoardPlacement { .. }
+                | ImmediateCardOption::CarriageCardPlacement { .. }
                 | ImmediateCardOption::LeaveWildAnimals
                 | ImmediateCardOption::TakeWildAnimal { .. }
                 | ImmediateCardOption::RaspberrySites { .. }
@@ -762,6 +768,10 @@ impl Game {
             }
             ImmediateCardOption::BackDoorFamily { worker } => {
                 self.start_back_door_placement(player, worker, activation_event_id)?
+            }
+            choice @ (ImmediateCardOption::CarriageBoardPlacement { .. }
+            | ImmediateCardOption::CarriageCardPlacement { .. }) => {
+                self.start_carriage_placement(player, source_card, activation_event_id, choice)?;
             }
             ImmediateCardOption::LeaveWildAnimals => {}
             ImmediateCardOption::TakeWildAnimal { space, animal } => {
@@ -2832,6 +2842,13 @@ impl Game {
                             pending.action_event_id,
                             pending.action_cause(),
                         ),
+                        cards::Effect::ChooseCarriagePlacement => {
+                            let options = self.carriage_trip_options(pending.player);
+                            if !options.is_empty() {
+                                self.queue_immediate_card_choice(pending.player, CardId::CarriageTrip,
+                                    source_activation_event_id, options, pending.action_event_id, pending.action_cause());
+                            }
+                        }
                         cards::Effect::PlaceBackDoorFamily => {
                             let options = self.back_door_people(pending.player).into_iter().map(|worker| ImmediateCardOption::BackDoorFamily {worker}).collect();
                             self.queue_immediate_card_choice(pending.player, CardId::BackDoor, source_activation_event_id, options, pending.action_event_id, pending.action_cause());
