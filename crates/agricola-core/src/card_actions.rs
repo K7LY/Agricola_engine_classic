@@ -5544,6 +5544,71 @@ mod tests {
     }
 
     #[test]
+    fn wa_cat_tongue_uses_a_fishing_guest_before_the_original_growth_turn_resumes() {
+        let mut game = fixture();
+        let source = CardId::CatTongue;
+        game.state.card_table =
+            CardTable::new([vec![source], vec![], vec![], vec![], vec![]]).unwrap();
+        game.state.players[0].inventory = goods(&[(Good::Food, 1)]);
+        direct_play(&mut game, 0, source, CostChoice::Resources);
+        game.state.players[0].farm = game.state.players[0]
+            .farm
+            .plan(FarmPlan::Build {
+                rooms: vec![c(2, 0)],
+                stables: vec![],
+            })
+            .unwrap()
+            .0;
+        let growth = "family_growth_then_minor";
+        crate::set_current_round_space_for_test(&mut game, growth);
+        let fishing = game
+            .state
+            .spaces
+            .iter_mut()
+            .find(|space| space.id == "fishing")
+            .unwrap();
+        fishing.accumulation = goods(&[(Good::Food, 3)]);
+        let place = Command::Place {
+            player: 0,
+            worker: 0,
+            space: growth.into(),
+        };
+        let mut occupied = game.clone();
+        occupied.state.players[1].workers[0] = Some("fishing".into());
+        apply(&mut occupied, place.clone());
+        run_until(&mut occupied, |game| game.state.pending.is_none());
+        assert!(occupied.state.players[0].guest_workers.is_empty());
+
+        apply(&mut game, place);
+        let fishing_choice = |game: &Game| {
+            game.timing_observation()?
+                .choices
+                .into_iter()
+                .find(|choice| choice.source_card == source)
+        };
+        run_until(&mut game, |game| fishing_choice(game).is_some());
+        let key = fishing_choice(&game).unwrap().key;
+        assert_eq!(game.state.players[0].workers.len(), 3);
+        apply(&mut game, Command::ChooseEffect { player: 0, key });
+        let mut restored: Game =
+            serde_json::from_slice(&serde_json::to_vec(&game).unwrap()).unwrap();
+        run_until(&mut game, |game| {
+            game.state.pending.is_none() && game.state.lifecycle.is_empty()
+        });
+        run_until(&mut restored, |game| {
+            game.state.pending.is_none() && game.state.lifecycle.is_empty()
+        });
+        assert_eq!(restored, game);
+        assert_eq!(
+            game.state.players[0].guest_workers[0].space.as_deref(),
+            Some("fishing")
+        );
+        assert_eq!(game.state.players[0].inventory, goods(&[(Good::Food, 3)]));
+        assert_eq!(game.state.players[0].workers[1], None);
+        assert_eq!(game.state.current_player, Some(1));
+    }
+
+    #[test]
     fn wa_ideal_landscape_prints_a_penalty_and_scores_only_its_exact_farm() {
         let mut game = fixture();
         let card = CardId::IdealLandscape;

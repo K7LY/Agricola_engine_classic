@@ -349,12 +349,10 @@ impl Game {
         )?;
         // Both uses belong to the successful original placement. Only the
         // first use emits the placement operation and pays for access.
-        self.state
-            .pending
-            .as_mut()
-            .expect("second Golem action")
-            .action_use
-            .placement = placement;
+        let second = self.state.pending.as_mut().expect("second Golem action");
+        second.action_use.placement = placement;
+        second.suspended_pending = first.suspended_pending;
+        second.suspended_lifecycle = first.suspended_lifecycle;
         Ok(())
     }
     pub(crate) fn refill_golem_action(

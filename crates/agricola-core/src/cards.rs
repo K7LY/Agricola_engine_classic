@@ -356,6 +356,7 @@ pub enum Selector {
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Condition {
     SuccessfulFamilyGrowth,
+    SuccessfulFamilyGrowthAction,
     FamilyFedNormallyInRound {
         round: u8,
     },
@@ -1375,6 +1376,7 @@ pub enum GrantedAction {
     /// Five Year Plan: grain/vegetable sowing after its actual field claim.
     SowFiveYearPlan,
     Fence,
+    PlaceFishingGuest,
     /// A separate ordinary fence action after the completed marked action.
     FenceAfterAction,
     SplitPastures {
@@ -3756,6 +3758,7 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
         CardId::IslandsOfPeace => (CardKind::MinorImprovement, goods(&[(Food, 1)]), 0, 0),
         CardId::CastIronOven => (CardKind::MinorImprovement, goods(&[(Clay, 3)]), 0, 2),
         CardId::IdealLandscape => (CardKind::MinorImprovement, Inventory::new(), 0, -1),
+        CardId::CatTongue => (CardKind::MinorImprovement, goods(&[(Food, 1)]), 0, 0),
         CardId::FrankiPile => (CardKind::MinorImprovement, Inventory::new(), 2, 0),
         CardId::BowlerHat => (CardKind::MinorImprovement, goods(&[(Reed, 1)]), 0, 0),
         CardId::SteamEngine => (CardKind::MinorImprovement, goods(&[(Wood, 2)]), 0, 1),
@@ -6719,6 +6722,13 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
             Target::GoodsReceive,
             Selector::OwnerVegetableReceiptFromActionOrMinor,
             vec![gain(Grain, 2)],
+        )),
+        CardId::CatTongue => d.abilities.push(granted_action_ability(
+            Target::FamilyGrowth,
+            Boundary::After,
+            Selector::Owner,
+            Condition::SuccessfulFamilyGrowthAction,
+            GrantedAction::PlaceFishingGuest,
         )),
         CardId::Clapper => {
             let mut use_bonus =
@@ -15700,6 +15710,16 @@ pub fn trigger_effect(
         {
             return Ok(None);
         }
+        Condition::SuccessfulFamilyGrowthAction
+            if !ctx.card_facts.family_growth.is_some_and(|growth| {
+                !matches!(
+                    growth.origin,
+                    crate::rounds::FamilyGrowthOrigin::ImmediateAdult { .. }
+                ) && growth.offspring_count() > 0
+            }) =>
+        {
+            return Ok(None);
+        }
         Condition::FamilyFedNormallyInRound { round }
             if ctx.round != *round || !ctx.card_facts.normal_family_feed_completed =>
         {
@@ -16242,6 +16262,7 @@ pub fn trigger_effect(
         | Condition::DuringHarvestFeeding
         | Condition::OwnerUsedFamilyGrowthSpaceThisRound
         | Condition::SuccessfulFamilyGrowth
+        | Condition::SuccessfulFamilyGrowthAction
         | Condition::FamilyFedNormallyInRound { .. }
         | Condition::NewPastureWithPreviouslyUnusedCell => {}
     }

@@ -7881,6 +7881,20 @@ impl Game {
             .is_none_or(|_| trigger_actor.is_some_and(|actor| actor != player))
     }
 
+    fn cat_tongue_placement(
+        &self,
+        player: usize,
+    ) -> Result<(WorkerRef, BoardPlacement), RuleError> {
+        if self.state.phase != Phase::Work {
+            return Err(RuleError::NoLegalAction("fishing".into()));
+        }
+        let worker = WorkerRef::Guest {
+            index: self.state.players[player].guest_workers.len(),
+        };
+        let placement = self.quote_board_placement(player, worker, "fishing")?;
+        Ok((worker, placement))
+    }
+
     fn can_begin_granted_action(
         &self,
         player: usize,
@@ -7952,6 +7966,7 @@ impl Game {
                     ) || after_payment.marked_space_bake_available(player, &pending.space))
             }
             cards::GrantedAction::Barbecue { .. } => true,
+            cards::GrantedAction::PlaceFishingGuest => self.cat_tongue_placement(player).is_ok(),
             cards::GrantedAction::SowFiveYearPlan => {
                 self.state.players[player].farm.claimed_field().is_some()
                     && !self
@@ -8009,6 +8024,7 @@ impl Game {
         }
         match action.base_action() {
             cards::GrantedAction::Barbecue { .. } => true,
+            cards::GrantedAction::PlaceFishingGuest => self.cat_tongue_placement(player).is_ok(),
             cards::GrantedAction::FamilyGrowth {
                 room_rule, count, ..
             } => self.can_grant_family_growth(player, *room_rule, *count, action_cause),
@@ -8256,6 +8272,43 @@ impl Game {
             .suspended_lifecycle = std::mem::take(&mut self.state.lifecycle);
         self.state.lifecycle = payment_steps;
         let suspended_pending = self.state.pending.take().map(Box::new);
+        if matches!(
+            action.base_action(),
+            cards::GrantedAction::PlaceFishingGuest
+        ) {
+            let source = source
+                .map(|receipt| receipt.source)
+                .filter(|source| {
+                    source.card() == CardId::CatTongue
+                        && source.user() == player
+                        && self.state.card_table.rule_source_live(*source)
+                })
+                .ok_or_else(|| invalid("inactive Fishing guest source"))?;
+            let (worker, placement) = self.cat_tongue_placement(player)?;
+            self.state.players[player]
+                .guest_workers
+                .push(crate::GuestWorker {
+                    timing: worker_availability::GuestPlacementTiming::CardGranted { source },
+                    use_decision: worker_availability::GuestUseDecision::Accepted,
+                    round: self.state.round,
+                    space: None,
+                });
+            self.begin_person_action(
+                player,
+                worker,
+                placement.space,
+                placement.permission,
+                placement.fee,
+                PendingCompletion::AdditionalTimingPlacement { frame_id, key },
+            )?;
+            self.state
+                .pending
+                .as_mut()
+                .expect("started Fishing action")
+                .suspended_pending = suspended_pending;
+            self.refresh_lifecycle_state();
+            return Ok(());
+        }
         if matches!(
             action.base_action(),
             cards::GrantedAction::RepeatWorkerAction

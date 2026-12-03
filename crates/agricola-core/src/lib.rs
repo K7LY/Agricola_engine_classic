@@ -1513,6 +1513,10 @@ enum PendingCompletion {
         frame_id: u64,
         key: BoundaryKey,
     },
+    AdditionalTimingPlacement {
+        frame_id: u64,
+        key: BoundaryKey,
+    },
     ImmediateCardEffect {
         optional: bool,
     },
@@ -1527,8 +1531,15 @@ impl PendingCompletion {
                 | Self::PersonPairSecond { .. }
                 | Self::WorkMovement { .. }
                 | Self::RepeatedAction { .. }
+                | Self::AdditionalTimingPlacement { .. }
         )
     }
+}
+
+struct BoardPlacement {
+    space: ActionSpace,
+    permission: Option<stored_goods::PlacementPermission>,
+    fee: Option<action_spaces::ActionSpaceFee>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -2842,16 +2853,37 @@ impl Game {
                 "the early turn requires its authorized person".into(),
             ));
         }
+        let placement = self.quote_board_placement(player, worker, space_id)?;
+        if self.repeat_projection.is_none()
+            && !self.golem_placement_is_legal(player, worker, space_id)
+        {
+            return Err(RuleError::NoLegalAction(space_id.into()));
+        }
+        self.begin_person_action(
+            player,
+            worker,
+            placement.space,
+            placement.permission,
+            placement.fee,
+            completion,
+        )
+    }
+
+    fn quote_board_placement(
+        &self,
+        player: usize,
+        worker: WorkerRef,
+        space_id: &str,
+    ) -> Result<BoardPlacement, RuleError> {
         let space = self
             .state
             .spaces
             .iter()
             .find(|s| s.id == space_id)
-            .ok_or_else(|| RuleError::UnknownSpace(space_id.into()))?
-            .clone();
+            .ok_or_else(|| RuleError::UnknownSpace(space_id.into()))?;
         let placement_permission = self.placement_permission(player, worker, space_id)?;
         let action_space_fee = self.action_space_fee(player, space_id)?;
-        if self.marked_empty_accumulation(player, &space)
+        if self.marked_empty_accumulation(player, space)
             && !self.marked_space_bake_available(player, space_id)
         {
             return Err(RuleError::NoLegalAction(space_id.into()));
@@ -2864,19 +2896,11 @@ impl Game {
         {
             return Err(RuleError::NoLegalAction(space_id.into()));
         }
-        if self.repeat_projection.is_none()
-            && !self.golem_placement_is_legal(player, worker, space_id)
-        {
-            return Err(RuleError::NoLegalAction(space_id.into()));
-        }
-        self.begin_person_action(
-            player,
-            worker,
-            space,
-            placement_permission,
-            action_space_fee,
-            completion,
-        )
+        Ok(BoardPlacement {
+            space: space.clone(),
+            permission: placement_permission,
+            fee: action_space_fee,
+        })
     }
 
     pub(crate) fn begin_person_action(
@@ -2927,7 +2951,12 @@ impl Game {
                 ids
             } else {
                 // The attempt covers the physical person's complete pair of uses.
-                self.begin_attempt(player);
+                if !matches!(
+                    completion,
+                    PendingCompletion::AdditionalTimingPlacement { .. }
+                ) {
+                    self.begin_attempt(player);
+                }
                 (self.allocate_id()?, self.allocate_id()?)
             };
         if existing_placement.is_none() && !matches!(completion, PendingCompletion::BackDoor { .. })
@@ -3359,7 +3388,18 @@ impl Game {
                 }
                 match pending.completion {
                     PendingCompletion::TimingEffect { frame_id, key }
-                    | PendingCompletion::RepeatedAction { frame_id, key } => {
+                    | PendingCompletion::RepeatedAction { frame_id, key }
+                    | PendingCompletion::AdditionalTimingPlacement { frame_id, key } => {
+                        if matches!(
+                            pending.completion,
+                            PendingCompletion::AdditionalTimingPlacement { .. }
+                        ) {
+                            self.state.card_table.expire_occupation_lease(
+                                crate::occupation_sources::LeaseExpiry::WorkTurnEnd {
+                                    event_id: pending.work_turn_event_id,
+                                },
+                            );
+                        }
                         self.state.trace.push(event.clone());
                         // Sibling reactions must see their enclosing action
                         // when grant completion revalidates the timing window.
