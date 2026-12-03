@@ -1050,6 +1050,44 @@ impl Farm {
             .map(|&cell| self.field_stacks(cell).len().max(1) as u32)
             .sum()
     }
+    pub(crate) fn return_empty_field(&self, field: CellId) -> Result<Self, FarmError> {
+        if !matches!(self.cell(field), Cell::Field{stacks,..} if stacks.is_empty())
+            || self.0.purpose_markers.contains_key(&field)
+        {
+            return Err(invalid("only an empty ordinary field can be returned"));
+        }
+        let mut next = self.clone();
+        next.0.cells[field.index()] = Cell::Empty;
+        next.validate()?;
+        Ok(next)
+    }
+    pub(crate) fn single_cell_fence_plans(
+        &self,
+        maximum: u32,
+    ) -> impl Iterator<Item = FarmPlan> + '_ {
+        CellId::all().filter_map(move |cell| {
+            if !matches!(self.cell(cell), Cell::Empty)
+                || self.0.purpose_markers.contains_key(&cell)
+                || self.is_pasture_cell(cell)
+            {
+                return None;
+            }
+            let mut edges: Vec<_> = cell
+                .edges()
+                .into_iter()
+                .filter(|e| !self.fences().contains(e))
+                .collect();
+            edges.sort();
+            if edges.is_empty() || edges.len() as u32 > maximum {
+                return None;
+            }
+            let plan = FarmPlan::Fence { edges };
+            let after = self.plan(plan.clone()).ok()?.0;
+            let change = self.pasture_change(&after);
+            (change.newly_enclosed.len() == 1 && change.newly_enclosed[0].cells.len() == 1)
+                .then_some(plan)
+        })
+    }
     pub fn empty_fields(&self) -> Vec<CellId> {
         self.fields()
             .into_iter()

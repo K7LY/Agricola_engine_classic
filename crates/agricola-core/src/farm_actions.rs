@@ -458,6 +458,10 @@ impl Game {
                 )
                 .is_some()
             }
+            (cards::GrantedAction::FenceSingleSpaceOnly, FarmPlan::Fence { edges }) => {
+                self.state.players[player].farm.single_cell_fence_plans(self.available_fence_pieces(player,Some(action)))
+                    .any(|candidate| matches!(candidate, FarmPlan::Fence { edges: required } if edges.len()==required.len() && required.iter().all(|e|edges.contains(e))))
+            }
             (cards::GrantedAction::FenceSingleSpace, FarmPlan::Fence { .. }) => {
                 Self::free_single_pasture_base(&self.state.players[player].farm, plan, None)
                     .is_some()
@@ -592,6 +596,10 @@ impl Game {
             cards::GrantedAction::SowReducedGrain => {
                 self.legal_sow_plans(player, &Self::grain_sowing_stock(stock), Some(action))
             }
+            cards::GrantedAction::FenceSingleSpaceOnly => actor
+                .farm
+                .single_cell_fence_plans(self.available_fence_pieces(player, Some(action)))
+                .collect(),
             cards::GrantedAction::SplitPastures { .. } => Self::paddocks_split_candidates(
                 &actor.farm,
                 self.fence_piece_budget(player, stock, Some(action), self.farm_work_turn()),
@@ -745,6 +753,7 @@ impl Game {
                 && (!matches!(
                     action.base_action(),
                     cards::GrantedAction::FenceSingleSpace
+                        | cards::GrantedAction::FenceSingleSpaceOnly
                         | cards::GrantedAction::FenceNewStable { .. }
                 ) || self
                     .quote_farm_cost(
@@ -1429,6 +1438,7 @@ impl Game {
                         | cards::GrantedAction::FenceDelivery { .. }
                         | cards::GrantedAction::FenceNewStable { .. }
                         | cards::GrantedAction::FenceSingleSpace
+                        | cards::GrantedAction::FenceSingleSpaceOnly
                         | cards::GrantedAction::SplitPastures { .. }
                 )
             },
@@ -1689,6 +1699,7 @@ impl Game {
             matches!(
                 action.base_action(),
                 cards::GrantedAction::FenceSingleSpace
+                    | cards::GrantedAction::FenceSingleSpaceOnly
                     | cards::GrantedAction::FenceNewStable { .. }
             )
         });
@@ -1902,6 +1913,7 @@ impl Game {
             matches!(
                 action.base_action(),
                 cards::GrantedAction::FenceSingleSpace
+                    | cards::GrantedAction::FenceSingleSpaceOnly
                     | cards::GrantedAction::FenceNewStable { .. }
             )
         });
@@ -2610,7 +2622,8 @@ impl Game {
                     ));
                 }
                 cards::GrantedAction::SplitPastures { .. }
-                | cards::GrantedAction::BuildUpToTwoStables { .. } => {
+                | cards::GrantedAction::BuildUpToTwoStables { .. }
+                | cards::GrantedAction::FenceSingleSpaceOnly => {
                     plans =
                         self.granted_farm_candidates_for_stock(player, action, &actor.inventory);
                 }

@@ -396,6 +396,7 @@ impl Game {
         });
         cards::FarmFacts {
             back_door_possible: false,
+            pig_wallow_possible: false,
             remodeling_possible: None,
             built_stables: player.farm.stables().len() as u32,
             has_bee_stable: bee_keeper.is_some_and(|source| player.farm.has_bee_stable(source)),
@@ -465,6 +466,14 @@ impl Game {
             }),
         }
     }
+    fn pig_wallow_fields(&self, player: usize) -> impl Iterator<Item = farm::CellId> + '_ {
+        let farm = &self.state.players[player].farm;
+        let remaining = self.available_fence_pieces(player, None);
+        farm.empty_fields().into_iter().filter(move |&field| {
+            farm.return_empty_field(field)
+                .is_ok_and(|after| after.single_cell_fence_plans(remaining).next().is_some())
+        })
+    }
     pub(crate) fn card_farm_facts_for_play(&self, player: usize, card: CardId) -> cards::FarmFacts {
         let mut farm = self.card_farm_facts(player);
         self.fill_card_specific_farm_facts(player, card, &mut farm);
@@ -476,6 +485,9 @@ impl Game {
         card: CardId,
         farm: &mut cards::FarmFacts,
     ) {
+        if card == CardId::PigWallow {
+            farm.pig_wallow_possible = self.pig_wallow_fields(player).next().is_some();
+        }
         if card == CardId::BackDoor {
             farm.back_door_possible = !self.back_door_people(player).is_empty();
         }
@@ -575,7 +587,8 @@ impl Game {
         let options: Vec<_> = options
             .into_iter()
             .filter(|option| match option {
-                ImmediateCardOption::BackDoorFamily { .. }
+                ImmediateCardOption::ReturnEmptyField { .. }
+                | ImmediateCardOption::BackDoorFamily { .. }
                 | ImmediateCardOption::LeaveWildAnimals
                 | ImmediateCardOption::TakeWildAnimal { .. }
                 | ImmediateCardOption::RaspberrySites { .. }
@@ -761,6 +774,17 @@ impl Game {
                     parent_event_id.expect("immediate choice parent"),
                     action_cause,
                 );
+            }
+            ImmediateCardOption::ReturnEmptyField { cell } => {
+                if !self.pig_wallow_fields(player).any(|field| field == cell) {
+                    return Err(RuleError::InvalidFarmPlan(
+                        "unavailable field for Pig Wallow".into(),
+                    ));
+                }
+                self.state.players[player].farm = self.state.players[player]
+                    .farm
+                    .return_empty_field(cell)
+                    .map_err(|error| RuleError::InvalidFarmPlan(error.to_string()))?;
             }
             ImmediateCardOption::BackDoorFamily { worker } => {
                 self.start_back_door_placement(player, worker, activation_event_id)?
@@ -2820,6 +2844,10 @@ impl Game {
                             pending.action_event_id,
                             pending.action_cause(),
                         ),
+                        cards::Effect::ReturnEmptyField => {
+                            let options=self.pig_wallow_fields(pending.player).map(|cell|ImmediateCardOption::ReturnEmptyField{cell}).collect();
+                            self.queue_immediate_card_choice(pending.player,CardId::PigWallow,source_activation_event_id,options,pending.action_event_id,pending.action_cause());
+                        }
                         cards::Effect::DiscountNextFamilyFeeding => {
                             let round = self.state.round;
                             let started = self.state.lifecycle_trace.iter().rev()
@@ -5301,6 +5329,68 @@ mod tests {
                 .unwrap()
                 .fits([1, 1, 1])
         );
+    }
+
+    #[test]
+    fn epsilon_pig_wallow_can_fence_the_returned_field_and_triggers_fence_building() {
+        let card = CardId::PigWallow;
+        let mut game = fixture();
+        game.state.card_table = CardTable::new([
+            vec![card, CardId::HedgeMaster],
+            vec![],
+            vec![],
+            vec![],
+            vec![],
+        ])
+        .unwrap();
+        direct_play(&mut game, 0, CardId::HedgeMaster, CostChoice::Resources);
+        assert!(
+            game.card_choices_for_card_at(0, "starting_player", card)
+                .is_empty()
+        );
+        let field = c(2, 1);
+        game.state.players[0].farm = game.state.players[0]
+            .farm
+            .plan(FarmPlan::Plow {
+                source: PlowSource::Ordinary,
+                cells: vec![field],
+            })
+            .unwrap()
+            .0;
+        game.state.players[0].inventory.remove(&Good::Wood);
+        apply(
+            &mut game,
+            Command::Place {
+                player: 0,
+                worker: 0,
+                space: "starting_player".into(),
+            },
+        );
+        let play = Command::ChooseCard {
+            player: 0,
+            card,
+            cost: CostChoice::Resources,
+        };
+        run_until(&mut game, |g| g.legal_actions().contains(&play));
+        apply(&mut game, play);
+        let give = Command::ChooseImmediateCardEffect {
+            player: 0,
+            source_card: card,
+            option: ImmediateCardOption::ReturnEmptyField { cell: field },
+        };
+        run_until(&mut game, |g| g.legal_actions().contains(&give));
+        apply(&mut game, give);
+        let fence = |cmd: &Command| matches!(cmd,Command::ChooseFarm{plan:FarmPlan::Fence{edges},..} if edges.len()==4 && field.edges().iter().all(|e|edges.contains(e)));
+        run_until(&mut game, |g| g.legal_actions().iter().any(fence));
+        let build = game.legal_actions().into_iter().find(fence).unwrap();
+        apply(&mut game, build);
+        run_until(&mut game, |g| {
+            g.state.pending.is_none() && g.state.lifecycle.is_empty()
+        });
+        assert!(game.state.players[0].farm.fields().is_empty());
+        assert!(game.state.players[0].farm.is_pasture_cell(field));
+        assert!(game.state.card_table.hand(1).unwrap().contains(&card));
+        assert!(game.state.lifecycle_trace.iter().any(|e|matches!(&e.result,Some(LifecycleResult::AbilityPoints{source,bonus_points:1}) if source.card()==CardId::HedgeMaster)));
     }
 
     #[test]

@@ -99,6 +99,7 @@ pub enum Prerequisite {
     UnfencedStables {
         minimum: u32,
     },
+    ReturnableFieldAndSinglePasture,
     RevealedFamilyGrowthAndAvailablePerson,
     WoodenHouseAndRemovableStable,
     FamilyMembers {
@@ -1368,6 +1369,7 @@ pub enum GrantedAction {
         maximum: u32,
     },
     /// Mini Pasture: a free new one-cell pasture, with any additional free fences.
+    FenceSingleSpaceOnly,
     FenceSingleSpace,
     FenceNewStable {
         eligible_cells: Vec<crate::farm::CellId>,
@@ -3940,6 +3942,7 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
         CardId::CattleMarket => (CardKind::MinorImprovement, goods(&[(Sheep, 1)]), 0, 0),
         CardId::GoosePond => (CardKind::MinorImprovement, Inventory::new(), 3, 1),
         CardId::ChickenCoop => (CardKind::MinorImprovement, Inventory::new(), 0, 1),
+        CardId::PigWallow => (CardKind::MinorImprovement, Inventory::new(), 0, 0),
         CardId::RotherhamPlow => (CardKind::MinorImprovement, goods(&[(Wood, 2)]), 1, 0),
         CardId::FriendlyPastures => (CardKind::MinorImprovement, goods(&[(Wood, 2)]), 0, 1),
         CardId::Fruitcake => (CardKind::MinorImprovement, goods(&[(Grain, 1)]), 2, 1),
@@ -4483,6 +4486,7 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
             Inventory::new()
         },
         prerequisite: match id {
+            CardId::PigWallow => Prerequisite::ReturnableFieldAndSinglePasture,
             CardId::BackDoor => Prerequisite::RevealedFamilyGrowthAndAvailablePerson,
             CardId::Remodeling => Prerequisite::WoodenHouseAndRemovableStable,
             CardId::ChangingPlans => Prerequisite::BuiltStables { minimum: 1 },
@@ -4643,6 +4647,7 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
                 | CardId::ExtraEffort
                 | CardId::ItinerantLaborers
                 | CardId::PrizeWinningSheep
+                | CardId::PigWallow
                 | CardId::MiniPasture
                 | CardId::Field
                 | CardId::Stable
@@ -10096,6 +10101,7 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
         | CardId::FarmersBall
         | CardId::Yoke
         | CardId::OxTeam
+        | CardId::PigWallow
         | CardId::MiniPasture
         | CardId::Lover
         | CardId::Bagpiper
@@ -10659,6 +10665,8 @@ pub struct PlayPlanContext<'a> {
 pub struct FarmFacts {
     #[serde(default)]
     pub back_door_possible: bool,
+    #[serde(default)]
+    pub pig_wallow_possible: bool,
     pub remodeling_possible: Option<bool>,
     pub built_stables: u32,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -10695,6 +10703,7 @@ impl Default for FarmFacts {
     fn default() -> Self {
         Self {
             back_door_possible: false,
+            pig_wallow_possible: false,
             remodeling_possible: None,
             built_stables: 0,
             has_bee_stable: false,
@@ -10920,6 +10929,12 @@ pub fn plan_play(
             return Err(CardError::PrerequisiteNotMet);
         }
         Prerequisite::FamilyMembers { .. } => None,
+        Prerequisite::ReturnableFieldAndSinglePasture => {
+            if !ctx.farm.pig_wallow_possible {
+                return Err(CardError::PrerequisiteNotMet);
+            }
+            None
+        }
         Prerequisite::RevealedFamilyGrowthAndAvailablePerson => {
             if !ctx.farm.back_door_possible {
                 return Err(CardError::PrerequisiteNotMet);
@@ -13013,6 +13028,7 @@ pub enum Effect {
         cost: Inventory,
         options: Vec<Inventory>,
     },
+    ReturnEmptyField,
     DiscountNextFamilyFeeding,
     PlaceBackDoorFamily,
     PopulateWildAnimals,
@@ -13281,6 +13297,16 @@ pub fn on_play_with_facts(
     }
     if id == CardId::Nicholas {
         return Ok(vec![Effect::OffspringGifts { source: id }]);
+    }
+    if id == CardId::PigWallow {
+        return Ok(vec![
+            Effect::ReturnEmptyField,
+            Effect::ImmediateAction {
+                source: id,
+                action: GrantedAction::FenceSingleSpaceOnly,
+                optional: false,
+            },
+        ]);
     }
     if id == CardId::Fruitcake {
         return Ok(vec![Effect::DiscountNextFamilyFeeding]);
