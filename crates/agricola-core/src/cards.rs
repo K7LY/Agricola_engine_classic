@@ -2000,6 +2000,7 @@ pub enum Modifier {
     ResowExistingCrops,
     HouseBoundaryForPastures,
     RoomCropCultivation,
+    VegetableFieldGaps,
     GrainOrVegetableCardField,
     CardCropField {
         crop: crate::farm::Crop,
@@ -3884,6 +3885,7 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
         CardId::Trickster => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::LampOil => (CardKind::MinorImprovement, Inventory::new(), 0, 1),
         CardId::MilkJug => (CardKind::MinorImprovement, goods(&[(Clay, 1)]), 0, 0),
+        CardId::Ditch => (CardKind::MinorImprovement, goods(&[(Food, 2)]), 0, 0),
         CardId::BeachChair => (CardKind::MinorImprovement, goods(&[(Reed, 1)]), 0, 1),
         CardId::NlCornSheaf => (CardKind::MinorImprovement, goods(&[(Food, 1)]), 0, 0),
         CardId::DistantPrincess => (CardKind::Occupation, Inventory::new(), 0, 0),
@@ -4507,7 +4509,7 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
                 occupations: 1,
                 fields: 1,
             },
-            CardId::BeerFestival => Prerequisite::FamilyMembers { minimum: 3 },
+            CardId::BeerFestival | CardId::Ditch => Prerequisite::FamilyMembers { minimum: 3 },
             CardId::GuestWorker => Prerequisite::VacantFamilyRoom,
             CardId::Scarecrow => Prerequisite::EmptyCropFields { minimum: 2 },
             CardId::BrushwoodRoof => Prerequisite::Occupations { minimum: 2 },
@@ -6593,6 +6595,7 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
                 extra_crops: 1,
             },
         ]),
+        CardId::Ditch => d.modifiers.push(Modifier::VegetableFieldGaps),
         CardId::Vineyard => d.modifiers.push(Modifier::CardCropField {
             crop: crate::farm::Crop::Food,
             slots: 3,
@@ -12702,6 +12705,7 @@ pub fn evaluate_end_score(
                 | Modifier::HouseBoundaryForPastures
                 | Modifier::ResowExistingCrops
                 | Modifier::RoomCropCultivation
+                | Modifier::VegetableFieldGaps
                 | Modifier::CardCropField { .. }
                 | Modifier::GrainOrVegetableCardField
                 | Modifier::FewFieldsSowBonus

@@ -14,7 +14,8 @@ fn g_baking_field_printed_contract() {
         Some(crop_fields::CardCultivationRule {
             crops: crop_fields::CultivationCrops::Only(farm::Crop::Grain),
             slots: 1,
-            is_field: true
+            is_field: true,
+            between_fields: false,
         })
     );
 }

@@ -94,7 +94,7 @@ pub struct EdgeId(u8);
 impl TryFrom<u8> for EdgeId {
     type Error = FarmError;
     fn try_from(value: u8) -> Result<Self, Self::Error> {
-        if value < 38 {
+        if value < EdgeId::COUNT {
             Ok(Self(value))
         } else {
             Err(FarmError::InvalidEdge(value))
@@ -107,6 +107,8 @@ impl From<EdgeId> for u8 {
     }
 }
 impl EdgeId {
+    pub(crate) const COUNT: u8 = 38;
+
     pub fn cells(self) -> Vec<CellId> {
         CellId::all()
             .filter(|c| c.edges().contains(&self))

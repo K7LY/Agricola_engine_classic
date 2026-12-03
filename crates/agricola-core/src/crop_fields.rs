@@ -1,6 +1,6 @@
 //! Cultivation addresses and card-owned crop stacks, separate from farm geometry.
 use crate::cards::CardId;
-use crate::farm::{Cell, CellId, Crop, CropStackId, Farm, FarmPlan, FieldId, Planting};
+use crate::farm::{Cell, CellId, Crop, CropStackId, EdgeId, Farm, FarmPlan, FieldId, Planting};
 use crate::occupation_sources::RuleSource;
 use crate::{Good, Inventory};
 use serde::{Deserialize, Serialize};
@@ -18,6 +18,7 @@ pub enum SowSite {
     },
     Card {
         card: CardId,
+        /// Field-gap cultivation slots use farm edge IDs.
         #[serde(default)]
         slot: u8,
     },
@@ -181,7 +182,7 @@ impl CardCropState {
         let activation_event_id = source.activation_event_id();
         let rule = card_cultivation(card).ok_or("not a card cultivation site")?;
         if !rule.crops.allows(crop)
-            || slot >= rule.slots
+            || !rule.valid_slot(slot)
             || activation_event_id == 0
             || !self.empty(card, slot)
             || match source {
@@ -323,7 +324,7 @@ impl CardCropState {
                 return Err("invalid card crop state".into());
             }
             for (&slot, stack) in slots {
-                if slot >= rule.slots
+                if !rule.valid_slot(slot)
                     || !rule.crops.allows(stack.crop)
                     || stack.count == 0
                     || match stack.source {
@@ -363,6 +364,9 @@ pub(crate) fn emptied_crop_field_count(
                 && farm_after.field_stacks(cell).is_empty())
             .then_some(SowSite::FarmCell { cell }),
             CropStackRef::Card { card, stack, .. } => {
+                if card_cultivation(card).is_some_and(|rule| rule.between_fields) {
+                    return None;
+                }
                 let (&slot, _) = cards_before
                     .stacks
                     .get(&card)?
@@ -401,6 +405,29 @@ pub(crate) struct CardCultivationRule {
     pub crops: CultivationCrops,
     pub slots: u8,
     pub is_field: bool,
+    pub(crate) between_fields: bool,
+}
+
+impl CardCultivationRule {
+    fn valid_slot(self, slot: u8) -> bool {
+        slot < self.slots
+            && (!self.between_fields
+                || EdgeId::try_from(slot).is_ok_and(|edge| edge.cells().len() == 2))
+    }
+
+    fn has_site(self, farm: &Farm, slot: u8) -> bool {
+        if !self.between_fields {
+            return slot < self.slots;
+        }
+        let Ok(edge) = EdgeId::try_from(slot) else {
+            return false;
+        };
+        let adjacent = edge.cells();
+        adjacent.len() == 2
+            && adjacent
+                .iter()
+                .all(|&cell| matches!(farm.cell(cell), Cell::Field { .. }))
+    }
 }
 pub(crate) fn card_cultivation(card: CardId) -> Option<CardCultivationRule> {
     crate::cards::card(card)
@@ -413,17 +440,26 @@ pub(crate) fn card_cultivation(card: CardId) -> Option<CardCultivationRule> {
                     crops: CultivationCrops::Only(*crop),
                     slots: *slots,
                     is_field: true,
+                    between_fields: false,
                 })
             }
             crate::cards::Modifier::GrainOrVegetableCardField => Some(CardCultivationRule {
                 crops: CultivationCrops::GrainAndVegetable,
                 slots: 1,
                 is_field: true,
+                between_fields: false,
             }),
             crate::cards::Modifier::RoomCropCultivation => Some(CardCultivationRule {
                 crops: CultivationCrops::GrainAndVegetable,
                 slots: 1,
                 is_field: false,
+                between_fields: false,
+            }),
+            crate::cards::Modifier::VegetableFieldGaps => Some(CardCultivationRule {
+                crops: CultivationCrops::Only(Crop::Vegetable),
+                slots: EdgeId::COUNT,
+                is_field: false,
+                between_fields: true,
             }),
             _ => None,
         })
@@ -545,7 +581,7 @@ fn plan_sow(
         }
         if let SowSite::Card { card, slot } = planting.site
             && (card_cultivation(card)
-                .is_none_or(|rule| !rule.crops.allows(planting.crop) || slot >= rule.slots)
+                .is_none_or(|rule| !rule.crops.allows(planting.crop) || !rule.has_site(farm, slot))
                 || !active.iter().any(|source| source.source.card() == card))
         {
             return Err("card field requires an owned active site for this crop".into());
@@ -970,7 +1006,7 @@ impl crate::Game {
         }
         for source in self.active_card_cultivations(player) {
             let rule = card_cultivation(source.source.card()).expect("active cultivation");
-            for slot in 0..rule.slots {
+            for slot in (0..rule.slots).filter(|&slot| rule.has_site(&actor.farm, slot)) {
                 let stack = actor
                     .card_crops
                     .stacks
@@ -1130,22 +1166,24 @@ impl crate::Game {
                     }))
             || self.active_card_cultivations(player).iter().any(|source| {
                 let rule = card_cultivation(source.source.card()).expect("active cultivation");
-                (0..rule.slots).any(|slot| {
-                    let stack = actor
-                        .card_crops
-                        .stacks
-                        .get(&source.source.card())
-                        .and_then(|slots| slots.get(&slot));
-                    if let Some(stack) = stack {
-                        self.can_resow(player, grant)
-                            && stock.get(&stack.crop.good()).copied().unwrap_or(0) > 0
-                    } else {
-                        rule.crops
-                            .options()
-                            .iter()
-                            .any(|crop| stock.get(&crop.good()).copied().unwrap_or(0) > 0)
-                    }
-                })
+                (0..rule.slots)
+                    .filter(|&slot| rule.has_site(&actor.farm, slot))
+                    .any(|slot| {
+                        let stack = actor
+                            .card_crops
+                            .stacks
+                            .get(&source.source.card())
+                            .and_then(|slots| slots.get(&slot));
+                        if let Some(stack) = stack {
+                            self.can_resow(player, grant)
+                                && stock.get(&stack.crop.good()).copied().unwrap_or(0) > 0
+                        } else {
+                            rule.crops
+                                .options()
+                                .iter()
+                                .any(|crop| stock.get(&crop.good()).copied().unwrap_or(0) > 0)
+                        }
+                    })
             })
     }
     pub(crate) fn harvest_sources(&self, player: usize) -> Vec<CropStackRef> {
@@ -1167,11 +1205,14 @@ impl crate::Game {
             .collect::<Vec<_>>();
         for source in self.active_card_cultivations(player) {
             if let Some(slots) = actor.card_crops.stacks.get(&source.source.card()) {
+                let rule = card_cultivation(source.source.card()).expect("active cultivation");
                 sources.extend(
                     slots
-                        .values()
-                        .filter(|stack| stack.source == source.source)
-                        .map(|stack| CropStackRef::Card {
+                        .iter()
+                        .filter(|(slot, stack)| {
+                            stack.source == source.source && rule.has_site(&actor.farm, **slot)
+                        })
+                        .map(|(_, stack)| CropStackRef::Card {
                             card: source.source.card(),
                             activation_event_id: source.source.activation_event_id(),
                             stack: stack.id,
@@ -1674,6 +1715,7 @@ mod tests {
         for &card in cards {
             let farm = crate::cards::FarmFacts {
                 total_animals: if card == CardId::LiquidManure { 4 } else { 0 },
+                family_members: if card == CardId::Ditch { 3 } else { 0 },
                 ..Default::default()
             };
             let prepared = game
@@ -3283,6 +3325,90 @@ mod tests {
             .is_err()
         );
         assert_eq!(crops.vegetable_count(), 0);
+    }
+
+    #[test]
+    fn nl_ditch_sows_and_harvests_each_shared_field_edge_without_extra_field_score() {
+        use crate::{Command, Phase};
+        let mut game = sow_bonus_game(&[CardId::Ditch]);
+        let [a, b, c] = [(2, 0), (3, 0), (3, 1)].map(|(x, y)| CellId::new(x, y).unwrap());
+        game.state.players[0].farm = Farm::new()
+            .plan(FarmPlan::Plow {
+                source: crate::PlowSource::Ordinary,
+                cells: vec![a, b, c],
+            })
+            .unwrap()
+            .0;
+        game.state.players[0].inventory = goods(&[(Good::Vegetable, 2)]);
+        let expected = [b.edges()[2], a.edges()[1]].map(|edge| SowSite::Card {
+            card: CardId::Ditch,
+            slot: edge.into(),
+        });
+        let before = game.calculate_outcome().scores[0].farm.clone();
+        let sow = |sites: &[SowSite], crop| Command::ChooseFarm {
+            player: 0,
+            plan: FarmPlan::Sow {
+                plantings: sites.iter().map(|&site| Planting { site, crop }).collect(),
+            },
+            room_costs: vec![],
+            renovation_cost: None,
+            wood_substitution: None,
+            wood_carver: None,
+            decline_hedge_keeper: false,
+            construction_payment: None,
+        };
+        crate::set_current_round_space_for_test(&mut game, "sow_and_bake");
+        game.apply(
+            "ditch-place",
+            Command::Place {
+                player: 0,
+                worker: 0,
+                space: "sow_and_bake".into(),
+            },
+        )
+        .unwrap();
+        crate::e_crop_tests::drive(&mut game, |game| {
+            game.state
+                .pending
+                .as_ref()
+                .is_some_and(|pending| pending.stage == crate::Stage::ActionChoice)
+        });
+        let outside = SowSite::Card {
+            card: CardId::Ditch,
+            slot: a.edges()[0].into(),
+        };
+        assert!(
+            game.apply("ditch-outside-edge", sow(&[outside], Crop::Vegetable))
+                .is_err()
+        );
+        assert!(
+            game.apply("ditch-grain", sow(&expected, Crop::Grain))
+                .is_err()
+        );
+        let choice = sow(&expected, Crop::Vegetable);
+        assert!(game.legal_actions().contains(&choice));
+        game.apply("ditch-vegetables", choice).unwrap();
+        crate::e_crop_tests::drive(&mut game, |game| {
+            game.state.pending.is_none() && game.state.lifecycle.is_empty()
+        });
+        assert_eq!(game.state.players[0].card_crops.vegetable_count(), 4);
+        assert_eq!(game.state.players[0].inventory.get(&Good::Vegetable), None);
+        assert_eq!(game.harvest_sources(0).len(), 2);
+        assert_eq!(game.planted_card_field_count(0, Crop::Vegetable), 0);
+        let after = &game.calculate_outcome().scores[0].farm;
+        assert_eq!(
+            (after.fields, after.unused_cells),
+            (before.fields, before.unused_cells)
+        );
+
+        game.state.round = 4;
+        game.state.phase = Phase::WorkPhaseComplete;
+        game.state.current_player = None;
+        crate::e_crop_tests::drive(&mut game, |game| {
+            game.state.players[0].inventory.get(&Good::Vegetable) == Some(&2)
+        });
+        assert_eq!(game.state.players[0].card_crops.vegetable_count(), 2);
+        assert_eq!(game.harvest_sources(0).len(), 2);
     }
 
     #[test]
