@@ -4238,7 +4238,9 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
         | CardId::MarriageCounselor
         | CardId::WoundedVeteran => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::ShelterInTheField => (CardKind::MinorImprovement, Inventory::new(), 0, 1),
-        CardId::MasterCarpenter => (CardKind::Occupation, Inventory::new(), 0, 0),
+        CardId::Reformer | CardId::MasterCarpenter => {
+            (CardKind::Occupation, Inventory::new(), 0, 0)
+        }
         CardId::MeetingPost => (CardKind::MinorImprovement, Inventory::new(), 0, 1),
         CardId::MarketSquare => (CardKind::MinorImprovement, goods(&[(Wood, 2)]), 0, 1),
         CardId::FishingPier => (CardKind::MinorImprovement, goods(&[(Wood, 2)]), 1, 1),
@@ -8891,7 +8893,8 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
             a.effect = AbilityEffect::GrowFromHousedOffspring;
             d.abilities.push(a);
         }
-        CardId::ShelterInTheField
+        CardId::Reformer
+        | CardId::ShelterInTheField
         | CardId::MasterCarpenter
         | CardId::MeetingPost
         | CardId::Professor
@@ -15583,7 +15586,9 @@ fn end_score_points(
                                 AnimalPen::Pasture { anchor } => pastures.iter().any(|pasture| {
                                     pasture.anchor() == anchor && pasture.cells.contains(&cell)
                                 }),
-                                AnimalPen::Card { .. } => false,
+                                AnimalPen::Card { .. } | AnimalPen::PlayedOccupation { .. } => {
+                                    false
+                                }
                             }
                     })
                 })

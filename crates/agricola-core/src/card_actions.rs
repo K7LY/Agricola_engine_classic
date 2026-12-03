@@ -11240,6 +11240,71 @@ mod tests {
     }
 
     #[test]
+    fn fr_reformer_houses_one_animal_per_physical_occupation_even_when_academic_counts_twice() {
+        use crate::farm::{Animal, AnimalPen, AnimalPlacement};
+        let mut game = fixture();
+        game.state.card_table = CardTable::new([
+            vec![CardId::Academic, CardId::Reformer],
+            vec![],
+            vec![],
+            vec![],
+            vec![],
+        ])
+        .unwrap();
+        setup_owned(&mut game, CardId::Academic);
+        game.state.players[0].inventory.insert(Good::Food, 1);
+        acquire_at(
+            &mut game,
+            "occupation",
+            CardId::Reformer,
+            CostChoice::Resources,
+        );
+        game.state.current_player = Some(0);
+        let animals = [Animal::Sheep, Animal::Boar, Animal::Cattle];
+        for animal in animals {
+            game.state.players[0].inventory.insert(animal.good(), 1);
+        }
+        game.invalidate_housing(0);
+        let pen0 = AnimalPen::PlayedOccupation { position: 0 };
+        let pen1 = AnimalPen::PlayedOccupation { position: 1 };
+        let pens = [AnimalPen::House {}, pen0, pen1];
+        assert_eq!(
+            game.effective_animal_capacities(0)
+                .iter()
+                .map(|cap| cap.pen)
+                .collect::<Vec<_>>(),
+            pens
+        );
+        let plan = crate::livestock::HousingPlan {
+            placements: pens
+                .into_iter()
+                .zip(animals)
+                .map(|(pen, animal)| AnimalPlacement {
+                    pen,
+                    animal,
+                    count: 1,
+                })
+                .collect(),
+            released: Inventory::new(),
+        };
+        apply(&mut game, Command::ChooseHousing { player: 0, plan });
+        run_until(&mut game, |g| !g.state.players[0].housing_pending);
+        assert_eq!(game.state.players[0].housing.len(), 3);
+        game.state
+            .card_table
+            .discard_owned_card(0, CardId::Academic);
+        game.invalidate_housing(0);
+        assert!(game.state.players[0].housing_pending);
+        assert_eq!(
+            game.effective_animal_capacities(0)
+                .iter()
+                .map(|cap| cap.pen)
+                .collect::<Vec<_>>(),
+            [AnimalPen::House {}, pen1]
+        );
+    }
+
+    #[test]
     fn each_of_the_ten_majors_activates_through_staged_card_play() {
         for card in CardId::ALL
             .into_iter()
