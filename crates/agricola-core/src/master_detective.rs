@@ -50,6 +50,7 @@ impl Game {
         space: &ActionSpace,
     ) -> bool {
         space.implementation.usable()
+            && !self.caregiver_restricts_space(player, worker, &space.id)
             && self.space_occupants(&space.id).is_empty()
             && !self.claimed_space_used(player, &space.id)
             && self.action_space_fee(player, &space.id).is_ok()

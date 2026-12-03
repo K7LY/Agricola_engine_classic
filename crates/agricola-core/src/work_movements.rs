@@ -396,6 +396,9 @@ impl Game {
         let rule = movement_rule(claim.source.card()).expect("registered movement rule");
         if !self.movement_destination(rule, destination)
             || self.claimed_space_used(claim.player, destination)
+            || self.claim_person(claim).is_some_and(|person| {
+                self.caregiver_restricts_space(claim.player, person, destination)
+            })
         {
             return Err(RuleError::OccupiedSpace(destination.into()));
         }

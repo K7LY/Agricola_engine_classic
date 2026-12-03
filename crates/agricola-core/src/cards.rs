@@ -4321,6 +4321,7 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
         | CardId::Songwriter
         | CardId::MasterDetective
         | CardId::PatternMaker => (CardKind::Occupation, Inventory::new(), 0, 0),
+        CardId::Caregiver => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::SixthSenseAcademy => (CardKind::MinorImprovement, goods(&[(Food, 2)]), 1, 0),
         CardId::Archway => (CardKind::MinorImprovement, goods(&[(Clay, 2)]), 0, 4),
         CardId::RiverPort => (CardKind::MinorImprovement, goods(&[(Food, 1)]), 0, 1),
@@ -10424,7 +10425,8 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
         | CardId::Schoolhouse
         | CardId::Businesswoman
         | CardId::SunriseAdmirer
-        | CardId::MasterDetective => {}
+        | CardId::MasterDetective
+        | CardId::Caregiver => {}
         CardId::ClayStarter
         | CardId::JourneymanThatcher
         | CardId::ObedientBrother
@@ -13263,6 +13265,10 @@ pub enum Effect {
         source: CardId,
         round: u8,
     },
+    ReserveGuests {
+        source: CardId,
+        rounds: Vec<u8>,
+    },
     CreateGuest {
         source: CardId,
         round: u8,
@@ -13853,6 +13859,12 @@ pub fn on_play_with_facts(
         return Ok(vec![Effect::CreateRoomResidentGuest {
             source: id,
             round: round + 1,
+        }]);
+    }
+    if id == CardId::Caregiver {
+        return Ok(vec![Effect::ReserveGuests {
+            source: id,
+            rounds: (round.max(12)..=14).collect(),
         }]);
     }
     if matches!(id, CardId::Guest | CardId::Keg) {

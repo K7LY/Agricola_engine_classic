@@ -579,6 +579,64 @@ impl Game {
         matches!(worker, WorkerRef::Guest { index }
             if self.state.players[player].guest_workers[index].timing == GuestPlacementTiming::AfterOrdinaryPeople)
     }
+    pub(crate) fn caregiver_restricts_space(
+        &self,
+        player: usize,
+        worker: WorkerRef,
+        space: &str,
+    ) -> bool {
+        if self.state.round < 12
+            || !self
+                .scheduled_space_round(space)
+                .is_some_and(|round| round >= 12)
+            || self
+                .state
+                .card_table
+                .rule_source(player, CardId::Caregiver)
+                .is_none()
+        {
+            return false;
+        }
+        let board = self.state.trace[self.state.round_context.work_trace_start..]
+            .iter()
+            .filter_map(|event| {
+                if event.actor != player || event.stage != crate::Stage::WorkerPlaceBody {
+                    return None;
+                }
+                Some((
+                    event.operation.as_ref()?.event_id,
+                    event.action_use.as_ref()?.placement?.worker,
+                ))
+            });
+        let cards = self
+            .state
+            .lifecycle_trace
+            .iter()
+            .rev()
+            .take_while(|event| event.round == self.state.round)
+            .filter_map(|event| {
+                if event.actor != Some(player) || event.boundary.is_some() {
+                    return None;
+                }
+                let crate::LifecycleResult::CardWorkerPlacement { person, .. } =
+                    event.result.as_ref()?
+                else {
+                    return None;
+                };
+                Some((
+                    event.operation.event_id,
+                    self.resolve_worker_identity(player, *person)?,
+                ))
+            });
+        let mut placements: Vec<_> = board.chain(cards).collect();
+        placements.sort_unstable_by_key(|(event, _)| *event);
+        placements.len() < 2
+            || placements
+                .iter()
+                .take(2)
+                .any(|(_, placed)| *placed == worker)
+    }
+
     pub(crate) fn unused_people_at_home(&self, player: usize) -> usize {
         let actor = &self.state.players[player];
         actor

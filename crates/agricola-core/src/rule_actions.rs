@@ -21567,6 +21567,99 @@ mod tests {
     }
 
     #[test]
+    fn caregiver_reserves_an_optional_guest_and_bars_the_first_two_people_from_the_late_spaces() {
+        let card = CardId::Caregiver;
+        let mut game = fixture(0, [vec![card], vec![], vec![], vec![], vec![]]);
+        game.state.round = 11;
+        apply(
+            &mut game,
+            Command::Place {
+                player: 0,
+                worker: 0,
+                space: "occupation".into(),
+            },
+        );
+        let play = Command::ChooseCard {
+            player: 0,
+            card,
+            cost: CostChoice::Resources,
+        };
+        until(&mut game, |g| g.legal_actions().contains(&play));
+        apply(&mut game, play);
+        until(&mut game, |g| {
+            g.state.pending.is_none() && g.state.lifecycle.is_empty()
+        });
+        assert_eq!(
+            game.state.players[0]
+                .guest_workers
+                .iter()
+                .map(|guest| guest.round)
+                .collect::<Vec<_>>(),
+            [12, 13, 14]
+        );
+        assert_eq!(game.state.players[0].workers.len(), 2);
+        game.state.players[0].workers.fill(None);
+        game.state.round = 12;
+        game.state.current_player = Some(0);
+        game.state.round_context.work_trace_start = game.state.trace.len();
+        let destination = "family_growth_without_room";
+        let slot = game
+            .round_order
+            .iter()
+            .position(|space| space == destination)
+            .unwrap();
+        game.round_order.swap(11, slot);
+        game.state.spaces.push(round_space(destination));
+        let place = |worker, space: &str| Command::Place {
+            player: 0,
+            worker,
+            space: space.into(),
+        };
+        assert!(!game.legal_actions().contains(&place(0, destination)));
+        let mut decline = game.clone();
+        decline.state.players[0]
+            .workers
+            .fill(Some("fixture".into()));
+        apply(&mut decline, Command::PassOptionalGuestTurn { player: 0 });
+        assert_eq!(
+            decline.state.players[0].guest_workers[0].use_decision,
+            worker_availability::GuestUseDecision::Declined
+        );
+
+        apply(&mut game, place(0, "forest"));
+        until(&mut game, |g| {
+            g.state.pending.is_none() && g.state.lifecycle.is_empty()
+        });
+        game.state.current_player = Some(0);
+        assert!(!game.legal_actions().contains(&place(1, destination)));
+        apply(
+            &mut game,
+            Command::PlaceGuest {
+                player: 0,
+                guest: 0,
+                space: "fishing".into(),
+            },
+        );
+        until(&mut game, |g| {
+            g.state.pending.is_none() && g.state.lifecycle.is_empty()
+        });
+        game.state.current_player = Some(0);
+        let third = place(1, destination);
+        assert!(game.legal_actions().contains(&third));
+        apply(&mut game, third);
+        until(&mut game, |g| {
+            g.state
+                .pending
+                .as_ref()
+                .is_some_and(|pending| pending.stage == Stage::FamilyGrowthChoice)
+        });
+        assert_eq!(
+            game.state.players[0].workers[1].as_deref(),
+            Some(destination)
+        );
+    }
+
+    #[test]
     fn pattern_maker_exchanges_exactly_two_wood_after_another_renovation() {
         let card = CardId::PatternMaker;
         let mut initial = fixture(0, [vec![card], vec![], vec![], vec![], vec![]]);

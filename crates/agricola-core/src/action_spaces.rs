@@ -625,6 +625,9 @@ impl crate::Game {
         worker: crate::WorkerRef,
         space: &str,
     ) -> Result<Option<crate::stored_goods::PlacementPermission>, crate::RuleError> {
+        if self.caregiver_restricts_space(player, worker, space) {
+            return Err(crate::RuleError::NoLegalAction(space.into()));
+        }
         let first_person_rule = self
             .state
             .card_table
