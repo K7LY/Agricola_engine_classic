@@ -151,6 +151,9 @@ pub enum EffectOption {
     BuyAnimals {
         animals: Inventory,
     },
+    HarvestOneField {
+        crop: CropStackRef,
+    },
     HarvestOtherGrainField {
         player: usize,
         source: CropStackRef,
@@ -439,6 +442,9 @@ pub enum TimingEffect {
     },
     HarvestWinterRoom,
     ExtraFieldHarvest,
+    HarvestOneField {
+        crops: Vec<CropStackRef>,
+    },
     HarvestOtherGrainField {
         fields: Vec<(usize, CropStackRef)>,
     },
@@ -1347,6 +1353,9 @@ impl HandBinding {
 }
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum TimingChildEffect {
+    HarvestOneField {
+        crop: CropStackRef,
+    },
     RevealNextRoundForOwner,
     RowToFishing {
         worker: WorkerRef,
@@ -6118,6 +6127,7 @@ impl Game {
                                 == Some(pending.space.as_str())
                     }),
                     Effect::Irrigate { .. } => self.has_irrigation_choice(owner, &timing_operation),
+                    Effect::HarvestOneField => self.garden_harvest_crops(owner).next().is_some(),
                     Effect::HarvestWinterRoom { .. } => self.winter_room_source(owner).is_some(),
                     Effect::ClaimMinerStone { .. } => {
                         source.is_some_and(|source| !self.miner_stone_spaces(source).is_empty())
@@ -7894,6 +7904,9 @@ impl Game {
                             ),
                         }
                     }
+                    Effect::HarvestOneField => TimingEffect::HarvestOneField {
+                        crops: self.garden_harvest_crops(candidate.owner).collect(),
+                    },
                     Effect::HarvestWinterRoom { .. } => TimingEffect::HarvestWinterRoom,
                     Effect::CollectTravelingFood => TimingEffect::CollectTravelingFood {
                         payer: frame.context.actor.expect("Traveling Players user"),
@@ -11205,6 +11218,19 @@ impl Game {
                     None,
                 )
             }
+            (Effect::HarvestOneField, Some(EffectOption::HarvestOneField { crop }))
+                if self
+                    .garden_harvest_crops(player)
+                    .any(|candidate| candidate == *crop) =>
+            {
+                (
+                    vec![],
+                    None,
+                    None,
+                    Some(TimingChildEffect::HarvestOneField { crop: *crop }),
+                    None,
+                )
+            }
             (Effect::ClaimActionSpace { .. }, Some(EffectOption::ActionSpace { space })) => {
                 if !self.claimable_action_space_ids().contains(space) {
                     return Err(invalid("action space cannot be claimed"));
@@ -13166,6 +13192,7 @@ impl Game {
                     TimingChildEffect::CollectTravelingFood { .. }
                     | TimingChildEffect::CollectGrowthFood { .. } => "goods-receive",
                     TimingChildEffect::TakeFirstWorkTurn { .. } => "goods-transfer",
+                    TimingChildEffect::HarvestOneField { .. } => "harvest-one-field",
                     TimingChildEffect::RevealNextRoundForOwner => "round-card-reveal",
                     TimingChildEffect::RevealFutureRounds => "round-cards-request",
                     TimingChildEffect::PlaceCrops { .. } => "crop-place",
@@ -13536,6 +13563,14 @@ impl Game {
                         source: binding.source,
                         trigger_event_id: trigger.event_id,
                     },
+                },
+                TimingChildEffect::HarvestOneField { crop } => LifecycleEffect::HarvestOneField {
+                    source: AbilityReceiptSource {
+                        key,
+                        source: binding.source,
+                        trigger_event_id: trigger.event_id,
+                    },
+                    crop: *crop,
                 },
                 TimingChildEffect::RevealNextRoundForOwner => {
                     LifecycleEffect::RevealNextRoundForOwner {
@@ -14174,6 +14209,9 @@ impl Game {
                         destinations: destinations.clone(),
                         amount_each: *amount_each,
                     },
+                    TimingChildEffect::HarvestOneField { crop } => {
+                        LifecycleSubject::CropStack { source: *crop }
+                    }
                     TimingChildEffect::PawnImprovement { card } => {
                         LifecycleSubject::PawnImprovement {
                             source: AbilityReceiptSource {
@@ -14873,6 +14911,13 @@ impl Game {
                         player: timing.player,
                         key: choice.key,
                         option: EffectOption::StoreConvertedAnimals { amount },
+                    }))
+                }
+                TimingEffect::HarvestOneField { crops } => {
+                    actions.extend(crops.iter().map(|&crop| Command::ChooseEffectOption {
+                        player: timing.player,
+                        key: choice.key,
+                        option: EffectOption::HarvestOneField { crop },
                     }))
                 }
                 TimingEffect::HarvestOtherGrainField { fields } => {

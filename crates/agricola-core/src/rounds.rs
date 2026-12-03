@@ -1785,6 +1785,10 @@ pub(crate) enum LifecycleEffect {
     SettleFraudsterMaterials {
         source: RuleSource,
     },
+    HarvestOneField {
+        source: AbilityReceiptSource,
+        crop: CropStackRef,
+    },
     HarvestCrop {
         player: usize,
         source: CropStackRef,
@@ -3218,6 +3222,12 @@ impl Game {
             self.queue_crop_harvest(queue, phase, round, field_phase.event_id, player, source)?;
         }
         Ok(())
+    }
+
+    pub(crate) fn garden_harvest_crops(&self, player: usize) -> impl Iterator<Item = CropStackRef> {
+        self.harvest_sources(player).into_iter().filter(|crop| {
+            !matches!(*crop, CropStackRef::Card { card, .. } if !crate::crop_fields::is_card_field(card))
+        })
     }
 
     fn queue_crop_harvest(
@@ -6516,6 +6526,31 @@ impl Game {
             LifecycleEffect::DiscardWinterRoom { source } => {
                 step.event.result = Some(self.discard_winter_room(source)?);
             }
+            LifecycleEffect::HarvestOneField { source, crop } => {
+                let player = source.source.user();
+                if self.state.phase != Phase::ReturnHome
+                    || source.card() != CardId::ArtistsGarden
+                    || !self.ability_payment_active(player, &source)
+                    || !self
+                        .garden_harvest_crops(player)
+                        .any(|candidate| candidate == crop)
+                {
+                    return Err(RuleError::InvalidDecision(
+                        "garden harvest lost its selected crop".into(),
+                    ));
+                }
+                let mut queue = VecDeque::new();
+                self.queue_crop_harvest_sources(
+                    &mut queue,
+                    self.state.phase,
+                    self.state.round,
+                    &step.event.operation,
+                    player,
+                    vec![crop],
+                )?;
+                queue.append(&mut self.state.lifecycle);
+                self.state.lifecycle = queue;
+            }
             LifecycleEffect::HarvestCrop {
                 player,
                 source,
@@ -9122,6 +9157,107 @@ mod tests {
         finish_next_round_start(&mut game, "wa-marly");
         assert_eq!(game.state.players[0].inventory.get(&Good::Food), Some(&4));
         assert_eq!(game.state.players[1].inventory.get(&Good::Food), Some(&1));
+    }
+
+    #[test]
+    fn fr_artists_garden_harvests_only_the_chosen_field_outside_harvest() {
+        let card = CardId::ArtistsGarden;
+        let mut game = work_end_fixture(1, 0);
+        let occupations = [CardId::Tutor, CardId::Woodcutter, CardId::BerryPicker];
+        game.state.card_table = CardTable::new([
+            occupations.into_iter().chain([card]).collect(),
+            vec![],
+            vec![],
+            vec![],
+            vec![],
+        ])
+        .unwrap();
+        for current in occupations.into_iter().chain([card]) {
+            let farm = game.card_farm_facts_for_play(0, current);
+            let prepared = game
+                .state
+                .card_table
+                .prepare_play_with_conditions_and_cost(
+                    0,
+                    current,
+                    &Inventory::new(),
+                    cards::CostChoice::Resources,
+                    crate::card_table::CardPlayConditions {
+                        occupation_food_cost: (current != card).then_some(0),
+                        farm,
+                        owner_on_fishing: false,
+                    },
+                    Inventory::new(),
+                    1,
+                )
+                .unwrap();
+            let activation = game.allocate_id().unwrap();
+            game.state
+                .card_table
+                .commit_play_with_farm(prepared, activation, farm, cards::CardPlayTiming::Ordinary)
+                .unwrap();
+        }
+        let cells = [CellId::new(0, 1).unwrap(), CellId::new(1, 1).unwrap()];
+        game.state.players[0].farm = game.state.players[0]
+            .farm
+            .plan(FarmPlan::Plow {
+                cells: cells.to_vec(),
+                source: PlowSource::Ordinary,
+            })
+            .unwrap()
+            .0
+            .plan(FarmPlan::Sow {
+                plantings: vec![
+                    Planting {
+                        site: cells[0].into(),
+                        crop: Crop::Grain,
+                    },
+                    Planting {
+                        site: cells[1].into(),
+                        crop: Crop::Vegetable,
+                    },
+                ],
+            })
+            .unwrap()
+            .0;
+        run_until(&mut game, "garden-return-home", |g| {
+            g.timing_observation().is_some()
+        });
+        let timing = game.timing_observation().unwrap();
+        assert_eq!(timing.operation.target, "return-home-phase");
+        let choice = timing
+            .choices
+            .iter()
+            .find(|choice| choice.source_card == card)
+            .unwrap();
+        let crops: Vec<_> = game.garden_harvest_crops(0).collect();
+        assert_eq!(crops.len(), 2);
+        let root = timing.operation.event_id;
+        game.apply(
+            "garden-harvest",
+            Command::ChooseEffectOption {
+                player: 0,
+                key: choice.key,
+                option: crate::rule_actions::EffectOption::HarvestOneField { crop: crops[1] },
+            },
+        )
+        .unwrap();
+        run_until(&mut game, "garden-receipt", |g| {
+            g.state.players[0].inventory.contains_key(&Good::Vegetable)
+        });
+        assert_eq!(game.state.players[0].farm.field_stacks(cells[1])[0].count, 1);
+        assert_eq!(
+            game.state.players[0].farm.field_stacks(cells[0])[0].count,
+            3
+        );
+        assert_eq!(game.state.players[0].inventory[&Good::Vegetable], 1);
+        assert!(
+            game.state
+                .lifecycle_trace
+                .iter()
+                .any(|e| e.operation.parent_event_id == Some(root)
+                    && e.operation.target == "harvest-one-field")
+        );
     }
 
     #[test]

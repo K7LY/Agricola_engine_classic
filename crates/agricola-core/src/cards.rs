@@ -1287,6 +1287,7 @@ pub enum AbilityEffect {
     JoyHouseLodging,
     JoyHouseLowerSpace,
     Irrigate,
+    HarvestOneField,
     HarvestWinterRoom,
     ExtraFieldHarvest,
     HarvestOtherGrainField,
@@ -4512,7 +4513,9 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
         CardId::CattleMarket => (CardKind::MinorImprovement, goods(&[(Sheep, 1)]), 0, 0),
         CardId::GoosePond => (CardKind::MinorImprovement, Inventory::new(), 3, 1),
         CardId::ChickenCoop => (CardKind::MinorImprovement, Inventory::new(), 0, 1),
-        CardId::Absinthe => (CardKind::MinorImprovement, Inventory::new(), 3, 1),
+        CardId::Absinthe | CardId::ArtistsGarden => {
+            (CardKind::MinorImprovement, Inventory::new(), 3, 1)
+        }
         CardId::FishPond => (CardKind::MinorImprovement, goods(&[(Clay, 1)]), 0, 0),
         CardId::AbandonedWillow | CardId::PigWallow => {
             (CardKind::MinorImprovement, Inventory::new(), 0, 0)
@@ -7744,6 +7747,13 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
         }
         CardId::SharedWall => d.modifiers.push(Modifier::HouseBoundaryForPastures),
         CardId::Scythe => d.modifiers.push(Modifier::ResowExistingCrops),
+        CardId::ArtistsGarden => {
+            let mut harvest = ability(Target::ReturnHome, Selector::Owner, vec![]);
+            harvest.trigger.boundary = Boundary::Start;
+            harvest.execution = Execution::Optional;
+            harvest.effect = AbilityEffect::HarvestOneField;
+            d.abilities.push(harvest);
+        }
         CardId::WinterGarden => {
             d.modifiers.push(Modifier::RoomCropCultivation);
             let mut harvest = ability(Target::Round, Selector::Owner, vec![]);
@@ -15368,6 +15378,7 @@ pub enum Effect {
     Irrigate {
         source: CardId,
     },
+    HarvestOneField,
     HarvestWinterRoom {
         source: CardId,
     },
@@ -18876,6 +18887,7 @@ pub fn trigger_effect(
         }
         AbilityEffect::RowToFishing => Effect::RowToFishing,
         AbilityEffect::Irrigate => Effect::Irrigate { source: id },
+        AbilityEffect::HarvestOneField => Effect::HarvestOneField,
         AbilityEffect::HarvestWinterRoom => Effect::HarvestWinterRoom { source: id },
         AbilityEffect::ExtraFieldHarvest => Effect::ExtraFieldHarvest { source: id },
         AbilityEffect::HarvestOtherGrainField => Effect::HarvestOtherGrainField { source: id },
