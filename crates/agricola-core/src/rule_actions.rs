@@ -30603,6 +30603,55 @@ mod tests {
     }
 
     #[test]
+    fn fr_oceanographer_withdraws_only_after_exactly_one_field_is_plowed() {
+        let card = CardId::Oceanographer;
+        let harrow = CardId::Harrow;
+        let mut game = fixture(0, [vec![card, harrow], vec![], vec![], vec![], vec![]]);
+        activate(&mut game, 0, card);
+        activate(&mut game, 0, harrow);
+        let source = game.state.card_table.rule_source(0, card).unwrap();
+        let before = game.state.players[0].inventory[&Good::Wood];
+        apply(
+            &mut game,
+            Command::Place {
+                player: 0,
+                worker: 0,
+                space: "plow_field".into(),
+            },
+        );
+        let choice = |game: &Game, count| {
+            game.legal_actions().into_iter().find(|command| {
+                matches!(command, Command::ChooseFarm { plan: farm::FarmPlan::Plow { cells, .. }, .. } if cells.len() == count)
+            })
+        };
+        until(&mut game, |game| choice(game, 2).is_some());
+        let mut multi = game.clone();
+        let two = choice(&multi, 2).unwrap();
+        apply(&mut multi, two);
+        finish_retention_take(&mut multi);
+        assert_eq!(multi.state.players[0].farm.fields().len(), 2);
+        assert_eq!(multi.source_uses(source.use_key()), 0);
+        assert_eq!(multi.state.players[0].inventory[&Good::Wood], before);
+
+        let one = choice(&game, 1).unwrap();
+        apply(&mut game, one);
+        let key = extra_card_play_offer(&mut game, card);
+        apply(&mut game, Command::ChooseEffect { player: 0, key });
+        finish_retention_take(&mut game);
+        assert_eq!(game.state.players[0].inventory[&Good::Wood], before + 1);
+        assert_eq!(game.source_uses(source.use_key()), 1);
+        let stock = game
+            .card_stock_observations()
+            .into_iter()
+            .find(|entry| entry.card == card)
+            .unwrap();
+        assert_eq!(
+            stock.goods,
+            vec![Good::Clay, Good::Grain, Good::Stone, Good::Vegetable]
+        );
+    }
+
+    #[test]
     fn fr_immigrants_son_plows_after_the_fifth_play_even_if_an_occupation_was_discarded() {
         let card = CardId::ImmigrantsSon;
         let fifth = CardId::Fisherman;

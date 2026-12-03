@@ -516,6 +516,9 @@ pub enum Condition {
     ActualFieldsPlowedAtLeast {
         amount: u32,
     },
+    ActualFieldsPlowedExactly {
+        amount: u32,
+    },
     ActualStablesBuiltAtLeast {
         amount: u32,
     },
@@ -5095,7 +5098,8 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
         | CardId::Journeyman
         | CardId::Fiddler
         | CardId::ManualLabourer
-        | CardId::ImmigrantsSon => (CardKind::Occupation, Inventory::new(), 0, 0),
+        | CardId::ImmigrantsSon
+        | CardId::Oceanographer => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::DoveHunter
         | CardId::HeadOfTheRevolution
         | CardId::ParquetSetter
@@ -6557,6 +6561,20 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
                 cost: Inventory::new(),
             },
         )),
+        CardId::Oceanographer => {
+            let top_first = &[(Wood, 1), (Clay, 1), (Grain, 1), (Stone, 1), (Vegetable, 1)];
+            let mut reward = ability(Target::FieldPlow, Selector::Owner, vec![]);
+            reward.execution = Execution::Optional;
+            reward.condition = Condition::ActualFieldsPlowedExactly { amount: 1 };
+            reward.limit = Limit::TimesPerSource {
+                maximum: top_first.len() as u32,
+            };
+            reward.effect = AbilityEffect::TakeOrderedCardGoods {
+                top_first,
+                after_depleted: None,
+            };
+            d.abilities.push(reward);
+        }
         CardId::ManualLabourer => {
             let mut reward = ability(Target::Round, Selector::Owner, vec![]);
             reward.trigger.boundary = Boundary::End;
@@ -19355,6 +19373,11 @@ pub fn trigger_effect(
         {
             return Ok(None);
         }
+        Condition::ActualFieldsPlowedExactly { amount }
+            if ctx.farm_change.fields_plowed != *amount =>
+        {
+            return Ok(None);
+        }
         Condition::ActualFieldsPlowedAtLeast { amount }
             if ctx.farm_change.fields_plowed < *amount =>
         {
@@ -19771,6 +19794,7 @@ pub fn trigger_effect(
         | Condition::CompletedPloughUpgrade
         | Condition::CompletedSourcePlough
         | Condition::ActualFieldsPlowedAtLeast { .. }
+        | Condition::ActualFieldsPlowedExactly { .. }
         | Condition::ActualStablesBuiltAtLeast { .. }
         | Condition::OwnerHasNoEmptyField
         | Condition::OwnerHasEmptyHomeRoom

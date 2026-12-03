@@ -283,6 +283,7 @@ impl CardId {
     pub const Journeyman: Self = Self(115088);
     pub const LemonTrader: Self = Self(115090);
     pub const ManualLabourer: Self = Self(115091);
+    pub const Oceanographer: Self = Self(115096);
     pub const ParquetSetter: Self = Self(115097);
     pub const WealthiestEuropean: Self = Self(115117);
     pub const Fireplace2: Self = Self(101001);
@@ -1039,7 +1040,7 @@ impl CardId {
     pub const SchoolDropout: Self = Self(112145);
     pub const Chaplain: Self = Self(112157);
     pub const VirtuousHero: Self = Self(112160);
-    pub const IMPLEMENTED: [Self; 880] = [
+    pub const IMPLEMENTED: [Self; 881] = [
         Self::MotherOfTwo,
         Self::GermanByChoice,
         Self::Tinkerer,
@@ -1846,6 +1847,7 @@ impl CardId {
         Self::Journeyman,
         Self::LemonTrader,
         Self::ManualLabourer,
+        Self::Oceanographer,
         Self::ParquetSetter,
         Self::WealthiestEuropean,
         Self::Engineer,
