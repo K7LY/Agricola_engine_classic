@@ -1203,6 +1203,7 @@ pub enum AbilityEffect {
     },
     PayUnusedCells,
     ArchiveHandCard,
+    DiscardMinorForBuildingMaterial,
     RepeatWorkerAction,
     AdvanceActionStone,
     SettleActionAdvance,
@@ -3778,6 +3779,7 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
         CardId::NoPotato => (CardKind::MinorImprovement, Inventory::new(), 0, 0),
         CardId::LaGraceFountain => (CardKind::MinorImprovement, goods(&[(Stone, 2)]), 0, 2),
         CardId::MarketFountain => (CardKind::MinorImprovement, goods(&[(Stone, 3)]), 0, 3),
+        CardId::MaterneJam => (CardKind::MinorImprovement, Inventory::new(), 1, 0),
         CardId::MarlyMachine => (
             CardKind::MinorImprovement,
             goods(&[(Wood, 1), (Food, 1)]),
@@ -6751,6 +6753,14 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
             Selector::OwnerVegetableReceiptFromActionOrMinor,
             vec![gain(Grain, 2)],
         )),
+        CardId::MaterneJam => {
+            let mut discard = ability(Target::Harvest, Selector::Owner, vec![]);
+            discard.trigger.boundary = Boundary::Start;
+            discard.execution = Execution::Optional;
+            discard.limit = Limit::OncePerFullHarvest;
+            discard.effect = AbilityEffect::DiscardMinorForBuildingMaterial;
+            d.abilities.push(discard);
+        }
         CardId::MarlyMachine => {
             let mut food = ability(
                 Target::GoodsReceive,
@@ -13376,6 +13386,9 @@ pub enum Effect {
         source: CardId,
         maximum: u32,
     },
+    DiscardMinorForBuildingMaterial {
+        source: CardId,
+    },
     ArchiveHandCard {
         source: CardId,
         hand_size: usize,
@@ -17455,6 +17468,12 @@ pub fn trigger_effect(
                 },
                 None => return Ok(None),
             }
+        }
+        AbilityEffect::DiscardMinorForBuildingMaterial => {
+            if ctx.card_facts.full_harvest_event_id.is_none() {
+                return Ok(None);
+            }
+            Effect::DiscardMinorForBuildingMaterial { source: id }
         }
         AbilityEffect::ArchiveHandCard => {
             let hand_size = ctx.card_facts.owner_hand_size;

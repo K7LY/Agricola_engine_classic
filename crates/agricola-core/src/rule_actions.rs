@@ -29,6 +29,9 @@ fn same_crop_bonus_target(a: CropStackRef, b: CropStackRef) -> bool {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum EffectOption {
+    DiscardMinorForBuildingMaterial {
+        choice: MinorMaterialChoice,
+    },
     VillageSchoolDiscount {
         position: usize,
         resource: Good,
@@ -149,6 +152,9 @@ pub enum EffectOption {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum TimingEffect {
+    DiscardMinorForBuildingMaterial {
+        choices: Vec<MinorMaterialChoice>,
+    },
     BuyMail {
         lot: MailLot,
     },
@@ -542,6 +548,13 @@ pub(crate) struct TimingContext {
     matched_accumulation: Vec<crate::matched_accumulation::AccumulationChoice>,
     requested: Vec<Good>,
 }
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct MinorMaterialChoice {
+    pub card: CardId,
+    pub good: Good,
+}
+
 struct EmptiedCropReceipt<'a> {
     sources: &'a [CropStackRef],
     farm_before: &'a farm::Farm,
@@ -1263,6 +1276,9 @@ enum TimingChildEffect {
         good: Good,
         destination: crate::stored_goods::CardStockDestination,
         amount: std::num::NonZeroU32,
+    },
+    DiscardMinorForBuildingMaterial {
+        choice: MinorMaterialChoice,
     },
     ArchiveHandCard {
         position: usize,
@@ -5128,6 +5144,55 @@ impl Game {
             .sum::<u64>() == 1
     }
 
+    fn minor_material_choices(&self, player: usize) -> Vec<MinorMaterialChoice> {
+        self.state
+            .card_table
+            .hand(player)
+            .expect("known player")
+            .iter()
+            .copied()
+            .filter(|&card| cards::metadata(card).kind == cards::CardKind::MinorImprovement)
+            .flat_map(|card| {
+                crate::printed_materials::minor_building_materials(card)
+                    .map(move |good| MinorMaterialChoice { card, good })
+            })
+            .filter(|choice| {
+                self.state.players[player]
+                    .inventory
+                    .get(&choice.good)
+                    .copied()
+                    .unwrap_or(0)
+                    < u32::MAX
+            })
+            .collect()
+    }
+
+    pub(crate) fn commit_minor_material_choice(
+        &mut self,
+        player: usize,
+        source: AbilityReceiptSource,
+        choice: MinorMaterialChoice,
+        cause: &OperationRef,
+    ) -> Result<(), RuleError> {
+        if source.card() != CardId::MaterneJam
+            || !self.ability_payment_active(player, &source)
+            || !self.minor_material_choices(player).contains(&choice)
+        {
+            return Err(invalid("no longer a valid minor-improvement discard"));
+        }
+        self.state
+            .card_table
+            .discard_from_hand(player, choice.card)
+            .map_err(invalid)?;
+        self.queue_card_receipts(
+            source.card(),
+            source.source.physical().activation_event_id,
+            cause.event_id,
+            vec![(player, goods(&[(choice.good, 1)]))],
+            None,
+        )
+    }
+
     fn well_food_received_at_round_start(&self, context: &TimingContext) -> bool {
         context.target() == Some(Target::GoodsReceive)
             && context.boundary == Boundary::After
@@ -7422,6 +7487,11 @@ impl Game {
                             .min(workers.len()),
                         workers,
                     },
+                    Effect::DiscardMinorForBuildingMaterial { .. } => {
+                        TimingEffect::DiscardMinorForBuildingMaterial {
+                            choices: self.minor_material_choices(candidate.owner),
+                        }
+                    }
                     Effect::ArchiveHandCard { hand_size, .. } => {
                         TimingEffect::ArchiveHandCard { hand_size }
                     }
@@ -7460,6 +7530,7 @@ impl Game {
                         choice.effect,
                         TimingEffect::ChooseGrantAction { .. }
                             | TimingEffect::ArchiveHandCard { .. }
+                            | TimingEffect::DiscardMinorForBuildingMaterial { .. }
                             | TimingEffect::VillageSchoolDiscount { .. }
                     )
                     && !(matches!(
@@ -9756,6 +9827,16 @@ impl Game {
                 )
             }
             (
+                Effect::DiscardMinorForBuildingMaterial { .. },
+                Some(EffectOption::DiscardMinorForBuildingMaterial { choice }),
+            ) if self.minor_material_choices(player).contains(choice) => (
+                vec![],
+                None,
+                None,
+                Some(TimingChildEffect::DiscardMinorForBuildingMaterial { choice: *choice }),
+                None,
+            ),
+            (
                 Effect::ArchiveHandCard { hand_size, .. },
                 Some(EffectOption::ArchiveHandCard { position }),
             ) if *position < hand_size => (
@@ -11126,6 +11207,9 @@ impl Game {
                             "conversion-goods-store"
                         }
                     }
+                    TimingChildEffect::DiscardMinorForBuildingMaterial { .. } => {
+                        "discard-hand-card"
+                    }
                     TimingChildEffect::ArchiveHandCard { .. } => "hand-archive",
                     TimingChildEffect::DiscardBegging { .. } => "begging-discard",
                     TimingChildEffect::RemodelBeforeRenovation { .. } => "house-extend",
@@ -11512,6 +11596,17 @@ impl Game {
                     },
                     workers: workers.clone(),
                 },
+                TimingChildEffect::DiscardMinorForBuildingMaterial { choice } => {
+                    LifecycleEffect::DiscardMinorForBuildingMaterial {
+                        player,
+                        source: AbilityReceiptSource {
+                            key,
+                            source: binding.source,
+                            trigger_event_id: trigger.event_id,
+                        },
+                        choice: *choice,
+                    }
+                }
                 TimingChildEffect::ArchiveHandCard { position } => {
                     LifecycleEffect::ArchiveHandCard {
                         player,
@@ -11952,6 +12047,12 @@ impl Game {
                                 trigger_event_id: trigger.event_id,
                             },
                             goods: goods(&[(Good::Food, workers.len() as u32)]),
+                        }
+                    }
+                    TimingChildEffect::DiscardMinorForBuildingMaterial { choice } => {
+                        LifecycleSubject::MinorDiscard {
+                            source: binding.source,
+                            card: choice.card,
                         }
                     }
                     TimingChildEffect::ArchiveHandCard { .. } => LifecycleSubject::HandArchive {
@@ -12581,6 +12682,13 @@ impl Game {
                             });
                         }
                     }
+                }
+                TimingEffect::DiscardMinorForBuildingMaterial { choices } => {
+                    actions.extend(choices.iter().map(|&discard| Command::ChooseEffectOption {
+                        player: timing.player,
+                        key: choice.key,
+                        option: EffectOption::DiscardMinorForBuildingMaterial { choice: discard },
+                    }));
                 }
                 TimingEffect::ArchiveHandCard { hand_size } => {
                     actions.extend((0..*hand_size).map(|position| Command::ChooseEffectOption {

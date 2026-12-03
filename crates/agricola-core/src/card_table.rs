@@ -817,7 +817,18 @@ impl CardTable {
             .iter()
             .nth(position)
             .ok_or(TableError::InvalidState("hand position is out of range"))?;
-        self.hands[player].remove(&card);
+        self.discard_from_hand(player, card)
+    }
+
+    pub(crate) fn discard_from_hand(
+        &mut self,
+        player: usize,
+        card: CardId,
+    ) -> Result<(), TableError> {
+        check_player(player)?;
+        if !self.hands[player].remove(&card) {
+            return Err(TableError::InvalidState("discarded card is not in hand"));
+        }
         self.discarded.insert(card);
         Ok(())
     }

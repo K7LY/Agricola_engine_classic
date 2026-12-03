@@ -71,6 +71,10 @@ pub enum LifecycleResult {
     WoodWorkerTrade {
         space: String,
     },
+    MinorDiscard {
+        source: RuleSource,
+        card: CardId,
+    },
     ArchivedHandCard {
         source: RuleSource,
     },
@@ -537,6 +541,10 @@ pub enum LifecycleSubject {
     LivestockBreedingFee {
         source: RuleSource,
         animal: Good,
+    },
+    MinorDiscard {
+        source: RuleSource,
+        card: CardId,
     },
     HandArchive {
         source: RuleSource,
@@ -1278,6 +1286,11 @@ pub(crate) enum LifecycleEffect {
         player: usize,
         source: AbilityReceiptSource,
         amount: u32,
+    },
+    DiscardMinorForBuildingMaterial {
+        player: usize,
+        source: AbilityReceiptSource,
+        choice: crate::rule_actions::MinorMaterialChoice,
     },
     ArchiveHandCard {
         player: usize,
@@ -4119,6 +4132,22 @@ impl Game {
                     resource,
                     &step.event.operation,
                 )?);
+            }
+            LifecycleEffect::DiscardMinorForBuildingMaterial {
+                player,
+                source,
+                choice,
+            } => {
+                self.commit_minor_material_choice(
+                    player,
+                    source.clone(),
+                    choice,
+                    &step.event.operation,
+                )?;
+                step.event.result = Some(LifecycleResult::MinorDiscard {
+                    source: source.source,
+                    card: choice.card,
+                });
             }
             LifecycleEffect::ArchiveHandCard {
                 player,
@@ -7845,6 +7874,80 @@ mod tests {
                 .unwrap();
         }
         panic!("round start did not finish");
+    }
+
+    #[test]
+    fn wa_materne_jam_reveals_one_minor_and_takes_its_printed_material_at_harvest_start() {
+        let source = CardId::MaterneJam;
+        let unimplemented_minor = CardId::try_from(115008).unwrap();
+        let mut game = work_end_fixture(4, 0);
+        game.state.card_table = CardTable::new([
+            vec![
+                source,
+                unimplemented_minor,
+                CardId::Woodcutter,
+                CardId::CastIronOven,
+            ],
+            vec![],
+            vec![],
+            vec![],
+            vec![],
+        ])
+        .unwrap();
+        game.state.players[0].inventory.clear();
+        for card in [CardId::Woodcutter, source] {
+            let fee = (card == CardId::Woodcutter).then_some(0);
+            let prepared = game
+                .state
+                .card_table
+                .prepare_play(
+                    0,
+                    card,
+                    &Inventory::new(),
+                    cards::CostChoice::Resources,
+                    fee,
+                    4,
+                )
+                .unwrap();
+            let activation = game.allocate_id().unwrap();
+            game.state
+                .card_table
+                .commit_play(prepared, activation)
+                .unwrap();
+        }
+        let choice = |game: &Game| {
+            game.timing_observation()?
+                .choices
+                .into_iter()
+                .find(|choice| choice.source_card == source)
+        };
+        run_until(&mut game, "wa-jam-open", |game| choice(game).is_some());
+        let decision = choice(&game).unwrap();
+        assert!(game.timing_observation_for(1).unwrap().choices.is_empty());
+        let select = |good| Command::ChooseEffectOption {
+            player: 0,
+            key: decision.key,
+            option: crate::rule_actions::EffectOption::DiscardMinorForBuildingMaterial {
+                choice: crate::rule_actions::MinorMaterialChoice {
+                    card: unimplemented_minor,
+                    good,
+                },
+            },
+        };
+        assert!(game.legal_actions().contains(&select(Good::Wood)));
+        assert!(game.legal_actions().contains(&select(Good::Reed)));
+        assert!(!game.legal_actions().contains(&select(Good::Stone)));
+        game.apply("wa-jam-select", select(Good::Reed)).unwrap();
+        run_until(&mut game, "wa-jam-credit", |game| {
+            game.state.players[0].inventory.contains_key(&Good::Reed)
+        });
+        assert_eq!(game.state.players[0].inventory, goods(&[(Good::Reed, 1)]));
+        let hand = game.state.card_table.hand(0).unwrap();
+        assert!(!hand.contains(&unimplemented_minor));
+        assert!(hand.contains(&CardId::CastIronOven));
+        assert!(game.visible_lifecycle_trace(1).iter().any(|event| matches!(
+            event.result, Some(LifecycleResult::MinorDiscard {card, ..}) if card == unimplemented_minor
+        )));
     }
 
     #[test]
