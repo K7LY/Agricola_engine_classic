@@ -36,6 +36,9 @@ pub enum PhaseGuestDestination {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum EffectOption {
+    TakeBoardResource {
+        choice: crate::matched_accumulation::AccumulationChoice,
+    },
     RowToFishing {
         worker: WorkerRef,
     },
@@ -193,6 +196,9 @@ pub enum EffectOption {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum TimingEffect {
+    TakeBoardResource {
+        choices: Vec<crate::matched_accumulation::AccumulationChoice>,
+    },
     RevealNextRoundForOwner,
     RowToFishing {
         people: Vec<WorkerRef>,
@@ -5973,6 +5979,9 @@ impl Game {
                     Effect::DraisineRoute => {
                         !self.draisine_routes(owner, operation_event_id).is_empty()
                     }
+                    Effect::TakeBuildingResourceFromOtherSpace => !self
+                        .board_resource_choices(context.action_space)
+                        .is_empty(),
                     Effect::JoyHouseLodging => !self.joy_house_lodging_choices(owner).is_empty(),
                     Effect::JoyHouseLowerSpace => source.is_some_and(|source| {
                         !self
@@ -6393,6 +6402,36 @@ impl Game {
                         }),
                 })),
         }
+    }
+    fn board_resource_choices(
+        &self,
+        except: Option<&str>,
+    ) -> Vec<crate::matched_accumulation::AccumulationChoice> {
+        self.state
+            .spaces
+            .iter()
+            .filter(|s| {
+                Some(s.id.as_str()) != except
+                    && match s.source {
+                        crate::action_spaces::ActionSpaceSource::Board => true,
+                        crate::action_spaces::ActionSpaceSource::Card { source } => {
+                            self.validate_owned_action_source(source).is_ok()
+                        }
+                    }
+            })
+            .flat_map(|space| {
+                space
+                    .accumulation
+                    .iter()
+                    .filter(|&(&good, &amount)| amount > 0 && cards::is_building_resource(good))
+                    .map(
+                        |(&good, _)| crate::matched_accumulation::AccumulationChoice {
+                            space: space.id.clone(),
+                            good,
+                        },
+                    )
+            })
+            .collect()
     }
     fn live_matched_accumulation(
         &self,
@@ -7543,6 +7582,9 @@ impl Game {
                     Effect::DraisineRoute => TimingEffect::DraisineRoute {
                         routes: self
                             .draisine_routes(candidate.owner, frame.context.operation.event_id),
+                    },
+                    Effect::TakeBuildingResourceFromOtherSpace => TimingEffect::TakeBoardResource {
+                        choices: self.board_resource_choices(frame.context.action_space.as_deref()),
                     },
                     Effect::JoyHouseLodging => TimingEffect::JoyHouseLodging {
                         workers: self.joy_house_lodging_choices(candidate.owner),
@@ -11633,6 +11675,30 @@ impl Game {
                     None,
                 )
             }
+            (
+                Effect::TakeBuildingResourceFromOtherSpace,
+                Some(EffectOption::TakeBoardResource { choice }),
+            ) => {
+                if !self
+                    .board_resource_choices(frame.context.action_space.as_deref())
+                    .contains(choice)
+                {
+                    return Err(invalid(
+                        "choose an available building resource on another space",
+                    ));
+                }
+                (
+                    vec![],
+                    None,
+                    None,
+                    Some(TimingChildEffect::ReceiveFromActionSpace {
+                        space: choice.space.clone(),
+                        goods: goods(&[(choice.good, 1)]),
+                        claim: None,
+                    }),
+                    None,
+                )
+            }
             (Effect::TakeMatchedAccumulation { .. }, Some(EffectOption::ActionSpace { space })) => {
                 let selected = self.live_matched_accumulation(&frame.context).into_iter()
                     .find(|choice| &choice.space == space)
@@ -14486,6 +14552,15 @@ impl Game {
                             player: timing.player,
                             key: choice.key,
                             option: EffectOption::GrantAction { action },
+                        }
+                    }));
+                }
+                TimingEffect::TakeBoardResource { choices } => {
+                    actions.extend(choices.iter().cloned().map(|item| {
+                        Command::ChooseEffectOption {
+                            player: timing.player,
+                            key: choice.key,
+                            option: EffectOption::TakeBoardResource { choice: item },
                         }
                     }));
                 }
@@ -27600,6 +27675,80 @@ mod tests {
                 2
             );
         }
+    }
+
+    #[test]
+    fn pi_fishing_pier_takes_one_actual_resource_from_another_space() {
+        let card = CardId::FishingPier;
+        let mut game = fixture(
+            0,
+            [vec![card, CardId::Cook], vec![], vec![], vec![], vec![]],
+        );
+        assert!(
+            game.card_choices_for_card_at(0, "starting_player", card)
+                .is_empty()
+        );
+        activate(&mut game, 0, CardId::Cook);
+        activate(&mut game, 0, card);
+        game.state.players[0].inventory.clear();
+        let target = "grain_seeds";
+        *game.state.players[1]
+            .person_location_mut(WorkerRef::Family { index: 0 })
+            .unwrap() = Some(target.into());
+        game.state
+            .spaces
+            .iter_mut()
+            .find(|s| s.id == target)
+            .unwrap()
+            .accumulation = goods(&[(Good::Stone, 2), (Good::Wood, 1), (Good::Grain, 2)]);
+        let receipt = |space: &str, good| crate::matched_accumulation::AccumulationChoice {
+            space: space.into(),
+            good,
+        };
+        apply(
+            &mut game,
+            Command::Place {
+                player: 0,
+                worker: 0,
+                space: "fishing".into(),
+            },
+        );
+        let key = extra_card_play_offer(&mut game, card);
+        let cmd = |choice| Command::ChooseEffectOption {
+            player: 0,
+            key,
+            option: EffectOption::TakeBoardResource { choice },
+        };
+        assert!(
+            game.legal_actions()
+                .contains(&cmd(receipt(target, Good::Wood)))
+        );
+        assert!(
+            !game
+                .legal_actions()
+                .contains(&cmd(receipt(target, Good::Grain)))
+        );
+        assert!(
+            game.apply(
+                "printed-only",
+                cmd(receipt("p5_reed_stone_wood", Good::Stone))
+            )
+            .is_err()
+        );
+        apply(&mut game, cmd(receipt(target, Good::Stone)));
+        finish_retention_take(&mut game);
+        assert_eq!(game.state.players[0].inventory[&Good::Stone], 1);
+        assert_eq!(
+            game.state
+                .spaces
+                .iter()
+                .find(|s| s.id == target)
+                .unwrap()
+                .accumulation,
+            goods(&[(Good::Stone, 1), (Good::Wood, 1), (Good::Grain, 2)])
+        );
+        assert!(game.state.lifecycle_trace.iter().any(|event| event.boundary.is_none() && matches!(event.result.as_ref(),
+            Some(LifecycleResult::CardActionSpaceReceipt{source,space,goods:received,..}) if source.card()==card && space==target && *received==goods(&[(Good::Stone,1)]))));
     }
     #[test]
     fn fl_gift_table_buys_in_order_and_keeps_a_scoring_sheep_in_personal_supply() {

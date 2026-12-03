@@ -1256,6 +1256,7 @@ pub enum AbilityEffect {
     ClaimFishingFood,
     HouseBoatFishing,
     UndertakeMonasticVow,
+    TakeBuildingResourceFromOtherSpace,
     DraisineRoute,
     JoyHouseLodging,
     JoyHouseLowerSpace,
@@ -3736,6 +3737,7 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
             0,
             0,
         ),
+        CardId::FishingPier => (CardKind::MinorImprovement, goods(&[(Wood, 2)]), 1, 1),
         CardId::WoodenDraisine => (CardKind::MinorImprovement, goods(&[(Wood, 2)]), 0, 0),
         CardId::GiftTable => (CardKind::MinorImprovement, goods(&[(Wood, 1)]), 0, 0),
         CardId::DiamondTradingPost => (
@@ -7685,6 +7687,16 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
         }
         CardId::Cypress => {
             d.prerequisite = Prerequisite::ExactFamilyMembersUsingFamily { count: 3 }
+        }
+        CardId::FishingPier => {
+            let mut take = ability(
+                Target::ActionUse,
+                Selector::OwnerActionSpace { space: "fishing" },
+                vec![],
+            );
+            take.execution = Execution::Optional;
+            take.effect = AbilityEffect::TakeBuildingResourceFromOtherSpace;
+            d.abilities.push(take);
         }
         CardId::WoodenDraisine => {
             let mut ride = ability(Target::WorkerPlace, Selector::Owner, vec![]);
@@ -14567,6 +14579,7 @@ pub enum Effect {
     },
     HouseBoatFishing,
     UndertakeMonasticVow,
+    TakeBuildingResourceFromOtherSpace,
     DraisineRoute,
     JoyHouseLodging,
     JoyHouseLowerSpace,
@@ -18328,6 +18341,9 @@ pub fn trigger_effect(
         AbilityEffect::ClaimFishingFood => Effect::ClaimFishingFood { source: id },
         AbilityEffect::HouseBoatFishing => Effect::HouseBoatFishing,
         AbilityEffect::UndertakeMonasticVow => Effect::UndertakeMonasticVow,
+        AbilityEffect::TakeBuildingResourceFromOtherSpace => {
+            Effect::TakeBuildingResourceFromOtherSpace
+        }
         AbilityEffect::DraisineRoute => Effect::DraisineRoute,
         AbilityEffect::JoyHouseLodging => Effect::JoyHouseLodging,
         AbilityEffect::JoyHouseLowerSpace => Effect::JoyHouseLowerSpace,
