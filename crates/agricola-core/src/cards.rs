@@ -99,6 +99,7 @@ pub enum Prerequisite {
     UnfencedStables {
         minimum: u32,
     },
+    RevealedFamilyGrowthAndAvailablePerson,
     WoodenHouseAndRemovableStable,
     FamilyMembers {
         minimum: u32,
@@ -3312,6 +3313,7 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
         CardId::HiredHelpers => (CardKind::MinorImprovement, goods(&[(Food, 1)]), 0, 0),
         CardId::AnimalFarm => (CardKind::MinorImprovement, goods(&[(Wood, 1)]), 0, 0),
         CardId::PearlSeeker => (CardKind::Occupation, Inventory::new(), 0, 0),
+        CardId::BackDoor => (CardKind::MinorImprovement, Inventory::new(), 0, 0),
         CardId::WildBreeding => (CardKind::MinorImprovement, Inventory::new(), 0, 0),
         CardId::Raspberries => (CardKind::MinorImprovement, Inventory::new(), 2, 1),
         CardId::GoldMedal => (CardKind::MinorImprovement, Inventory::new(), 0, 0),
@@ -4255,6 +4257,7 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
             Inventory::new()
         },
         prerequisite: match id {
+            CardId::BackDoor => Prerequisite::RevealedFamilyGrowthAndAvailablePerson,
             CardId::Remodeling => Prerequisite::WoodenHouseAndRemovableStable,
             CardId::BakingField => Prerequisite::OccupationsAndBakingImprovement { occupations: 2 },
             CardId::FishFarm => Prerequisite::OccupationsAndPlantedFields {
@@ -4380,7 +4383,8 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
         },
         play_disposition: if matches!(
             id,
-            CardId::WildBreeding
+            CardId::BackDoor
+                | CardId::WildBreeding
                 | CardId::Guest
                 | CardId::Keg
                 | CardId::BuildingMaterial
@@ -4472,7 +4476,8 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
             a.effect = AbilityEffect::ClaimMinerStone;
             d.abilities.push(a);
         }
-        CardId::WildBreeding
+        CardId::BackDoor
+        | CardId::WildBreeding
         | CardId::Raspberries
         | CardId::GoldMedal
         | CardId::ResourceCollector
@@ -10111,6 +10116,8 @@ pub struct PlayPlanContext<'a> {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct FarmFacts {
+    #[serde(default)]
+    pub back_door_possible: bool,
     pub remodeling_possible: Option<bool>,
     pub built_stables: u32,
     pub unfenced_stables: u32,
@@ -10144,6 +10151,7 @@ pub struct FarmFacts {
 impl Default for FarmFacts {
     fn default() -> Self {
         Self {
+            back_door_possible: false,
             remodeling_possible: None,
             built_stables: 0,
             unfenced_stables: 0,
@@ -10368,6 +10376,12 @@ pub fn plan_play(
             return Err(CardError::PrerequisiteNotMet);
         }
         Prerequisite::FamilyMembers { .. } => None,
+        Prerequisite::RevealedFamilyGrowthAndAvailablePerson => {
+            if !ctx.farm.back_door_possible {
+                return Err(CardError::PrerequisiteNotMet);
+            }
+            None
+        }
         Prerequisite::VacantFamilyRoom if ctx.farm.vacant_family_rooms == 0 => {
             return Err(CardError::PrerequisiteNotMet);
         }
@@ -12356,6 +12370,7 @@ pub enum Effect {
         cost: Inventory,
         options: Vec<Inventory>,
     },
+    PlaceBackDoorFamily,
     PopulateWildAnimals,
     PlaceRaspberries {
         source: CardId,
@@ -12606,6 +12621,9 @@ pub fn on_play_with_facts(
     }
     if id == CardId::Nicholas {
         return Ok(vec![Effect::OffspringGifts { source: id }]);
+    }
+    if id == CardId::BackDoor {
+        return Ok(vec![Effect::PlaceBackDoorFamily]);
     }
     if id == CardId::WildBreeding {
         return Ok(vec![Effect::PopulateWildAnimals]);

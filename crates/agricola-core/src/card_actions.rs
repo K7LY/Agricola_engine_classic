@@ -387,6 +387,7 @@ impl Game {
             unused_cells.contains(&farm::CellId::new(x, 1).expect("center farm coordinate"))
         });
         cards::FarmFacts {
+            back_door_possible: false,
             remodeling_possible: None,
             built_stables: player.farm.stables().len() as u32,
             unfenced_stables: player
@@ -457,12 +458,23 @@ impl Game {
     }
     fn card_farm_facts_for_play(&self, player: usize, card: CardId) -> cards::FarmFacts {
         let mut farm = self.card_farm_facts(player);
+        self.fill_card_specific_farm_facts(player, card, &mut farm);
+        farm
+    }
+    fn fill_card_specific_farm_facts(
+        &self,
+        player: usize,
+        card: CardId,
+        farm: &mut cards::FarmFacts,
+    ) {
+        if card == CardId::BackDoor {
+            farm.back_door_possible = !self.back_door_people(player).is_empty();
+        }
         if card == CardId::Remodeling {
             farm.remodeling_possible = Some(crate::remodeling::has_remodel_choice(
                 &self.state.players[player].farm,
             ));
         }
-        farm
     }
     fn card_play_conditions_for(
         &self,
@@ -471,11 +483,7 @@ impl Game {
         occupation_food_cost: Option<u32>,
     ) -> CardPlayConditions {
         let mut conditions = self.card_play_conditions(player, occupation_food_cost);
-        if card == CardId::Remodeling {
-            conditions.farm.remodeling_possible = Some(crate::remodeling::has_remodel_choice(
-                &self.state.players[player].farm,
-            ));
-        }
+        self.fill_card_specific_farm_facts(player, card, &mut conditions.farm);
         conditions
     }
     pub(crate) fn queue_card_receipts(
@@ -558,7 +566,8 @@ impl Game {
         let options: Vec<_> = options
             .into_iter()
             .filter(|option| match option {
-                ImmediateCardOption::LeaveWildAnimals
+                ImmediateCardOption::BackDoorFamily { .. }
+                | ImmediateCardOption::LeaveWildAnimals
                 | ImmediateCardOption::TakeWildAnimal { .. }
                 | ImmediateCardOption::RaspberrySites { .. }
                 | ImmediateCardOption::MedalCategory { .. }
@@ -721,6 +730,9 @@ impl Game {
         let action_cause = marker.event.action_cause;
         self.state.lifecycle_trace.push(marker.event);
         match option {
+            ImmediateCardOption::BackDoorFamily { worker } => {
+                self.start_back_door_placement(player, worker, activation_event_id)?
+            }
             ImmediateCardOption::LeaveWildAnimals => {}
             ImmediateCardOption::TakeWildAnimal { space, animal } => {
                 self.queue_card_receipts_from(
@@ -2603,6 +2615,10 @@ impl Game {
                             pending.action_event_id,
                             pending.action_cause(),
                         ),
+                        cards::Effect::PlaceBackDoorFamily => {
+                            let options = self.back_door_people(pending.player).into_iter().map(|worker| ImmediateCardOption::BackDoorFamily {worker}).collect();
+                            self.queue_immediate_card_choice(pending.player, CardId::BackDoor, source_activation_event_id, options, pending.action_event_id, pending.action_cause());
+                        }
                         cards::Effect::PopulateWildAnimals => {
                             let options = self.populate_wild_animals(pending.player)?;
                             if !options.is_empty() {
@@ -5020,6 +5036,95 @@ mod tests {
                 (13, goods(&[(Good::Food, 1)])),
                 (14, goods(&[(Good::Food, 1)]))
             ]
+        );
+    }
+
+    #[test]
+    fn gamma_back_door_uses_a_second_person_on_the_revealed_occupied_growth_space() {
+        let mut game = fixture();
+        let door = CardId::BackDoor;
+        let extra = CardId::CornSheaf;
+        game.state.card_table =
+            CardTable::new([vec![door, extra], vec![], vec![], vec![], vec![]]).unwrap();
+        let target = "family_growth_then_minor";
+        let actor = &mut game.state.players[0];
+        actor.farm = actor
+            .farm
+            .plan(FarmPlan::Build {
+                rooms: vec![CellId::new(2, 0).unwrap()],
+                stables: vec![],
+            })
+            .unwrap()
+            .0;
+        assert!(
+            game.card_choices_for_card_at(0, "starting_player", door)
+                .is_empty()
+        );
+        game.state.round = game.scheduled_space_round(target).unwrap();
+        for space in &game.round_order[..usize::from(game.state.round)] {
+            if !game.state.spaces.iter().any(|s| s.id == *space) {
+                game.state.spaces.push(round_space(space));
+            }
+        }
+        game.state.players[1].workers[0] = Some(target.into());
+        apply(
+            &mut game,
+            Command::Place {
+                player: 0,
+                worker: 0,
+                space: "starting_player".into(),
+            },
+        );
+        let play = Command::ChooseCard {
+            player: 0,
+            card: door,
+            cost: CostChoice::Resources,
+        };
+        run_until(&mut game, |g| g.legal_actions().contains(&play));
+        let mut no_worker = game.clone();
+        no_worker.state.players[0].workers[1] = Some("forest".into());
+        assert!(!no_worker.legal_actions().contains(&play));
+        apply(&mut game, play);
+        run_until(&mut game, |g| {
+            g.immediate_card_choice_observation().is_some()
+        });
+        let option = ImmediateCardOption::BackDoorFamily {
+            worker: WorkerRef::Family { index: 1 },
+        };
+        assert_eq!(
+            game.immediate_card_choice_observation()
+                .unwrap()
+                .options
+                .as_slice(),
+            std::slice::from_ref(&option)
+        );
+        apply(
+            &mut game,
+            Command::ChooseImmediateCardEffect {
+                player: 0,
+                source_card: door,
+                option,
+            },
+        );
+        let minor = Command::ChooseCard {
+            player: 0,
+            card: extra,
+            cost: CostChoice::Resources,
+        };
+        run_until(&mut game, |g| g.legal_actions().contains(&minor));
+        assert_eq!(game.state.players[0].workers.len(), 3);
+        assert_eq!(game.state.players[0].workers[1].as_deref(), Some(target));
+        assert_eq!(game.state.players[1].workers[0].as_deref(), Some(target));
+        apply(&mut game, minor);
+        run_until(&mut game, |g| {
+            g.state.pending.is_none() && g.state.lifecycle.is_empty()
+        });
+        assert_eq!(game.state.current_player, Some(1));
+        assert_eq!(game.state.players[0].inventory[&Good::Grain], 1);
+        assert!(
+            [door, extra]
+                .iter()
+                .all(|c| game.state.card_table.hand(1).unwrap().contains(c))
         );
     }
 

@@ -2,7 +2,7 @@
 //!
 //! This is deliberately not a complete Agricola engine. Unsupported action
 //! branches remain visible and reject execution. The trace exposes extension
-//! points. Ten majors and 625 handcards execute through explicit effects;
+//! points. Ten majors and 626 handcards execute through explicit effects;
 //! the remaining physical cards are dealt but reject unsupported play.
 
 use serde::{Deserialize, Serialize};
@@ -11,6 +11,7 @@ use std::fmt;
 
 pub mod abilities;
 mod adult_family_growth;
+mod back_door;
 mod gold_medal;
 mod raspberries;
 pub use gold_medal::MedalCategory;
@@ -219,6 +220,7 @@ pub const WORKERS_PER_PLAYER: usize = 2;
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum ImmediateCardOption {
+    BackDoorFamily { worker: WorkerRef },
     LeaveWildAnimals,
     TakeWildAnimal { space: String, animal: farm::Animal },
     RaspberrySites { cells: Vec<farm::CellId> },
@@ -1470,6 +1472,10 @@ pub struct TraceEntry {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 enum PendingCompletion {
+    BackDoor {
+        activation_event_id: u64,
+        turn_event_id: u64,
+    },
     WorkHandoff,
     WorkMovement {
         source: crate::occupation_sources::RuleSource,
@@ -1497,6 +1503,7 @@ impl PendingCompletion {
         matches!(
             self,
             Self::WorkHandoff
+                | Self::BackDoor { .. }
                 | Self::PersonPairSecond { .. }
                 | Self::WorkMovement { .. }
                 | Self::RepeatedAction { .. }
@@ -1551,6 +1558,8 @@ struct Pending {
     original_improvements: Option<cards::OriginalImprovementPlan>,
     granted_action: Option<cards::GrantedAction>,
     suspended_pending: Option<Box<Pending>>,
+    #[serde(default, skip_serializing_if = "std::collections::VecDeque::is_empty")]
+    suspended_lifecycle: std::collections::VecDeque<rounds::LifecycleStep>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -2875,14 +2884,18 @@ impl Game {
                 .map(|repeat| (repeat.work_turn_event_id, repeat.worker_event_id))
         });
         let space_id = space.id.clone();
-        let (work_turn_event_id, worker_event_id) = if let Some(ids) = existing_placement {
-            ids
-        } else {
-            // The attempt covers the physical person's complete pair of uses.
-            self.begin_attempt(player);
-            (self.allocate_id()?, self.allocate_id()?)
-        };
-        if existing_placement.is_none() {
+        let (work_turn_event_id, worker_event_id) =
+            if let PendingCompletion::BackDoor { turn_event_id, .. } = completion {
+                (turn_event_id, self.allocate_id()?)
+            } else if let Some(ids) = existing_placement {
+                ids
+            } else {
+                // The attempt covers the physical person's complete pair of uses.
+                self.begin_attempt(player);
+                (self.allocate_id()?, self.allocate_id()?)
+            };
+        if existing_placement.is_none() && !matches!(completion, PendingCompletion::BackDoor { .. })
+        {
             self.state.card_table.bind_occupation_lease_turn(
                 self.state.round_context.work_id,
                 player,
@@ -3000,6 +3013,7 @@ impl Game {
             original_improvements: None,
             granted_action: None,
             suspended_pending: None,
+            suspended_lifecycle: Default::default(),
         });
         Ok(())
     }
@@ -3299,7 +3313,11 @@ impl Game {
                         self.refresh_lifecycle_state();
                         return Ok(event);
                     }
-                    PendingCompletion::ImmediateCardEffect { .. } => {
+                    PendingCompletion::BackDoor { .. }
+                    | PendingCompletion::ImmediateCardEffect { .. } => {
+                        self.state
+                            .lifecycle
+                            .append(&mut pending.suspended_lifecycle);
                         self.state.trace.push(event.clone());
                         self.state.pending = pending.suspended_pending.map(|pending| *pending);
                         self.refresh_lifecycle_state();

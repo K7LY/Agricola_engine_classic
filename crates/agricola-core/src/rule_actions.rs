@@ -7254,6 +7254,7 @@ impl Game {
             original_improvements: None,
             granted_action: Some(action),
             suspended_pending: Some(Box::new(parent)),
+            suspended_lifecycle: Default::default(),
         });
         Ok(())
     }
@@ -7508,6 +7509,7 @@ impl Game {
             original_improvements: None,
             granted_action: Some(action),
             suspended_pending,
+            suspended_lifecycle: Default::default(),
         });
         self.refresh_lifecycle_state();
         Ok(())

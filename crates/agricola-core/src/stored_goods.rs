@@ -589,6 +589,13 @@ impl Game {
         Ok(())
     }
     pub(crate) fn validate_placement_permission(&self, pending: &Pending) -> Result<(), RuleError> {
+        if let crate::PendingCompletion::BackDoor {
+            activation_event_id,
+            ..
+        } = pending.completion
+        {
+            return self.validate_back_door_placement(pending, activation_event_id);
+        }
         if let Some(PlacementPermission::SourceAccess(source)) = pending.placement_permission
             && matches!(source, RuleSource::Borrowed { .. })
             && !self.state.card_table.rule_source_live(source)
