@@ -135,6 +135,7 @@ pub enum Crop {
     Vegetable,
     Wood,
     Food,
+    Reed,
 }
 impl Crop {
     pub fn good(self) -> Good {
@@ -143,11 +144,12 @@ impl Crop {
             Self::Vegetable => Good::Vegetable,
             Self::Wood => Good::Wood,
             Self::Food => Good::Food,
+            Self::Reed => Good::Reed,
         }
     }
     pub(crate) fn initial_count(self) -> u32 {
         match self {
-            Self::Grain | Self::Wood | Self::Food => 3,
+            Self::Grain | Self::Wood | Self::Food | Self::Reed => 3,
             Self::Vegetable => 2,
         }
     }

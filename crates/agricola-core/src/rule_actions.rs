@@ -50,6 +50,9 @@ pub enum EffectOption {
     MoveStorehouseGoods {
         goods: Inventory,
     },
+    ExchangeNurseryReed {
+        payment: ReedNurseryPayment,
+    },
     Irrigate {
         choice: crate::irrigation::IrrigationChoice,
     },
@@ -127,6 +130,9 @@ pub enum EffectOption {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum TimingEffect {
+    ExchangeNurseryReed {
+        options: Vec<ReedNurseryPayment>,
+    },
     ChooseConversionOutput {
         input: Inventory,
         outputs: Vec<Inventory>,
@@ -1077,6 +1083,9 @@ impl HandBinding {
 }
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum TimingChildEffect {
+    ExchangeNurseryReed {
+        payment: ReedNurseryPayment,
+    },
     PlaceRoomMarker {
         room: crate::farm::CellId,
     },
@@ -4884,6 +4893,9 @@ impl Game {
                     Effect::ClaimActionSpace { .. } => {
                         !self.claimable_action_space_ids().is_empty()
                     }
+                    Effect::ExchangeNurseryReed { .. } => {
+                        !self.reed_nursery_payments(owner).is_empty()
+                    }
                     Effect::StorehouseStock { operation, .. } => {
                         (*operation != cards::StorehouseOperation::Replenish
                             || self.state.round_context.harvest_id == Some(operation_event_id))
@@ -6366,6 +6378,9 @@ impl Game {
                     Effect::PayThenReceive { cost, goods, .. } => {
                         TimingEffect::PayThenReceive { cost, goods }
                     }
+                    Effect::ExchangeNurseryReed { .. } => TimingEffect::ExchangeNurseryReed {
+                        options: self.reed_nursery_payments(candidate.owner),
+                    },
                     Effect::PayForPointsWithGoods { costs, points, .. } => {
                         TimingEffect::PayForPointsWithGoods { costs, points }
                     }
@@ -7866,7 +7881,7 @@ impl Game {
                 },
             ));
         }
-        self.queue_player_crop_harvest(&mut steps, phase, round, &field, player)?;
+        self.queue_player_crop_harvest(&mut steps, phase, round, &field, player, false)?;
         // Only the owner's field-phase completion is emitted. Ordinary harvest
         // income, feeding and breeding are not part of this opportunity.
         steps.push_back(LifecycleStep::new(
@@ -8937,6 +8952,16 @@ impl Game {
                 )
             }
             (
+                Effect::ExchangeNurseryReed { .. },
+                Some(EffectOption::ExchangeNurseryReed { payment }),
+            ) if self.reed_nursery_payments(player).contains(payment) => (
+                vec![],
+                None,
+                None,
+                Some(TimingChildEffect::ExchangeNurseryReed { payment: *payment }),
+                None,
+            ),
+            (
                 Effect::PayForPointsWithGoods { costs, points, .. },
                 Some(EffectOption::PayThenReceive {
                     cost,
@@ -9647,6 +9672,7 @@ impl Game {
                     TimingChildEffect::SelectMoochPeer { .. } => "mooch-selection",
                     TimingChildEffect::PlaceRoomMarker { .. } => "room-marker-place",
                     TimingChildEffect::AwardPoints { .. } => "bonus-points",
+                    TimingChildEffect::ExchangeNurseryReed { .. } => "reed-nursery-exchange",
                     TimingChildEffect::DepositPineForest
                     | TimingChildEffect::DepositBountifulHarvest { .. } => "card-stock",
                     TimingChildEffect::BorrowOccupation { .. } => "goods-pay",
@@ -9726,6 +9752,16 @@ impl Game {
                     },
                     room: *room,
                 },
+                TimingChildEffect::ExchangeNurseryReed { payment } => {
+                    LifecycleEffect::ExchangeNurseryReed {
+                        source: AbilityReceiptSource {
+                            key,
+                            source: binding.source,
+                            trigger_event_id: trigger.event_id,
+                        },
+                        payment: *payment,
+                    }
+                }
                 TimingChildEffect::AwardPoints { bonus_points } => {
                     LifecycleEffect::AwardAbilityPoints {
                         source: AbilityReceiptSource {
@@ -10102,6 +10138,18 @@ impl Game {
                                 trigger_event_id: trigger.event_id,
                             },
                             room: *room,
+                        }
+                    }
+                    TimingChildEffect::ExchangeNurseryReed { payment } => {
+                        LifecycleSubject::AbilityPoints {
+                            source: AbilityReceiptSource {
+                                key,
+                                source: binding.source,
+                                trigger_event_id: trigger.event_id,
+                            },
+                            bonus_points: payment
+                                .points()
+                                .expect("selected reed exchange has a scoring threshold"),
                         }
                     }
                     TimingChildEffect::AwardPoints { bonus_points } => {
@@ -10582,6 +10630,13 @@ impl Game {
                         player: timing.player,
                         key: choice.key,
                         option: EffectOption::PlaceRoomMarker { room },
+                    }));
+                }
+                TimingEffect::ExchangeNurseryReed { options } => {
+                    actions.extend(options.iter().map(|&payment| Command::ChooseEffectOption {
+                        player: timing.player,
+                        key: choice.key,
+                        option: EffectOption::ExchangeNurseryReed { payment },
                     }));
                 }
                 TimingEffect::PayForPointsWithGoods { costs, .. } => {
@@ -25024,6 +25079,70 @@ mod tests {
         finish_selected(&mut game);
         assert_eq!(game.state.players[0].inventory.get(&Good::Reed), Some(&2));
         assert!(select(&game, &[(Good::Wood, 2)]).is_none());
+    }
+
+    #[test]
+    fn gamma_reed_nursery_sows_real_reed_and_only_gets_generic_sowing_bonus() {
+        use crate::farm::{CellId, Crop, FarmPlan};
+        let card = CardId::ReedNursery;
+        let mut game = (0..32)
+            .map(|seed| Game::new(seed, 0).unwrap())
+            .find(|game| game.round_order[0] == "sow_and_bake")
+            .expect("a round-one sow action");
+        game.state.card_table = CardTable::new([
+            vec![
+                card,
+                CardId::Fieldsman,
+                CardId::Woodcutter,
+                CardId::PlanterBox,
+            ],
+            vec![],
+            vec![],
+            vec![],
+            vec![],
+        ])
+        .unwrap();
+        for owned in [CardId::Fieldsman, CardId::Woodcutter, CardId::PlanterBox] {
+            activate(&mut game, 0, owned);
+        }
+        let field = CellId::try_from(2).unwrap();
+        game.state.players[0].farm = game.state.players[0]
+            .farm
+            .plan(FarmPlan::Plow {
+                cells: vec![field],
+                source: crate::PlowSource::Ordinary,
+            })
+            .unwrap()
+            .0;
+        game.state.players[0].inventory = goods(&[(Good::Reed, 1)]);
+        assert!(!game.has_legal_sow_plan(0, &game.state.players[0].inventory, None));
+        activate(&mut game, 0, card);
+
+        let sow = i_corn_sow(0, &[2], Crop::Reed);
+        begin_retention_take(&mut game, "sow_and_bake");
+        until(&mut game, |game| game.legal_actions().contains(&sow));
+        apply(&mut game, sow);
+        until(&mut game, |game| game.timing_observation().is_some());
+        let timing = game.timing_observation().unwrap();
+        let bonus = timing
+            .choices
+            .iter()
+            .find(|choice| choice.source_card == CardId::Fieldsman)
+            .unwrap();
+        assert_eq!(game.state.players[0].farm.field_stacks(field)[0].count, 3);
+        assert!(!game.state.players[0].inventory.contains_key(&Good::Reed));
+        apply(
+            &mut game,
+            Command::ChooseEffect {
+                player: 0,
+                key: bonus.key,
+            },
+        );
+        finish_retention_take(&mut game);
+        let farm = &game.state.players[0].farm;
+        assert_eq!(farm.field_stacks(field)[0].crop, Crop::Reed);
+        assert_eq!(farm.field_stacks(field)[0].count, 5);
+        assert_eq!(farm.planted_crop_stack_count(Crop::Grain), 0);
     }
 
     fn net_fisherman_fixture(space: &str) -> Game {

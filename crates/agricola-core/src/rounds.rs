@@ -1056,6 +1056,10 @@ pub(crate) enum LifecycleEffect {
         source: AbilityReceiptSource,
         bonus_points: u32,
     },
+    ExchangeNurseryReed {
+        source: AbilityReceiptSource,
+        payment: ReedNurseryPayment,
+    },
     ArrangeBoardActions {
         source: crate::card_table::CardPlayHistory,
     },
@@ -2370,6 +2374,7 @@ impl Game {
                     r,
                     &field_phase,
                     player,
+                    true,
                 )?;
             }
             if (0..PLAYER_COUNT).any(|player| {
@@ -2512,8 +2517,13 @@ impl Game {
         round: u8,
         field_phase: &OperationRef,
         player: usize,
+        harvest_reed: bool,
     ) -> Result<(), RuleError> {
         for source in self.harvest_sources(player) {
+            // Manure does not treat Reed Nursery's crop as grain.
+            if !harvest_reed && self.crop_good(player, source) == Ok(Good::Reed) {
+                continue;
+            }
             let first = queue.len();
             let crop = self.operation("crop-harvest", Some(field_phase.event_id))?;
             let receive = self.operation("goods-receive", Some(crop.event_id))?;
@@ -2607,7 +2617,7 @@ impl Game {
                 },
             ));
         }
-        self.queue_player_crop_harvest(&mut queue, phase, round, &field, source.owner)?;
+        self.queue_player_crop_harvest(&mut queue, phase, round, &field, source.owner, true)?;
         queue.push_back(LifecycleStep::new(
             phase,
             round,
@@ -3435,6 +3445,9 @@ impl Game {
             LifecycleEffect::PlaceRoomMarker { source, room } => {
                 self.commit_room_marker(&source, room)?;
                 step.event.result = Some(LifecycleResult::RoomMarkerPlacement { source, room });
+            }
+            LifecycleEffect::ExchangeNurseryReed { source, payment } => {
+                step.event.result = Some(self.exchange_nursery_reed(source, payment)?);
             }
             LifecycleEffect::AwardAbilityPoints {
                 source,
@@ -7201,6 +7214,134 @@ mod tests {
     }
 
     #[test]
+    fn gamma_reed_nursery_harvest_and_final_exchange_keep_personal_stock_scoring_separate() {
+        let card = CardId::ReedNursery;
+        let workshop = CardId::BasketmakersWorkshop;
+        let mut game = work_end_fixture(14, 0);
+        game.state.card_table =
+            CardTable::new([vec![card], vec![], vec![], vec![], vec![]]).unwrap();
+        let building_cost = goods(&[(Good::Reed, 20), (Good::Stone, 20), (Good::Wood, 20)]);
+        for owned in [card, workshop] {
+            let prepared = game
+                .state
+                .card_table
+                .prepare_play(
+                    0,
+                    owned,
+                    &building_cost,
+                    cards::CostChoice::Resources,
+                    None,
+                    14,
+                )
+                .unwrap();
+            let event = game.allocate_id().unwrap();
+            game.state.card_table.commit_play(prepared, event).unwrap();
+        }
+        let field = CellId::try_from(2).unwrap();
+        let farm = Farm::new()
+            .plan(FarmPlan::Plow {
+                cells: vec![field],
+                source: crate::PlowSource::Ordinary,
+            })
+            .unwrap()
+            .0;
+        let mut farm = game
+            .plan_farm_with_crops(
+                0,
+                &farm,
+                &FarmPlan::Sow {
+                    plantings: vec![Planting {
+                        site: field.into(),
+                        crop: Crop::Reed,
+                    }],
+                },
+                None,
+            )
+            .unwrap()
+            .0;
+        let stack = farm.field_stacks(field)[0].id;
+        farm.add_to_crop_stack(stack, 2).unwrap();
+        game.state.players[0].farm = farm;
+        for player in &mut game.state.players {
+            player.inventory = goods(&[(Good::Food, 6)]);
+        }
+        game.state.players[0].inventory.insert(Good::Reed, 1);
+        game.plan_round_finish().unwrap();
+        for step in 0..200 {
+            if game.timing_observation().is_some() {
+                break;
+            }
+            let command = game
+                .feeding_observation()
+                .map_or(Command::Advance, |feeding| Command::Feed {
+                    player: feeding.player,
+                    food: feeding.required,
+                });
+            game.apply(&format!("reed-harvest-{step}"), command)
+                .unwrap();
+        }
+        let timing = game.timing_observation().unwrap();
+        assert_eq!(timing.operation.target, "final-scoring");
+        assert_eq!(timing.boundary, Boundary::Start);
+        let exchange = timing
+            .choices
+            .iter()
+            .find(|choice| choice.source_card == card)
+            .unwrap();
+        assert_eq!(game.state.players[0].inventory[&Good::Reed], 2);
+        assert_eq!(game.state.players[0].farm.field_stacks(field)[0].count, 4);
+        assert!(game.state.lifecycle_trace.iter().any(|event| matches!(&event.result,
+            Some(LifecycleResult::CropHarvest { source_player: 0, goods, .. }) if goods == &crate::goods(&[(Good::Reed, 1)]))));
+        let choosing = game.clone();
+        let score = |game: &Game| {
+            game.outcome()
+                .unwrap()
+                .scores
+                .iter()
+                .find(|score| score.player == 0)
+                .unwrap()
+                .cards
+        };
+        for (from_supply, from_fields) in [(0, 4), (1, 3)] {
+            let mut result = choosing.clone();
+            let command = Command::ChooseEffectOption {
+                player: 0,
+                key: exchange.key,
+                option: EffectOption::ExchangeNurseryReed {
+                    payment: ReedNurseryPayment {
+                        from_supply,
+                        from_fields,
+                    },
+                },
+            };
+            assert!(result.legal_actions().contains(&command));
+            result.apply("exchange-reed", command).unwrap();
+            run_until(&mut result, "score-nursery", |game| {
+                game.outcome().is_some()
+            });
+            let owner = &result.state.players[0];
+            assert_eq!(owner.inventory[&Good::Reed], 2 - u32::from(from_supply));
+            assert_eq!(
+                owner.farm.crops().get(&Good::Reed).copied().unwrap_or(0),
+                4 - u32::from(from_fields)
+            );
+            assert_eq!(
+                score(&result),
+                i64::from(cards::score(workshop, &owner.inventory).unwrap()) + 2
+            );
+        }
+        game.apply("decline-exchange", Command::FinishTiming { player: 0 })
+            .unwrap();
+        run_until(&mut game, "score-no-nursery", |game| {
+            game.outcome().is_some()
+        });
+        assert_eq!(
+            score(&game),
+            i64::from(cards::score(workshop, &game.state.players[0].inventory).unwrap())
+        );
+    }
+
+    #[test]
     fn gamma_festival_hall_converts_fresh_grain_once_at_the_end_of_the_field_phase() {
         let mut game = work_end_fixture(4, 0);
         let card = CardId::FestivalHall;
@@ -7930,6 +8071,7 @@ mod tests {
         game.state.card_table =
             crate::card_table::CardTable::new([cards.to_vec(), vec![], vec![], vec![], vec![]])
                 .unwrap();
+        let stock = goods(&[(Good::Reed, 1)]);
         for &card in cards {
             let prepared = game
                 .state
@@ -7937,7 +8079,7 @@ mod tests {
                 .prepare_play_with_conditions(
                     0,
                     card,
-                    &game.state.players[0].inventory,
+                    &stock,
                     cards::CostChoice::Resources,
                     crate::card_table::CardPlayConditions {
                         occupation_food_cost: (cards::metadata(card).kind
@@ -8002,20 +8144,27 @@ mod tests {
     }
     #[test]
     fn i_manure_all_owner_fields_source_receipts_save_retry_and_undo() {
-        let mut game = manure_fixture(&[CardId::Manure]);
+        let mut game = manure_fixture(&[CardId::Manure, CardId::ReedNursery]);
         let vegetable = CellId::new(3, 2).unwrap();
+        let reed = CellId::new(3, 1).unwrap();
         let (farm, _) = crop_farm(Crop::Grain)
             .plan(FarmPlan::Plow {
                 source: crate::PlowSource::Ordinary,
-                cells: vec![vegetable],
+                cells: vec![vegetable, reed],
             })
             .unwrap();
         game.state.players[0].farm = farm
             .plan(FarmPlan::Sow {
-                plantings: vec![Planting {
-                    site: vegetable.into(),
-                    crop: Crop::Vegetable,
-                }],
+                plantings: vec![
+                    Planting {
+                        site: vegetable.into(),
+                        crop: Crop::Vegetable,
+                    },
+                    Planting {
+                        site: reed.into(),
+                        crop: Crop::Reed,
+                    },
+                ],
             })
             .unwrap()
             .0;
@@ -8034,7 +8183,7 @@ mod tests {
         finish_manure_round(&mut restored);
         assert_eq!(
             restored.state.players[0].farm.crops(),
-            goods(&[(Good::Grain, 2), (Good::Vegetable, 1)])
+            goods(&[(Good::Grain, 2), (Good::Vegetable, 1), (Good::Reed, 3)])
         );
         assert_eq!(
             restored.state.players[0].inventory,

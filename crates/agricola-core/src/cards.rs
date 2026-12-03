@@ -1024,6 +1024,7 @@ pub enum AbilityEffect {
         costs: Vec<Inventory>,
         points: u32,
     },
+    ExchangeNurseryReed,
     ChooseCropBonus {
         rule: CropBonusRule,
     },
@@ -3725,6 +3726,7 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
         CardId::WoodCollector => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::AnimalPen => (CardKind::MinorImprovement, goods(&[(Wood, 2)]), 4, 1),
         CardId::CornScoop => (CardKind::MinorImprovement, goods(&[(Wood, 1)]), 0, 0),
+        CardId::ReedNursery => (CardKind::MinorImprovement, goods(&[(Reed, 1)]), 0, 0),
         CardId::FruitTree => (CardKind::MinorImprovement, Inventory::new(), 3, 1),
         CardId::HelpfulNeighbors => (CardKind::MinorImprovement, Inventory::new(), 0, 0),
         CardId::PrivateForest => (CardKind::MinorImprovement, goods(&[(Food, 2)]), 0, 0),
@@ -8563,6 +8565,14 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
             a.effect = AbilityEffect::StoreConvertedAnimals { animal: Boar };
             d.abilities.push(a);
         }
+        CardId::ReedNursery => {
+            let mut exchange = ability(Target::FinalScoring, Selector::Owner, vec![]);
+            exchange.trigger.boundary = Boundary::Start;
+            exchange.execution = Execution::Optional;
+            exchange.limit = Limit::OncePerSource;
+            exchange.effect = AbilityEffect::ExchangeNurseryReed;
+            d.abilities.push(exchange);
+        }
         CardId::HideFarmer => {
             let mut a = ability(Target::FinalScoring, Selector::Owner, vec![]);
             a.trigger.boundary = Boundary::Start;
@@ -12116,6 +12126,9 @@ pub enum Effect {
         costs: Vec<Inventory>,
         points: u32,
     },
+    ExchangeNurseryReed {
+        source: CardId,
+    },
     BuyReceivedAnimal {
         source: CardId,
         animals: Vec<Good>,
@@ -15621,6 +15634,7 @@ pub fn trigger_effect(
                 bonus_points,
             }
         }
+        AbilityEffect::ExchangeNurseryReed => Effect::ExchangeNurseryReed { source: id },
         AbilityEffect::PayForPointsWithGoods { costs, points } => {
             let costs = costs
                 .into_iter()

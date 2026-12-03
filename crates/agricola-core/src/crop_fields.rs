@@ -492,6 +492,7 @@ impl SowBonuses {
                 .ok_or("crop count overflow")?;
         }
         if self.room_adjacent
+            && matches!(planting.crop, Crop::Grain | Crop::Vegetable)
             && let SowSite::FarmCell { cell } | SowSite::FarmStack { cell, .. } = planting.site
             && cell
                 .neighbors()
@@ -855,6 +856,14 @@ impl crate::Game {
         {
             sources.push(SowSourceRef { source });
         }
+        if plantings.iter().any(|planting| planting.crop == Crop::Reed)
+            && let Some(source) = self
+                .state
+                .card_table
+                .rule_source(player, CardId::ReedNursery)
+        {
+            sources.push(SowSourceRef { source });
+        }
         if plan.smallholder()
             && self
                 .state
@@ -922,19 +931,31 @@ impl crate::Game {
         grant: Option<&crate::cards::GrantedAction>,
     ) -> Vec<SowCandidate> {
         let actor = &self.state.players[player];
+        let reed_nursery = self
+            .state
+            .card_table
+            .rule_source(player, CardId::ReedNursery)
+            .is_some();
+        let mut physical_crops = vec![Crop::Grain, Crop::Vegetable];
+        if reed_nursery {
+            physical_crops.push(Crop::Reed);
+        }
         let mut sites = actor
             .farm
             .empty_fields()
             .into_iter()
             .map(|cell| SowCandidate {
                 site: cell.into(),
-                crops: vec![Crop::Grain, Crop::Vegetable],
+                crops: physical_crops.clone(),
             })
             .collect::<Vec<_>>();
         let resow = self.can_resow(player, grant);
         if resow {
             for cell in actor.farm.fields() {
                 for (stack_index, stack) in actor.farm.field_stacks(cell).iter().enumerate() {
+                    if stack.crop == Crop::Reed && !reed_nursery {
+                        continue;
+                    }
                     sites.push(SowCandidate {
                         site: SowSite::FarmStack { cell, stack_index },
                         crops: vec![stack.crop],
@@ -1084,14 +1105,24 @@ impl crate::Game {
         grant: Option<&crate::cards::GrantedAction>,
     ) -> bool {
         let actor = &self.state.players[player];
+        let reed_nursery = stock.get(&Good::Reed).copied().unwrap_or(0) > 0
+            && self
+                .state
+                .card_table
+                .rule_source(player, CardId::ReedNursery)
+                .is_some();
         actor.farm.has_legal_sow_plan(stock)
+            || (reed_nursery && !actor.farm.empty_fields().is_empty())
             || (self.can_resow(player, grant)
                 && actor
                     .farm
                     .fields()
                     .into_iter()
                     .flat_map(|cell| actor.farm.field_stacks(cell))
-                    .any(|stack| stock.get(&stack.crop.good()).copied().unwrap_or(0) > 0))
+                    .any(|stack| {
+                        (stack.crop != Crop::Reed || reed_nursery)
+                            && stock.get(&stack.crop.good()).copied().unwrap_or(0) > 0
+                    }))
             || self.active_card_cultivations(player).iter().any(|source| {
                 let rule = card_cultivation(source.source.card()).expect("active cultivation");
                 (0..rule.slots).any(|slot| {
@@ -1280,6 +1311,17 @@ impl crate::Game {
         sow_base: Option<SowBase>,
     ) -> Result<(Farm, Inventory, Option<SowOutcome>), crate::RuleError> {
         if let Some(plantings) = plan.sow_plantings() {
+            if plantings.iter().any(|planting| planting.crop == Crop::Reed)
+                && self
+                    .state
+                    .card_table
+                    .rule_source(player, CardId::ReedNursery)
+                    .is_none()
+            {
+                return Err(crate::RuleError::InvalidFarmPlan(
+                    "sowing reed requires active Reed Nursery".into(),
+                ));
+            }
             let smallholder = plan.smallholder();
             let scarecrow = plan.scarecrow_cell();
             if scarecrow.is_some()
