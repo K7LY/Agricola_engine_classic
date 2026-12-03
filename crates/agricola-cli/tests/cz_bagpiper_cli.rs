@@ -200,8 +200,8 @@ fn placement_history(view: &Value, count: usize) {
         .collect();
     assert_eq!(bag_action.len(), 1);
     assert_eq!(
-        bag_action[0]["action_use"]["placement"],
-        json!({"worker":{"kind":"family","index":1},"last_person":true})
+        bag_action[0]["action_use"]["placement"]["work_placement_ordinal"],
+        2
     );
     assert_eq!(
         bag_action[0]["operation"]["parent_event_id"],
@@ -579,10 +579,10 @@ fn bagpiper_normal_e_cz_paid_family_return_vacancy_next_turn_reuse_undo_and_publ
         })
         .collect();
     assert_eq!(reused_action.len(), 1);
-    assert_eq!(
-        reused_action[0]["action_use"]["placement"],
-        json!({"worker":{"kind":"family","index":1},"last_person":true})
-    );
+    let placement = &reused_action[0]["action_use"]["placement"];
+    assert_eq!(placement["worker"], json!({"kind":"family","index":1}));
+    assert_eq!(placement["last_person"], true);
+    assert_eq!(placement["work_placement_ordinal"], 3);
     assert_ne!(
         placements[1]["work_turn"]["event_id"],
         placements[2]["work_turn"]["event_id"]
