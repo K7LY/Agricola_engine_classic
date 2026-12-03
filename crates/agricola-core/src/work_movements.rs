@@ -442,6 +442,15 @@ impl Game {
         }
         let occupants = self.space_occupants(destination);
         if !occupants.is_empty() {
+            if claim.source.card() == CardId::Acrobat
+                && let Some(permission) = self.hay_rake_access(claim.player, destination)
+                && self
+                    .work_person_placements(claim.player)
+                    .get(2)
+                    .is_some_and(|(_, third)| Some(*third) == self.claim_person(claim))
+            {
+                return Ok(Some(permission));
+            }
             if !rule.allow_foreign_occupied
                 || occupants
                     .iter()

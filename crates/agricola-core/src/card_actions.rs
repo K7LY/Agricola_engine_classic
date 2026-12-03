@@ -7985,6 +7985,48 @@ mod tests {
     }
 
     #[test]
+    fn fr_hay_rake_accepts_the_third_placed_person_and_keeps_prior_occupants() {
+        let mut game = fixture();
+        let card = CardId::HayRake;
+        game.state.card_table =
+            CardTable::new([vec![card], vec![], vec![], vec![], vec![]]).unwrap();
+        game.state.players[0].inventory = goods(&[(Good::Wood, 1)]);
+        game.state.players[1].workers[0] = Some("plow_field".into());
+        game.state.players[0].guest_workers.push(GuestWorker {
+            round: 1,
+            space: None,
+            use_decision: worker_availability::GuestUseDecision::Accepted,
+            timing: worker_availability::GuestPlacementTiming::Ordinary,
+        });
+        acquire_at(&mut game, "starting_player", card, CostChoice::Resources);
+        assert!(game.hay_rake_access(0, "plow_field").is_some());
+        assert!(
+            game.placement_permission(0, WorkerRef::Guest { index: 0 }, "plow_field")
+                .is_err()
+        );
+        run_until(&mut game, |g| {
+            g.state.current_player == Some(0) && g.state.lifecycle.is_empty()
+        });
+        let second = game.legal_actions().into_iter().find(|command| matches!(command, Command::Place { player: 0, worker: 1, space } if space != "plow_field")).unwrap();
+        apply(&mut game, second);
+        run_until(&mut game, |g| {
+            g.state.current_player == Some(0)
+                && g.state.pending.is_none()
+                && g.state.lifecycle.is_empty()
+        });
+        let play = Command::PlaceGuest {
+            player: 0,
+            guest: 0,
+            space: "plow_field".into(),
+        };
+        assert!(game.legal_actions().contains(&play));
+        apply(&mut game, play);
+        run_until(&mut game, |g| g.state.pending.is_none());
+        assert_eq!(game.state.players[0].farm.fields().len(), 1);
+        assert_eq!(game.space_occupants("plow_field").len(), 2);
+    }
+
+    #[test]
     fn fr_hammock_needs_four_physical_rooms_and_adds_only_family_capacity() {
         let mut game = fixture();
         let card = CardId::Hammock;

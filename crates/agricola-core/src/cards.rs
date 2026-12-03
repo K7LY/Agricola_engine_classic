@@ -4576,6 +4576,7 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
         CardId::Goblet => (CardKind::MinorImprovement, goods(&[(Wood, 1)]), 0, 0),
         CardId::GoldenRose => (CardKind::MinorImprovement, Inventory::new(), 0, 1),
         CardId::Grotto => (CardKind::MinorImprovement, Inventory::new(), 2, 0),
+        CardId::HayRake => (CardKind::MinorImprovement, goods(&[(Wood, 1)]), 0, 0),
         CardId::Hammock => (
             CardKind::MinorImprovement,
             goods(&[(Wood, 2), (Sheep, 1)]),
@@ -12085,6 +12086,7 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
         | CardId::EncirclingWall
         | CardId::EveningPrayer
         | CardId::FiveRings
+        | CardId::HayRake
         | CardId::FlatHill
         | CardId::PigWallow
         | CardId::MiniPasture
