@@ -1127,6 +1127,7 @@ pub enum AbilityEffect {
     ExtraOffspringFromPlantedGrain,
     RewardDairyAnimalLeader,
     KnightHarvest,
+    RewardWoodenRenovation,
     AidFoodlessPlayer {
         rewards: [Good; 5],
     },
@@ -3749,7 +3750,8 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
         CardId::AngryDuck | CardId::LandscapeDesign => {
             (CardKind::MinorImprovement, Inventory::new(), 0, 0)
         }
-        CardId::Professor
+        CardId::Altruist
+        | CardId::Professor
         | CardId::PestExterminator
         | CardId::MarriageCounselor
         | CardId::WoundedVeteran => (CardKind::Occupation, Inventory::new(), 0, 0),
@@ -7707,6 +7709,15 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
         CardId::LandscapeDesign => d.modifiers.push(Modifier::EndScore {
             rule: EndScoreRule::IsolatedFields,
         }),
+        CardId::Altruist => {
+            let mut reward = ability(Target::HouseRenovate, Selector::Owner, vec![]);
+            reward.condition = Condition::HouseMaterialChanged {
+                from: HouseMaterial::Stone,
+                to: HouseMaterial::Wood,
+            };
+            reward.effect = AbilityEffect::RewardWoodenRenovation;
+            d.abilities.push(reward);
+        }
         CardId::AngryDuck => d.modifiers.push(Modifier::EndScore {
             rule: EndScoreRule::StoredFoodThresholds {
                 thresholds: &[1, 2, 3, 5, 8],
@@ -18872,6 +18883,11 @@ pub fn trigger_effect(
                 rewards,
             }
         }
+        AbilityEffect::RewardWoodenRenovation => Effect::ReceiveAndAwardPoints {
+            source: id,
+            goods: goods(&[(Good::Clay, 3)]),
+            bonus_points: ctx.farm_change.rooms_after * 3,
+        },
         AbilityEffect::KnightHarvest => {
             if ctx.card_facts.full_harvest_event_id.is_none() {
                 return Ok(None);

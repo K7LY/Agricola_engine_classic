@@ -366,10 +366,12 @@ pub enum RenovationRoute {
     #[default]
     NextMaterial,
     DirectToStone,
+    StoneToWood,
 }
 impl RenovationRoute {
     fn destination(self, from: HouseMaterial) -> Result<HouseMaterial, FarmError> {
         match (self, from) {
+            (Self::StoneToWood, HouseMaterial::Stone) => Ok(HouseMaterial::Wood),
             (Self::NextMaterial, HouseMaterial::Wood) => Ok(HouseMaterial::Clay),
             (Self::NextMaterial, HouseMaterial::Clay)
             | (Self::DirectToStone, HouseMaterial::Wood) => Ok(HouseMaterial::Stone),

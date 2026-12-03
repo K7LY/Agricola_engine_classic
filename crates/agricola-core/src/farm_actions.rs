@@ -2321,6 +2321,15 @@ impl Game {
         {
             return Some(source);
         }
+        if matches!(
+            plan,
+            FarmPlan::Renovate {
+                route: farm::RenovationRoute::StoneToWood
+            }
+        ) && source.copied.card == CardId::Altruist
+        {
+            return Some(source);
+        }
         if source.copied.card == CardId::AlternativeDesigner && context.wood_substitution.is_some()
         {
             return Some(source);
@@ -2667,11 +2676,30 @@ impl Game {
             })
     }
 
+    fn altruist_source(&self, player: usize) -> Option<crate::occupation_sources::RuleSource> {
+        self.state
+            .card_table
+            .rule_source(player, CardId::Altruist)
+            .filter(|source| self.source_uses(source.use_key()) < 2)
+    }
+
     fn validate_renovation_permission(
         &self,
         player: usize,
         plan: &FarmPlan,
-    ) -> Result<(), RuleError> {
+    ) -> Result<Option<crate::occupation_sources::RuleSource>, RuleError> {
+        if matches!(
+            plan,
+            FarmPlan::Renovate {
+                route: farm::RenovationRoute::StoneToWood
+            }
+        ) {
+            return self.altruist_source(player).map(Some).ok_or_else(|| {
+                RuleError::InvalidFarmPlan(
+                    "stone to wood renovation requires an unused Altruist action".into(),
+                )
+            });
+        }
         if matches!(
             plan,
             FarmPlan::Renovate {
@@ -2692,7 +2720,7 @@ impl Game {
                 ));
             }
         }
-        Ok(())
+        Ok(None)
     }
 
     pub(crate) fn simple_farm_plans(&self, player: usize) -> Vec<FarmPlan> {
@@ -2705,6 +2733,13 @@ impl Game {
         {
             plans.push(FarmPlan::Renovate {
                 route: crate::farm::RenovationRoute::DirectToStone,
+            });
+        }
+        if actor.farm.material() == farm::HouseMaterial::Stone
+            && self.altruist_source(player).is_some()
+        {
+            plans.push(FarmPlan::Renovate {
+                route: farm::RenovationRoute::StoneToWood,
             });
         }
         plans
@@ -3576,7 +3611,8 @@ impl Game {
                             "stale card cultivation activation".into(),
                         ));
                     }
-                    self.validate_renovation_permission(pending.player, &fact.plan)?;
+                    let altruist =
+                        self.validate_renovation_permission(pending.player, &fact.plan)?;
                     let current_plow = self.validate_plow_source(
                         pending.player,
                         &pending.space,
@@ -3623,6 +3659,9 @@ impl Game {
                         &fact.plan,
                         pending.granted_action.as_ref(),
                     )?;
+                    if let Some(source) = altruist {
+                        self.record_source_use(source.use_key(), Some(pending.work_turn_event_id))?;
+                    }
                     if let Some(source) = fact.plow_source {
                         self.commit_plow_use(source)?;
                     }
@@ -4355,6 +4394,71 @@ mod tests {
                 .iter()
                 .any(|c| c.plan == direct)
         );
+    }
+
+    #[test]
+    fn pi_altruist_last_reverse_renovation_pays_per_room_and_triggers_home_garden() {
+        use crate::farm::RenovationRoute;
+        let space = "renovate_then_improvement";
+        let mut game = cost_reduction_fixture(
+            goods(&[(Good::Wood, 3), (Good::Reed, 1)]),
+            &[CardId::Altruist, CardId::HomeGarden],
+        );
+        let stone = Farm::new()
+            .plan(FarmPlan::Build {
+                rooms: vec![CellId::new(2, 0).unwrap()],
+                stables: vec![],
+            })
+            .unwrap()
+            .0
+            .plan(FarmPlan::Renovate {
+                route: RenovationRoute::DirectToStone,
+            })
+            .unwrap()
+            .0;
+        game.state.players[0].farm = stone.clone();
+        let source = game
+            .state
+            .card_table
+            .rule_source(0, CardId::Altruist)
+            .unwrap();
+        game.record_source_use(source.use_key(), None).unwrap();
+        game.state.spaces.push(round_space(space));
+        start(&mut game, space);
+        let plan = FarmPlan::Renovate {
+            route: RenovationRoute::StoneToWood,
+        };
+        let command = game.legal_actions().into_iter().find(|cmd|
+            matches!(cmd, Command::ChooseFarm { plan: selected, .. } if selected == &plan)
+        ).expect("last available renovation");
+        game.apply("reverse", command).unwrap();
+        for step in 0..100 {
+            if game
+                .legal_actions()
+                .contains(&Command::FinishAction { player: 0 })
+            {
+                break;
+            }
+            let command = game.recommend().unwrap();
+            game.apply(&format!("reverse-{step}"), command).unwrap();
+        }
+        assert_eq!(game.state.players[0].farm.material(), HouseMaterial::Wood);
+        assert_eq!(game.state.players[0].inventory, goods(&[(Good::Clay, 3)]));
+        assert_eq!(game.calculate_outcome().scores[0].cards, 9);
+        assert_eq!(
+            game.state
+                .card_table
+                .reservations()
+                .filter(|r| r.source == CardId::HomeGarden)
+                .count(),
+            3
+        );
+        assert_eq!(game.source_uses(source.use_key()), 2);
+        let mut restored: Game =
+            serde_json::from_slice(&serde_json::to_vec(&game).unwrap()).unwrap();
+        restored.state.players[0].farm = stone;
+        assert!(!restored.simple_farm_plans(0).contains(&plan));
+        assert!(restored.validate_renovation_permission(0, &plan).is_err());
     }
 
     #[test]
