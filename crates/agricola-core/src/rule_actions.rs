@@ -30503,6 +30503,86 @@ mod tests {
     }
 
     #[test]
+    fn fr_head_of_the_revolution_rewards_the_next_completion_alongside_ebony_shoe() {
+        use crate::farm::{CellId, FarmPlan};
+
+        let head = CardId::HeadOfTheRevolution;
+        let shoe = CardId::EbonyShoe;
+        let mut game = fixture(0, [vec![head, shoe], vec![], vec![], vec![], vec![]]);
+        activate(&mut game, 0, shoe);
+        let last = CellId::new(4, 2).unwrap();
+        for player in [1, 2] {
+            let farm = &mut game.state.players[player].farm;
+            let cells = farm
+                .empty_cells()
+                .into_iter()
+                .filter(|&cell| player == 2 || cell != last)
+                .collect();
+            *farm = farm
+                .plan(FarmPlan::Plow {
+                    source: PlowSource::Ordinary,
+                    cells,
+                })
+                .unwrap()
+                .0;
+        }
+        game.state.round = 11;
+        let before_wood = game.state.players[0].inventory[&Good::Wood];
+        apply(
+            &mut game,
+            Command::Place {
+                player: 0,
+                worker: 0,
+                space: "occupation".into(),
+            },
+        );
+        extra_card_play_select(&mut game, head);
+        finish_retention_take(&mut game);
+        assert_eq!(
+            game.state.players[0].inventory[&Good::Wood],
+            before_wood + 2
+        );
+
+        apply(
+            &mut game,
+            Command::Place {
+                player: 1,
+                worker: 0,
+                space: "plow_field".into(),
+            },
+        );
+        let last_plow = |game: &Game| {
+            game.legal_actions()
+                .into_iter()
+                .find(|command| match command {
+                    Command::ChooseFarm {
+                        player: 1,
+                        plan: FarmPlan::Plow { cells, .. },
+                        ..
+                    } => cells.as_slice() == [last],
+                    _ => false,
+                })
+        };
+        until(&mut game, |game| last_plow(game).is_some());
+        let plow = last_plow(&game).unwrap();
+        apply(&mut game, plow);
+        finish_retention_take(&mut game);
+        let awards: BTreeSet<_> = game
+            .state
+            .lifecycle_trace
+            .iter()
+            .filter_map(|event| match event.result.as_ref()? {
+                LifecycleResult::CardPoints {
+                    source,
+                    bonus_points: 3,
+                } => Some((source.card, event.actor?)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(awards, BTreeSet::from([(head, 1), (shoe, 1)]));
+    }
+
+    #[test]
     fn fl_ebony_shoe_rewards_only_the_next_farm_completed_by_plowing_or_a_card_site() {
         use crate::farm::{CellId, FarmPlan};
         let shoe = CardId::EbonyShoe;

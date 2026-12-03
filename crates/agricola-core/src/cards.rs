@@ -5082,7 +5082,7 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
         CardId::Recluse => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::Necklace => (CardKind::MinorImprovement, goods(&[(Stone, 1)]), 1, 0),
         CardId::AnimalWelfarist => (CardKind::Occupation, Inventory::new(), 0, 0),
-        CardId::DoveHunter | CardId::ParquetSetter => {
+        CardId::DoveHunter | CardId::HeadOfTheRevolution | CardId::ParquetSetter => {
             (CardKind::Occupation, Inventory::new(), 0, 0)
         }
         CardId::OldMaster => (CardKind::Occupation, Inventory::new(), 0, 0),
@@ -10028,6 +10028,7 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
         | CardId::Barge
         | CardId::Game
         | CardId::CloisterRuins
+        | CardId::HeadOfTheRevolution
         | CardId::GrainSpeculator => {}
         CardId::Fireplace2
         | CardId::Fireplace3
@@ -17392,6 +17393,7 @@ pub fn on_play_with_facts(
     if matches!(
         id,
         CardId::EbonyShoe
+            | CardId::HeadOfTheRevolution
             | CardId::HumbleFarmboy
             | CardId::AnimalHolder
             | CardId::TileMaker

@@ -2524,7 +2524,7 @@ impl Game {
         {
             self.undo = None;
         }
-        let ebony_race = self.ebony_shoe_contenders();
+        let farm_completion_races = self.farm_completion_races();
         let previous_courtyard = self.occupied_beguine_courtyard();
         let previous_lease = self.state.card_table.occupation_lease();
         let previous_feeding_order = self.feeding_order();
@@ -2992,8 +2992,8 @@ impl Game {
             self.collect_farm_site_food(&events, lifecycle_start)?;
             self.reconcile_backyard_residences()?;
             self.queue_courtyard_adults(previous_courtyard, &events, lifecycle_start)?;
-            if let Some(contenders) = ebony_race {
-                self.award_ebony_shoe(contenders, &events, lifecycle_start)?;
+            if let Some(races) = farm_completion_races {
+                self.award_farm_completion(races, &events, lifecycle_start)?;
             }
         }
         let current_round_action_space = self
