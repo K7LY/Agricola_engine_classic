@@ -42,6 +42,9 @@ pub enum PhaseGuestDestination {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum EffectOption {
+    HoldBackpacker {
+        worker: WorkerRef,
+    },
     TradeAtMarketSquare {
         trade: MarketTrade,
     },
@@ -232,6 +235,9 @@ pub enum EffectOption {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum TimingEffect {
+    HoldBackpacker {
+        people: Vec<WorkerRef>,
+    },
     TradeAtMarketSquare {
         trades: Vec<MarketTrade>,
     },
@@ -1462,6 +1468,9 @@ impl HandBinding {
 }
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum TimingChildEffect {
+    HoldBackpacker {
+        worker: WorkerRef,
+    },
     TradeAtMarketSquare {
         trade: MarketTrade,
     },
@@ -3513,6 +3522,7 @@ impl Game {
     }
     fn terminal_effect_available(&self, player: usize, effect: &Effect) -> bool {
         match effect {
+            Effect::HoldBackpacker => !self.backpacker_people(player).is_empty(),
             Effect::DistributeVirtuousFences => self.can_distribute_virtuous_fences(player),
             Effect::WithdrawPlantedCrops { .. } => !self.fish_farm_crop_sites(player).is_empty(),
             Effect::StorehouseStock { operation, .. } => {
@@ -8178,6 +8188,9 @@ impl Game {
                             .expect("applicable visitor");
                         TimingEffect::MoveToBothy { worker, crop }
                     }
+                    Effect::HoldBackpacker => TimingEffect::HoldBackpacker {
+                        people: self.backpacker_people(candidate.owner),
+                    },
                     Effect::RowToFishing => TimingEffect::RowToFishing {
                         people: self.row_boat_people(candidate.owner),
                     },
@@ -13569,6 +13582,17 @@ impl Game {
                 )
             }
             (Effect::MoveToBothy, Some(_)) => return Err(invalid("Bothy moves the acting person")),
+            (Effect::HoldBackpacker, Some(EffectOption::HoldBackpacker { worker }))
+                if self.backpacker_people(player).contains(worker) =>
+            {
+                (
+                    vec![],
+                    None,
+                    None,
+                    Some(TimingChildEffect::HoldBackpacker { worker: *worker }),
+                    None,
+                )
+            }
             (Effect::RowToFishing, Some(EffectOption::RowToFishing { worker }))
                 if self.row_boat_people(player).contains(worker) =>
             {
@@ -14243,6 +14267,7 @@ impl Game {
                     TimingChildEffect::SelectMoochPeer { .. } => "mooch-selection",
                     TimingChildEffect::RowToFishing { .. }
                     | TimingChildEffect::MoveToBothy { .. } => "worker-move",
+                    TimingChildEffect::HoldBackpacker { .. } => "backpacker-stay",
                     TimingChildEffect::PlaceRoomMarker { .. } => "room-marker-place",
                     TimingChildEffect::PlaceStreetChansonnierPerson { .. } => "worker-place",
                     TimingChildEffect::AwardPoints { .. } => "bonus-points",
@@ -14436,6 +14461,14 @@ impl Game {
                     lot: lot.clone(),
                 },
                 TimingChildEffect::MoveToBothy { worker } => LifecycleEffect::MoveToBothy {
+                    source: AbilityReceiptSource {
+                        key,
+                        source: binding.source,
+                        trigger_event_id: trigger.event_id,
+                    },
+                    worker: *worker,
+                },
+                TimingChildEffect::HoldBackpacker { worker } => LifecycleEffect::HoldBackpacker {
                     source: AbilityReceiptSource {
                         key,
                         source: binding.source,
@@ -15115,6 +15148,17 @@ impl Game {
                             .ok_or_else(|| invalid("rower lost its place"))?,
                         to: "fishing".into(),
                     },
+                    TimingChildEffect::HoldBackpacker { worker } => {
+                        let space = self.state.players[player]
+                            .person_location(*worker)
+                            .and_then(Clone::clone)
+                            .ok_or_else(|| invalid("Backpacker lost its action space"))?;
+                        LifecycleSubject::Worker {
+                            worker: *worker,
+                            from: space.clone(),
+                            to: space,
+                        }
+                    }
                     TimingChildEffect::PlaceStreetChansonnierPerson { worker } => {
                         LifecycleSubject::Worker {
                             worker: *worker,
@@ -15915,6 +15959,13 @@ impl Game {
                         player: timing.player,
                         key: choice.key,
                         option: EffectOption::RemodelBeforeRenovation { choice: *remodel },
+                    }));
+                }
+                TimingEffect::HoldBackpacker { people } => {
+                    actions.extend(people.iter().map(|&worker| Command::ChooseEffectOption {
+                        player: timing.player,
+                        key: choice.key,
+                        option: EffectOption::HoldBackpacker { worker },
                     }));
                 }
                 TimingEffect::RowToFishing { people } => {

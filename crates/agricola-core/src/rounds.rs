@@ -79,6 +79,15 @@ impl FamilyGrowthFact {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum LifecycleResult {
+    BackpackerStayed {
+        worker: WorkerRef,
+        space: String,
+    },
+    BackpackerResolved {
+        worker: WorkerRef,
+        space: String,
+        begging: bool,
+    },
     MovedToBothy {
         source: AbilityReceiptSource,
         person: WorkerIdentity,
@@ -1068,6 +1077,8 @@ pub(crate) struct HarvestSkipFact {
 }
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub(crate) struct RoundContext {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    backpacker: Option<BackpackerStay>,
     pub(crate) late_sleep: Vec<crate::late_sleep::LateSleepDecision>,
     pub(crate) action_space_claim: Option<crate::action_space_claims::ActionSpaceClaim>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -1106,6 +1117,13 @@ pub(crate) struct RoundContext {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub(crate) draisine_placements: Vec<crate::draisine::DraisinePlacement>,
 }
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct BackpackerStay {
+    source: RuleSource,
+    worker: WorkerRef,
+    space: String,
+}
 /// Scope belongs to a breeding opportunity, not a global round flag.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
@@ -1128,6 +1146,13 @@ pub(crate) struct PastureReceiptPlacement {
 }
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) enum LifecycleEffect {
+    HoldBackpacker {
+        source: AbilityReceiptSource,
+        worker: WorkerRef,
+    },
+    ResolveBackpacker {
+        stay: BackpackerStay,
+    },
     TradeAtMarketSquare {
         source: AbilityReceiptSource,
         player: usize,
@@ -3891,6 +3916,7 @@ impl Game {
         changed
     }
     fn plan_next_round(&mut self) -> Result<(), RuleError> {
+        let backpacker = self.state.round_context.backpacker.take();
         let coffee = self.coffee_next_round_turn();
         self.state.round += 1;
         let r = self.state.round;
@@ -3903,6 +3929,7 @@ impl Game {
         let refill = self.operation("replenish-phase", Some(round.event_id))?;
         let work = self.operation("work-phase", Some(round.event_id))?;
         self.state.round_context = RoundContext {
+            backpacker: None,
             late_sleep: vec![],
             action_space_claim: None,
             comic_shop_visits: self
@@ -3995,6 +4022,9 @@ impl Game {
             LifecycleEffect::Replenish,
         ));
         Self::queue_boundary(&mut queue, Phase::Replenish, r, &refill, Boundary::End);
+        if let Some(stay) = backpacker {
+            self.queue_backpacker_replay(&mut queue, stay, &work, Phase::Replenish)?;
+        }
         queue.push_back(LifecycleStep::new(
             Phase::Work,
             r,
@@ -4053,6 +4083,110 @@ impl Game {
             }
         }
         Ok(())
+    }
+
+    pub(crate) fn backpacker_people(&self, player: usize) -> Vec<WorkerRef> {
+        let actor = &self.state.players[player];
+        actor
+            .family_worker_indexes()
+            .filter_map(|index| {
+                let worker = WorkerRef::Family { index };
+                let space = actor.person_location(worker)?.as_deref()?;
+                self.state
+                    .spaces
+                    .iter()
+                    .any(|board| {
+                        board.id == space
+                            && board.source == crate::action_spaces::ActionSpaceSource::Board
+                    })
+                    .then_some(worker)
+            })
+            .collect()
+    }
+
+    fn queue_backpacker_replay(
+        &mut self,
+        queue: &mut VecDeque<LifecycleStep>,
+        stay: BackpackerStay,
+        cause: &OperationRef,
+        phase: Phase,
+    ) -> Result<(), RuleError> {
+        let replay = self.operation("backpacker-replay", Some(cause.event_id))?;
+        queue.push_back(LifecycleStep::new(
+            phase,
+            self.state.round,
+            &replay,
+            None,
+            Some(stay.source.user()),
+            LifecycleEffect::ResolveBackpacker { stay },
+        ));
+        Ok(())
+    }
+
+    fn replay_backpacker(&mut self, stay: BackpackerStay) -> Result<LifecycleResult, RuleError> {
+        let BackpackerStay {
+            source,
+            worker,
+            space,
+        } = stay;
+        let player = source.user();
+        let present = self.state.players[player]
+            .person_location(worker)
+            .is_some_and(|from| from.as_ref() == Some(&space));
+        let board = self
+            .state
+            .spaces
+            .iter()
+            .find(|candidate| candidate.id == space && candidate.implementation.usable())
+            .cloned();
+        let legal = present
+            && !self.state.round.is_multiple_of(2)
+            && (self.printed_space_action_available(player, worker, &space)
+                || self.marked_space_bake_available(player, &space));
+        let replay = board
+            .filter(|board| {
+                legal
+                    && (board.refill.is_empty()
+                        || !board.accumulation.is_empty()
+                        || space == "p5_build_room_or_traveling_players")
+            })
+            .and_then(|board| {
+                self.action_space_fee(player, &space)
+                    .ok()
+                    .map(|fee| (board, fee))
+            });
+        let begging = replay.is_none();
+        if let Some((board, fee)) = replay {
+            let turn = self.allocate_id()?;
+            let placement = self.allocate_id()?;
+            let suspended = std::mem::take(&mut self.state.lifecycle);
+            self.begin_action_resolution(
+                WorkerPlacement { player, worker },
+                board,
+                None,
+                fee,
+                PendingCompletion::DeferredBoardAction,
+                None,
+                Some((turn, placement)),
+            )?;
+            self.state
+                .pending
+                .as_mut()
+                .expect("deferred board action")
+                .suspended_lifecycle = suspended;
+        } else {
+            self.receive_begging(player, crate::begging::BeggingOrigin::Other, 1)?;
+            if present {
+                *self.state.players[player]
+                    .person_location_mut(worker)
+                    .expect("present Backpacker family member") = None;
+            }
+        }
+        Ok(LifecycleResult::BackpackerResolved {
+            worker,
+            space,
+            begging,
+        })
     }
 
     pub(crate) fn advance_rounds(&mut self) -> Result<(), RuleError> {
@@ -4677,6 +4811,30 @@ impl Game {
                     worker,
                     from,
                 });
+            }
+            LifecycleEffect::HoldBackpacker { source, worker } => {
+                let player = source.source.user();
+                if !self.ability_payment_active(player, &source)
+                    || !self.backpacker_people(player).contains(&worker)
+                    || self.state.round_context.backpacker.is_some()
+                {
+                    return Err(RuleError::InvalidDecision(
+                        "Backpacker must keep one placed family member".into(),
+                    ));
+                }
+                let space = self.state.players[player]
+                    .person_location(worker)
+                    .and_then(|space| space.clone())
+                    .expect("placed Backpacker worker");
+                self.state.round_context.backpacker = Some(BackpackerStay {
+                    source: source.source,
+                    worker,
+                    space: space.clone(),
+                });
+                step.event.result = Some(LifecycleResult::BackpackerStayed { worker, space });
+            }
+            LifecycleEffect::ResolveBackpacker { stay } => {
+                step.event.result = Some(self.replay_backpacker(stay)?)
             }
             LifecycleEffect::PlaceRoomMarker { source, room } => {
                 self.commit_room_marker(&source, room)?;
@@ -6978,6 +7136,16 @@ impl Game {
                     .map(|space| LifecycleResult::HideRound { space });
             }
             LifecycleEffect::ReturnWorker { player, worker } => {
+                if self
+                    .state
+                    .round_context
+                    .backpacker
+                    .as_ref()
+                    .is_some_and(|stay| stay.source.user() == player && stay.worker == worker)
+                {
+                    self.refresh_lifecycle_state();
+                    return Ok(());
+                }
                 let from = self.state.players[player]
                     .person_location_mut(worker)
                     .expect("queued person exists")
@@ -7704,6 +7872,11 @@ impl Game {
                     Some(LifecycleResult::ActionSpaceGoodsPlacement { goods, space });
             }
             LifecycleEffect::EndRound => {
+                if self.state.round == 14
+                    && let Some(stay) = self.state.round_context.backpacker.take()
+                {
+                    step.event.result = Some(self.replay_backpacker(stay)?);
+                }
                 self.expire_homo_ludens_space();
                 for (index, player) in self.state.players.iter_mut().enumerate() {
                     let skipped = self.state.round_context.harvest_skips.iter().any(|fact| {
@@ -9539,6 +9712,77 @@ mod tests {
             player.workers.fill(Some("forest".into()));
         }
         game
+    }
+    #[test]
+    fn pi_backpacker_replays_after_replenishment_or_returns_with_one_begging() {
+        for (space, succeeds) in [("forest", true), ("build_rooms_or_stables", false)] {
+            let card = CardId::Backpacker;
+            let mut game = work_end_fixture(2, 0);
+            game.state.card_table =
+                CardTable::new([vec![card], vec![], vec![], vec![], vec![]]).unwrap();
+            let prepared = game
+                .state
+                .card_table
+                .prepare_play(
+                    0,
+                    card,
+                    &Inventory::new(),
+                    CostChoice::Resources,
+                    Some(0),
+                    2,
+                )
+                .unwrap();
+            let id = game.allocate_id().unwrap();
+            game.state.card_table.commit_play(prepared, id).unwrap();
+            game.state.players[0].inventory.clear();
+            game.state.players[0].workers[0] = Some(space.into());
+            game.state.spaces.iter_mut().find(|board| board.id == "forest").unwrap().accumulation.clear();
+            run_until(&mut game, "backpacker-stay", |game| {
+                game.timing_observation().is_some_and(|timing| {
+                    timing
+                        .choices
+                        .iter()
+                        .any(|choice| choice.source_card == card)
+                })
+            });
+            let select = game
+                .legal_actions()
+                .into_iter()
+                .find(|command| {
+                    matches!(
+                        command,
+                        Command::ChooseEffectOption {
+                            option: EffectOption::HoldBackpacker {
+                                worker: WorkerRef::Family { index: 0 }
+                            },
+                            ..
+                        }
+                    )
+                })
+                .unwrap();
+            game.apply("backpacker-select", select).unwrap();
+            run_until(&mut game, "backpacker-replay", |game| {
+                game.state.round == 3
+                    && game.state.phase == Phase::Work
+                    && game.state.pending.is_none()
+                    && game.state.lifecycle.is_empty()
+            });
+            assert_eq!(
+                game.state.players[0].workers[0].as_deref(),
+                succeeds.then_some(space)
+            );
+            assert_eq!(
+                game.state.players[0].inventory.get(&Good::Wood).copied(),
+                succeeds.then_some(3)
+            );
+            assert_eq!(game.state.players[0].begging, u32::from(!succeeds));
+            assert!(
+                game.state
+                    .trace
+                    .iter()
+                    .all(|event| event.stage != Stage::WorkerPlaceBody)
+            );
+        }
     }
     fn finish_next_round_start(game: &mut Game, prefix: &str) {
         for player in &mut game.state.players {
