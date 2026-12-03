@@ -212,6 +212,10 @@ pub enum TimingEffect {
         choices: Vec<crate::matched_accumulation::AccumulationChoice>,
     },
     RevealNextRoundForOwner,
+    MoveToBothy {
+        worker: WorkerRef,
+        crop: Good,
+    },
     RowToFishing {
         people: Vec<WorkerRef>,
     },
@@ -1352,6 +1356,9 @@ impl HandBinding {
 }
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum TimingChildEffect {
+    MoveToBothy {
+        worker: WorkerRef,
+    },
     RevealNextRoundForOwner,
     RowToFishing {
         worker: WorkerRef,
@@ -5915,6 +5922,7 @@ impl Game {
                                 && s.refill.get(&Good::Stone).is_some_and(|&n| n > 0)
                         })
                     }),
+                    Effect::MoveToBothy => self.bothy_visitor(owner, operation_event_id).is_some(),
                     Effect::RowToFishing => !self.row_boat_people(owner).is_empty(),
                     Effect::UseSpaceAfterHarvest { cost, .. } => {
                         !self.ice_skate_spaces(owner, cost).is_empty()
@@ -7597,6 +7605,12 @@ impl Game {
                             .fishing_claim_food(candidate.owner, source, source_activation_event_id)
                             .expect("applicable Fishing claim"),
                     },
+                    Effect::MoveToBothy => {
+                        let (worker, crop) = self
+                            .bothy_visitor(candidate.owner, frame.context.operation.event_id)
+                            .expect("applicable visitor");
+                        TimingEffect::MoveToBothy { worker, crop }
+                    }
                     Effect::RowToFishing => TimingEffect::RowToFishing {
                         people: self.row_boat_people(candidate.owner),
                     },
@@ -12090,6 +12104,19 @@ impl Game {
                 None,
             ),
             (Effect::PlaceRoomMarker { .. }, _) => return Err(invalid("select an eligible room")),
+            (Effect::MoveToBothy, None) => {
+                let (worker, crop) = self
+                    .bothy_visitor(player, frame.context.operation.event_id)
+                    .ok_or_else(|| invalid("the acting person has left the plowing space"))?;
+                (
+                    vec![(player, goods(&[(crop, 1)]))],
+                    None,
+                    None,
+                    Some(TimingChildEffect::MoveToBothy { worker }),
+                    None,
+                )
+            }
+            (Effect::MoveToBothy, Some(_)) => return Err(invalid("Bothy moves the acting person")),
             (Effect::RowToFishing, Some(EffectOption::RowToFishing { worker }))
                 if self.row_boat_people(player).contains(worker) =>
             {
@@ -12725,6 +12752,7 @@ impl Game {
                     }
                     | TimingChildEffect::PawnImprovement { .. }
                     | TimingChildEffect::RowToFishing { .. }
+                    | TimingChildEffect::MoveToBothy { .. }
             )
         )
         .then(|| steps.split_off(receipts_start));
@@ -12749,7 +12777,8 @@ impl Game {
                     TimingChildEffect::MatureWine { .. } => "goods-convert",
                     TimingChildEffect::VillageSchoolDiscount { .. } => "discard-hand-card",
                     TimingChildEffect::SelectMoochPeer { .. } => "mooch-selection",
-                    TimingChildEffect::RowToFishing { .. } => "worker-move",
+                    TimingChildEffect::RowToFishing { .. }
+                    | TimingChildEffect::MoveToBothy { .. } => "worker-move",
                     TimingChildEffect::PlaceRoomMarker { .. } => "room-marker-place",
                     TimingChildEffect::AwardPoints { .. } => "bonus-points",
                     TimingChildEffect::PayPlayerFoodForPoints { .. } => "goods-transfer",
@@ -12917,6 +12946,14 @@ impl Game {
                         trigger_event_id: trigger.event_id,
                     },
                     lot: lot.clone(),
+                },
+                TimingChildEffect::MoveToBothy { worker } => LifecycleEffect::MoveToBothy {
+                    source: AbilityReceiptSource {
+                        key,
+                        source: binding.source,
+                        trigger_event_id: trigger.event_id,
+                    },
+                    worker: *worker,
                 },
                 TimingChildEffect::RowToFishing { worker } => LifecycleEffect::RowToFishing {
                     source: AbilityReceiptSource {
@@ -13466,6 +13503,14 @@ impl Game {
                     continue;
                 }
                 step.event.subject = Some(match &child_effect {
+                    TimingChildEffect::MoveToBothy { worker } => LifecycleSubject::Worker {
+                        worker: *worker,
+                        from: self.state.players[player]
+                            .person_location(*worker)
+                            .and_then(Clone::clone)
+                            .ok_or_else(|| invalid("Bothy visitor lost its place"))?,
+                        to: CardId::GardenersBothy.source_id().into(),
+                    },
                     TimingChildEffect::RowToFishing { worker } => LifecycleSubject::Worker {
                         worker: *worker,
                         from: self.state.players[player]
@@ -14442,6 +14487,7 @@ impl Game {
                 | TimingEffect::ExtraBreeding { .. }
                 | TimingEffect::CollectTravelingFood { .. }
                 | TimingEffect::CollectGrowthFood { .. }
+                | TimingEffect::MoveToBothy { .. }
                 | TimingEffect::TakeFirstWorkTurn { .. }
                 | TimingEffect::RevealNextRoundForOwner
                 | TimingEffect::RevealFutureRoundActions
@@ -22814,6 +22860,68 @@ mod tests {
         finish_retention_take(&mut game);
         assert!(game.state.card_table.owned(0).unwrap().contains(&garden));
         assert_eq!(game.stored_good_remaining(source, Good::Stone), 1);
+    }
+
+    #[test]
+    fn pi_gardeners_bothy_frees_each_plowing_space_but_keeps_the_person_at_work() {
+        let card = CardId::GardenersBothy;
+        for (space, crop) in [
+            ("plow_field", Good::Grain),
+            ("plow_and_sow", Good::Vegetable),
+        ] {
+            let mut game = fixture(0, [vec![card], vec![], vec![], vec![], vec![]]);
+            activate(&mut game, 0, card);
+            crate::set_current_round_space_for_test(&mut game, space);
+            game.state.players[0].inventory.clear();
+            let worker = WorkerRef::Family { index: 0 };
+            apply(
+                &mut game,
+                Command::Place {
+                    player: 0,
+                    worker: 0,
+                    space: space.into(),
+                },
+            );
+            for _ in 0..100 {
+                if game
+                    .timing_observation()
+                    .is_some_and(|o| o.choices.iter().any(|c| c.source_card == card))
+                {
+                    break;
+                }
+                let command = game.recommend().expect("plowing continues");
+                apply(&mut game, command);
+            }
+            let timing = game.timing_observation().unwrap();
+            let choice = timing
+                .choices
+                .iter()
+                .find(|c| c.source_card == card)
+                .unwrap();
+            assert_eq!(choice.effect, TimingEffect::MoveToBothy { worker, crop });
+            let mut declined = game.clone();
+            finish_retention_take(&mut declined);
+            assert_eq!(declined.state.players[0].workers[0].as_deref(), Some(space));
+            assert_eq!(declined.state.players[0].inventory.get(&crop), None);
+            apply(
+                &mut game,
+                Command::ChooseEffect {
+                    player: 0,
+                    key: choice.key,
+                },
+            );
+            finish_retention_take(&mut game);
+            let game: Game = serde_json::from_slice(&serde_json::to_vec(&game).unwrap()).unwrap();
+            assert_eq!(game.state.players[0].inventory.get(&crop), Some(&1));
+            assert!(game.space_occupants(space).is_empty());
+            assert_eq!(game.person_on_card(0, worker).unwrap().card, card);
+            assert!(game.require_available_person(0, worker).is_err());
+            assert!(game.legal_actions().contains(&Command::Place {
+                player: 1,
+                worker: 0,
+                space: space.into()
+            }));
+        }
     }
 
     #[test]

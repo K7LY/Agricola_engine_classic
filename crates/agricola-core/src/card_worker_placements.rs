@@ -188,6 +188,29 @@ impl Game {
             })?;
         Ok((source, points))
     }
+    pub(crate) fn bothy_visitor(&self, player: usize, action_id: u64) -> Option<(WorkerRef, Good)> {
+        let pending = self.state.pending.as_ref()?;
+        if pending.action_event_id != action_id || pending.player != player {
+            return None;
+        }
+        let crop = match pending.space.as_str() {
+            "plow_field" => Good::Grain,
+            "plow_and_sow" => Good::Vegetable,
+            _ => return None,
+        };
+        let worker = pending.action_use.placement.map(|p| p.worker).or_else(|| {
+            pending
+                .action_use
+                .movement
+                .as_ref()
+                .map(|m| WorkerRef::Family { index: m.worker })
+        })?;
+        (self.state.players[player]
+            .person_location(worker)?
+            .as_deref()
+            == Some(pending.space.as_str()))
+        .then_some((worker, crop))
+    }
     pub(crate) fn person_on_card(
         &self,
         player: usize,
@@ -227,23 +250,24 @@ impl Game {
             if event.round != self.state.round || event.boundary.is_some() {
                 return None;
             }
-            match event.result.as_ref()? {
+            let (source, placed) = match event.result.as_ref()? {
+                LifecycleResult::MovedToBothy { source, person } => (source.source, *person),
                 LifecycleResult::CardWorkerPlacement {
                     source,
                     person: placed,
                     ..
-                } if source.user() == player
-                    && (*placed == person || Some(*placed) == admitted_resident) =>
-                {
-                    let physical = source.physical();
-                    self.state.card_table.successful_plays().find(|played| {
-                        played.card == physical.card
-                            && played.owner == physical.owner
-                            && played.event_id == physical.activation_event_id
-                    })
-                }
-                _ => None,
+                } => (*source, *placed),
+                _ => return None,
+            };
+            if source.user() != player || (placed != person && Some(placed) != admitted_resident) {
+                return None;
             }
+            let physical = source.physical();
+            self.state.card_table.successful_plays().find(|played| {
+                played.card == physical.card
+                    && played.owner == physical.owner
+                    && played.event_id == physical.activation_event_id
+            })
         })
     }
     pub(crate) fn place_person_on_card(

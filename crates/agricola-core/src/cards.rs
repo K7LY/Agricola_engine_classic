@@ -1123,6 +1123,7 @@ pub enum AbilityEffect {
     RetainOneAnimalOrResource,
     BankOneStone,
     RowToFishing,
+    MoveToBothy,
     CollectDisasterDues,
     ExtraOffspringFromPlantedGrain,
     RewardDairyAnimalLeader,
@@ -3746,6 +3747,12 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
             goods(&[(Wood, 1), (Clay, 2)]),
             0,
             0,
+        ),
+        CardId::GardenersBothy => (
+            CardKind::MinorImprovement,
+            goods(&[(Wood, 2), (Reed, 1)]),
+            0,
+            1,
         ),
         CardId::Retirement => (CardKind::MinorImprovement, Inventory::new(), 1, 1),
         CardId::AngryDuck | CardId::LandscapeDesign => {
@@ -7711,6 +7718,18 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
         CardId::LandscapeDesign => d.modifiers.push(Modifier::EndScore {
             rule: EndScoreRule::IsolatedFields,
         }),
+        CardId::GardenersBothy => {
+            let mut move_person = ability(
+                Target::ActionUse,
+                Selector::OwnerActionSpaceAny {
+                    spaces: vec!["plow_field", "plow_and_sow"],
+                },
+                vec![],
+            );
+            move_person.execution = Execution::Optional;
+            move_person.effect = AbilityEffect::MoveToBothy;
+            d.abilities.push(move_person);
+        }
         CardId::ChiselMaker => {
             let mut wood = ability(Target::Round, Selector::Owner, vec![]);
             wood.trigger.boundary = Boundary::Start;
@@ -14386,6 +14405,7 @@ pub enum Effect {
     },
     ScheduleTowheadGrowth,
     RowToFishing,
+    MoveToBothy,
     CollectDisasterDues,
     ChooseSpittoonNeighbor,
     StoreFutureFood,
@@ -18147,6 +18167,7 @@ pub fn trigger_effect(
                 amount,
             }
         }
+        AbilityEffect::MoveToBothy => Effect::MoveToBothy,
         AbilityEffect::RowToFishing => Effect::RowToFishing,
         AbilityEffect::Irrigate => Effect::Irrigate { source: id },
         AbilityEffect::HarvestWinterRoom => Effect::HarvestWinterRoom { source: id },

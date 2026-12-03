@@ -79,6 +79,10 @@ impl FamilyGrowthFact {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum LifecycleResult {
+    MovedToBothy {
+        source: AbilityReceiptSource,
+        person: WorkerIdentity,
+    },
     RowedToFishing {
         source: AbilityReceiptSource,
         worker: WorkerRef,
@@ -1049,6 +1053,10 @@ pub(crate) struct PastureReceiptPlacement {
 pub(crate) enum LifecycleEffect {
     RevealNextRoundForOwner {
         source: AbilityReceiptSource,
+    },
+    MoveToBothy {
+        source: AbilityReceiptSource,
+        worker: WorkerRef,
     },
     RowToFishing {
         source: AbilityReceiptSource,
@@ -4299,6 +4307,26 @@ impl Game {
                 step.event.result = Some(LifecycleResult::FutureRoundCards {
                     schedule: reveal.schedule,
                 });
+            }
+            LifecycleEffect::MoveToBothy { source, worker } => {
+                let player = source.source.user();
+                if source.card() != CardId::GardenersBothy
+                    || !self.ability_payment_active(player, &source)
+                    || self
+                        .bothy_visitor(player, source.trigger_event_id)
+                        .is_none_or(|(visitor, _)| visitor != worker)
+                {
+                    return Err(RuleError::InvalidDecision(
+                        "Bothy visitor is no longer on the action space".into(),
+                    ));
+                }
+                let person = self
+                    .worker_identity(player, worker)
+                    .expect("qualified visitor");
+                *self.state.players[player]
+                    .person_location_mut(worker)
+                    .expect("qualified visitor") = None;
+                step.event.result = Some(LifecycleResult::MovedToBothy { source, person });
             }
             LifecycleEffect::RowToFishing { source, worker } => {
                 let owner = source.source.user();
