@@ -8646,6 +8646,44 @@ mod tests {
     }
 
     #[test]
+    fn fr_timetable_pays_one_improvement_material_and_keeps_the_other_stock() {
+        let mut game = fixture();
+        let card = CardId::Timetable;
+        let paid = CardId::BakingTray;
+        game.state.card_table =
+            CardTable::new([vec![card, paid], vec![], vec![], vec![], vec![]]).unwrap();
+        setup_owned(&mut game, CardId::Fireplace2);
+        game.state.players[0].inventory.clear();
+        acquire_at(&mut game, "starting_player", card, CostChoice::Resources);
+        let source = game.state.card_table.rule_source(0, card).unwrap();
+        assert_eq!(game.stored_materials(source).unwrap().len(), 4);
+        assert!(
+            game.card_choices_for_card_at(0, "major_or_minor", CardId::Fireplace3)
+                .is_empty()
+        );
+        game.state.phase = Phase::WorkPhaseComplete;
+        game.state.current_player = None;
+        run_until(&mut game, |g| {
+            g.state.round == 2 && g.state.phase == Phase::Work && g.state.lifecycle.is_empty()
+        });
+        acquire_at(
+            &mut game,
+            "starting_player",
+            paid,
+            CostChoice::CardMaterials {
+                source,
+                goods: goods(&[(Good::Wood, 1)]),
+                base: Box::new(CostChoice::Resources),
+            },
+        );
+        assert!(game.state.players[0].inventory.is_empty());
+        assert_eq!(
+            game.stored_materials(source).unwrap(),
+            &goods(&[(Good::Clay, 1), (Good::Reed, 1), (Good::Stone, 1)])
+        );
+    }
+
+    #[test]
     fn fr_port_le_havre_exchanges_clay_only_after_actual_baking() {
         let mut game = fixture();
         let card = CardId::ThePortLeHavre;

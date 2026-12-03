@@ -4620,6 +4620,7 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
             (CardKind::MinorImprovement, goods(&[(Stone, 1)]), 0, 1)
         }
         CardId::Grotto => (CardKind::MinorImprovement, Inventory::new(), 2, 0),
+        CardId::Timetable => (CardKind::MinorImprovement, Inventory::new(), 0, 0),
         CardId::ThePortLeHavre => (CardKind::MinorImprovement, Inventory::new(), 0, 1),
         CardId::RockPyramid => (CardKind::MinorImprovement, Inventory::new(), 0, 0),
         CardId::PeasantsBoutique => (CardKind::MinorImprovement, Inventory::new(), 0, 3),
@@ -5306,7 +5307,9 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
             }
             CardId::AbandonedWillow => Prerequisite::EmptyPhysicalFields { minimum: 1 },
             CardId::Bathroom => Prerequisite::PhysicalFields { minimum: 1 },
-            CardId::Chocolade => Prerequisite::OwnedMajorImprovements { minimum: 1 },
+            CardId::Timetable | CardId::Chocolade => {
+                Prerequisite::OwnedMajorImprovements { minimum: 1 }
+            }
             CardId::EveningPrayer => Prerequisite::NoOccupations,
             CardId::FlatHill => Prerequisite::PlantedFields { minimum: 4 },
             CardId::FullBottomedWig => Prerequisite::InventoryGood {
@@ -12253,6 +12256,7 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
         | CardId::BarberShop
         | CardId::Camembert
         | CardId::Chocolade
+        | CardId::Timetable
         | CardId::CoffeeBreak
         | CardId::EncirclingWall
         | CardId::EveningPrayer
@@ -13320,6 +13324,12 @@ pub fn plan_play(
         let permitted = match source.card() {
             CardId::SodaProducer => {
                 is_well_improvement(id) && goods.len() == 1 && goods.contains_key(&Good::Stone)
+            }
+            CardId::Timetable => {
+                is_minor_improvement_for(id, ctx.owned_cards, ctx.farm)
+                    && goods
+                        .iter()
+                        .all(|(&good, &amount)| is_building_resource(good) && amount == 1)
             }
             CardId::GoodsFraudster => goods.keys().copied().all(is_building_resource),
             _ => false,
@@ -16428,6 +16438,17 @@ pub fn on_play_with_facts(
                 optional,
             })
             .collect());
+    }
+    if id == CardId::Timetable {
+        return Ok(vec![Effect::ReserveConstructionMaterials {
+            source: id,
+            goods: goods(&[
+                (Good::Wood, 1),
+                (Good::Clay, 1),
+                (Good::Reed, 1),
+                (Good::Stone, 1),
+            ]),
+        }]);
     }
     if id == CardId::Chocolade {
         return Ok(vec![Effect::ReserveOccupationFood {

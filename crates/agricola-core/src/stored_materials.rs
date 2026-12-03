@@ -151,6 +151,7 @@ impl Game {
         choices: &mut Vec<CostChoice>,
     ) {
         self.extend_soda_choices(player, card, choices);
+        self.extend_timetable_choices(player, card, choices);
         let Some(source) = self
             .state
             .card_table
@@ -188,6 +189,64 @@ impl Game {
             })
             .collect::<Vec<_>>();
         choices.extend(extras);
+    }
+
+    fn extend_timetable_choices(&self, player: usize, card: CardId, choices: &mut Vec<CostChoice>) {
+        let Some(source) = self.state.card_table.rule_source(player, CardId::Timetable) else {
+            return;
+        };
+        let Some(stock) = self
+            .stored_materials(source)
+            .filter(|stock| !stock.is_empty())
+        else {
+            return;
+        };
+        let owned: Vec<_> = self
+            .state
+            .card_table
+            .rule_cards(player)
+            .expect("known player")
+            .into_iter()
+            .collect();
+        let conditions = self.card_play_conditions_for(player, card, None);
+        if !cards::is_minor_improvement_for(card, &owned, conditions.farm) {
+            return;
+        }
+        let base_choices = choices.clone();
+        for base in base_choices {
+            let Ok(quote) = self.state.card_table.plan_play_with_conditions(
+                player,
+                card,
+                base.clone(),
+                conditions,
+                self.state.round,
+            ) else {
+                continue;
+            };
+            let applicable: Vec<_> = stock
+                .keys()
+                .copied()
+                .filter(|good| {
+                    quote
+                        .quote()
+                        .pay
+                        .get(good)
+                        .is_some_and(|&amount| amount > 0)
+                })
+                .collect();
+            choices.extend((1..(1 << applicable.len())).map(|mask| {
+                CostChoice::CardMaterials {
+                    source,
+                    goods: applicable
+                        .iter()
+                        .enumerate()
+                        .filter(|(index, _)| mask & (1 << index) != 0)
+                        .map(|(_, &good)| (good, 1))
+                        .collect(),
+                    base: Box::new(base.clone()),
+                }
+            }));
+        }
     }
 
     fn extend_soda_choices(&self, player: usize, card: CardId, choices: &mut Vec<CostChoice>) {
