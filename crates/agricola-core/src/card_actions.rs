@@ -113,6 +113,8 @@ pub struct CardObservation {
     pub major_supply: Vec<CardId>,
     pub owned: [Vec<CardId>; PLAYER_COUNT],
     pub face_down_occupations: Vec<CardId>,
+    #[serde(default)]
+    pub marked_occupations: [u32; PLAYER_COUNT],
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub pawned_improvements: Vec<CardId>,
     /// Only the viewer's private card identities.
@@ -627,6 +629,7 @@ impl Game {
             .filter(|option| match option {
                 ImmediateCardOption::ParlorRoom { .. }
                 | ImmediateCardOption::SpittoonNeighbor { .. }
+                | ImmediateCardOption::FarmLawyerRecipient { .. }
                 | ImmediateCardOption::MarkNeighborCell { .. }
                 | ImmediateCardOption::FishPondSite { .. }
                 | ImmediateCardOption::Cosmography { .. }
@@ -821,6 +824,33 @@ impl Game {
                     parent_event_id.expect("immediate choice parent"),
                     action_cause,
                 );
+            }
+            ImmediateCardOption::FarmLawyerRecipient { player: recipient } => {
+                if source_card != CardId::FarmLawyer
+                    || self.farm_lawyer_recipient(player, activation_event_id)? != recipient
+                {
+                    return Err(RuleError::InvalidDecision(
+                        "Farm Lawyer recipient changed".into(),
+                    ));
+                }
+                let food = |seat: usize| {
+                    self.state.players[seat]
+                        .inventory
+                        .get(&Good::Food)
+                        .copied()
+                        .unwrap_or(0)
+                        .saturating_add(self.personal_supply_card_food(seat))
+                };
+                let difference = food(recipient).saturating_sub(food(player));
+                if difference > 0 {
+                    self.queue_card_receipts(
+                        source_card,
+                        activation_event_id,
+                        activation_event_id,
+                        vec![(player, goods(&[(Good::Food, difference)]))],
+                        action_cause,
+                    )?;
+                }
             }
             ImmediateCardOption::SpittoonNeighbor { player: neighbor } => {
                 let payer = self.spittoon_neighbor(player, activation_event_id)?;
@@ -1142,6 +1172,12 @@ impl Game {
                 .iter()
                 .copied()
                 .collect(),
+            marked_occupations: std::array::from_fn(|player| {
+                self.state
+                    .card_table
+                    .marked_occupation_plays(player)
+                    .count() as u32
+            }),
             face_down_occupations: (0..PLAYER_COUNT)
                 .flat_map(|player| {
                     self.state
@@ -3212,6 +3248,12 @@ impl Game {
                                 self.queue_immediate_card_choice(pending.player, CardId::Parlor, source_activation_event_id, options, pending.action_event_id, pending.action_cause());
                             }
                         }
+                        cards::Effect::ChooseFarmLawyerRecipient => {
+                            let options = (0..PLAYER_COUNT).filter(|&player| player != pending.player)
+                                .map(|player| ImmediateCardOption::FarmLawyerRecipient { player }).collect();
+                            self.queue_immediate_card_choice(pending.player, CardId::FarmLawyer,
+                                source_activation_event_id, options, pending.action_event_id, pending.action_cause());
+                        }
                         cards::Effect::ChooseSpittoonNeighbor => {
                             let options = crate::spittoon::neighbors(pending.player).map(|player| ImmediateCardOption::SpittoonNeighbor {player}).to_vec();
                             self.queue_immediate_card_choice(pending.player, CardId::Spittoon, source_activation_event_id, options, pending.action_event_id, pending.action_cause());
@@ -3475,6 +3517,22 @@ impl Game {
                     .map_err(card_error)?
                     .play_disposition
                 {
+                    cards::PlayDisposition::PassToChosenPlayerWithOccupationMarker => {
+                        let activation = pending.card_event_id.expect("card activation ID");
+                        let recipient = self.farm_lawyer_recipient(pending.player, activation)?;
+                        result.passed_to = Some(
+                            self.state
+                                .card_table
+                                .return_active_to_hand(
+                                    pending.player,
+                                    result.card,
+                                    activation,
+                                    cards::PlayDisposition::PassToChosenPlayerWithOccupationMarker,
+                                    Some(recipient),
+                                )
+                                .map_err(card_error)?,
+                        );
+                    }
                     cards::PlayDisposition::PassToChosenNeighbor => {
                         let activation = pending.card_event_id.expect("card activation ID");
                         let recipient = self.spittoon_neighbor(pending.player, activation)?;
@@ -3550,6 +3608,37 @@ impl Game {
             }
             _ => Err(RuleError::DecisionRequired),
         }
+    }
+
+    fn farm_lawyer_recipient(&self, owner: usize, activation: u64) -> Result<usize, RuleError> {
+        if self
+            .state
+            .card_table
+            .physical_rule_source(owner, CardId::FarmLawyer)
+            .is_none_or(|source| source.activation_event_id != activation)
+        {
+            return Err(RuleError::InvalidDecision(
+                "Farm Lawyer source changed".into(),
+            ));
+        }
+        self.state
+            .lifecycle_trace
+            .iter()
+            .rev()
+            .find_map(|event| match event.result {
+                Some(LifecycleResult::ImmediateCardChoice {
+                    source_card: CardId::FarmLawyer,
+                    option: ImmediateCardOption::FarmLawyerRecipient { player },
+                }) if event.operation.event_id == activation
+                    && event.actor == Some(owner)
+                    && player < PLAYER_COUNT
+                    && player != owner =>
+                {
+                    Some(player)
+                }
+                _ => None,
+            })
+            .ok_or_else(|| RuleError::InvalidDecision("Farm Lawyer needs its chosen player".into()))
     }
 
     fn return_to_card_choice(pending: &mut Pending) {

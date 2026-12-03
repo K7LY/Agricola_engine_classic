@@ -250,6 +250,7 @@ pub const WORKERS_PER_PLAYER: usize = 2;
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum ImmediateCardOption {
     SpittoonNeighbor { player: usize },
+    FarmLawyerRecipient { player: usize },
     ParlorRoom { cell: Option<farm::CellId> },
     MarkNeighborCell { owner: usize, cell: farm::CellId },
     FishPondSite { cell: farm::CellId },

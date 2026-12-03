@@ -29180,6 +29180,47 @@ mod tests {
     }
 
     #[test]
+    fn fl_farm_lawyer_equalizes_with_chosen_player_and_keeps_an_occupation_marker() {
+        let card = CardId::FarmLawyer;
+        let face_down = CardId::Woodcutter;
+        let mut game = fixture(0, std::array::from_fn(|_| vec![]));
+        game.state.card_table = CardTable::from_deal(crate::setup::DealtCards {
+            hands: [vec![card], vec![], vec![], vec![], vec![]],
+            remaining_occupations: vec![face_down, CardId::Chief],
+        })
+        .unwrap();
+        game.state.players[0].inventory.insert(Good::Food, 3);
+        game.state.players[2].inventory.insert(Good::Food, 7);
+        begin_retention_take(&mut game, "occupation");
+        extra_card_play_select(&mut game, card);
+        until(&mut game, |game| {
+            game.immediate_card_choice_observation().is_some()
+        });
+        apply(
+            &mut game,
+            Command::ChooseImmediateCardEffect {
+                player: 0,
+                source_card: card,
+                option: ImmediateCardOption::FarmLawyerRecipient { player: 2 },
+            },
+        );
+        finish_retention_take(&mut game);
+        assert_eq!(game.state.players[0].inventory[&Good::Food], 7);
+        assert_eq!(game.state.players[2].inventory[&Good::Food], 7);
+        assert!(game.state.card_table.rule_source(0, card).is_none());
+        assert_eq!(game.state.card_table.occupation_count(0).unwrap(), 1);
+        assert!(game.state.card_table.hand(2).unwrap().contains(&card));
+        assert_eq!(game.state.card_table.occupation_pile(), &[CardId::Chief]);
+        let cards = game.observe(1).unwrap().cards;
+        assert_eq!(cards.marked_occupations[0], 1);
+        assert!(!cards.owned.iter().any(|owned| owned.contains(&face_down)));
+        assert!(!cards.face_down_occupations.contains(&face_down));
+        let save = serde_json::to_string(&game).unwrap();
+        let resumed: Game = serde_json::from_str(&save).unwrap();
+        assert_eq!(resumed.state.card_table, game.state.card_table);
+    }
+
+    #[test]
     fn fl_cosmographer_markers_keep_cells_usable_and_score_only_while_retained() {
         let card = CardId::Cosmographer;
         let mut game = fixture(0, [vec![card], vec![], vec![], vec![], vec![]]);

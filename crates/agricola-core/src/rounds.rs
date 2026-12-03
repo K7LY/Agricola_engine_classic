@@ -8750,7 +8750,8 @@ impl Game {
             .collect();
         let played_cards: Vec<Vec<_>> = physical_cards
             .iter()
-            .map(|owned| {
+            .enumerate()
+            .map(|(player, owned)| {
                 let mut played = owned
                     .iter()
                     .map(|&card| {
@@ -8762,6 +8763,12 @@ impl Game {
                         (card, activation.event_id)
                     })
                     .collect::<Vec<_>>();
+                played.extend(
+                    self.state
+                        .card_table
+                        .marked_occupation_plays(player)
+                        .map(|play| (play.card, play.event_id)),
+                );
                 played.sort_by_key(|&(_, event_id)| event_id);
                 played
             })

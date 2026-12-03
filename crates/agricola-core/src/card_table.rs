@@ -193,6 +193,7 @@ pub struct CardTable {
     major_supply: BTreeSet<CardId>,
     hands: [BTreeSet<CardId>; PLAYER_COUNT],
     owned: [BTreeSet<CardId>; PLAYER_COUNT],
+    occupation_markers: Vec<OccupationMarker>,
     /// All physical minor/occupation cards dealt at setup or by a card effect.
     dealt: BTreeSet<CardId>,
     /// Dealt improvements discarded or returned as a prerequisite leave circulation.
@@ -206,6 +207,13 @@ pub struct CardTable {
     reservations: BTreeMap<u64, Reservation>,
     next_reservation_id: u64,
 }
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct OccupationMarker {
+    play: CardPlayHistory,
+    face_down: Option<CardId>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct PlayedActivation {
@@ -227,6 +235,8 @@ struct TableWire {
     major_supply: Vec<CardId>,
     hands: [Vec<CardId>; PLAYER_COUNT],
     owned: [Vec<CardId>; PLAYER_COUNT],
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    occupation_markers: Vec<OccupationMarker>,
     dealt: Vec<CardId>,
     discarded: Vec<CardId>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -278,6 +288,7 @@ impl TryFrom<TableWire> for CardTable {
             }
         }
         let table = Self {
+            occupation_markers: wire.occupation_markers,
             occupation_pile: wire.occupation_pile,
             occupation_draw: wire.occupation_draw,
             occupation_lease: wire.occupation_lease,
@@ -301,6 +312,7 @@ impl TryFrom<TableWire> for CardTable {
 impl From<CardTable> for TableWire {
     fn from(table: CardTable) -> Self {
         Self {
+            occupation_markers: table.occupation_markers,
             occupation_pile: table.occupation_pile,
             occupation_draw: table.occupation_draw,
             occupation_lease: table.occupation_lease,
@@ -358,6 +370,7 @@ impl CardTable {
         let dealt = hands.iter().flatten().copied().collect();
         let table = Self {
             occupation_pile: vec![],
+            occupation_markers: vec![],
             occupation_draw: None,
             occupation_lease: None,
             major_supply: majors(),
@@ -851,12 +864,23 @@ impl CardTable {
         Ok(discarded)
     }
 
+    pub(crate) fn marked_occupation_plays(
+        &self,
+        player: usize,
+    ) -> impl Iterator<Item = CardPlayHistory> + '_ {
+        self.occupation_markers
+            .iter()
+            .map(|marker| marker.play)
+            .filter(move |play| play.owner == player)
+    }
+
     pub fn occupation_count(&self, player: usize) -> Result<u32, TableError> {
-        Ok(self
+        let active_and_face_down = self
             .owned(player)?
             .iter()
             .filter(|&&id| cards::counts_as_occupation(id))
-            .count() as u32)
+            .count();
+        Ok((active_and_face_down + self.marked_occupation_plays(player).count()) as u32)
     }
     fn other_player_minor_occupation_counts(&self, player: usize) -> [u32; PLAYER_COUNT - 1] {
         std::array::from_fn(|offset| {
@@ -1500,15 +1524,20 @@ impl CardTable {
         id: CardId,
         activation_event_id: u64,
         disposition: PlayDisposition,
-        chosen_neighbor: Option<usize>,
+        chosen_player: Option<usize>,
     ) -> Result<usize, TableError> {
         check_player(player)?;
         let recipient = match disposition {
             PlayDisposition::PassLeft => (player + 1) % PLAYER_COUNT,
-            PlayDisposition::PassToChosenNeighbor => chosen_neighbor
+            PlayDisposition::PassToChosenNeighbor => chosen_player
                 .filter(|seat| crate::spittoon::neighbors(player).contains(seat))
                 .ok_or(TableError::InvalidState(
                     "card recipient must be a neighbor",
+                ))?,
+            PlayDisposition::PassToChosenPlayerWithOccupationMarker => chosen_player
+                .filter(|&seat| seat < PLAYER_COUNT && seat != player)
+                .ok_or(TableError::InvalidState(
+                    "card recipient must be another player",
                 ))?,
             PlayDisposition::ReturnOwnHand => player,
             PlayDisposition::Keep => {
@@ -1532,6 +1561,23 @@ impl CardTable {
         next.owned[player].remove(&id);
         next.activations.remove(&id);
         next.hands[recipient].insert(id);
+        if disposition == PlayDisposition::PassToChosenPlayerWithOccupationMarker {
+            let play = next
+                .play_history
+                .iter()
+                .find(|play| {
+                    play.card == id && play.owner == player && play.event_id == activation_event_id
+                })
+                .copied()
+                .ok_or(TableError::InvalidState(
+                    "occupation marker lost its played card",
+                ))?;
+            let face_down =
+                (!next.occupation_pile.is_empty()).then(|| next.occupation_pile.remove(0));
+            next.dealt.extend(face_down);
+            next.occupation_markers
+                .push(OccupationMarker { play, face_down });
+        }
         next.validate()?;
         *self = next;
         Ok(recipient)
@@ -1856,6 +1902,28 @@ impl CardTable {
         located.extend(self.discarded.iter().copied());
         let mut owned_all = BTreeSet::new();
         let mut nonmajor_all = self.discarded.clone();
+        let mut marked_plays = BTreeSet::new();
+        for marker in &self.occupation_markers {
+            if marker.play.card != CardId::FarmLawyer
+                || !self.play_history.contains(&marker.play)
+                || !marked_plays.insert(marker.play.event_id)
+                || self
+                    .activation(marker.play.card)
+                    .is_some_and(|activation| activation.event_id == marker.play.event_id)
+            {
+                return Err(TableError::InvalidState(
+                    "invalid occupation marker provenance",
+                ));
+            }
+            if let Some(card) = marker.face_down {
+                if cards::metadata(card).kind != CardKind::Occupation || !located.insert(card) {
+                    return Err(TableError::InvalidState(
+                        "invalid face-down occupation marker",
+                    ));
+                }
+                nonmajor_all.insert(card);
+            }
+        }
         for &card in &self.occupation_pile {
             if cards::metadata(card).kind != CardKind::Occupation
                 || self.dealt.contains(&card)

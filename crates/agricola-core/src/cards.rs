@@ -3534,6 +3534,7 @@ pub enum PlayDisposition {
     Keep,
     PassLeft,
     PassToChosenNeighbor,
+    PassToChosenPlayerWithOccupationMarker,
 }
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -3944,7 +3945,8 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
         | CardId::FranciscanMonk
         | CardId::Elder
         | CardId::VegetableSeller
-        | CardId::Cosmographer => (CardKind::Occupation, Inventory::new(), 0, 0),
+        | CardId::Cosmographer
+        | CardId::FarmLawyer => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::FlemishPatriot => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::TrappistBeer => (CardKind::MinorImprovement, Inventory::new(), 0, 0),
         CardId::GoldWeigher => (CardKind::Occupation, Inventory::new(), 0, 0),
@@ -5630,6 +5632,9 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
         CardId::DanceInstructor => d.play_disposition = PlayDisposition::ReturnOwnHand,
         CardId::Portrait => d.play_disposition = PlayDisposition::PassLeft,
         CardId::Spittoon => d.play_disposition = PlayDisposition::PassToChosenNeighbor,
+        CardId::FarmLawyer => {
+            d.play_disposition = PlayDisposition::PassToChosenPlayerWithOccupationMarker
+        }
         CardId::Ranch => d.prerequisite = Prerequisite::UnusedFarmCells { maximum: 0 },
         CardId::GameDesigner => {
             let mut conversion = inventory_recipe(
@@ -13309,7 +13314,7 @@ pub struct ScorePlayerContext<'a> {
     pub housing: &'a [AnimalPlacement],
     /// Cards whose continuous and scoring effects remain active.
     pub owned_cards: &'a [CardId],
-    /// Currently owned physical cards, including face-down occupations.
+    /// Currently represented plays, including occupation markers.
     pub played_cards: &'a [(CardId, u64)],
 }
 pub struct ScoreContext<'a> {
@@ -14452,6 +14457,7 @@ pub enum Effect {
     RowToFishing,
     CollectDisasterDues,
     ChooseSpittoonNeighbor,
+    ChooseFarmLawyerRecipient,
     ChooseUnusedCellByLeftNeighbor {
         source: CardId,
     },
@@ -15242,6 +15248,9 @@ pub fn on_play_with_facts(
     }
     if id == CardId::Spittoon {
         return Ok(vec![Effect::ChooseSpittoonNeighbor]);
+    }
+    if id == CardId::FarmLawyer {
+        return Ok(vec![Effect::ChooseFarmLawyerRecipient]);
     }
     if id == CardId::HashWithFries {
         return Ok(vec![Effect::ServeHashWithFries]);
