@@ -2230,6 +2230,7 @@ pub enum Modifier {
         material_amount: u32,
     },
     HouseReedExemption,
+    RenovationReedExemption,
     ReplaceOriginalImprovementOpportunity,
     WholeReedForWood,
     ExchangeRoomConstructionAndRenovation,
@@ -3091,11 +3092,16 @@ pub(crate) struct RoomDiscount {
 
 fn house_reed_base(
     mut base: Inventory,
+    operation: CostOperation,
     owned: &[CardId],
     reed_discount: u32,
 ) -> Result<Inventory, CardError> {
     for &id in owned {
-        if card(id)?.modifiers.contains(&Modifier::HouseReedExemption) {
+        let modifiers = card(id)?.modifiers;
+        if modifiers.contains(&Modifier::HouseReedExemption)
+            || (matches!(operation, CostOperation::Renovation { .. })
+                && modifiers.contains(&Modifier::RenovationReedExemption))
+        {
             base.remove(&Good::Reed);
         }
     }
@@ -3221,7 +3227,7 @@ fn quote_house_cost(
         return Err(CardError::InvalidCostChoice);
     }
     let mut cost = replace_reed(
-        house_reed_base(base, owned, room_discount.reed)?,
+        house_reed_base(base, operation, owned, room_discount.reed)?,
         plan.map_or(ReedCostPlan::Ordinary, |p| p.reed),
         operation,
         owned,
@@ -3316,7 +3322,7 @@ fn house_cost_plans_with_room_discount(
     if matches!(operation, CostOperation::Improvement { .. }) {
         return Err(CardError::InvalidCostChoice);
     }
-    let reed = house_reed_base(base.clone(), owned, room_discount.reed)?
+    let reed = house_reed_base(base.clone(), operation, owned, room_discount.reed)?
         .get(&Good::Reed)
         .copied()
         .unwrap_or(0);
@@ -3695,7 +3701,7 @@ pub fn quote_cost(
         operation,
         CostOperation::Room { .. } | CostOperation::Renovation { .. }
     ) {
-        base = house_reed_base(base, owned_cards, 0)?;
+        base = house_reed_base(base, operation, owned_cards, 0)?;
     }
     let mut budgets = cost_reduction_budgets(operation, owned_cards)?;
     apply_cost_reductions(&mut base, &mut budgets);
@@ -4558,6 +4564,7 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
         CardId::FiveRings | CardId::FlatHill => {
             (CardKind::MinorImprovement, Inventory::new(), 0, 0)
         }
+        CardId::FullBottomedWig => (CardKind::MinorImprovement, Inventory::new(), 0, 1),
         CardId::CoffeeBreak => (CardKind::MinorImprovement, goods(&[(Clay, 1)]), 0, 1),
         CardId::EncirclingWall => (CardKind::MinorImprovement, goods(&[(Stone, 4)]), 0, 2),
         CardId::Chocolade | CardId::EveningPrayer => {
@@ -5213,6 +5220,10 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
             CardId::Chocolade => Prerequisite::OwnedMajorImprovements { minimum: 1 },
             CardId::EveningPrayer => Prerequisite::NoOccupations,
             CardId::FlatHill => Prerequisite::PlantedFields { minimum: 4 },
+            CardId::FullBottomedWig => Prerequisite::InventoryGood {
+                good: Sheep,
+                minimum: 3,
+            },
             CardId::PigWallow => Prerequisite::ReturnableFieldAndSinglePasture,
             CardId::BackDoor => Prerequisite::RevealedFamilyGrowthAndAvailablePerson,
             CardId::Remodeling => Prerequisite::WoodenHouseAndRemovableStable,
@@ -8392,6 +8403,7 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
             }
         }
         CardId::StrawThatchedRoof => d.modifiers.push(Modifier::HouseReedExemption),
+        CardId::FullBottomedWig => d.modifiers.push(Modifier::RenovationReedExemption),
         CardId::TulipField => d.prerequisite = Prerequisite::EmptyPhysicalFields { minimum: 1 },
         CardId::CarriageTrip => d.prerequisite = Prerequisite::AvailableExtraPersonPlacement,
         CardId::OxCart => {
@@ -15088,6 +15100,7 @@ pub fn evaluate_end_score(
                 | Modifier::FeedAllButTwoAtOne
                 | Modifier::ReduceBeggingWhenFoodExhausted { .. }
                 | Modifier::HouseReedExemption
+                | Modifier::RenovationReedExemption
                 | Modifier::ReplaceOriginalImprovementOpportunity
                 | Modifier::SameBoardPersonPair
                 | Modifier::FirstTurnDifferentBoardPair { .. }
@@ -21723,6 +21736,41 @@ mod tests {
             quote_play(CardId::Keys, &context, swap(Good::Stone)),
             Err(CardError::InvalidCostChoice)
         );
+    }
+
+    #[test]
+    fn fr_full_bottomed_wig_removes_only_renovation_reed_before_substitution() {
+        let cards = [CardId::FullBottomedWig, CardId::ClayRoof];
+        let renovate = CostOperation::Renovation {
+            to: HouseMaterial::Clay,
+        };
+        let house = goods(&[(Good::Clay, 2), (Good::Reed, 1)]);
+        assert_eq!(
+            quote_cost(house.clone(), renovate, &cards).unwrap(),
+            goods(&[(Good::Clay, 2)])
+        );
+        let substitute = HouseCostPlan {
+            reed: ReedCostPlan::Roofs { clay: 1, wood: 0 },
+            frame: None,
+            construction_discount: None,
+            contractor_resource: None,
+            designer: None,
+        };
+        assert_eq!(
+            quote_house_cost(
+                house,
+                renovate,
+                Some(substitute),
+                &cards,
+                RoomDiscount::default()
+            ),
+            Err(CardError::InvalidCostChoice)
+        );
+        let build = CostOperation::Room {
+            material: HouseMaterial::Wood,
+        };
+        let room = goods(&[(Good::Wood, 5), (Good::Reed, 2)]);
+        assert_eq!(quote_cost(room.clone(), build, &cards).unwrap(), room);
     }
 
     #[test]
