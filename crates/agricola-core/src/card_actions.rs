@@ -619,7 +619,7 @@ impl Game {
             action_cause,
         )
     }
-    fn queue_card_receipts_from(
+    pub(crate) fn queue_card_receipts_from(
         &mut self,
         card: CardId,
         activation_event_id: u64,
@@ -2709,6 +2709,7 @@ impl Game {
                         .map_err(card_error)?;
                 }
                 for &returned in &outcome.quote.return_cards {
+                    self.clear_returned_improvement_grain(returned);
                     let actor = &mut self.state.players[pending.player];
                     actor.card_crops.remove(returned);
                     let site = match returned {
@@ -2778,6 +2779,13 @@ impl Game {
                     outcome.quote.card,
                     source_activation_event_id,
                 )?;
+                if cards::metadata(outcome.quote.card).kind == cards::CardKind::Occupation {
+                    self.collect_baking_powder_grain(
+                        pending.player,
+                        source_activation_event_id,
+                        pending.action_cause(),
+                    )?;
+                }
                 let qualifying_improvement_built = match outcome.quote.card {
                     CardId::KitchenMaid => self.state.card_table.successful_plays().any(|play| {
                         play.owner == pending.player

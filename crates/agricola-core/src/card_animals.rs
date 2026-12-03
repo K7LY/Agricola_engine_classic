@@ -20,6 +20,9 @@ pub enum CardAnimalHolding {
     StoredGoods {
         goods: Inventory,
     },
+    GrainOnImprovements {
+        markers: BTreeMap<CardId, std::num::NonZeroU32>,
+    },
 }
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]

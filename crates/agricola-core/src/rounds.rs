@@ -5208,6 +5208,33 @@ impl Game {
                     GoodsSource::ActionSpace {
                         space: space.clone(),
                     }
+                } else if card == CardId::BakingPowder {
+                    let Some(LifecycleSubject::ImmediateCardReceipt {
+                        from:
+                            GoodsSource::MajorImprovementMarker {
+                                card: major,
+                                source,
+                            },
+                        ..
+                    }) = &step.event.subject
+                    else {
+                        return Err(RuleError::InvalidDecision(
+                            "grain has no improvement marker".into(),
+                        ));
+                    };
+                    if source.card != card
+                        || source.owner != player
+                        || source.activation_event_id != activation_event_id
+                        || !CardId::MAJORS.contains(major)
+                    {
+                        return Err(RuleError::InvalidDecision(
+                            "improvement marker source changed".into(),
+                        ));
+                    }
+                    GoodsSource::MajorImprovementMarker {
+                        card: *major,
+                        source: *source,
+                    }
                 } else {
                     GoodsSource::GeneralStock
                 };
@@ -7022,7 +7049,7 @@ impl Game {
                 self.state.card_animal_states.retain(|holding| {
                     !matches!(
                         holding.source.card(),
-                        CardId::SparrenCastle | CardId::BielefeldCards
+                        CardId::SparrenCastle | CardId::BielefeldCards | CardId::BakingPowder
                     )
                 });
                 self.optimize_final_housing();

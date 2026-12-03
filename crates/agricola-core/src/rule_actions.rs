@@ -28800,6 +28800,108 @@ mod tests {
     }
 
     #[test]
+    fn bi_baking_powder_moves_each_major_improvements_grain_on_an_actual_occupation_play() {
+        let card = CardId::BakingPowder;
+        let occupation = CardId::Fieldsman;
+        let majors = [CardId::Fireplace2, CardId::Joinery];
+        let mut game = fixture(0, [vec![card, occupation], vec![], vec![], vec![], vec![]]);
+        assert!(
+            game.card_choices_for_card_at(0, "starting_player", card)
+                .is_empty()
+        );
+        for major in majors {
+            activate(&mut game, 0, major);
+        }
+        activate(&mut game, 0, card);
+        game.state.round = 4;
+        if !game
+            .state
+            .spaces
+            .iter()
+            .any(|space| space.id == "sow_and_bake")
+        {
+            game.state.spaces.push(round_space("sow_and_bake"));
+        }
+        let farm = &mut game.state.players[0].farm;
+        *farm = farm
+            .plan(farm::FarmPlan::Plow {
+                cells: vec![farm::CellId::new(2, 0).unwrap()],
+                source: PlowSource::Ordinary,
+            })
+            .unwrap()
+            .0;
+        game.state.players[0].inventory.insert(Good::Grain, 1);
+        apply(
+            &mut game,
+            Command::Place {
+                player: 0,
+                worker: 0,
+                space: "sow_and_bake".into(),
+            },
+        );
+        extra_card_play_until(&mut game, |game| {
+            game.legal_actions().iter().any(|command| {
+                matches!(
+                    command,
+                    Command::ChooseFarm {
+                        plan: farm::FarmPlan::Sow { .. },
+                        ..
+                    }
+                )
+            })
+        });
+        let sow = game
+            .legal_actions()
+            .into_iter()
+            .find(|command| {
+                matches!(
+                    command,
+                    Command::ChooseFarm {
+                        plan: farm::FarmPlan::Sow { .. },
+                        ..
+                    }
+                )
+            })
+            .unwrap();
+        apply(&mut game, sow);
+        finish_retention_take(&mut game);
+        assert!(!game.state.players[0].inventory.contains_key(&Good::Grain));
+
+        game.state.current_player = Some(0);
+        apply(
+            &mut game,
+            Command::Place {
+                player: 0,
+                worker: 1,
+                space: "occupation".into(),
+            },
+        );
+        extra_card_play_select(&mut game, occupation);
+        finish_retention_take(&mut game);
+        assert_eq!(game.state.players[0].inventory[&Good::Grain], 2);
+        let sources: BTreeSet<_> = game
+            .state
+            .lifecycle_trace
+            .iter()
+            .filter_map(|event| match &event.result {
+                Some(LifecycleResult::ImmediateCardReceipt {
+                    from:
+                        GoodsSource::MajorImprovementMarker {
+                            card: major,
+                            source,
+                        },
+                    goods: received,
+                    ..
+                }) if source.card == card && received == &goods(&[(Good::Grain, 1)]) => {
+                    Some(*major)
+                }
+                _ => None,
+            })
+            .collect();
+        assert_eq!(sources, majors.into_iter().collect());
+    }
+
+    #[test]
     fn bi_bielefeld_cards_only_release_complete_groups_of_each_good() {
         let card = CardId::BielefeldCards;
         let mut game = fixture(
