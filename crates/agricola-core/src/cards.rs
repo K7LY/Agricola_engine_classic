@@ -4525,6 +4525,7 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
             0,
             0,
         ),
+        CardId::BobbinTable => (CardKind::MinorImprovement, goods(&[(Wood, 1)]), 0, 0),
         CardId::LanternWonder => (CardKind::MinorImprovement, Inventory::new(), 0, 8),
         CardId::EbonyShoe => (CardKind::MinorImprovement, goods(&[(Wood, 1)]), 0, 0),
         CardId::Cart => (CardKind::MinorImprovement, goods(&[(Wood, 3)]), 0, 0),
@@ -7193,6 +7194,15 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
                 },
             });
         }
+        CardId::BobbinTable => d.modifiers.push(Modifier::AdditionalActionSpace {
+            rule: crate::action_spaces::AdditionalActionSpaceRule {
+                id: crate::action_spaces::BOBBIN_TABLE_SPACE,
+                name: "Bobbin Table",
+                reward:
+                    crate::action_spaces::AdditionalActionSpaceReward::OccupiedAccessUntilHarvest,
+                other_player_food_fee: 0,
+            },
+        }),
         CardId::EducationalBuilding => d.modifiers.push(Modifier::AdditionalActionSpace {
             rule: crate::action_spaces::AdditionalActionSpaceRule {
                 id: crate::action_spaces::EDUCATIONAL_BUILDING_SPACE,

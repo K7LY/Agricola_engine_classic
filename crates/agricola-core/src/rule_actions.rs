@@ -26956,6 +26956,56 @@ mod tests {
     }
 
     #[test]
+    fn fl_bobbin_table_opens_occupied_spaces_only_between_a_real_visit_and_the_next_harvest() {
+        let card = CardId::BobbinTable;
+        let space = crate::action_spaces::BOBBIN_TABLE_SPACE;
+        let mut game = fixture(0, [vec![card], vec![], vec![], vec![], vec![]]);
+        game.state.round = 3;
+        apply(
+            &mut game,
+            Command::Place {
+                player: 0,
+                worker: 0,
+                space: "starting_player".into(),
+            },
+        );
+        extra_card_play_select(&mut game, card);
+        finish_retention_take(&mut game);
+        let place = |player, worker, id: &str| Command::Place {
+            player,
+            worker,
+            space: id.into(),
+        };
+        assert!(!game.legal_actions().contains(&place(1, 0, space)));
+        apply(&mut game, place(1, 0, "grain_seeds"));
+        finish_retention_take(&mut game);
+        game.state.current_player = Some(0);
+        assert!(!game.legal_actions().contains(&place(0, 1, "grain_seeds")));
+        apply(&mut game, place(0, 1, space));
+        finish_retention_take(&mut game);
+        game.state.players[0].workers.push(None);
+        game.state.current_player = Some(0);
+        let choices = game.legal_actions();
+        assert!(
+            choices.contains(&place(0, 2, "starting_player"))
+                && choices.contains(&place(0, 2, "grain_seeds"))
+        );
+        game.state.round = 4;
+        apply(&mut game, place(0, 2, "grain_seeds"));
+        finish_retention_take(&mut game);
+        assert_eq!(game.state.players[0].inventory[&Good::Grain], 1);
+        game.state.phase = Phase::WorkPhaseComplete;
+        game.state.current_player = None;
+        extra_card_play_until(&mut game, |g| {
+            g.state
+                .lifecycle_trace
+                .iter()
+                .any(|e| e.operation.target == "harvest" && e.boundary == Some(Boundary::Before))
+        });
+        assert!(game.bobbin_table_access(0, "grain_seeds").is_none());
+    }
+
+    #[test]
     fn fl_educational_building_schedules_resources_for_each_eligible_persons_first_action() {
         let card = CardId::EducationalBuilding;
         let space = crate::action_spaces::EDUCATIONAL_BUILDING_SPACE;

@@ -11,6 +11,7 @@ pub const CHAPEL_SPACE: &str = "chapel";
 pub const CLAY_DIGGER_SPACE: &str = "clay_digger";
 pub const MASTER_FORESTER_SPACE: &str = "master_forester";
 pub const CLAY_DEPOSIT_SPACE: &str = "clay_deposit";
+pub const BOBBIN_TABLE_SPACE: &str = "bobbin_table";
 pub const EDUCATIONAL_BUILDING_SPACE: &str = "educational_building";
 pub const TAVERN_SPACE: &str = "tavern";
 pub const NIGHT_WATCH_SPACE: &str = "night_watch";
@@ -68,6 +69,7 @@ pub struct AdditionalActionSpaceRule {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum AdditionalActionSpaceReward {
+    OccupiedAccessUntilHarvest,
     ScheduleAlternatingMaterials,
     PlayOccupationWithStandardFee,
     ReceiveBundle {
@@ -279,7 +281,8 @@ impl crate::Game {
             return Ok(());
         }
         let (accumulation, refill, immediate) = match rule.reward {
-            AdditionalActionSpaceReward::ScheduleAlternatingMaterials
+            AdditionalActionSpaceReward::OccupiedAccessUntilHarvest
+            | AdditionalActionSpaceReward::ScheduleAlternatingMaterials
             | AdditionalActionSpaceReward::ReturnBegging
             | AdditionalActionSpaceReward::PlayOccupationWithStandardFee
             | AdditionalActionSpaceReward::PlayOccupation { .. }
@@ -530,7 +533,7 @@ impl crate::Game {
                 self.validate_owned_action_source(source)?;
                 if matches!(
                     source.card,
-                    CardId::HomoLudens | CardId::EducationalBuilding
+                    CardId::HomoLudens | CardId::EducationalBuilding | CardId::BobbinTable
                 ) && source.owner != player
                 {
                     return Err(crate::RuleError::NoLegalAction(space_id.into()));
@@ -880,6 +883,50 @@ impl crate::Game {
         other_last_placement.then_some(source)
     }
 
+    pub(crate) fn bobbin_table_access(&self, player: usize, space: &str) -> Option<RuleSource> {
+        let activation = self.state.card_table.activation(CardId::BobbinTable)?;
+        if !self.state.card_table.effect_is_active(CardId::BobbinTable)
+            || !self
+                .state
+                .card_table
+                .owned(player)
+                .ok()?
+                .contains(&CardId::BobbinTable)
+        {
+            return None;
+        }
+        let (visit, index) = self.state.trace.iter().rev().find_map(|entry| {
+            if entry.actor != player
+                || entry.stage != crate::Stage::ActionUseBody
+                || entry.space != BOBBIN_TABLE_SPACE
+            {
+                return None;
+            }
+            let action = entry.action_use.as_ref()?;
+            let visit = action.card_space_visit?;
+            (visit.source.activation_event_id == activation.event_id)
+                .then_some((visit, action.bobbin_table_lifecycle_index?))
+        })?;
+        if self
+            .state
+            .lifecycle_trace
+            .get(index..)?
+            .iter()
+            .any(|e| e.operation.target == "harvest" && e.boundary == Some(crate::Boundary::Before))
+        {
+            return None;
+        }
+        let action = self.state.spaces.iter().find(|a| a.id == space)?;
+        if !action.refill.is_empty()
+            && action.accumulation.values().all(|&n| n == 0)
+            && action.immediate.is_empty()
+            && space != "p5_build_room_or_traveling_players"
+            && !self.marked_space_bake_available(player, space)
+        {
+            return None;
+        }
+        Some(visit.source.physical_rule_source())
+    }
     fn first_educational_visit(&self, player: usize, worker: crate::WorkerRef) -> bool {
         let crate::WorkerRef::Family {
             index: index @ (2 | 3),
@@ -1111,6 +1158,13 @@ impl crate::Game {
         }
         if self.claimed_space_used(player, space) && second_family_source.is_none() {
             return Err(crate::RuleError::OccupiedSpace(space.into()));
+        }
+        if !occupants.is_empty()
+            && let Some(source) = self.bobbin_table_access(player, space)
+        {
+            return Ok(Some(
+                crate::stored_goods::PlacementPermission::SourceAccess(source),
+            ));
         }
         if !occupants.is_empty()
             && let Some(source) = self.companion_occupied_access(player, space, &occupants)
