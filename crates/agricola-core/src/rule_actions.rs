@@ -754,6 +754,7 @@ impl TimingContext {
         match self.operation.target.as_str() {
             "game" => Some(Target::Game),
             "final-scoring" => Some(Target::FinalScoring),
+            "breeding-settlement" => Some(Target::BreedingSettlement),
             "action-receipt-settlement" => Some(Target::ActionReceiptSettlement),
             "harvest" => Some(Target::Harvest),
             "harvest-field" => Some(Target::HarvestField),
@@ -5615,6 +5616,8 @@ impl Game {
                 u32::try_from(self.state.players[owner].family_count())
                     .expect("a player cannot have more family members than u32"),
                 cards::TriggerFacts {
+                    housed_offspring: (card == CardId::FertilityShrine && context.target() == Some(Target::BreedingSettlement))
+                        .then(|| self.housed_offspring(owner, context.operation.event_id)).flatten(),
                     remaining_full_harvests: if card == CardId::OxCart {
                         self.remaining_full_harvests()
                     } else {
@@ -8543,6 +8546,8 @@ impl Game {
                                     )
                                     .expect("a player cannot have more family members than u32"),
                                     cards::TriggerFacts {
+                                        housed_offspring: (binding.card() == CardId::FertilityShrine && frame.context.target() == Some(Target::BreedingSettlement))
+                                            .then(|| self.housed_offspring(binding.owner(), frame.context.operation.event_id)).flatten(),
                                         remaining_full_harvests: 0,
                                         just_plowed_cells: &[],
                                         card_worker_source: None,

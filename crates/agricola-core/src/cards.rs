@@ -239,6 +239,7 @@ pub enum Prerequisite {
 #[serde(rename_all = "kebab-case")]
 pub enum Target {
     ActionReceiptSettlement,
+    BreedingSettlement,
     Game,
     FinalScoring,
     Harvest,
@@ -759,7 +760,7 @@ pub enum Quantity {
         cattle_per: u32,
     },
     ByOwnedMajorPrintedPoints {
-        minimum: u32,
+        minimum: i32,
     },
     ByOtherPlayersSheepOwnersCeilingPlusCattleOwners,
     ByAllPlayersAnimalDivisors {
@@ -1126,6 +1127,7 @@ pub enum AbilityEffect {
     MoveToBothy,
     CollectDisasterDues,
     ExtraOffspringFromPlantedGrain,
+    GrowFromHousedOffspring,
     RewardDairyAnimalLeader,
     KnightHarvest,
     RewardChiselArrow,
@@ -3611,7 +3613,7 @@ pub struct CardDefinition {
     /// Printed receipt resolved while the chosen card is still in its own hand.
     pub self_before_payment_receipt: Inventory,
     pub prerequisite: Prerequisite,
-    pub printed_points: u32,
+    pub printed_points: i32,
     pub play_disposition: PlayDisposition,
     pub returned_reservations: ReturnedReservationPolicy,
     pub bonus_points: Option<BonusPoints>,
@@ -3810,6 +3812,7 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
             0,
             1,
         ),
+        CardId::FertilityShrine => (CardKind::MinorImprovement, goods(&[(Stone, 2)]), 0, -1),
         CardId::Spars => (CardKind::MinorImprovement, Inventory::new(), 0, 0),
         CardId::Retirement => (CardKind::MinorImprovement, Inventory::new(), 1, 1),
         CardId::AngryDuck | CardId::LandscapeDesign => {
@@ -7824,6 +7827,12 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
                 thresholds: &[1, 2, 3, 5, 8],
             },
         }),
+        CardId::FertilityShrine => {
+            let mut a = ability(Target::BreedingSettlement, Selector::Owner, vec![]);
+            a.execution = Execution::Optional;
+            a.effect = AbilityEffect::GrowFromHousedOffspring;
+            d.abilities.push(a);
+        }
         CardId::Professor | CardId::Spars => {}
         CardId::Retirement => {
             let mut food = ability(Target::Round, Selector::Owner, vec![gain(Food, 1)]);
@@ -13286,7 +13295,7 @@ pub(crate) fn quote_conversion_with_reserved_inputs(
     })
 }
 /// Printed points plus the remaining-resource bonus; no goods are consumed.
-pub fn score(id: CardId, inventory: &Inventory) -> Result<u32, CardError> {
+pub fn score(id: CardId, inventory: &Inventory) -> Result<i32, CardError> {
     let d = card(id)?;
     Ok(d.printed_points
         + d.bonus_points.map_or(0, |b| {
@@ -13294,7 +13303,7 @@ pub fn score(id: CardId, inventory: &Inventory) -> Result<u32, CardError> {
             b.thresholds
                 .iter()
                 .filter(|&&threshold| n >= threshold)
-                .count() as u32
+                .count() as i32
         }))
 }
 
@@ -14293,7 +14302,7 @@ pub fn evaluate_end_score(
     });
     let cards = owner.owned_cards.iter().try_fold(0_i32, |sum, &id| {
         let definition = card(id)?;
-        let ordinary = i32::try_from({
+        let ordinary = {
             let mut bonus_stock = owner.inventory.clone();
             if let Some(bonus) = &definition.bonus_points
                 && let Some(amount) = storehouse_goods.and_then(|goods| goods.get(&bonus.good))
@@ -14315,8 +14324,7 @@ pub fn evaluate_end_score(
             } else {
                 score(id, &bonus_stock)?
             }
-        })
-        .map_err(|_| CardError::QuantityOverflow)?;
+        };
         definition.modifiers.iter().try_fold(
             sum.checked_add(ordinary)
                 .ok_or(CardError::QuantityOverflow)?,
@@ -16609,6 +16617,7 @@ pub enum WorkerActionRepeat {
 
 #[derive(Clone, Default)]
 pub struct TriggerFacts<'a> {
+    pub housed_offspring: Option<&'a Inventory>,
     pub divertible_pile: Option<&'a Inventory>,
     pub chisel_arrow_recipient: Option<usize>,
     pub disaster_dues_due: bool,
@@ -19847,6 +19856,36 @@ pub fn trigger_effect(
             }
             Effect::TakeMatchedAccumulation { source: id }
         }
+        AbilityEffect::GrowFromHousedOffspring => {
+            let Some(births) = ctx.card_facts.housed_offspring else {
+                return Ok(None);
+            };
+            let species = [Good::Sheep, Good::Boar, Good::Cattle];
+            let mut actions = Vec::new();
+            for (index, first) in species.into_iter().enumerate() {
+                for &second in &species[index..] {
+                    let mut payment = goods(&[(first, 1)]);
+                    *payment.entry(second).or_default() += 1;
+                    if affordable(births, &payment).is_ok() {
+                        actions.push(GrantedAction::AfterPayingSupply {
+                            payment,
+                            action: Box::new(GrantedAction::FamilyGrowth {
+                                source: id,
+                                room_rule: FamilyGrowthRoomRule::WithoutRoom,
+                                count: 1,
+                            }),
+                        });
+                    }
+                }
+            }
+            if actions.is_empty() {
+                return Ok(None);
+            }
+            Effect::ChooseGrantAction {
+                source: id,
+                actions,
+            }
+        }
         AbilityEffect::ChooseGrantAction { actions } => Effect::ChooseGrantAction {
             source: id,
             actions,
@@ -21330,7 +21369,7 @@ mod tests {
             score.cards
                 - cards[player]
                     .iter()
-                    .map(|&id| i32::try_from(card(id).unwrap().printed_points).unwrap())
+                    .map(|&id| card(id).unwrap().printed_points)
                     .sum::<i32>()
         });
         assert_eq!(points, [0, 3, 3]);

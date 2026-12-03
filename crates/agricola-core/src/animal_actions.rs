@@ -938,6 +938,24 @@ impl Game {
             .ok_or_else(|| invalid("early births must be feasible and inclusion-maximal while retaining every parent"))?;
         self.begin_breeding_births(player, offspring, None, plan.paid)
     }
+    pub(crate) fn housed_offspring(&self, player: usize, settlement_id: u64) -> Option<&Inventory> {
+        self.state
+            .lifecycle_trace
+            .iter()
+            .rev()
+            .take_while(|e| e.round == self.state.round)
+            .find_map(|e| match &e.result {
+                Some(LifecycleResult::HousedOffspring { available })
+                    if e.operation.event_id == settlement_id
+                        && e.boundary.is_none()
+                        && e.actor == Some(player) =>
+                {
+                    Some(available)
+                }
+                _ => None,
+            })
+    }
+
     fn begin_breeding_births(
         &mut self,
         player: usize,
@@ -1044,6 +1062,28 @@ impl Game {
                     placement: None,
                 },
             ));
+        }
+        if marker.event.operation.target == "harvest-breeding"
+            && offspring.len() >= 2
+            && self
+                .state
+                .card_table
+                .physical_rule_source(player, CardId::FertilityShrine)
+                .is_some()
+        {
+            let settlement =
+                self.operation("breeding-settlement", Some(marker.event.operation.event_id))?;
+            Self::queue_operation(
+                &mut steps,
+                self.state.phase,
+                self.state.round,
+                &settlement,
+                Some(player),
+                LifecycleEffect::SettleOffspring {
+                    player,
+                    previous_stock: animal_inventory(&self.state.players[player].inventory),
+                },
+            );
         }
         steps.append(&mut self.state.lifecycle);
         self.state.lifecycle = steps;
@@ -2182,6 +2222,130 @@ mod tests {
                 .unwrap()
                 .livestock_keeper_paid_species
                 .is_empty()
+        );
+    }
+
+    #[test]
+    fn pi_fertility_shrine_requires_housed_newborns_of_a_multi_species_harvest() {
+        let mut game = Game::new(0, 0).unwrap();
+        let card = CardId::FertilityShrine;
+        game.state.players[0].inventory.insert(Good::Stone, 2);
+        sheep_owned(&mut game, &[CardId::LivestockKeeper, card]);
+        let def = cards::card(card).unwrap();
+        assert_eq!(def.printed_points, -1);
+        assert_eq!(game.calculate_outcome().scores[0].cards, -1);
+        let cells = [c(3, 2), c(4, 2)];
+        game.state.players[0].farm = Farm::new()
+            .plan(FarmPlan::Build {
+                rooms: vec![],
+                stables: cells.to_vec(),
+            })
+            .unwrap()
+            .0
+            .plan(FarmPlan::Fence {
+                edges: cells
+                    .into_iter()
+                    .flat_map(|cell| cell.edges())
+                    .collect::<BTreeSet<_>>()
+                    .into_iter()
+                    .collect(),
+            })
+            .unwrap()
+            .0;
+        let select_births = |g: &Game, births| {
+            g.breeding_choices(0).into_iter()
+            .find(|command| matches!(command, Command::ChooseBreeding { offspring, .. } if *offspring == births)).unwrap()
+        };
+        let mut single = game.clone();
+        assign(&mut single, goods(&[(Good::Boar, 2), (Good::Food, 1)]));
+        enter_breeding(&mut single);
+        let only_twins = select_births(&single, goods(&[(Good::Boar, 2)]));
+        apply(&mut single, only_twins);
+        advance_until(&mut single, |g| g.state.lifecycle.is_empty());
+        assert_eq!(single.state.players[0].family_count(), 2);
+        assert!(
+            !single
+                .state
+                .lifecycle_trace
+                .iter()
+                .any(|e| e.operation.target == "breeding-settlement")
+        );
+        assign(
+            &mut game,
+            goods(&[(Good::Boar, 2), (Good::Cattle, 2), (Good::Food, 1)]),
+        );
+        enter_breeding(&mut game);
+        let births = select_births(&game, goods(&[(Good::Boar, 2), (Good::Cattle, 1)]));
+        apply(&mut game, births);
+        advance_until(&mut game, |g| {
+            g.timing_observation()
+                .is_some_and(|t| t.choices.iter().any(|c| c.source_card == card))
+        });
+        assert!(!game.state.players[0].housing_pending);
+        assert_eq!(
+            game.state.players[0].inventory,
+            goods(&[(Good::Boar, 4), (Good::Cattle, 3)])
+        );
+        let payments: Vec<_> = game
+            .legal_actions()
+            .into_iter()
+            .filter_map(|command| {
+                if let Command::ChooseEffectOption {
+                    option: EffectOption::GrantAction { action },
+                    ..
+                } = &command
+                {
+                    Some((action.supply_payment()?.clone(), command))
+                } else {
+                    None
+                }
+            })
+            .collect();
+        assert_eq!(payments.len(), 2);
+        assert!(
+            payments
+                .iter()
+                .any(|(cost, _)| *cost == goods(&[(Good::Boar, 1), (Good::Cattle, 1)]))
+        );
+        let command = payments
+            .into_iter()
+            .find(|(cost, _)| *cost == goods(&[(Good::Boar, 2)]))
+            .unwrap()
+            .1;
+        game = serde_json::from_slice(&serde_json::to_vec(&game).unwrap()).unwrap();
+        apply(&mut game, command);
+        for _ in 0..130 {
+            if game.state.pending.is_none() && game.state.lifecycle.is_empty() {
+                break;
+            }
+            let command = game
+                .legal_actions()
+                .into_iter()
+                .find(|c| matches!(c, Command::ChooseFamilyGrowth { .. }))
+                .or_else(|| game.recommend())
+                .expect("harvest growth resolves");
+            apply(&mut game, command);
+        }
+        assert!(game.state.pending.is_none() && game.state.lifecycle.is_empty());
+        assert_eq!(game.state.players[0].family_count(), 3);
+        assert_eq!(
+            game.state.players[0].inventory,
+            goods(&[(Good::Boar, 2), (Good::Cattle, 3)])
+        );
+        assert_eq!(
+            game.state.players[0]
+                .housing
+                .iter()
+                .map(|p| p.count)
+                .sum::<u32>(),
+            5
+        );
+        assert_eq!(game.state.players[0].farm.room_count(), 2);
+        assert!(
+            game.state
+                .trace
+                .iter()
+                .any(|e| e.stage == Stage::FamilyGrowBody)
         );
     }
 

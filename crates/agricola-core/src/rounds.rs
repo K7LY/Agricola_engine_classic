@@ -524,6 +524,9 @@ pub enum LifecycleResult {
         after: Vec<crate::farm::AnimalPlacement>,
         released: Inventory,
     },
+    HousedOffspring {
+        available: Inventory,
+    },
     Breeding {
         animal: Good,
         parents: u32,
@@ -1740,6 +1743,10 @@ pub(crate) enum LifecycleEffect {
     AwaitBreeding {
         player: usize,
         scope: BreedingScope,
+    },
+    SettleOffspring {
+        player: usize,
+        previous_stock: Inventory,
     },
     Breed {
         animal: Good,
@@ -6045,6 +6052,26 @@ impl Game {
                         ));
                     }
                 }
+                if source.card() == CardId::FertilityShrine
+                    && !self
+                        .housed_offspring(player, source.trigger_event_id)
+                        .is_some_and(|born| {
+                            goods.values().sum::<u32>() == 2
+                                && goods
+                                    .iter()
+                                    .all(|(good, count)| born.get(good).is_some_and(|n| n >= count))
+                                && self.can_grant_family_growth(
+                                    player,
+                                    cards::FamilyGrowthRoomRule::WithoutRoom,
+                                    1,
+                                    None,
+                                )
+                        })
+                {
+                    return Err(RuleError::InvalidDecision(
+                        "Fertility Shrine requires two housed newborn animals".into(),
+                    ));
+                }
                 if source.card() == CardId::WetNurse
                     && !self.state.pending.as_ref().is_some_and(|pending| {
                         pending.player == player
@@ -6105,6 +6132,10 @@ impl Game {
                 let oak = self.validate_oak_payment(player, &source, &goods)?;
                 let stored_crop = self.validate_crop_storage_payment(player, &source, &goods)?;
                 farm_actions::pay_inventory(&mut self.state.players[player].inventory, &personal)?;
+                if source.card() == CardId::FertilityShrine {
+                    self.consume_terminal_animals(player, &personal);
+                    self.open_housing(player, step.event.operation.clone(), 1, None);
+                }
                 if stored_crop || oak {
                     self.record_source_use(source.use_key(), None)?;
                 }
@@ -6249,6 +6280,27 @@ impl Game {
                 let goods = goods(&[(Good::Food, 1)]);
                 farm_actions::pay_inventory(&mut self.state.players[player].inventory, &goods)?;
                 step.event.result = Some(LifecycleResult::Payment { goods });
+            }
+            LifecycleEffect::SettleOffspring {
+                player,
+                previous_stock,
+            } => {
+                let breeding = step.event.operation.parent_event_id.ok_or_else(|| {
+                    RuleError::InvalidDecision("missing breeding operation".into())
+                })?;
+                let mut available = self.retained_offspring(player, breeding);
+                available.retain(|species, count| {
+                    *count = (*count).min(
+                        self.state.players[player]
+                            .inventory
+                            .get(species)
+                            .copied()
+                            .unwrap_or(0)
+                            .saturating_sub(previous_stock.get(species).copied().unwrap_or(0)),
+                    );
+                    *count > 0
+                });
+                step.event.result = Some(LifecycleResult::HousedOffspring { available });
             }
             LifecycleEffect::Breed {
                 animal,
