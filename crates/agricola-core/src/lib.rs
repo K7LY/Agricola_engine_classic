@@ -2,7 +2,7 @@
 //!
 //! This is deliberately not a complete Agricola engine. Unsupported action
 //! branches remain visible and reject execution. The trace exposes extension
-//! points. Ten majors and 684 handcards execute through explicit effects;
+//! points. Ten majors and 685 handcards execute through explicit effects;
 //! the remaining physical cards are dealt but reject unsupported play.
 
 use serde::{Deserialize, Serialize};
@@ -85,6 +85,7 @@ mod fishing_purchases;
 pub mod grain_sales;
 mod harvest_order;
 mod headmaster;
+mod master_detective;
 pub mod matched_accumulation;
 mod neutrality;
 mod pelt_roof;
@@ -1518,6 +1519,10 @@ enum PendingCompletion {
         turn_event_id: u64,
     },
     WorkHandoff,
+    DetectiveRoundMove {
+        source: action_spaces::CardActionSpaceRef,
+        turn_event_id: u64,
+    },
     WorkMovement {
         source: crate::occupation_sources::RuleSource,
     },
@@ -1544,6 +1549,14 @@ enum PendingCompletion {
 }
 
 impl PendingCompletion {
+    fn suspended_turn_id(self) -> Option<u64> {
+        match self {
+            Self::BackDoor { turn_event_id, .. }
+            | Self::DetectiveRoundMove { turn_event_id, .. } => Some(turn_event_id),
+            _ => None,
+        }
+    }
+
     fn is_work_turn(self) -> bool {
         matches!(
             self,
@@ -1551,6 +1564,7 @@ impl PendingCompletion {
                 | Self::BackDoor { .. }
                 | Self::PersonPairSecond { .. }
                 | Self::WorkMovement { .. }
+                | Self::DetectiveRoundMove { .. }
                 | Self::RepeatedAction { .. }
                 | Self::AdditionalTimingPlacement { .. }
         )
@@ -2936,9 +2950,12 @@ impl Game {
         action_space_fee: Option<action_spaces::ActionSpaceFee>,
         completion: PendingCompletion,
     ) -> Result<(), RuleError> {
-        let repeat = (!matches!(completion, PendingCompletion::WorkMovement { .. }))
-            .then(|| self.golem_first_repeat(player, worker))
-            .flatten();
+        let repeat = (!matches!(
+            completion,
+            PendingCompletion::WorkMovement { .. } | PendingCompletion::DetectiveRoundMove { .. }
+        ))
+        .then(|| self.golem_first_repeat(player, worker))
+        .flatten();
         self.begin_action_resolution(
             WorkerPlacement { player, worker },
             space,
@@ -2969,7 +2986,7 @@ impl Game {
         });
         let space_id = space.id.clone();
         let (work_turn_event_id, worker_event_id) =
-            if let PendingCompletion::BackDoor { turn_event_id, .. } = completion {
+            if let Some(turn_event_id) = completion.suspended_turn_id() {
                 (turn_event_id, self.allocate_id()?)
             } else if let Some(ids) = existing_placement {
                 ids
@@ -2983,8 +3000,7 @@ impl Game {
                 }
                 (self.allocate_id()?, self.allocate_id()?)
             };
-        if existing_placement.is_none() && !matches!(completion, PendingCompletion::BackDoor { .. })
-        {
+        if existing_placement.is_none() && completion.suspended_turn_id().is_none() {
             self.state.card_table.bind_occupation_lease_turn(
                 self.state.round_context.work_id,
                 player,
@@ -3064,7 +3080,11 @@ impl Game {
             action_space_fee,
             stage: if existing_placement.is_some() {
                 Stage::ActionUseBefore
-            } else if matches!(completion, PendingCompletion::WorkMovement { .. }) {
+            } else if matches!(
+                completion,
+                PendingCompletion::WorkMovement { .. }
+                    | PendingCompletion::DetectiveRoundMove { .. }
+            ) {
                 Stage::WorkerMoveBody
             } else {
                 Stage::WorkerPlaceBefore
@@ -3127,7 +3147,11 @@ impl Game {
         let mut event = pending.trace();
         let next = match pending.stage {
             Stage::WorkerMoveBody => {
-                self.move_person_body(&mut pending)?;
+                if let PendingCompletion::DetectiveRoundMove { source, .. } = pending.completion {
+                    self.move_detective_body(&mut pending, source)?;
+                } else {
+                    self.move_person_body(&mut pending)?;
+                }
                 event = pending.trace();
                 Stage::ActionUseBefore
             }
@@ -3447,6 +3471,7 @@ impl Game {
                         return Ok(event);
                     }
                     PendingCompletion::BackDoor { .. }
+                    | PendingCompletion::DetectiveRoundMove { .. }
                     | PendingCompletion::ImmediateCardEffect { .. } => {
                         self.state
                             .lifecycle

@@ -102,7 +102,7 @@ pub enum MovementPerson {
 }
 
 impl MovementPerson {
-    fn new(identity: WorkerIdentity) -> Self {
+    pub(crate) fn new(identity: WorkerIdentity) -> Self {
         match identity {
             WorkerIdentity::Family { index } => Self::Family(index),
             other => Self::Other(other),
@@ -221,11 +221,17 @@ impl Game {
                     let Some(use_fact) = &entry.action_use else {
                         continue;
                     };
-                    let Some(crate::WorkerPlacementFact {
-                        worker: WorkerRef::Family { index },
-                        ..
-                    }) = use_fact.placement
-                    else {
+                    let person = use_fact
+                        .placement
+                        .map(|placement| placement.worker)
+                        .or_else(|| {
+                            let movement = use_fact.movement.as_ref()?;
+                            if movement_rule(movement.source.card()).is_some() {
+                                return None;
+                            }
+                            self.resolve_worker_identity(player, movement.worker.identity())
+                        });
+                    let Some(WorkerRef::Family { index }) = person else {
                         continue;
                     };
                     if !origin_matches(rule, &entry.space, &use_fact.completed_branches)
@@ -327,7 +333,10 @@ impl Game {
                     .action_use
                     .as_ref()
                     .and_then(|fact| fact.movement.as_ref())
-                    .filter(|fact| fact.work_phase_event_id == self.state.round_context.work_id)
+                    .filter(|fact| {
+                        fact.work_phase_event_id == self.state.round_context.work_id
+                            && movement_rule(fact.source.card()).is_some()
+                    })
                     .map(|fact| (entry.actor, fact))
             })
     }

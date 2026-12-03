@@ -432,6 +432,9 @@ pub enum LifecycleResult {
     Reveal {
         space: String,
     },
+    HideRound {
+        space: String,
+    },
     Replenishment {
         added: BTreeMap<String, Inventory>,
     },
@@ -870,6 +873,8 @@ pub(crate) struct RoundContext {
     pub(crate) work_trace_start: usize,
     pub(crate) round_trace_start: usize,
     pub(crate) work_movements: crate::work_movements::WorkMovementPhase,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) detective_reveal: Option<crate::master_detective::DetectiveReveal>,
     harvest_holding: BTreeMap<usize, Inventory>,
     pub(crate) harvest_id: Option<u64>,
     harvest_skips: Vec<HarvestSkipFact>,
@@ -1480,6 +1485,10 @@ pub(crate) enum LifecycleEffect {
         player: usize,
         worker: WorkerRef,
     },
+    RevealDetectiveRound {
+        source: crate::action_spaces::CardActionSpaceRef,
+    },
+    HideDetectiveRound,
     HarvestCrop {
         player: usize,
         source: CropStackRef,
@@ -2452,6 +2461,17 @@ impl Game {
             }
         }
         self.queue_mail_coach_receipts(&mut queue, r)?;
+        if self.state.round_context.detective_reveal.is_some() {
+            let operation = self.operation("round-card-hide", Some(home.event_id))?;
+            queue.push_back(LifecycleStep::new(
+                Phase::ReturnHome,
+                r,
+                &operation,
+                None,
+                None,
+                LifecycleEffect::HideDetectiveRound,
+            ));
+        }
         Self::queue_boundary(&mut queue, Phase::ReturnHome, r, &home, Boundary::End);
         if is_harvest_round(r) {
             let harvest = self.operation("harvest", Some(round.event_id))?;
@@ -3178,6 +3198,7 @@ impl Game {
             work_trace_start: self.state.trace.len(),
             round_trace_start: self.state.trace.len(),
             work_movements: Default::default(),
+            detective_reveal: None,
             harvest_holding: BTreeMap::new(),
             terminal_animal_receipts: BTreeMap::new(),
             harvest_id: None,
@@ -5394,6 +5415,14 @@ impl Game {
                 self.return_playing_worker(&returned)?;
                 step.event.result = Some(LifecycleResult::PlayingWorkerReturn { returned });
             }
+            LifecycleEffect::RevealDetectiveRound { source } => {
+                step.event.result = Some(self.reveal_detective_round(source)?);
+            }
+            LifecycleEffect::HideDetectiveRound => {
+                step.event.result = self
+                    .hide_detective_round()
+                    .map(|space| LifecycleResult::HideRound { space });
+            }
             LifecycleEffect::ReturnWorker { player, worker } => {
                 let from = self.state.players[player]
                     .person_location_mut(worker)
@@ -6051,6 +6080,7 @@ impl Game {
                 }
             }
             LifecycleEffect::PrepareNextRound => {
+                self.hide_detective_round();
                 self.plan_next_round()?;
                 emit = false;
             }

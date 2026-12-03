@@ -21567,6 +21567,87 @@ mod tests {
     }
 
     #[test]
+    fn master_detective_temporarily_moves_the_acting_person_to_the_third_future_space() {
+        let card = CardId::MasterDetective;
+        for destination in ["sheep", "fences"] {
+            let mut game = fixture(0, [vec![card], vec![], vec![], vec![], vec![]]);
+            let position = game
+                .round_order
+                .iter()
+                .position(|space| space == destination)
+                .unwrap();
+            game.round_order.swap(position, 3);
+            game.state.spaces.retain(|space| space.id != destination);
+            game.state.players[0].inventory = goods(&[(Good::Food, 2)]);
+            apply(
+                &mut game,
+                Command::Place {
+                    player: 0,
+                    worker: 0,
+                    space: "occupation".into(),
+                },
+            );
+            let play = Command::ChooseCard {
+                player: 0,
+                card,
+                cost: CostChoice::Resources,
+            };
+            until(&mut game, |g| g.legal_actions().contains(&play));
+            apply(&mut game, play);
+            for _ in 0..80 {
+                if game.state.pending.is_none() && game.state.lifecycle.is_empty() {
+                    break;
+                }
+                let command = game.recommend().expect("Detective action continuation");
+                apply(&mut game, command);
+            }
+            assert!(game.state.pending.is_none());
+            assert_eq!(
+                game.state
+                    .round_context
+                    .detective_reveal
+                    .as_ref()
+                    .unwrap()
+                    .space,
+                destination
+            );
+            assert_eq!(
+                game.state.players[0].workers[0].as_deref(),
+                Some(destination)
+            );
+            assert!(game.space_occupants("occupation").is_empty());
+            assert_eq!(
+                game.state.players[0]
+                    .inventory
+                    .get(&Good::Sheep)
+                    .copied()
+                    .unwrap_or(0),
+                u32::from(destination == "sheep")
+            );
+            assert!(game.early_round_rule_source(1, destination).is_none());
+            game.state.current_player = None;
+            game.state.phase = Phase::WorkPhaseComplete;
+            for player in &mut game.state.players {
+                for worker in &mut player.workers {
+                    if worker.is_none() {
+                        *worker = Some("fixture".into());
+                    }
+                }
+            }
+            until(&mut game, |g| {
+                g.state.round_context.detective_reveal.is_none()
+            });
+            assert!(
+                game.state
+                    .spaces
+                    .iter()
+                    .all(|space| space.id != destination)
+            );
+            assert!(game.state.players[0].workers[0].is_none());
+        }
+    }
+
+    #[test]
     fn songwriter_uses_three_card_stock_bundles_then_general_supply() {
         let card = CardId::Songwriter;
         let mut game = fixture(0, [vec![card], vec![], vec![], vec![], vec![]]);

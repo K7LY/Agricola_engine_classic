@@ -2633,6 +2633,13 @@ impl Game {
                                 pending.action_cause(),
                             )?;
                         }
+                        cards::Effect::RevealDetectiveRound { source } => {
+                            self.queue_detective_reveal(crate::action_spaces::CardActionSpaceRef {
+                                card: source,
+                                owner: pending.player,
+                                activation_event_id: source_activation_event_id,
+                            })?;
+                        }
                         cards::Effect::RevealFutureRoundActions { source } => {
                             self.request_future_rounds(
                                 crate::action_spaces::CardActionSpaceRef {

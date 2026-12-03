@@ -4317,7 +4317,7 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
         CardId::FrescoPainter | CardId::FoundingFather | CardId::NeedleworkTeacher => {
             (CardKind::Occupation, Inventory::new(), 0, 0)
         }
-        CardId::MilitaryLeader | CardId::Songwriter => {
+        CardId::MilitaryLeader | CardId::Songwriter | CardId::MasterDetective => {
             (CardKind::Occupation, Inventory::new(), 0, 0)
         }
         CardId::SixthSenseAcademy => (CardKind::MinorImprovement, goods(&[(Food, 2)]), 1, 0),
@@ -10412,7 +10412,8 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
         | CardId::ParForceHunting
         | CardId::Schoolhouse
         | CardId::Businesswoman
-        | CardId::SunriseAdmirer => {}
+        | CardId::SunriseAdmirer
+        | CardId::MasterDetective => {}
         CardId::ClayStarter
         | CardId::JourneymanThatcher
         | CardId::ObedientBrother
@@ -13208,6 +13209,9 @@ pub enum Effect {
     RevealFutureRoundActions {
         source: CardId,
     },
+    RevealDetectiveRound {
+        source: CardId,
+    },
     DeactivateOccupation {
         source: CardId,
     },
@@ -13815,6 +13819,9 @@ pub fn on_play_with_facts(
             },
             Effect::InspectFirstThreeRounds { source: id },
         ]);
+    }
+    if id == CardId::MasterDetective && round <= 11 {
+        return Ok(vec![Effect::RevealDetectiveRound { source: id }]);
     }
     if id == CardId::Chamberlain && (11..14).contains(&round) {
         return Ok(vec![Effect::RevealFutureRoundActions { source: id }]);
