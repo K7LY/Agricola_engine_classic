@@ -1970,6 +1970,9 @@ pub enum EndScoreRule {
     RoomCountThresholds {
         thresholds: [(u32, u32); 2],
     },
+    RoomCountMaximums {
+        thresholds: [(u32, u32); 2],
+    },
     StableCountThresholds {
         thresholds: [(u32, u32); 2],
     },
@@ -4581,6 +4584,7 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
         CardId::FullBottomedWig => (CardKind::MinorImprovement, Inventory::new(), 0, 1),
         CardId::Goblet => (CardKind::MinorImprovement, goods(&[(Wood, 1)]), 0, 0),
         CardId::GoldenRose => (CardKind::MinorImprovement, Inventory::new(), 0, 1),
+        CardId::Sofa => (CardKind::MinorImprovement, goods(&[(Reed, 1)]), 0, 0),
         CardId::Grotto => (CardKind::MinorImprovement, Inventory::new(), 2, 0),
         CardId::KidsCorner => (CardKind::MinorImprovement, goods(&[(Reed, 1)]), 0, 1),
         CardId::Lighthouse => (
@@ -7255,6 +7259,11 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
                 rule: EndScoreRule::HighestRankedRoad { rank, points: 2 },
             });
         }
+        CardId::Sofa => d.modifiers.push(Modifier::EndScore {
+            rule: EndScoreRule::RoomCountMaximums {
+                thresholds: [(2, 4), (3, 2)],
+            },
+        }),
         CardId::WoodenStrongbox => d.modifiers.push(Modifier::EndScore {
             rule: EndScoreRule::RoomCountThresholds {
                 thresholds: [(5, 2), (6, 4)],
@@ -14708,6 +14717,12 @@ fn end_score_points(
         EndScoreRule::RoomCountThresholds { thresholds } => {
             threshold_points(owner.farm.room_count() as u32, thresholds)
         }
+        EndScoreRule::RoomCountMaximums { thresholds } => thresholds
+            .iter()
+            .filter(|(maximum, _)| owner.farm.room_count() as u32 <= *maximum)
+            .map(|(_, points)| *points)
+            .max()
+            .unwrap_or(0),
         EndScoreRule::StableCountThresholds { thresholds } => {
             threshold_points(owner.farm.stables().len() as u32, thresholds)
         }

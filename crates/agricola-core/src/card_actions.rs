@@ -8380,6 +8380,28 @@ mod tests {
     }
 
     #[test]
+    fn fr_sofa_scores_its_final_physical_room_threshold_once() {
+        let mut game = fixture();
+        let card = CardId::Sofa;
+        game.state.card_table =
+            CardTable::new([vec![card], vec![], vec![], vec![], vec![]]).unwrap();
+        game.state.players[0].inventory = goods(&[(Good::Reed, 1)]);
+        acquire_at(&mut game, "starting_player", card, CostChoice::Resources);
+        assert_eq!(game.calculate_outcome().scores[0].cards, 4);
+        for (x, expected) in [(2, 2), (3, 0)] {
+            game.state.players[0].farm = game.state.players[0]
+                .farm
+                .plan(FarmPlan::Build {
+                    rooms: vec![CellId::new(x, 0).unwrap()],
+                    stables: vec![],
+                })
+                .unwrap()
+                .0;
+            assert_eq!(game.calculate_outcome().scores[0].cards, expected);
+        }
+    }
+
+    #[test]
     fn fr_lighthouse_requires_exactly_two_stone_rooms_and_remains_after_extension() {
         let mut game = fixture();
         let card = CardId::Lighthouse;
