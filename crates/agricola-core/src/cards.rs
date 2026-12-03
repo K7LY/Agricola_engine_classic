@@ -574,6 +574,9 @@ pub enum Condition {
     RoundIn {
         rounds: Vec<u8>,
     },
+    OwnerOtherOccupationPlayOrdinal {
+        ordinals: Vec<usize>,
+    },
     PlannedCardPrintedCostIncludes {
         good: Good,
     },
@@ -5091,7 +5094,8 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
         | CardId::LemonTrader
         | CardId::Journeyman
         | CardId::Fiddler
-        | CardId::ManualLabourer => (CardKind::Occupation, Inventory::new(), 0, 0),
+        | CardId::ManualLabourer
+        | CardId::ImmigrantsSon => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::DoveHunter
         | CardId::HeadOfTheRevolution
         | CardId::ParquetSetter
@@ -6541,6 +6545,18 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
             };
             d.abilities.push(a);
         }
+        CardId::ImmigrantsSon => d.abilities.push(granted_action_ability(
+            Target::CardPlay,
+            Boundary::After,
+            Selector::OwnerOccupationPlay,
+            Condition::OwnerOtherOccupationPlayOrdinal {
+                ordinals: vec![5, 6, 7],
+            },
+            GrantedAction::Plow {
+                maximum_fields: 1,
+                cost: Inventory::new(),
+            },
+        )),
         CardId::ManualLabourer => {
             let mut reward = ability(Target::Round, Selector::Owner, vec![]);
             reward.trigger.boundary = Boundary::End;
@@ -18228,6 +18244,7 @@ pub struct TriggerFacts<'a> {
     pub owner_cards: &'a [CardId],
     /// Physical occupations retained for action fees, including face-down cards.
     pub owner_occupation_count: u32,
+    pub owner_occupation_play_ordinal: Option<usize>,
     pub played_cards: &'a [CardId],
     /// Shuffled action-space identities indexed by their one-based round.
     pub round_action_spaces: &'a [String],
@@ -19495,6 +19512,15 @@ pub fn trigger_effect(
             return Ok(None);
         }
         Condition::RoundIn { rounds } if !rounds.contains(&ctx.round) => return Ok(None),
+        Condition::OwnerOtherOccupationPlayOrdinal { ordinals }
+            if ctx.played_card == Some(id)
+                || !ctx
+                    .card_facts
+                    .owner_occupation_play_ordinal
+                    .is_some_and(|ordinal| ordinals.contains(&ordinal)) =>
+        {
+            return Ok(None);
+        }
         Condition::OvenBuilt {
             permit_earlier_play,
         } => {
@@ -19763,6 +19789,7 @@ pub fn trigger_effect(
         | Condition::OwnerHasAnimalDivisor { .. }
         | Condition::RoundAtLeastAndSharedCardNotPlayed { .. }
         | Condition::RoundIn { .. }
+        | Condition::OwnerOtherOccupationPlayOrdinal { .. }
         | Condition::BorrowedRoundGrant { .. }
         | Condition::OwnerGoodExactly { .. }
         | Condition::CardStockCount { .. }

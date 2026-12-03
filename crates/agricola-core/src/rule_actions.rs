@@ -5700,6 +5700,18 @@ impl Game {
         }
     }
 
+    fn occupation_play_ordinal(&self, owner: usize, event_id: u64) -> Option<usize> {
+        self.state
+            .card_table
+            .successful_plays()
+            .filter(|play| {
+                play.owner == owner
+                    && cards::metadata(play.card).kind == cards::CardKind::Occupation
+            })
+            .position(|play| play.event_id == event_id)
+            .map(|index| index + 1)
+    }
+
     fn round_building_receipts(&self, player: usize) -> BTreeSet<Good> {
         let mut materials = BTreeSet::new();
         let mut credit = |stock: &Inventory| {
@@ -6072,6 +6084,9 @@ impl Game {
                     } else {
                         0
                     },
+                    owner_occupation_play_ordinal: (card == CardId::ImmigrantsSon)
+                        .then(|| self.occupation_play_ordinal(owner, context.operation.event_id))
+                        .flatten(),
                     only_round_building_material: if card == CardId::ManualLabourer {
                         let materials = self.round_building_receipts(owner);
                         (materials.len() == 1).then(|| *materials.first().expect("one received material"))
@@ -9138,6 +9153,9 @@ impl Game {
                                             .flatten(),
                                         largest_action_space_goods: vec![],
                                         only_round_building_material: None,
+                                        owner_occupation_play_ordinal: (binding.card() == CardId::ImmigrantsSon)
+                                            .then(|| self.occupation_play_ordinal(binding.owner(), frame.context.operation.event_id))
+                                            .flatten(),
                                         owner_unused_people_at_home: 0,
                                         first_paid_resource_claim: (binding.card() == CardId::TaxCollector
                                             && frame.context.tax_collector_window(binding.owner()))
@@ -30582,6 +30600,47 @@ mod tests {
                 .card_choices_for_card_at(0, "starting_player", broom)
                 .is_empty()
         );
+    }
+
+    #[test]
+    fn fr_immigrants_son_plows_after_the_fifth_play_even_if_an_occupation_was_discarded() {
+        let card = CardId::ImmigrantsSon;
+        let fifth = CardId::Fisherman;
+        let cards = [
+            card,
+            CardId::Woodcutter,
+            CardId::ClayMixer,
+            CardId::Fieldsman,
+            fifth,
+        ];
+        let mut game = fixture(0, [cards.to_vec(), vec![], vec![], vec![], vec![]]);
+        for previous in &cards[..4] {
+            activate(&mut game, 0, *previous);
+        }
+        game.state
+            .card_table
+            .discard_owned_card(0, CardId::Woodcutter);
+        apply(
+            &mut game,
+            Command::Place {
+                player: 0,
+                worker: 0,
+                space: "occupation".into(),
+            },
+        );
+        extra_card_play_select(&mut game, fifth);
+        let key = extra_card_play_offer(&mut game, card);
+        apply(&mut game, Command::ChooseEffect { player: 0, key });
+        let plow = |game: &Game| {
+            game.legal_actions().into_iter().find(|command| {
+                matches!(command, Command::ChooseFarm { plan: farm::FarmPlan::Plow { cells, .. }, .. } if cells.len() == 1)
+            })
+        };
+        until(&mut game, |game| plow(game).is_some());
+        let command = plow(&game).unwrap();
+        apply(&mut game, command);
+        finish_retention_take(&mut game);
+        assert_eq!(game.state.players[0].farm.fields().len(), 1);
     }
 
     #[test]
