@@ -8380,6 +8380,27 @@ mod tests {
     }
 
     #[test]
+    fn fr_trees_for_the_citizens_is_free_with_joinery_and_counts_its_printed_wood() {
+        let mut game = fixture();
+        let card = CardId::TreesForTheCitizens;
+        game.state.card_table = CardTable::new([
+            vec![card, CardId::Woodcutter],
+            vec![],
+            vec![],
+            vec![],
+            vec![],
+        ])
+        .unwrap();
+        setup_owned(&mut game, CardId::Woodcutter);
+        setup_owned(&mut game, CardId::Joinery);
+        game.state.players[0].inventory.clear();
+        let before = game.calculate_outcome().scores[0].cards;
+        acquire_at(&mut game, "starting_player", card, CostChoice::Resources);
+        assert!(game.state.players[0].inventory.is_empty());
+        assert_eq!(game.calculate_outcome().scores[0].cards - before, 2);
+    }
+
+    #[test]
     fn fr_stone_reconstruction_charges_the_renovation_without_spending_a_placement() {
         use crate::farm::{HouseMaterial, RenovationRoute};
         let mut game = fixture();

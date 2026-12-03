@@ -1995,6 +1995,9 @@ pub enum EndScoreRule {
     ImprovementCountThresholds {
         thresholds: [(u32, u32); 5],
     },
+    PrintedResourceImprovementPairs {
+        resource: Good,
+    },
     ImprovementCountPoints {
         points_by_count: [u32; 4],
     },
@@ -4585,6 +4588,7 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
         CardId::Goblet => (CardKind::MinorImprovement, goods(&[(Wood, 1)]), 0, 0),
         CardId::GoldenRose => (CardKind::MinorImprovement, Inventory::new(), 0, 1),
         CardId::Sofa => (CardKind::MinorImprovement, goods(&[(Reed, 1)]), 0, 0),
+        CardId::TreesForTheCitizens => (CardKind::MinorImprovement, goods(&[(Wood, 3)]), 1, 1),
         CardId::StoneHouseReconstruction => {
             (CardKind::MinorImprovement, goods(&[(Stone, 1)]), 0, 1)
         }
@@ -7262,6 +7266,9 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
                 rule: EndScoreRule::HighestRankedRoad { rank, points: 2 },
             });
         }
+        CardId::TreesForTheCitizens => d.modifiers.push(Modifier::EndScore {
+            rule: EndScoreRule::PrintedResourceImprovementPairs { resource: Wood },
+        }),
         CardId::Sofa => d.modifiers.push(Modifier::EndScore {
             rule: EndScoreRule::RoomCountMaximums {
                 thresholds: [(2, 4), (3, 2)],
@@ -12608,6 +12615,11 @@ pub(crate) fn resource_reduction_sources(
     }
 }
 fn is_free_improvement(id: CardId, owned_cards: &[CardId]) -> Result<bool, CardError> {
+    if id == CardId::TreesForTheCitizens
+        && (owned_cards.contains(&CardId::Joinery) || owned_cards.contains(&CardId::Sawmill))
+    {
+        return Ok(true);
+    }
     for &owned in owned_cards {
         if card(owned)?
             .modifiers
@@ -14789,6 +14801,20 @@ fn end_score_points(
                 .count() as u32;
             let fenced_stables = (farm.fenced_stables >= 4) as u32;
             (maximum_categories + maximum_animals + fenced_stables) * points_per_category
+        }
+        EndScoreRule::PrintedResourceImprovementPairs { resource } => {
+            owner
+                .owned_cards
+                .iter()
+                .copied()
+                .filter(|&id| {
+                    metadata(id).kind != CardKind::Occupation
+                        && card(id).is_ok_and(|definition| {
+                            definition.cost.contains_printed_resource(*resource)
+                        })
+                })
+                .count() as u32
+                / 2
         }
         EndScoreRule::ImprovementCountThresholds { thresholds } => {
             threshold_points(improvements_in_play(owner) as u32, thresholds)
