@@ -42,6 +42,9 @@ pub enum PhaseGuestDestination {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum EffectOption {
+    ReserveFencePieces {
+        amount: u32,
+    },
     HoldBackpacker {
         worker: WorkerRef,
     },
@@ -56,6 +59,9 @@ pub enum EffectOption {
     },
     TakeBoardResource {
         choice: crate::matched_accumulation::AccumulationChoice,
+    },
+    BuildUnicycleRoad {
+        road: crate::board_layout::RoadChoice,
     },
     RowToFishing {
         worker: WorkerRef,
@@ -73,11 +79,20 @@ pub enum EffectOption {
     MonasticGuest {
         destination: Option<PhaseGuestDestination>,
     },
+    DebtCollectorGuest {
+        destination: PhaseGuestDestination,
+    },
+    WritingManiacPlay {
+        play: bool,
+    },
     TakeStoredGoods {
         amount: u32,
     },
     DiscardMinorForBuildingMaterial {
         choice: MinorMaterialChoice,
+    },
+    DiscardMinorsForFood {
+        choice: MinorFoodDiscard,
     },
     VillageSchoolDiscount {
         position: usize,
@@ -103,6 +118,9 @@ pub enum EffectOption {
     },
     PlaceStreetChansonnierPerson {
         worker: WorkerRef,
+    },
+    InsertTowerRoom {
+        cell: crate::farm::CellId,
     },
     PlaceRoomMarker {
         room: crate::farm::CellId,
@@ -247,6 +265,10 @@ pub enum EffectOption {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum TimingEffect {
+    SettleTurkeyBreeder,
+    ReserveFencePieces {
+        maximum: u32,
+    },
     Footman {
         resume: bool,
     },
@@ -270,6 +292,12 @@ pub enum TimingEffect {
     },
     TakeBoardResource {
         choices: Vec<crate::matched_accumulation::AccumulationChoice>,
+    },
+    PlantSupplyGrain {
+        fields: Vec<crate::farm::CellId>,
+    },
+    BuildUnicycleRoad {
+        roads: Vec<crate::board_layout::RoadChoice>,
     },
     RevealNextRoundForOwner,
     MoveToBothy {
@@ -304,6 +332,9 @@ pub enum TimingEffect {
     },
     DiscardMinorForBuildingMaterial {
         choices: Vec<MinorMaterialChoice>,
+    },
+    DiscardMinorsForFood {
+        choices: Vec<MinorFoodDiscard>,
     },
     BuyMail {
         lot: MailLot,
@@ -347,6 +378,9 @@ pub enum TimingEffect {
     },
     RemodelBeforeRenovation {
         choices: Vec<crate::remodeling::RemodelChoice>,
+    },
+    InsertTowerRoom {
+        cells: Vec<crate::farm::CellId>,
     },
     PlaceRoomMarker {
         material: Good,
@@ -551,6 +585,13 @@ pub enum TimingEffect {
     },
     HouseBoatFishing {
         guests_remaining: u32,
+    },
+    DebtCollectorGuest {
+        starting_player: usize,
+        destinations: Vec<PhaseGuestDestination>,
+    },
+    WritingManiacOccupation {
+        can_play: bool,
     },
     UndertakeMonasticVow,
     DraisineRoute {
@@ -824,6 +865,13 @@ pub(crate) struct TimingContext {
 pub struct MinorMaterialChoice {
     pub card: CardId,
     pub good: Good,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct MinorFoodDiscard {
+    pub first: CardId,
+    pub second: Option<CardId>,
 }
 
 struct EmptiedCropReceipt<'a> {
@@ -1344,6 +1392,21 @@ impl TimingContext {
                             cause: cards::GoodsReceiptCause::Action,
                         })
                     }
+                    Some(LifecycleResult::AgrarianFoodReceived { refund, .. }) => {
+                        Some(cards::GoodsReceiveFact {
+                            goods: goods(&[(Good::Food, 1)]),
+                            from: GoodsSource::ActionSpace {
+                                space: crate::agrarian::FIELD_SPACE.into(),
+                            },
+                            cause: if *refund {
+                                cards::GoodsReceiptCause::Card {
+                                    card: CardId::Agrarian,
+                                }
+                            } else {
+                                cards::GoodsReceiptCause::Action
+                            },
+                        })
+                    }
                     Some(LifecycleResult::WoodWorkerFood { space, food }) => {
                         Some(cards::GoodsReceiveFact {
                             goods: goods(&[(Good::Food, *food)]),
@@ -1519,6 +1582,57 @@ impl TimingContext {
         })
     }
 }
+fn building_food_conversion_sources(result: Option<&LifecycleResult>) -> BTreeSet<CardId> {
+    let qualifies = |input: &Inventory, output: &Inventory| {
+        input
+            .iter()
+            .any(|(&good, &quantity)| quantity > 0 && cards::is_building_resource(good))
+            && output.get(&Good::Food).copied().unwrap_or(0) > 0
+    };
+    let source = match result {
+        Some(
+            LifecycleResult::CardConversion {
+                source_card,
+                input,
+                output,
+                ..
+            }
+            | LifecycleResult::HarvestConversion {
+                source_card,
+                input,
+                output,
+                ..
+            },
+        ) if qualifies(input, output) => *source_card,
+        Some(LifecycleResult::AbilityConversion {
+            source,
+            input,
+            output,
+            ..
+        }) if qualifies(input, output) => source.card(),
+        Some(LifecycleResult::SettledCardPlayConversion {
+            source,
+            input,
+            output,
+        }) if qualifies(input, output) => source.card,
+        Some(LifecycleResult::TableConversion {
+            source,
+            input,
+            output,
+            ..
+        }) if qualifies(input, output) => source.card,
+        Some(LifecycleResult::CardConversionBatch { contributions, .. }) => {
+            return contributions
+                .iter()
+                .filter(|conversion| qualifies(&conversion.input, &conversion.output))
+                .map(|conversion| conversion.card)
+                .collect();
+        }
+        _ => return BTreeSet::new(),
+    };
+    BTreeSet::from([source])
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 struct Binding {
     decision_player: usize,
@@ -1562,6 +1676,7 @@ impl HandBinding {
 }
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum TimingChildEffect {
+    SettleTurkeyBreeder,
     Footman {
         resume: bool,
     },
@@ -1580,6 +1695,10 @@ enum TimingChildEffect {
     },
     VirtuousFenceTransfer {
         change: VirtuousFenceChange,
+    },
+    PlantSupplyGrain,
+    BuildUnicycleRoad {
+        road: crate::board_layout::RoadChoice,
     },
     OfferPaidBake {
         cost: Inventory,
@@ -1675,6 +1794,9 @@ enum TimingChildEffect {
     },
     DiscardMinorForBuildingMaterial {
         choice: MinorMaterialChoice,
+    },
+    DiscardMinorsForFood {
+        choice: MinorFoodDiscard,
     },
     ArchiveHandCard {
         position: usize,
@@ -1886,6 +2008,41 @@ pub(crate) fn successful_renovation_rank(
 }
 
 impl Game {
+    fn extra_improvement_materials(
+        &self,
+        card: CardId,
+        owner: usize,
+        context: &TimingContext,
+    ) -> Vec<Inventory> {
+        if card != CardId::AwardWinner
+            || context.target() != Some(cards::Target::CardPlay)
+            || context.boundary != Boundary::After
+            || context.actor != Some(owner)
+            || !context.played_card.is_some_and(|played| {
+                matches!(
+                    cards::metadata(played).kind,
+                    cards::CardKind::MajorImprovement | cards::CardKind::MinorImprovement
+                )
+            })
+        {
+            return vec![];
+        }
+        let Some(paid) = self.completed_card_payment(context.operation.event_id) else {
+            return vec![];
+        };
+        let stock = self.fraudster_materials_stock(owner, &self.state.players[owner].inventory);
+        [Good::Wood, Good::Clay, Good::Reed, Good::Stone]
+            .into_iter()
+            .filter(|good| paid.get(good).is_some_and(|amount| *amount > 0))
+            .filter_map(|good| {
+                let cost = goods(&[(good, 1)]);
+                (stock.get(&good).is_some_and(|amount| *amount > 0)
+                    || self.can_discount_ability_payment(owner, context.action_cause, &cost))
+                .then_some(cost)
+            })
+            .collect()
+    }
+
     pub(crate) fn personal_return_payment_timing_active(&self) -> bool {
         self.state
             .timing_frames
@@ -2603,6 +2760,12 @@ impl Game {
                                 | cards::AbilityEffect::ReceiveGoodsSequence { top_first } => {
                                     Some(top_first.iter().copied().skip(used).collect())
                                 }
+                                cards::AbilityEffect::ReceiveStrollerMaterial => Some(
+                                    self.stroller_stock(owner, source.activation_event_id())
+                                        .into_iter()
+                                        .skip(used)
+                                        .collect(),
+                                ),
                                 cards::AbilityEffect::TakeOrderedCardGoods {
                                     top_first, ..
                                 } => Some(
@@ -3620,6 +3783,11 @@ impl Game {
                                 action_receipts: self.action_receipt_facts(),
                                 converted_animal_claims: None,
                                 owner,
+                                workaholic_materials: if card == CardId::Workaholic {
+                                    self.workaholic_materials(owner, source)
+                                } else {
+                                    None
+                                },
                                 pawnable_improvements: if card == CardId::Pawnbroker {
                                     self.pawnable_improvements(owner)
                                 } else {
@@ -3762,6 +3930,16 @@ impl Game {
                 };
                 let definition = cards::card(card).expect("owned card has definition");
                 match &definition.abilities[usize::from(ability_index)].effect {
+                    cards::AbilityEffect::ChooseGrantAction { actions } => actions
+                        .iter()
+                        .filter(|action| self.can_begin_granted_action(player, action, None))
+                        .cloned()
+                        .map(|action| Command::ChooseEffectOption {
+                            player,
+                            key,
+                            option: EffectOption::GrantAction { action },
+                        })
+                        .collect(),
                     cards::AbilityEffect::ExchangeMinorForOccupation => self
                         .state
                         .card_table
@@ -4052,6 +4230,9 @@ impl Game {
         card: CardId,
         context: &TimingContext,
     ) -> Vec<String> {
+        if card == CardId::Agrarian {
+            return vec![crate::agrarian::FIELD_SPACE.into()];
+        }
         if card == CardId::Absinthe {
             return self.next_visitor_food_destinations();
         }
@@ -4244,16 +4425,17 @@ impl Game {
             })
     }
 
-    pub(crate) fn harvest_animal_purchase_active(
+    pub(crate) fn harvest_field_purchase_active(
         &self,
         owner: usize,
         source: &AbilityReceiptSource,
+        boundary: Boundary,
     ) -> bool {
         self.ability_payment_active(owner, source)
             && self.state.timing_frames.last().is_some_and(|frame| {
                 let context = &frame.context;
                 context.target() == Some(Target::HarvestField)
-                    && context.boundary == Boundary::End
+                    && context.boundary == boundary
                     && context.actor.is_none_or(|actor| actor == owner)
                     && self.harvest_participates(owner, &context.operation)
             })
@@ -4332,11 +4514,18 @@ impl Game {
         payer: usize,
         source: &AbilityReceiptSource,
     ) -> bool {
-        source.card() == CardId::ConArtist
-            && source.source.user() != payer
+        source.card() == CardId::ConArtist && self.other_traveling_action_active(payer, source)
+    }
+
+    pub(crate) fn other_traveling_action_active(
+        &self,
+        actor: usize,
+        source: &AbilityReceiptSource,
+    ) -> bool {
+        source.source.user() != actor
             && self.ability_payment_active(source.source.user(), source)
             && self.state.timing_frames.last().is_some_and(|frame| {
-                frame.context.actor == Some(payer)
+                frame.context.actor == Some(actor)
                     && frame.context.target() == Some(Target::ActionUse)
                     && frame.context.boundary == Boundary::After
                     && (frame.context.action_space.as_deref() == Some("traveling_players")
@@ -5039,7 +5228,7 @@ impl Game {
                 .granted_action
                 .as_ref()
                 .map(cards::GrantedAction::base_action),
-            Some(cards::GrantedAction::PlayCard { .. })
+            Some(cards::GrantedAction::PlayCard { .. } | cards::GrantedAction::PlayHandCard { .. })
         ) || !self.granted_timing_source_owned(pending.player, frame_id, key)
         {
             return None;
@@ -5052,7 +5241,10 @@ impl Game {
                 && frame.window.current_owner() == Some(pending.player)
                 && frame.bindings.iter().any(|binding| {
                     binding.key == key
-                        && matches!(binding.card(), CardId::Scholar | CardId::Autodidact)
+                        && matches!(
+                            binding.card(),
+                            CardId::Scholar | CardId::Autodidact | CardId::WritingManiac
+                        )
                         && binding.owner() == pending.player
                 })
         })
@@ -5400,9 +5592,9 @@ impl Game {
             && !Self::farm_only_space(&space.id)
     }
 
-    fn newly_fenced_unused_pastures(&self, context: &TimingContext) -> u32 {
+    fn fenced_pasture_change(&self, context: &TimingContext) -> Option<&farm::PastureChange> {
         if context.target() != Some(Target::FenceBuild) || context.boundary != Boundary::After {
-            return 0;
+            return None;
         }
         self.state
             .trace
@@ -5420,13 +5612,25 @@ impl Game {
                 }
                 fact.result.as_ref()?.pasture_change.as_ref()
             })
-            .map_or(0, |change| {
-                change
-                    .newly_enclosed
-                    .iter()
-                    .filter(|pasture| !pasture.cells.is_disjoint(&change.previously_unused_cells))
-                    .count() as u32
-            })
+    }
+
+    fn newly_enclosed_three_space_pasture(&self, context: &TimingContext) -> bool {
+        self.fenced_pasture_change(context).is_some_and(|change| {
+            change
+                .newly_enclosed
+                .iter()
+                .any(|pasture| pasture.cells.len() >= 3)
+        })
+    }
+
+    fn newly_fenced_unused_pastures(&self, context: &TimingContext) -> u32 {
+        self.fenced_pasture_change(context).map_or(0, |change| {
+            change
+                .newly_enclosed
+                .iter()
+                .filter(|pasture| !pasture.cells.is_disjoint(&change.previously_unused_cells))
+                .count() as u32
+        })
     }
     fn source_resolved_this_window(
         &self,
@@ -5682,7 +5886,60 @@ impl Game {
                 })
     }
 
+    fn new_harvest_building_food_converters(&self, context: &TimingContext) -> u32 {
+        if context.target() != Some(Target::GoodsConvert) || context.boundary != Boundary::After {
+            return 0;
+        }
+        let Some(actor) = context.actor else {
+            return 0;
+        };
+        let Some(harvest) = self.conversion_harvest_ancestor(actor, &context.operation) else {
+            return 0;
+        };
+        let trace = &self.state.lifecycle_trace;
+        let Some(index) = trace.iter().rposition(|event| {
+            event.operation == context.operation
+                && event.boundary.is_none()
+                && event.actor == Some(actor)
+        }) else {
+            return 0;
+        };
+        let mut sources = building_food_conversion_sources(trace[index].result.as_ref());
+        if sources.is_empty() {
+            return 0;
+        }
+        for event in trace[..index]
+            .iter()
+            .rev()
+            .take_while(|event| event.round == context.round)
+        {
+            if event.boundary.is_some() || event.operation.target != "goods-convert" {
+                continue;
+            }
+            let previous = building_food_conversion_sources(event.result.as_ref());
+            if !previous.is_disjoint(&sources)
+                && event.actor.is_some_and(|actor| {
+                    self.conversion_harvest_ancestor(actor, &event.operation) == Some(harvest)
+                })
+            {
+                sources.retain(|source| !previous.contains(source));
+                if sources.is_empty() {
+                    break;
+                }
+            }
+        }
+        sources.len() as u32
+    }
+
     pub(crate) fn full_harvest_ancestor(&self, operation: &OperationRef) -> Option<u64> {
+        self.operation_ancestor(operation, |target| target == "harvest")
+    }
+
+    fn operation_ancestor(
+        &self,
+        operation: &OperationRef,
+        matches: impl Fn(&str) -> bool,
+    ) -> Option<u64> {
         let pending_actions: Vec<_> =
             std::iter::successors(self.state.pending.as_ref(), |pending| {
                 pending.suspended_pending.as_deref()
@@ -5691,7 +5948,7 @@ impl Game {
             .collect();
         let mut current = operation;
         loop {
-            if current.target == "harvest" {
+            if matches(&current.target) {
                 return Some(current.event_id);
             }
             let parent = current.parent_event_id?;
@@ -5893,30 +6150,55 @@ impl Game {
             self.owner_completed_movement_action(owner, context.action_cause),
         )
     }
-    fn family_took_one_accumulated_building_resource(
+    fn completed_family_goods_action(
         &self,
         owner: usize,
         context: &TimingContext,
-    ) -> bool {
+    ) -> Option<(&Pending, ActionUseCause)> {
         if context.target() != Some(Target::ActionUse)
             || context.boundary != Boundary::After
             || context.actor != Some(owner)
         {
-            return false;
+            return None;
         }
-        let Some(pending) = self.state.pending.as_ref().filter(|pending| {
+        let pending = self.state.pending.as_ref().filter(|pending| {
             pending.player == owner
                 && pending.action_operation() == context.operation
                 && pending.taken
                 && matches!(pending.worker, WorkerRef::Family { .. })
                 && (pending.action_use.placement.is_some() || pending.action_use.movement.is_some())
-        }) else {
-            return false;
-        };
-        let Some(cause) = pending
+        })?;
+        let cause = pending
             .action_cause()
-            .filter(|&cause| Some(cause) == context.action_cause)
-        else {
+            .filter(|&cause| Some(cause) == context.action_cause)?;
+        Some((pending, cause))
+    }
+
+    fn family_action_single_material(&self, owner: usize, context: &TimingContext) -> Option<Good> {
+        let (pending, cause) = self.completed_family_goods_action(owner, context)?;
+        let held = self.deferred_action_receipts();
+        let kinds: BTreeSet<_> = pending
+            .bundles
+            .iter()
+            .chain(
+                held.iter()
+                    .filter(|receipt| receipt.cause == cause)
+                    .flat_map(|receipt| &receipt.bundles),
+            )
+            .filter(|bundle| bundle.base)
+            .flat_map(|bundle| &bundle.goods)
+            .filter_map(|(&good, &amount)| (amount > 0).then_some(good))
+            .collect();
+        let material = kinds.first().copied()?;
+        (kinds.len() == 1 && cards::is_building_resource(material)).then_some(material)
+    }
+
+    fn family_took_one_accumulated_building_resource(
+        &self,
+        owner: usize,
+        context: &TimingContext,
+    ) -> bool {
+        let Some((pending, cause)) = self.completed_family_goods_action(owner, context) else {
             return false;
         };
         if !self.state.spaces.iter().any(|space| {
@@ -5937,6 +6219,78 @@ impl Game {
             .filter(|&(&good, _)| cards::is_building_resource(good))
             .map(|(_, &amount)| u64::from(amount))
             .sum::<u64>() == 1
+    }
+
+    fn minor_food_discard_choices(&self, player: usize) -> Vec<MinorFoodDiscard> {
+        if !self.state.card_table.may_discard_hand_cards(player) {
+            return vec![];
+        }
+        let room = u32::MAX
+            - self.state.players[player]
+                .inventory
+                .get(&Good::Food)
+                .copied()
+                .unwrap_or(0);
+        if room < 2 {
+            return vec![];
+        }
+        let minors: Vec<_> = self
+            .state
+            .card_table
+            .hand(player)
+            .expect("known player")
+            .iter()
+            .copied()
+            .filter(|&card| cards::metadata(card).kind == cards::CardKind::MinorImprovement)
+            .collect();
+        let mut choices = Vec::new();
+        for (index, &first) in minors.iter().enumerate() {
+            choices.push(MinorFoodDiscard {
+                first,
+                second: None,
+            });
+            if room >= 4 {
+                choices.extend(minors[index + 1..].iter().map(|&second| MinorFoodDiscard {
+                    first,
+                    second: Some(second),
+                }));
+            }
+        }
+        choices
+    }
+
+    pub(crate) fn commit_minor_food_discard(
+        &mut self,
+        player: usize,
+        source: &AbilityReceiptSource,
+        choice: MinorFoodDiscard,
+        operation: &OperationRef,
+    ) -> Result<u32, RuleError> {
+        if source.card() != CardId::MartialArtist
+            || !self.ability_payment_active(player, source)
+            || operation.parent_event_id != Some(source.trigger_event_id)
+            || !self.minor_food_discard_choices(player).contains(&choice)
+        {
+            return Err(invalid(
+                "minor improvements no longer available for Martial Artist",
+            ));
+        }
+        let mut amount = 0;
+        for card in [Some(choice.first), choice.second].into_iter().flatten() {
+            self.state
+                .card_table
+                .discard_from_hand(player, card)
+                .map_err(invalid)?;
+            amount += 1;
+        }
+        self.queue_card_receipts(
+            source.card(),
+            source.source.physical().activation_event_id,
+            operation.event_id,
+            vec![(player, goods(&[(Good::Food, 2 * amount)]))],
+            None,
+        )?;
+        Ok(amount)
     }
 
     fn minor_material_choices(&self, player: usize) -> Vec<MinorMaterialChoice> {
@@ -6020,6 +6374,119 @@ impl Game {
         }
     }
 
+    fn occupation_play_ordinal(&self, owner: usize, event_id: u64) -> Option<usize> {
+        self.state
+            .card_table
+            .successful_plays()
+            .filter(|play| {
+                play.owner == owner
+                    && cards::metadata(play.card).kind == cards::CardKind::Occupation
+            })
+            .position(|play| play.event_id == event_id)
+            .map(|index| index + 1)
+    }
+
+    fn round_construction_wood_paid(&self, player: usize) -> u32 {
+        self.state.trace[self.state.round_context.round_trace_start..]
+            .iter()
+            .filter(|event| event.actor == player)
+            .filter_map(|event| match event.stage {
+                Stage::CardBody => {
+                    let fact = event.card.as_ref()?;
+                    (fact.result.is_some()
+                        && cards::metadata(fact.card).kind != cards::CardKind::Occupation)
+                        .then(|| fact.payment.get(&Good::Wood))
+                        .flatten()
+                        .copied()
+                }
+                Stage::FarmAfter => {
+                    let fact = event.farm.as_ref()?;
+                    (fact.result.is_some()
+                        && matches!(
+                            fact.plan,
+                            farm::FarmPlan::Build { .. } | farm::FarmPlan::Fence { .. }
+                        ))
+                    .then(|| fact.cost.get(&Good::Wood))
+                    .flatten()
+                    .copied()
+                }
+                _ => None,
+            })
+            .fold(0, u32::saturating_add)
+    }
+
+    fn round_building_receipts(&self, player: usize) -> BTreeSet<Good> {
+        let mut materials = BTreeSet::new();
+        let mut credit = |stock: &Inventory| {
+            materials.extend(stock.iter().filter_map(|(&good, &amount)| {
+                (amount > 0 && cards::is_building_resource(good)).then_some(good)
+            }));
+        };
+        for event in self.state.trace[self.state.round_context.round_trace_start..]
+            .iter()
+            .filter(|event| event.actor == player && event.stage == Stage::GoodsReceiveBody)
+        {
+            event
+                .goods
+                .iter()
+                .for_each(|receipt| credit(&receipt.goods));
+        }
+        for event in self
+            .state
+            .lifecycle_trace
+            .iter()
+            .rev()
+            .take_while(|event| event.round == self.state.round)
+        {
+            if let Some(LifecycleResult::PlayerTransfer { recipient, goods }) = &event.result {
+                if *recipient == player {
+                    credit(goods);
+                }
+                continue;
+            }
+            if event.actor != Some(player) {
+                continue;
+            }
+            if event.boundary == Some(Boundary::After)
+                && event.operation.target == "goods-receive"
+                && let Some(receipt) =
+                    TimingContext::from_lifecycle(event).and_then(|context| context.goods_receipt)
+            {
+                credit(&receipt.goods);
+            }
+            if event.boundary.is_some() {
+                continue;
+            }
+            match &event.result {
+                Some(
+                    LifecycleResult::AbilityConversion {
+                        output,
+                        transfer_target,
+                        ..
+                    }
+                    | LifecycleResult::CardConversion {
+                        output,
+                        transfer_target,
+                        ..
+                    }
+                    | LifecycleResult::CardConversionBatch {
+                        output,
+                        transfer_target,
+                        ..
+                    }
+                    | LifecycleResult::Conversion {
+                        output,
+                        transfer_target,
+                        ..
+                    },
+                ) if *transfer_target == (GoodsSource::PlayerStock { player }) => credit(output),
+                Some(LifecycleResult::TableConversion { output, .. }) => credit(output),
+                _ => {}
+            }
+        }
+        materials
+    }
+
     fn bound_card_effect(
         &self,
         card: CardId,
@@ -6029,6 +6496,14 @@ impl Game {
         context: &TimingContext,
         between_actions: bool,
     ) -> Result<Option<Effect>, RuleError> {
+        if card == CardId::Fiddler && !self.round_building_receipts(owner).is_empty() {
+            return Ok(None);
+        }
+        if (card == CardId::MartialArtist && self.minor_food_discard_choices(owner).is_empty())
+            || (card == CardId::MaterneJam && self.minor_material_choices(owner).is_empty())
+        {
+            return Ok(None);
+        }
         if card == CardId::SteamEngine
             && !self.state.spaces.iter().any(|space| {
                 context.action_space.as_deref() == Some(space.id.as_str())
@@ -6333,6 +6808,7 @@ impl Game {
                         .is_some_and(|source| context.occupation_fee_discount_used(source)),
                     owner_renovated_this_round: card == CardId::HomeGarden
                         && self.owner_renovated_this_round(owner),
+                    extra_improvement_materials: self.extra_improvement_materials(card, owner, context),
                     actual_card_payment: tax_window
                         .then(|| self.completed_card_payment(operation_event_id))
                         .flatten(),
@@ -6344,6 +6820,32 @@ impl Game {
                         self.unused_people_at_home(owner)
                     } else {
                         0
+                    },
+                    owner_occupation_play_ordinal: (card == CardId::ImmigrantsSon)
+                        .then(|| self.occupation_play_ordinal(owner, context.operation.event_id))
+                        .flatten(),
+                    good_friend_materials: source.filter(|_| card == CardId::GoodFriend)
+                        .map_or_else(Vec::new, |source| self.good_friend_materials(source, operation_event_id)),
+                    workaholic_materials: source.filter(|_| card == CardId::Workaholic)
+                        .and_then(|source| self.workaholic_materials(owner, source)),
+                    stroller_material: source.filter(|_| card == CardId::Stroller)
+                        .and_then(|source| self.stroller_stock(owner, source.activation_event_id())
+                            .get(self.source_uses(source.use_key()) as usize).copied()),
+                    new_harvest_building_food_converters: if card == CardId::Prefect {
+                        self.new_harvest_building_food_converters(context)
+                    } else {
+                        0
+                    },
+                    owner_construction_wood_paid: if card == CardId::WoodGatherers {
+                        self.round_construction_wood_paid(owner)
+                    } else {
+                        0
+                    },
+                    only_round_building_material: if card == CardId::ManualLabourer {
+                        let materials = self.round_building_receipts(owner);
+                        (materials.len() == 1).then(|| *materials.first().expect("one received material"))
+                    } else {
+                        None
                     },
                     largest_action_space_goods: if card == CardId::RiverPort
                         && context.target() == Some(Target::WorkPhase)
@@ -6388,6 +6890,11 @@ impl Game {
                         .map(|marker| marker.space.as_str()),
                     action_receipts: self.action_receipt_facts(),
                     goods_receipt: None,
+                    goods_receipt_in_breeding: card == CardId::PasteurizationExpert
+                        && context.goods_receipt.is_some()
+                        && self.operation_ancestor(&context.operation, |target| {
+                            matches!(target, "harvest-breeding" | "card-breeding")
+                        }).is_some(),
                     full_harvest_event_id: self.full_harvest_ancestor(&context.operation),
                     conversion_harvest_event_id: self
                         .conversion_harvest_ancestor(owner, &context.operation),
@@ -6395,6 +6902,8 @@ impl Game {
                     huntable_receipt: None,
                     animal_purchase_budget: self.animal_purchase_physical_budget(owner, context),
                     newly_fenced_unused_pastures: self.newly_fenced_unused_pastures(context),
+                    newly_enclosed_three_space_pasture: card == CardId::CattleDealer
+                        && self.newly_enclosed_three_space_pasture(context),
                     source_resolved_this_window: source
                         .is_some_and(|source| self.source_resolved_this_window(source, context)),
                     deferred_conversion_output: None,
@@ -6521,6 +7030,8 @@ impl Game {
                         && self
                             .willow_offer(owner, context.operation.event_id)
                             .is_some(),
+                    family_action_single_material: (card == CardId::SculptorsSon)
+                        .then(|| self.family_action_single_material(owner, context)).flatten(),
                     family_took_one_accumulated_building_resource: card
                         == CardId::WheelbarrowPusher
                         && self.family_took_one_accumulated_building_resource(owner, context),
@@ -6575,6 +7086,7 @@ impl Game {
                     source_used_this_round: source
                         .is_some_and(|source| self.source_used_in_round(source.use_key())),
                     newly_built_stables: &new_stables,
+                    tower_room_cells: self.tower_room_cells(card, owner, &context.operation),
                     room_marker_choices: &room_marker_choices,
                     source_used_this_turn: source.is_some_and(|source| {
                         self.source_used_for_reaction(card, source.use_key(), context)
@@ -6721,6 +7233,7 @@ impl Game {
                             .next()
                             .is_some()
                     }),
+                    Effect::ReserveFencePieces => self.fencing_master_reserve_limit(owner) > 0,
                     Effect::HoldStablePiece { .. } => {
                         self.available_stable_pieces(owner, &self.state.players[owner].farm, None)
                             > 0
@@ -6750,6 +7263,10 @@ impl Game {
                     Effect::Irrigate { .. } => self.has_irrigation_choice(owner, &timing_operation),
                     Effect::HarvestOneField => self.garden_harvest_crops(owner).next().is_some(),
                     Effect::MoveBadgerMarker => !self.badger_move_spaces(owner).is_empty(),
+                    Effect::BuildUnicycleRoad => !self.unicycle_road_choices(owner).is_empty(),
+                    Effect::PlantSupplyGrain => {
+                        !self.state.players[owner].farm.empty_fields().is_empty()
+                    }
                     Effect::HarvestWinterRoom { .. } => self.winter_room_source(owner).is_some(),
                     Effect::ClaimMinerStone { .. } => {
                         source.is_some_and(|source| !self.miner_stone_spaces(source).is_empty())
@@ -6960,6 +7477,16 @@ impl Game {
             }
         }
         if binding.card() == CardId::HouseBoat && !self.house_boat_fishing_available(binding.source)
+        {
+            return Ok(None);
+        }
+        if binding.card() == CardId::WritingManiac
+            && self.writing_maniac_reservation(binding.source).is_none()
+        {
+            return Ok(None);
+        }
+        if binding.card() == CardId::DebtCollector
+            && self.debt_collector_destinations(binding.source).is_empty()
         {
             return Ok(None);
         }
@@ -8772,6 +9299,29 @@ impl Game {
                             frame.context.operation.event_id,
                         ),
                     },
+                    Effect::WritingManiacOccupation => TimingEffect::WritingManiacOccupation {
+                        can_play: self
+                            .writing_maniac_reservation(
+                                frame
+                                    .bindings
+                                    .iter()
+                                    .find(|binding| binding.key == candidate.key)
+                                    .expect("bound Writing Maniac")
+                                    .source,
+                            )
+                            .is_some_and(|entry| self.writing_maniac_can_play(entry)),
+                    },
+                    Effect::DebtCollectorGuest => TimingEffect::DebtCollectorGuest {
+                        starting_player: self.state.round_starting_player,
+                        destinations: self.debt_collector_destinations(
+                            frame
+                                .bindings
+                                .iter()
+                                .find(|binding| binding.key == candidate.key)
+                                .expect("bound Debt Collector")
+                                .source,
+                        ),
+                    },
                     Effect::HouseBoatFishing => TimingEffect::HouseBoatFishing {
                         guests_remaining: self.house_boat_guests(
                             frame
@@ -8900,8 +9450,14 @@ impl Game {
                             ),
                         }
                     }
+                    Effect::PlantSupplyGrain => TimingEffect::PlantSupplyGrain {
+                        fields: self.state.players[candidate.owner].farm.empty_fields(),
+                    },
                     Effect::HarvestOneField => TimingEffect::HarvestOneField {
                         crops: self.garden_harvest_crops(candidate.owner).collect(),
+                    },
+                    Effect::BuildUnicycleRoad => TimingEffect::BuildUnicycleRoad {
+                        roads: self.unicycle_road_choices(candidate.owner),
                     },
                     Effect::MoveBadgerMarker => TimingEffect::MoveBadgerMarker {
                         spaces: self.badger_move_spaces(candidate.owner),
@@ -9158,6 +9714,7 @@ impl Game {
                         points,
                         other_receipt,
                     },
+                    Effect::InsertTowerRoom { cells } => TimingEffect::InsertTowerRoom { cells },
                     Effect::PlaceRoomMarker {
                         material, rooms, ..
                     } => TimingEffect::PlaceRoomMarker { material, rooms },
@@ -9371,6 +9928,10 @@ impl Game {
                     Effect::StorePersonalBuildingResource { resources, .. } => {
                         TimingEffect::StorePersonalBuildingResource { resources }
                     }
+                    Effect::SettleTurkeyBreeder => TimingEffect::SettleTurkeyBreeder,
+                    Effect::ReserveFencePieces => TimingEffect::ReserveFencePieces {
+                        maximum: self.fencing_master_reserve_limit(candidate.owner),
+                    },
                     Effect::HoldStablePiece { .. } => TimingEffect::HoldStablePiece,
                     Effect::StoreDistinctMarker { good, .. } => {
                         TimingEffect::StoreDistinctMarker { good }
@@ -9402,6 +9963,9 @@ impl Game {
                             .unwrap_or(0) as usize)
                             .min(workers.len()),
                         workers,
+                    },
+                    Effect::DiscardMinorsForFood { .. } => TimingEffect::DiscardMinorsForFood {
+                        choices: self.minor_food_discard_choices(candidate.owner),
                     },
                     Effect::DiscardMinorForBuildingMaterial { .. } => {
                         TimingEffect::DiscardMinorForBuildingMaterial {
@@ -9486,9 +10050,11 @@ impl Game {
                         TimingEffect::ChooseGrantAction { .. }
                             | TimingEffect::ArchiveHandCard { .. }
                             | TimingEffect::DiscardMinorForBuildingMaterial { .. }
+                            | TimingEffect::DiscardMinorsForFood { .. }
                             | TimingEffect::ExchangeMinorForOccupation { .. }
                             | TimingEffect::AdditionalPersonPlacements { .. }
                             | TimingEffect::VillageSchoolDiscount { .. }
+                            | TimingEffect::WritingManiacOccupation { .. }
                     )
                     && !(matches!(
                         choice.source_card,
@@ -9811,6 +10377,7 @@ impl Game {
                                         construction_pays_clay_or_stone: false,
                                         owner_card_supply_food: 0,
                                         family_took_one_accumulated_building_resource: false,
+                                        family_action_single_material: None,
                                         village_school_offer: None,
                                         village_school_funds_ability: false,
                                         from_accumulation_space: false,
@@ -9827,11 +10394,21 @@ impl Game {
                                             .context
                                             .occupation_fee_discount_used(binding.source),
                                         owner_renovated_this_round: binding.card() == CardId::HomeGarden && self.owner_renovated_this_round(binding.owner()),
+                                        extra_improvement_materials: self.extra_improvement_materials(binding.card(), binding.owner(), &frame.context),
                                         actual_card_payment: (binding.card() == CardId::TaxCollector
                                             && frame.context.tax_collector_window(binding.owner()))
                                             .then(|| self.completed_card_payment(frame.context.operation.event_id))
                                             .flatten(),
                                         largest_action_space_goods: vec![],
+                                        only_round_building_material: None,
+                                        owner_construction_wood_paid: 0,
+                                        new_harvest_building_food_converters: 0,
+                                        stroller_material: None,
+                                        workaholic_materials: None,
+                                        good_friend_materials: Vec::new(),
+                                        owner_occupation_play_ordinal: (binding.card() == CardId::ImmigrantsSon)
+                                            .then(|| self.occupation_play_ordinal(binding.owner(), frame.context.operation.event_id))
+                                            .flatten(),
                                         owner_unused_people_at_home: 0,
                                         first_paid_resource_claim: (binding.card() == CardId::TaxCollector
                                             && frame.context.tax_collector_window(binding.owner()))
@@ -9865,6 +10442,7 @@ impl Game {
                                             .map(|marker| marker.space.as_str()),
                                         action_receipts: self.action_receipt_facts(),
                                         goods_receipt: None,
+                                        goods_receipt_in_breeding: false,
                                         full_harvest_event_id: self.full_harvest_ancestor(&frame.context.operation),
                                         conversion_harvest_event_id: self.conversion_harvest_ancestor(binding.owner(), &frame.context.operation),
                                         resource_seller_receipt: None,
@@ -9889,6 +10467,7 @@ impl Game {
                                             ),
                                         newly_fenced_unused_pastures: self
                                             .newly_fenced_unused_pastures(&frame.context),
+                                        newly_enclosed_three_space_pasture: false,
                                         source_resolved_this_window: self
                                             .source_resolved_this_window(
                                                 binding.source,
@@ -9915,6 +10494,7 @@ impl Game {
                                         crop_rotation_sites: vec![],
                                         pawnable_improvements: vec![],
                                         owner_emptied_crop_fields: 0,
+                                        tower_room_cells: self.tower_room_cells(binding.card(), binding.owner(), &frame.context.operation),
                                         room_marker_choices: &[],
                                         normal_family_feed_completed: self
                                             .normal_family_feed_completed(
@@ -11215,6 +11795,43 @@ impl Game {
         self.refresh_lifecycle_state();
         Ok(())
     }
+    fn writing_maniac_reservation(
+        &self,
+        source: crate::occupation_sources::RuleSource,
+    ) -> Option<crate::card_table::WritingManiacOccupation> {
+        self.state
+            .card_table
+            .writing_maniac_occupations()
+            .iter()
+            .copied()
+            .find(|entry| {
+                entry.owner == source.user()
+                    && entry.source_event_id == source.activation_event_id()
+                    && entry.round == self.state.round
+            })
+    }
+
+    fn writing_maniac_card_play(card: CardId) -> cards::GrantedAction {
+        cards::GrantedAction::PlayHandCard {
+            card,
+            occupation_food_cost: 2,
+        }
+    }
+
+    fn writing_maniac_can_play(&self, entry: crate::card_table::WritingManiacOccupation) -> bool {
+        let mut projection = self.clone();
+        projection
+            .state
+            .card_table
+            .unseal_writing_maniac_occupation(entry)
+            .is_ok()
+            && projection.can_begin_granted_action(
+                entry.owner,
+                &Self::writing_maniac_card_play(entry.card),
+                None,
+            )
+    }
+
     fn house_boat_guests(&self, source: crate::occupation_sources::RuleSource) -> u32 {
         2u32.saturating_sub(self.source_uses(source.use_key()))
     }
@@ -11243,6 +11860,83 @@ impl Game {
         index
     }
 
+    fn debt_collector_guest_index(
+        &self,
+        source: crate::occupation_sources::RuleSource,
+    ) -> Option<usize> {
+        self.state.players[source.user()]
+            .guest_workers
+            .iter()
+            .position(|guest| {
+                guest.round == self.state.round
+                    && guest.timing
+                        == (worker_availability::GuestPlacementTiming::PhaseAction { source })
+                    && guest.use_decision == worker_availability::GuestUseDecision::Undecided
+            })
+    }
+
+    fn transfer_debt_collector_food(&mut self, player: usize) -> Result<(), RuleError> {
+        let recipient = self.state.round_starting_player;
+        let payment = goods(&[(Good::Food, 1)]);
+        if player == recipient {
+            return crate::farm_actions::affordable(
+                &self.state.players[player].inventory,
+                &payment,
+            )
+            .then_some(())
+            .ok_or(RuleError::InsufficientGoods);
+        }
+        let received = self.state.players[recipient]
+            .inventory
+            .get(&Good::Food)
+            .copied()
+            .unwrap_or(0)
+            .checked_add(1)
+            .ok_or_else(|| invalid("Debt Collector receipt overflow"))?;
+        crate::farm_actions::pay_inventory(&mut self.state.players[player].inventory, &payment)?;
+        self.state.players[recipient]
+            .inventory
+            .insert(Good::Food, received);
+        Ok(())
+    }
+
+    fn debt_collector_destinations(
+        &self,
+        source: crate::occupation_sources::RuleSource,
+    ) -> Vec<PhaseGuestDestination> {
+        use worker_availability::GuestUseDecision;
+        let Some(index) = self.debt_collector_guest_index(source) else {
+            return vec![];
+        };
+        let player = source.user();
+        let mut projection = self.clone();
+        if projection.transfer_debt_collector_food(player).is_err() {
+            return vec![];
+        }
+        projection.state.round_context.early_work_turns.clear();
+        projection.state.players[player].guest_workers[index].use_decision =
+            GuestUseDecision::Accepted;
+        projection.phase_guest_destinations(player, index)
+    }
+
+    fn phase_guest_destinations(&self, player: usize, index: usize) -> Vec<PhaseGuestDestination> {
+        self.placement_actions(player)
+            .into_iter()
+            .chain(self.card_worker_placement_actions(player))
+            .filter_map(|command| match command {
+                Command::PlaceGuest { guest, space, .. } if guest == index => {
+                    Some(PhaseGuestDestination::ActionSpace { space })
+                }
+                Command::PlacePersonOnCard {
+                    worker: WorkerRef::Guest { index: guest },
+                    card,
+                    ..
+                } if guest == index => Some(PhaseGuestDestination::Card { card }),
+                _ => None,
+            })
+            .collect()
+    }
+
     fn start_phase_guest_action(
         &mut self,
         source: &AbilityReceiptSource,
@@ -11259,8 +11953,17 @@ impl Game {
             .filter(|frame| frame.id == frame_id)
             .ok_or_else(|| invalid("phase guest lost its timing frame"))?;
         frame.suspended_lifecycle = std::mem::take(&mut self.state.lifecycle);
-        let guest_index = self.create_phase_guest(source.source);
         let player = source.source.user();
+        let guest_index = if source.card() == CardId::DebtCollector {
+            let index = self
+                .debt_collector_guest_index(source.source)
+                .ok_or_else(|| invalid("Debt Collector lost its reserved guest"))?;
+            self.state.players[player].guest_workers[index].use_decision =
+                worker_availability::GuestUseDecision::Accepted;
+            index
+        } else {
+            self.create_phase_guest(source.source)
+        };
         let worker = WorkerRef::Guest { index: guest_index };
         let completion = PendingCompletion::PhaseGuestAction {
             frame_id,
@@ -11296,8 +11999,12 @@ impl Game {
         key: BoundaryKey,
     ) -> Result<(), RuleError> {
         let guest = &mut self.state.players[player].guest_workers[index];
-        guest.space = None;
-        guest.use_decision = worker_availability::GuestUseDecision::Declined;
+        if !matches!(guest.timing, worker_availability::GuestPlacementTiming::PhaseAction { source }
+            if source.card() == CardId::DebtCollector)
+        {
+            guest.space = None;
+            guest.use_decision = worker_availability::GuestUseDecision::Declined;
+        }
         self.resume_granted_timing_effect(frame_id, key)
     }
 
@@ -11419,22 +12126,7 @@ impl Game {
         let mut projection = self.clone();
         projection.state.round_context.early_work_turns.clear();
         let index = projection.create_phase_guest(source.source);
-        let options = projection
-            .placement_actions(player)
-            .into_iter()
-            .chain(projection.card_worker_placement_actions(player))
-            .filter_map(|command| match command {
-                Command::PlaceGuest { guest, space, .. } if guest == index => {
-                    Some(PhaseGuestDestination::ActionSpace { space })
-                }
-                Command::PlacePersonOnCard {
-                    worker: WorkerRef::Guest { index: guest },
-                    card,
-                    ..
-                } if guest == index => Some(PhaseGuestDestination::Card { card }),
-                _ => None,
-            })
-            .collect::<Vec<_>>();
+        let options = projection.phase_guest_destinations(player, index);
         let command = |destination| Command::ChooseEffectOption {
             player,
             key: source.key,
@@ -12516,6 +13208,103 @@ impl Game {
         if matches!(effect, Effect::JoyHouseLodging | Effect::JoyHouseLowerSpace) {
             return self.choose_joy_house_effect(player, key, effect, option, &live, &applicable);
         }
+        if matches!(effect, Effect::WritingManiacOccupation) {
+            let Some(EffectOption::WritingManiacPlay { play }) = option else {
+                return Err(invalid("Writing Maniac requires a play or return decision"));
+            };
+            let binding = frame
+                .bindings
+                .iter()
+                .find(|binding| binding.key == key)
+                .ok_or_else(|| invalid("Writing Maniac lost its source"))?;
+            let entry = self
+                .writing_maniac_reservation(binding.source)
+                .ok_or_else(|| invalid("Writing Maniac occupation is no longer reserved"))?;
+            if *play && !self.writing_maniac_can_play(entry) {
+                return Err(invalid("Writing Maniac occupation cannot be played"));
+            }
+            let trigger = frame.context.operation.clone();
+            let actor = frame.context.actor;
+            let frame_id = frame.id;
+            let source = AbilityReceiptSource {
+                key,
+                source: binding.source,
+                trigger_event_id: trigger.event_id,
+            };
+            self.close_foreign_timing_checkpoint(player);
+            self.begin_attempt(player);
+            self.state
+                .timing_frames
+                .last_mut()
+                .expect("validated Writing Maniac frame")
+                .window
+                .choose(key, &live, |candidate| applicable.contains(&candidate.key))
+                .map_err(invalid)?;
+            self.state
+                .card_table
+                .unseal_writing_maniac_occupation(entry)
+                .map_err(invalid)?;
+            if *play {
+                return self.begin_granted_action(
+                    player,
+                    Self::writing_maniac_card_play(entry.card),
+                    frame_id,
+                    key,
+                    &trigger,
+                    actor,
+                    Some(source),
+                    None,
+                );
+            }
+            self.complete_timing_effect(frame_id, key)?;
+            self.refresh_lifecycle_state();
+            return Ok(());
+        }
+        if matches!(effect, Effect::DebtCollectorGuest) {
+            let Some(EffectOption::DebtCollectorGuest { destination }) = option else {
+                return Err(invalid("Debt Collector requires its guest destination"));
+            };
+            let source = frame
+                .bindings
+                .iter()
+                .find(|binding| binding.key == key)
+                .ok_or_else(|| invalid("Debt Collector source missing"))?
+                .source;
+            if !self
+                .debt_collector_destinations(source)
+                .contains(destination)
+            {
+                return Err(invalid(
+                    "Debt Collector destination is unavailable after payment",
+                ));
+            }
+            let (source, frame_id) =
+                self.accept_phase_action_effect(player, key, &live, &applicable)?;
+            let recipient = self.state.round_starting_player;
+            self.transfer_debt_collector_food(player)?;
+            if recipient != player {
+                let operation = self.operation("goods-transfer", Some(source.trigger_event_id))?;
+                let paid = goods(&[(Good::Food, 1)]);
+                self.state
+                    .lifecycle_trace
+                    .push(crate::rounds::LifecycleEvent {
+                        operation,
+                        boundary: None,
+                        round: self.state.round,
+                        actor: Some(player),
+                        action_cause: None,
+                        subject: Some(LifecycleSubject::AbilityPayment {
+                            source: source.clone(),
+                            goods: paid.clone(),
+                        }),
+                        result: Some(LifecycleResult::PlayerTransfer {
+                            recipient,
+                            goods: paid,
+                        }),
+                    });
+            }
+            return self.start_phase_guest_action(&source, frame_id, destination);
+        }
         if matches!(
             effect,
             Effect::HouseBoatFishing | Effect::UndertakeMonasticVow
@@ -12834,6 +13623,24 @@ impl Game {
                     None,
                     None,
                     Some(TimingChildEffect::HarvestOneField { crop: *crop }),
+                    None,
+                )
+            }
+            (Effect::PlantSupplyGrain, None) => (
+                vec![],
+                None,
+                None,
+                Some(TimingChildEffect::PlantSupplyGrain),
+                None,
+            ),
+            (Effect::BuildUnicycleRoad, Some(EffectOption::BuildUnicycleRoad { road }))
+                if self.unicycle_road_choices(player).contains(road) =>
+            {
+                (
+                    vec![],
+                    Some(crate::board_layout::unicycle_road_cost()),
+                    None,
+                    Some(TimingChildEffect::BuildUnicycleRoad { road: road.clone() }),
                     None,
                 )
             }
@@ -13245,6 +14052,26 @@ impl Game {
                     None,
                 )
             }
+            (Effect::SettleTurkeyBreeder, None) => (
+                vec![],
+                None,
+                None,
+                Some(TimingChildEffect::SettleTurkeyBreeder),
+                None,
+            ),
+            (Effect::ReserveFencePieces, Some(EffectOption::ReserveFencePieces { amount }))
+                if *amount > 0 && *amount <= self.fencing_master_reserve_limit(player) =>
+            {
+                (
+                    vec![],
+                    None,
+                    None,
+                    Some(TimingChildEffect::CardAnimals {
+                        movement: CardAnimalMovement::ReserveFencePieces { amount: *amount },
+                    }),
+                    None,
+                )
+            }
             (Effect::HoldStablePiece { .. }, None) => (
                 vec![],
                 None,
@@ -13396,6 +14223,16 @@ impl Game {
                     None,
                 )
             }
+            (
+                Effect::DiscardMinorsForFood { .. },
+                Some(EffectOption::DiscardMinorsForFood { choice }),
+            ) if self.minor_food_discard_choices(player).contains(choice) => (
+                vec![],
+                None,
+                None,
+                Some(TimingChildEffect::DiscardMinorsForFood { choice: *choice }),
+                None,
+            ),
             (
                 Effect::DiscardMinorForBuildingMaterial { .. },
                 Some(EffectOption::DiscardMinorForBuildingMaterial { choice }),
@@ -14140,7 +14977,12 @@ impl Game {
                     goods: output,
                 }),
             ) if output.is_empty() && costs.contains(cost) => {
-                if other_receipt.is_empty() && source != CardId::RavensbergerSpinningMill {
+                if other_receipt.is_empty()
+                    && !matches!(
+                        source,
+                        CardId::AwardWinner | CardId::RavensbergerSpinningMill
+                    )
+                {
                     (
                         vec![],
                         None,
@@ -14364,6 +15206,11 @@ impl Game {
                 Some(TimingChildEffect::OfferGrainSale),
                 None,
             ),
+            (Effect::InsertTowerRoom { cells }, Some(EffectOption::InsertTowerRoom { cell }))
+                if cells.contains(cell) =>
+            {
+                (vec![], None, None, None, None)
+            }
             (
                 Effect::PlaceRoomMarker { rooms, .. },
                 Some(EffectOption::PlaceRoomMarker { room }),
@@ -14641,6 +15488,9 @@ impl Game {
             .window
             .choose(key, &live, |candidate| applicable.contains(&candidate.key))
             .map_err(invalid)?;
+        if let Some(EffectOption::InsertTowerRoom { cell }) = option {
+            self.queue_tower_room(binding.source, &trigger, *cell)?;
+        }
         if let Some(amount) = chanson_food {
             self.retain_chanson_receipt_food(player, &trigger, amount)?;
         }
@@ -14900,7 +15750,11 @@ impl Game {
                 | BoundaryKey::BorrowedAbility { ability_index, .. } => cards::card(binding.card())
                     .is_ok_and(|definition| {
                         match &definition.abilities[usize::from(ability_index)].effect {
-                            cards::AbilityEffect::BuyCardStock { .. } => true,
+                            cards::AbilityEffect::BuyCardStock { .. }
+                            | cards::AbilityEffect::ReceiveStrollerMaterial
+                            | cards::AbilityEffect::ClaimWorkaholicMaterials
+                            | cards::AbilityEffect::CollectGoodFriendMaterial
+                            | cards::AbilityEffect::BuySailboatStack { .. } => true,
                             cards::AbilityEffect::TakeOrderedCardGoods { top_first, .. } => {
                                 self.source_uses(binding.source.use_key()) as usize
                                     <= top_first.len()
@@ -14913,6 +15767,10 @@ impl Game {
             let receipt_from = if let Some(purchase) = &animal_purchase {
                 GoodsSource::PlayerStock {
                     player: purchase.seller,
+                }
+            } else if binding.card() == CardId::StageStar {
+                GoodsSource::PlayerStock {
+                    player: binding.source.user(),
                 }
             } else if let Some(major) = chronicle_marker {
                 GoodsSource::MajorImprovementMarker {
@@ -15128,6 +15986,7 @@ impl Game {
                     TimingChildEffect::Footman { resume: true } => "footman-replay",
                     TimingChildEffect::PlaceRoomMarker { .. } => "room-marker-place",
                     TimingChildEffect::PlaceStreetChansonnierPerson { .. } => "worker-place",
+                    TimingChildEffect::SettleTurkeyBreeder => "turkey-breeder-settlement",
                     TimingChildEffect::AwardPoints { .. } => "bonus-points",
                     TimingChildEffect::PayPlayerFoodForPoints { .. } => "goods-transfer",
                     TimingChildEffect::AidFoodlessPlayer { .. } => "goods-transfer",
@@ -15165,6 +16024,8 @@ impl Game {
                     TimingChildEffect::TakeFirstWorkTurn { .. } => "goods-transfer",
                     TimingChildEffect::HarvestOneField { .. } => "harvest-one-field",
                     TimingChildEffect::MoveBadgerMarker { .. } => "action-space-marker-move",
+                    TimingChildEffect::BuildUnicycleRoad { .. } => "action-road-build",
+                    TimingChildEffect::PlantSupplyGrain => "crop-place",
                     TimingChildEffect::OfferPaidBake { .. } => "paid-bake-offer",
                     TimingChildEffect::RevealNextRoundForOwner => "round-card-reveal",
                     TimingChildEffect::RevealFutureRounds => "round-cards-request",
@@ -15204,6 +16065,9 @@ impl Game {
                         movement: CardAnimalMovement::StoreDistinctMarker { .. },
                     } => "card-marker-store",
                     TimingChildEffect::CardAnimals {
+                        movement: CardAnimalMovement::ReserveFencePieces { .. },
+                    } => "fence-piece-reserve",
+                    TimingChildEffect::CardAnimals {
                         movement: CardAnimalMovement::ReturnRoundFence { .. },
                     } => "round-card-fence-return",
                     TimingChildEffect::CardAnimals {
@@ -15236,9 +16100,8 @@ impl Game {
                             "conversion-goods-store"
                         }
                     }
-                    TimingChildEffect::DiscardMinorForBuildingMaterial { .. } => {
-                        "discard-hand-card"
-                    }
+                    TimingChildEffect::DiscardMinorForBuildingMaterial { .. }
+                    | TimingChildEffect::DiscardMinorsForFood { .. } => "discard-hand-card",
                     TimingChildEffect::ExchangeMinorForOccupation { .. } => {
                         "occupation-hand-exchange"
                     }
@@ -15610,6 +16473,23 @@ impl Game {
                     },
                     crop: *crop,
                 },
+                TimingChildEffect::PlantSupplyGrain => LifecycleEffect::PlantSupplyGrain {
+                    source: AbilityReceiptSource {
+                        key,
+                        source: binding.source,
+                        trigger_event_id: trigger.event_id,
+                    },
+                },
+                TimingChildEffect::BuildUnicycleRoad { road } => {
+                    LifecycleEffect::BuildUnicycleRoad {
+                        source: AbilityReceiptSource {
+                            key,
+                            source: binding.source,
+                            trigger_event_id: trigger.event_id,
+                        },
+                        road: road.clone(),
+                    }
+                }
                 TimingChildEffect::MoveBadgerMarker { space } => {
                     LifecycleEffect::MoveBadgerMarker {
                         source: AbilityReceiptSource {
@@ -15793,6 +16673,15 @@ impl Game {
                     },
                     card: *card,
                 },
+                TimingChildEffect::Place { .. } if binding.card() == CardId::Agrarian => {
+                    LifecycleEffect::PlaceAgrarianFood {
+                        source: AbilityReceiptSource {
+                            key,
+                            source: binding.source,
+                            trigger_event_id: trigger.event_id,
+                        },
+                    }
+                }
                 TimingChildEffect::Place { space, .. } if binding.card() == CardId::Absinthe => {
                     LifecycleEffect::PlaceReservedVisitorFood {
                         source: AbilityReceiptSource {
@@ -15809,6 +16698,13 @@ impl Game {
                         space: space.clone(),
                     }
                 }
+                TimingChildEffect::SettleTurkeyBreeder => LifecycleEffect::SettleTurkeyBreeder {
+                    source: AbilityReceiptSource {
+                        key,
+                        source: binding.source,
+                        trigger_event_id: trigger.event_id,
+                    },
+                },
                 TimingChildEffect::AdoptNewborns { workers } => LifecycleEffect::AdoptNewborns {
                     player,
                     source: AbilityReceiptSource {
@@ -15818,6 +16714,17 @@ impl Game {
                     },
                     workers: workers.clone(),
                 },
+                TimingChildEffect::DiscardMinorsForFood { choice } => {
+                    LifecycleEffect::DiscardMinorsForFood {
+                        player,
+                        source: AbilityReceiptSource {
+                            key,
+                            source: binding.source,
+                            trigger_event_id: trigger.event_id,
+                        },
+                        choice: *choice,
+                    }
+                }
                 TimingChildEffect::DiscardMinorForBuildingMaterial { choice } => {
                     LifecycleEffect::DiscardMinorForBuildingMaterial {
                         player,
@@ -16025,6 +16932,14 @@ impl Game {
                     continue;
                 }
                 step.event.subject = Some(match &child_effect {
+                    TimingChildEffect::SettleTurkeyBreeder => LifecycleSubject::AbilityPayment {
+                        source: AbilityReceiptSource {
+                            key,
+                            source: binding.source,
+                            trigger_event_id: trigger.event_id,
+                        },
+                        goods: goods(&[(Good::Wood, 4)]),
+                    },
                     TimingChildEffect::MoveToBothy { worker } => LifecycleSubject::Worker {
                         worker: *worker,
                         from: self.state.players[player]
@@ -16365,6 +17280,23 @@ impl Game {
                     TimingChildEffect::HarvestOneField { crop } => {
                         LifecycleSubject::CropStack { source: *crop }
                     }
+                    TimingChildEffect::PlantSupplyGrain => LifecycleSubject::PlantSupplyGrain {
+                        source: AbilityReceiptSource {
+                            key,
+                            source: binding.source,
+                            trigger_event_id: trigger.event_id,
+                        },
+                    },
+                    TimingChildEffect::BuildUnicycleRoad { road } => {
+                        LifecycleSubject::UnicycleRoad {
+                            source: AbilityReceiptSource {
+                                key,
+                                source: binding.source,
+                                trigger_event_id: trigger.event_id,
+                            },
+                            road: road.clone(),
+                        }
+                    }
                     TimingChildEffect::MoveBadgerMarker { space } => {
                         LifecycleSubject::MarkedActionSpace {
                             source: binding.source.physical(),
@@ -16422,6 +17354,11 @@ impl Game {
                                 trigger_event_id: trigger.event_id,
                             },
                             goods: goods(&[(Good::Food, workers.len() as u32)]),
+                        }
+                    }
+                    TimingChildEffect::DiscardMinorsForFood { .. } => {
+                        LifecycleSubject::MinorFoodDiscard {
+                            source: binding.source,
                         }
                     }
                     TimingChildEffect::DiscardMinorForBuildingMaterial { choice } => {
@@ -16814,6 +17751,27 @@ impl Game {
                             })
                     }));
                 }
+                TimingEffect::WritingManiacOccupation { can_play } => {
+                    actions.extend(
+                        [false, true]
+                            .into_iter()
+                            .filter(|&play| !play || *can_play)
+                            .map(|play| Command::ChooseEffectOption {
+                                player: timing.player,
+                                key: choice.key,
+                                option: EffectOption::WritingManiacPlay { play },
+                            }),
+                    );
+                }
+                TimingEffect::DebtCollectorGuest { destinations, .. } => {
+                    actions.extend(destinations.iter().cloned().map(|destination| {
+                        Command::ChooseEffectOption {
+                            player: timing.player,
+                            key: choice.key,
+                            option: EffectOption::DebtCollectorGuest { destination },
+                        }
+                    }));
+                }
                 TimingEffect::ScheduleWine { first, last } => {
                     actions.extend((*first..=*last).map(|due| Command::ChooseEffectOption {
                         player: timing.player,
@@ -16959,6 +17917,13 @@ impl Game {
                             key: choice.key,
                             option: EffectOption::PlaceSaxophoneFamily { choice: placement },
                         }
+                    }));
+                }
+                TimingEffect::InsertTowerRoom { cells } => {
+                    actions.extend(cells.iter().map(|&cell| Command::ChooseEffectOption {
+                        player: timing.player,
+                        key: choice.key,
+                        option: EffectOption::InsertTowerRoom { cell },
                     }));
                 }
                 TimingEffect::PlaceRoomMarker { rooms, .. } => {
@@ -17149,6 +18114,13 @@ impl Game {
                         }
                     }))
                 }
+                TimingEffect::ReserveFencePieces { maximum } => {
+                    actions.extend((1..=*maximum).map(|amount| Command::ChooseEffectOption {
+                        player: timing.player,
+                        key: choice.key,
+                        option: EffectOption::ReserveFencePieces { amount },
+                    }));
+                }
                 TimingEffect::StoreConvertedAnimals { maximum, .. } => {
                     actions.extend((1..=*maximum).map(|amount| Command::ChooseEffectOption {
                         player: timing.player,
@@ -17184,12 +18156,14 @@ impl Game {
                 | TimingEffect::RedeemConvertedAnimals { .. }
                 | TimingEffect::StoreAllConvertedAnimals { .. }
                 | TimingEffect::HarvestWinterRoom
+                | TimingEffect::PlantSupplyGrain { .. }
                 | TimingEffect::DivertActionSpaceGoods { .. }
                 | TimingEffect::ClaimFishingFood { .. }
                 | TimingEffect::HouseBoatFishing { .. }
                 | TimingEffect::UndertakeMonasticVow
                 | TimingEffect::ExtraFieldHarvest
                 | TimingEffect::CollectDisasterDues
+                | TimingEffect::SettleTurkeyBreeder
                 | TimingEffect::ExtraBreeding { .. }
                 | TimingEffect::CollectTravelingFood { .. }
                 | TimingEffect::CollectGrowthFood { .. }
@@ -17317,6 +18291,13 @@ impl Game {
                             });
                         }
                     }
+                }
+                TimingEffect::DiscardMinorsForFood { choices } => {
+                    actions.extend(choices.iter().map(|&selected| Command::ChooseEffectOption {
+                        player: timing.player,
+                        key: choice.key,
+                        option: EffectOption::DiscardMinorsForFood { choice: selected },
+                    }));
                 }
                 TimingEffect::DiscardMinorForBuildingMaterial { choices } => {
                     actions.extend(choices.iter().map(|&discard| Command::ChooseEffectOption {
@@ -17492,6 +18473,18 @@ impl Game {
                         player: timing.player,
                         key: choice.key,
                     });
+                }
+                TimingEffect::BuildUnicycleRoad { roads } => {
+                    actions.extend(
+                        roads
+                            .iter()
+                            .cloned()
+                            .map(|road| Command::ChooseEffectOption {
+                                player: timing.player,
+                                key: choice.key,
+                                option: EffectOption::BuildUnicycleRoad { road },
+                            }),
+                    );
                 }
                 TimingEffect::MarkGrandPensionarySpaces { spaces, .. }
                 | TimingEffect::ClaimMinerStone { spaces }
@@ -21770,6 +22763,116 @@ mod tests {
     }
 
     #[test]
+    fn fr_tower_builder_extends_the_last_two_room_home_once_after_paid_construction() {
+        let tower = CardId::TowerBuilder;
+        let mut game = fixture(
+            0,
+            [
+                vec![tower, CardId::Architect],
+                vec![],
+                vec![],
+                vec![],
+                vec![],
+            ],
+        );
+        activate(&mut game, 0, tower);
+        activate(&mut game, 0, CardId::Architect);
+        for other in &mut game.state.players[1..] {
+            other.farm = other
+                .farm
+                .plan(farm::FarmPlan::Build {
+                    rooms: vec![farm::CellId::new(2, 0).unwrap()],
+                    stables: vec![],
+                })
+                .unwrap()
+                .0;
+        }
+        game.state.players[0].inventory = goods(&[(Good::Wood, 5), (Good::Reed, 2)]);
+        apply(
+            &mut game,
+            Command::Place {
+                player: 0,
+                worker: 0,
+                space: "build_rooms_or_stables".into(),
+            },
+        );
+        let room = |game: &Game| {
+            game.legal_actions().into_iter().find(|c| matches!(c,Command::ChooseFarm{plan:farm::FarmPlan::Build {rooms,stables},..} if rooms.len()==1 && stables.is_empty()))
+        };
+        extra_card_play_until(&mut game, |g| room(g).is_some());
+        let first = room(&game).unwrap();
+        apply(&mut game, first);
+        let offer = extra_card_play_offer(&mut game, tower);
+        assert_eq!(game.state.players[0].farm.room_count(), 3);
+        assert!(game.state.players[0].inventory.is_empty());
+        let cell = game.legal_actions().into_iter().find(|c| matches!(c, Command::ChooseEffectOption { key, option: EffectOption::InsertTowerRoom{..},..} if *key == offer)).unwrap();
+        apply(&mut game, cell);
+        finish_retention_take(&mut game);
+        assert_eq!(game.state.players[0].farm.room_count(), 4);
+        assert_eq!(game.state.players[0].inventory.get(&Good::Food), Some(&4));
+        let extension = game
+            .state
+            .trace
+            .iter()
+            .filter(|e| {
+                e.boundary == Some(Boundary::After)
+                    && e.operation
+                        .as_ref()
+                        .is_some_and(|op| op.target == "house-extend")
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(extension.len(), 1);
+        let parent = extension[0].operation.as_ref().unwrap().event_id;
+        assert_eq!(
+            game.state
+                .trace
+                .iter()
+                .filter(|e| e.stage == Stage::FarmBody
+                    && e.operation.as_ref().is_some_and(
+                        |op| op.target == "room-build" && op.parent_event_id == Some(parent)
+                    ))
+                .count(),
+            2
+        );
+    }
+
+    #[test]
+    fn fr_benefactor_returns_one_housed_animal_for_one_free_room() {
+        let card = CardId::Benefactor;
+        let mut game = fixture(1, [vec![card], vec![], vec![], vec![], vec![]]);
+        activate(&mut game, 0, card);
+        let actor = &mut game.state.players[0];
+        actor.inventory = goods(&[(Good::Sheep, 1)]);
+        actor.housing = vec![farm::AnimalPlacement {
+            animal: farm::Animal::Sheep,
+            count: 1,
+            pen: farm::AnimalPen::House {},
+        }];
+        assert!(game.during_ability_choices().is_empty());
+        let edges = [(3, 0), (4, 0), (3, 1), (4, 1)]
+            .into_iter()
+            .flat_map(|(x, y)| farm::CellId::new(x, y).unwrap().edges())
+            .collect::<std::collections::BTreeSet<_>>()
+            .into_iter()
+            .collect();
+        let actor = &mut game.state.players[0];
+        actor.farm = actor.farm.plan(farm::FarmPlan::Fence { edges }).unwrap().0;
+        let choices = game.during_ability_choices();
+        assert_eq!(choices.len(), 1);
+        apply(&mut game, choices.into_iter().next().unwrap());
+        extra_card_play_until(&mut game, |g| {
+            g.legal_actions().iter().any(|command| matches!(command, Command::ChooseFarm { plan: farm::FarmPlan::Build {rooms,..},.. } if rooms.len()==1))
+        });
+        let build = game.legal_actions().into_iter().find(|command| matches!(command, Command::ChooseFarm {plan: farm::FarmPlan::Build {rooms,..},..} if rooms.len()==1)).unwrap();
+        apply(&mut game, build);
+        finish_retention_take(&mut game);
+        assert_eq!(game.state.players[0].farm.room_count(), 3);
+        assert!(game.state.players[0].inventory.is_empty());
+        assert!(game.state.players[0].housing.is_empty());
+        assert!(game.during_ability_choices().is_empty());
+    }
+
+    #[test]
     fn free_farm_occupations_master_builder_claims_later_and_adds_one_free_room() {
         let card = CardId::try_from(101151).unwrap();
         let mut game = fixture(1, [vec![card], vec![], vec![], vec![], vec![]]);
@@ -22060,6 +23163,8 @@ mod tests {
         let claim = game.during_ability_choices().into_iter().next().unwrap();
         apply(&mut game, claim);
         let sub = cards::HouseCostPlan {
+            miser: false,
+            cat_lover: None,
             spars: None,
             construction_discount: None,
             contractor_resource: None,
@@ -22554,6 +23659,8 @@ mod tests {
         apply(
             &mut reduced,
             trowel_plan(Some(cards::HouseCostPlan {
+                miser: false,
+                cat_lover: None,
                 spars: None,
                 designer: None,
                 construction_discount: None,
@@ -32199,6 +33306,2012 @@ mod tests {
     }
 
     #[test]
+    fn fr_writing_maniac_hides_sealed_occupations_and_plays_only_the_due_card() {
+        let card = CardId::WritingManiac;
+        let woodcutter = CardId::Woodcutter;
+        let tutor = CardId::Tutor;
+        let student = CardId::PerpetualStudent;
+        let mut game = fixture(
+            0,
+            [
+                vec![card, woodcutter, tutor, student],
+                vec![],
+                vec![],
+                vec![],
+                vec![],
+            ],
+        );
+        activate(&mut game, 0, student);
+        apply(
+            &mut game,
+            Command::Place {
+                player: 0,
+                worker: 0,
+                space: "occupation".into(),
+            },
+        );
+        extra_card_play_select(&mut game, card);
+        until(&mut game, |game| {
+            game.immediate_card_choice_observation().is_some()
+        });
+        let sealed = |game: &mut Game, round, scheduled| {
+            let owner = game.immediate_card_choice_for(0).unwrap();
+            let opponent = game.immediate_card_choice_for(1).unwrap();
+            assert!(opponent.options.is_empty() && opponent.private_cards.is_empty());
+            let position = owner
+                .private_cards
+                .iter()
+                .position(|&candidate| candidate == scheduled)
+                .unwrap();
+            apply(
+                game,
+                Command::ChooseImmediateCardEffect {
+                    player: 0,
+                    source_card: card,
+                    option: ImmediateCardOption::WritingManiacSlot { round, position },
+                },
+            );
+        };
+        sealed(&mut game, 7, tutor);
+        let mut game: Game = serde_json::from_value(serde_json::to_value(game).unwrap()).unwrap();
+        sealed(&mut game, 5, woodcutter);
+        finish_retention_take(&mut game);
+        assert!(game.state.card_table.hand(0).unwrap().is_empty());
+        assert_eq!(
+            game.card_observation(0).writing_maniac_occupations[0].card,
+            Some(woodcutter)
+        );
+        assert!(
+            game.card_observation(1)
+                .writing_maniac_occupations
+                .iter()
+                .all(|entry| entry.card.is_none())
+        );
+        let start = |game: &mut Game, round| {
+            game.state.round = round;
+            game.state.phase = Phase::RoundStart;
+            game.state.current_player = None;
+            let scope = game.operation("round", None).unwrap();
+            game.state.round_context.round_id = scope.event_id;
+            game.state.lifecycle.clear();
+            game.state.lifecycle.push_back(LifecycleStep::new(
+                Phase::RoundStart,
+                round,
+                &scope,
+                Some(Boundary::Start),
+                None,
+                LifecycleEffect::None,
+            ));
+            apply(game, Command::Advance);
+        };
+        let food = game.state.players[0].inventory[&Good::Food];
+        start(&mut game, 5);
+        let key = extra_card_play_offer(&mut game, card);
+        apply(
+            &mut game,
+            Command::ChooseEffectOption {
+                player: 0,
+                key,
+                option: EffectOption::WritingManiacPlay { play: true },
+            },
+        );
+        let actions = game.legal_actions();
+        assert!(actions.iter().any(
+            |command| matches!(command, Command::ChooseCard { card, .. } if *card == woodcutter)
+        ));
+        assert!(
+            !actions
+                .iter()
+                .any(|command| matches!(command, Command::ChooseRandomOccupation { .. }))
+        );
+        extra_card_play_select(&mut game, woodcutter);
+        finish_retention_take(&mut game);
+        assert_eq!(game.state.players[0].inventory[&Good::Food], food - 2);
+        assert!(
+            game.state
+                .card_table
+                .owned(0)
+                .unwrap()
+                .contains(&woodcutter)
+        );
+
+        start(&mut game, 7);
+        let key = extra_card_play_offer(&mut game, card);
+        apply(
+            &mut game,
+            Command::ChooseEffectOption {
+                player: 0,
+                key,
+                option: EffectOption::WritingManiacPlay { play: false },
+            },
+        );
+        assert!(game.state.card_table.hand(0).unwrap().contains(&tutor));
+        assert!(
+            game.card_observation(0)
+                .writing_maniac_occupations
+                .is_empty()
+        );
+        assert_eq!(game.state.players[0].inventory[&Good::Food], food - 2);
+    }
+
+    #[test]
+    fn fr_debt_collector_pays_the_real_starting_player_and_keeps_the_guest_on_the_board() {
+        let card = CardId::DebtCollector;
+        let mut game = fixture(0, [vec![card], vec![], vec![], vec![], vec![]]);
+        apply(
+            &mut game,
+            Command::Place {
+                player: 0,
+                worker: 0,
+                space: "occupation".into(),
+            },
+        );
+        extra_card_play_select(&mut game, card);
+        until(&mut game, |game| {
+            game.immediate_card_choice_observation().is_some()
+        });
+        let options = game.immediate_card_choice_observation().unwrap().options;
+        assert!(!options.contains(&ImmediateCardOption::DebtCollectorRound { round: 3 }));
+        assert!(options.contains(&ImmediateCardOption::DebtCollectorRound { round: 14 }));
+        apply(
+            &mut game,
+            Command::ChooseImmediateCardEffect {
+                player: 0,
+                source_card: card,
+                option: ImmediateCardOption::DebtCollectorRound { round: 4 },
+            },
+        );
+        finish_retention_take(&mut game);
+        assert_eq!(game.state.players[0].guest_workers.len(), 1);
+        assert_eq!(game.state.players[0].guest_workers[0].round, 4);
+
+        game.state.players[0].workers.fill(None);
+        game.state.round_starting_player = 1;
+        game.state.round = 4;
+        let work = game
+            .operation("work-phase", Some(game.state.round_context.round_id))
+            .unwrap();
+        game.state.round_context.work_id = work.event_id;
+        game.state.lifecycle.clear();
+        for boundary in [Boundary::Before, Boundary::Start] {
+            game.state.lifecycle.push_back(LifecycleStep::new(
+                Phase::Work,
+                4,
+                &work,
+                Some(boundary),
+                None,
+                LifecycleEffect::StartWork,
+            ));
+        }
+        let mut unpaid = game.clone();
+        unpaid.state.players[0].inventory.remove(&Good::Food);
+        apply(&mut unpaid, Command::Advance);
+        assert!(unpaid.timing_observation().is_none());
+        assert!(unpaid.space_occupants("forest").is_empty());
+
+        let food = game.state.players[0].inventory[&Good::Food];
+        let starting_food = game.state.players[1].inventory[&Good::Food];
+        apply(&mut game, Command::Advance);
+        let key = extra_card_play_offer(&mut game, card);
+        let pay_and_place = Command::ChooseEffectOption {
+            player: 0,
+            key,
+            option: EffectOption::DebtCollectorGuest {
+                destination: PhaseGuestDestination::ActionSpace {
+                    space: "forest".into(),
+                },
+            },
+        };
+        assert!(game.legal_actions().contains(&pay_and_place));
+        apply(&mut game, pay_and_place);
+        finish_retention_take(&mut game);
+        assert_eq!(game.state.players[0].inventory[&Good::Food], food - 1);
+        assert_eq!(
+            game.state.players[1].inventory[&Good::Food],
+            starting_food + 1
+        );
+        assert_eq!(
+            game.state.players[0].guest_workers[0].space.as_deref(),
+            Some("forest")
+        );
+        assert_eq!(game.state.current_player, Some(1));
+        assert_eq!(game.worked_people_at_end(0), 1);
+    }
+
+    #[test]
+    fn fr_prosecutor_changes_optional_discounts_when_strictly_outnumbered() {
+        let card = CardId::Prosecutor;
+        let well = CardId::Well;
+        let mut game = fixture(0, [vec![card], vec![], vec![], vec![], vec![]]);
+        activate(&mut game, 0, card);
+        activate(&mut game, 1, CardId::Fireplace2);
+        let offers =
+            |game: &Game| cards::play_cost_choices(well, &[card], game.card_farm_facts(0)).unwrap();
+        let discount = |material, amount| CostChoice::ResourceReduction {
+            goods: goods(&[(material, amount)]),
+            base: Box::new(CostChoice::Resources),
+        };
+        assert_eq!(offers(&game), [CostChoice::Resources]);
+
+        activate(&mut game, 2, CardId::Fireplace3);
+        assert!(offers(&game).contains(&CostChoice::Resources));
+        assert!(offers(&game).contains(&discount(Good::Wood, 1)));
+        assert!(!offers(&game).contains(&discount(Good::Stone, 2)));
+        let mut three = game.clone();
+        activate(&mut three, 3, CardId::Pottery);
+        assert!(offers(&three).contains(&discount(Good::Stone, 2)));
+        activate(&mut three, 0, CardId::ClayOven);
+        assert_eq!(offers(&three), [CostChoice::Resources]);
+
+        let space = "major_or_minor";
+        game.state.round = game.scheduled_space_round(space).unwrap();
+        crate::set_current_round_space_for_test(&mut game, space);
+        let before = game.state.players[0].inventory.clone();
+        apply(
+            &mut game,
+            Command::Place {
+                player: 0,
+                worker: 0,
+                space: space.into(),
+            },
+        );
+        until(&mut game, |game| {
+            game.state
+                .pending
+                .as_ref()
+                .is_some_and(|p| p.stage == Stage::ActionChoice)
+        });
+        let play = Command::ChooseCard {
+            player: 0,
+            card: well,
+            cost: discount(Good::Wood, 1),
+        };
+        assert!(game.legal_actions().contains(&play));
+        apply(&mut game, play);
+        finish_retention_take(&mut game);
+        assert_eq!(
+            game.state.players[0].inventory[&Good::Wood],
+            before[&Good::Wood]
+        );
+        assert_eq!(
+            game.state.players[0].inventory[&Good::Stone],
+            before[&Good::Stone] - 3
+        );
+    }
+
+    #[test]
+    fn fr_sculptors_son_counts_workshop_upgrades_and_only_the_base_family_take() {
+        let card = CardId::SculptorsSon;
+        let upgrade = CardId::Sawmill;
+        let berry = CardId::BerryPicker;
+        let mut game = fixture(
+            0,
+            [vec![card, upgrade, berry], vec![], vec![], vec![], vec![]],
+        );
+        for owned in [CardId::Joinery, card, berry] {
+            activate(&mut game, 0, owned);
+        }
+        let prepared = game
+            .state
+            .card_table
+            .prepare_play_with_conditions(
+                0,
+                upgrade,
+                &game.state.players[0].inventory,
+                CostChoice::ReturnImprovement {
+                    card: CardId::Joinery,
+                },
+                game.card_play_conditions(0, None),
+                game.state.round,
+            )
+            .unwrap();
+        let event = game.allocate_id().unwrap();
+        game.state.card_table.commit_play(prepared, event).unwrap();
+        let wood = game.state.players[0].inventory[&Good::Wood];
+        let food = game.state.players[0].inventory[&Good::Food];
+
+        let take = |game: &mut Game, pile| {
+            game.state
+                .spaces
+                .iter_mut()
+                .find(|space| space.id == "forest")
+                .unwrap()
+                .accumulation = pile;
+            apply(
+                game,
+                Command::Place {
+                    player: 0,
+                    worker: 0,
+                    space: "forest".into(),
+                },
+            );
+            finish_retention_take(game);
+        };
+        let mut mixed = game.clone();
+        take(&mut mixed, goods(&[(Good::Wood, 1), (Good::Food, 1)]));
+        assert_eq!(mixed.state.players[0].inventory[&Good::Wood], wood + 1);
+
+        take(&mut game, goods(&[(Good::Wood, 1)]));
+        assert_eq!(game.state.players[0].inventory[&Good::Food], food + 1);
+        assert_eq!(game.state.players[0].inventory[&Good::Wood], wood + 3);
+    }
+
+    #[test]
+    fn fr_prefect_rewards_distinct_building_food_converters_used_during_harvest() {
+        let prefect = CardId::Prefect;
+        let occupation = CardId::PotteryMaker;
+        let improvement = CardId::Joinery;
+        let mut game = fixture(0, [vec![occupation], vec![prefect], vec![], vec![], vec![]]);
+        for (player, card) in [(0, occupation), (0, improvement), (1, prefect)] {
+            activate(&mut game, player, card);
+        }
+        let food = game.state.players[1].inventory[&Good::Food];
+        let convert_occupation = Command::ConvertCard {
+            player: 0,
+            card: occupation,
+            recipe_index: 0,
+            units: 1,
+        };
+        apply(&mut game, convert_occupation.clone());
+        finish_retention_take(&mut game);
+        assert_eq!(game.state.players[1].inventory[&Good::Food], food);
+
+        game.state.round = 4;
+        game.state.phase = Phase::WorkPhaseComplete;
+        game.state.current_player = None;
+        apply(&mut game, Command::Advance);
+        until(&mut game, |game| game.feeding_observation().is_some());
+        apply(
+            &mut game,
+            Command::ConvertCardBatch {
+                player: 0,
+                selections: [occupation, improvement]
+                    .into_iter()
+                    .map(|card| CardConversionSelection {
+                        card,
+                        recipe_index: 0,
+                        units: 1,
+                    })
+                    .collect(),
+            },
+        );
+        let key = extra_card_play_offer(&mut game, prefect);
+        apply(&mut game, Command::ChooseEffect { player: 1, key });
+        until(&mut game, |game| game.feeding_observation().is_some());
+        assert_eq!(game.state.players[1].inventory[&Good::Food], food + 2);
+
+        apply(&mut game, convert_occupation);
+        until(&mut game, |game| {
+            assert!(!game.timing_observation().is_some_and(|timing| {
+                timing
+                    .choices
+                    .iter()
+                    .any(|choice| choice.source_card == prefect)
+            }));
+            game.feeding_observation().is_some()
+        });
+        assert_eq!(game.state.players[1].inventory[&Good::Food], food + 2);
+    }
+
+    #[test]
+    fn fr_mastermind_counts_printed_icons_for_each_successful_later_play() {
+        let card = CardId::Mastermind;
+        let mut game = fixture(
+            0,
+            [
+                vec![card, CardId::Sawmill, CardId::GardeningEnthusiast],
+                vec![],
+                vec![],
+                vec![],
+                vec![],
+            ],
+        );
+        activate(&mut game, 0, CardId::Pottery);
+        activate(&mut game, 0, card);
+        assert_eq!(game.mastermind_bonus_icon_plays(0), 0);
+        activate(&mut game, 0, CardId::Joinery);
+        activate(&mut game, 0, CardId::GardeningEnthusiast);
+        let prepared = game
+            .state
+            .card_table
+            .prepare_play_with_conditions(
+                0,
+                CardId::Sawmill,
+                &game.state.players[0].inventory,
+                CostChoice::ReturnImprovement {
+                    card: CardId::Joinery,
+                },
+                game.card_play_conditions(0, None),
+                game.state.round,
+            )
+            .unwrap();
+        let event = game.allocate_id().unwrap();
+        game.state.card_table.commit_play(prepared, event).unwrap();
+        assert_eq!(game.mastermind_bonus_icon_plays(0), 3);
+        assert!(
+            !game
+                .state
+                .card_table
+                .owned(0)
+                .unwrap()
+                .contains(&CardId::Joinery)
+        );
+        activate(&mut game, 0, CardId::Joinery);
+        activate(&mut game, 1, CardId::BasketmakersWorkshop);
+        activate(&mut game, 0, CardId::Well);
+        assert_eq!(game.mastermind_bonus_icon_plays(0), 4);
+        let stock = &game.state.players[0].inventory;
+        let other_points: i32 = [CardId::Pottery, CardId::Sawmill, CardId::Well]
+            .into_iter()
+            .map(|card| cards::score(card, stock).unwrap())
+            .sum::<i32>()
+            + cards::card(CardId::Joinery).unwrap().printed_points;
+        assert_eq!(
+            game.calculate_outcome().scores[0].cards,
+            i64::from(other_points + 4 - 2)
+        );
+
+        assert!(crate::card_metadata::has_bonus_point_icon(CardId::Tavern));
+        assert!(crate::card_metadata::has_bonus_point_icon(
+            CardId::ClayDeposit
+        ));
+        assert!(!crate::card_metadata::has_bonus_point_icon(CardId::Well));
+    }
+
+    #[test]
+    fn fr_gardening_enthusiast_partial_repayment_closes_the_loan_and_scores_one_penalty() {
+        let card = CardId::GardeningEnthusiast;
+        let yeoman = CardId::YeomanFarmer;
+        let mut game = fixture(0, [vec![card, yeoman], vec![], vec![], vec![], vec![]]);
+        apply(
+            &mut game,
+            Command::Place {
+                player: 0,
+                worker: 0,
+                space: "occupation".into(),
+            },
+        );
+        extra_card_play_select(&mut game, card);
+        finish_retention_take(&mut game);
+        assert_eq!(game.state.players[0].inventory[&Good::Grain], 1);
+        assert_eq!(game.state.players[0].inventory[&Good::Vegetable], 1);
+        assert_eq!(game.calculate_outcome().scores[0].cards, -2);
+
+        game.state.current_player = Some(0);
+        let key = game
+            .state
+            .card_table
+            .rule_source(0, card)
+            .unwrap()
+            .boundary_key(1);
+        let repay = Command::ChooseEffect { player: 0, key };
+        assert!(game.legal_actions().contains(&repay));
+        apply(&mut game, repay);
+        finish_retention_take(&mut game);
+        assert!(!game.state.players[0].inventory.contains_key(&Good::Grain));
+        assert_eq!(game.state.players[0].inventory[&Good::Vegetable], 1);
+        assert_eq!(game.calculate_outcome().scores[0].cards, -1);
+        assert!(game.during_ability_choices().is_empty());
+
+        activate(&mut game, 0, yeoman);
+        assert_eq!(game.calculate_outcome().scores[0].cards, 0);
+    }
+
+    #[test]
+    fn fr_good_friend_uses_only_actual_materials_for_a_major_played_as_a_minor() {
+        let card = CardId::GoodFriend;
+        let well_builder = CardId::WellBuilder;
+        let well = CardId::Well;
+        let free = CardId::CornSheaf;
+        let mut game = fixture(
+            0,
+            [vec![card], vec![well_builder, free], vec![], vec![], vec![]],
+        );
+
+        apply(
+            &mut game,
+            Command::Place {
+                player: 0,
+                worker: 0,
+                space: "occupation".into(),
+            },
+        );
+        extra_card_play_select(&mut game, card);
+        finish_retention_take(&mut game);
+        let source = game.state.card_table.rule_source(0, card).unwrap();
+
+        let start = Command::Place {
+            player: 1,
+            worker: 0,
+            space: "starting_player".into(),
+        };
+        let mut no_payment = game.clone();
+        apply(&mut no_payment, start.clone());
+        extra_card_play_select(&mut no_payment, free);
+        until(&mut no_payment, |game| {
+            assert!(!game.timing_observation().is_some_and(|timing| {
+                timing
+                    .choices
+                    .iter()
+                    .any(|choice| choice.source_card == card)
+            }));
+            game.state.pending.is_none() && game.state.lifecycle.is_empty()
+        });
+        activate(&mut game, 1, well_builder);
+        apply(&mut game, start);
+        extra_card_play_select(&mut game, well);
+        let key = extra_card_play_offer(&mut game, card);
+        let offer = game
+            .timing_observation()
+            .unwrap()
+            .choices
+            .into_iter()
+            .find(|choice| choice.key == key)
+            .unwrap();
+        let TimingEffect::ChooseReceive { options } = offer.effect else {
+            panic!("expected a paid-material choice");
+        };
+        let stone = goods(&[(Good::Stone, 1)]);
+        assert_eq!(options, [goods(&[(Good::Wood, 1)]), stone.clone()]);
+        let before_stone = game.state.players[0].inventory[&Good::Stone];
+        apply(
+            &mut game,
+            Command::ChooseEffectOption {
+                player: 0,
+                key,
+                option: EffectOption::Receive { goods: stone },
+            },
+        );
+        finish_retention_take(&mut game);
+        assert_eq!(
+            game.state.players[0].inventory[&Good::Stone],
+            before_stone + 1
+        );
+        assert_eq!(game.stored_materials(source).unwrap()[&Good::Stone], 1);
+    }
+
+    #[test]
+    fn fr_sailboat_constructor_buys_disjoint_stacks_at_escalating_prices_in_one_harvest() {
+        let card = CardId::SailboatConstructor;
+        let mut game = fixture(0, [vec![card], vec![], vec![], vec![], vec![]]);
+        game.state.round = 4;
+        game.state.players[0].inventory.insert(Good::Food, 10);
+        apply(
+            &mut game,
+            Command::Place {
+                player: 0,
+                worker: 0,
+                space: "occupation".into(),
+            },
+        );
+        extra_card_play_select(&mut game, card);
+        finish_retention_take(&mut game);
+        let source = game.state.card_table.rule_source(0, card).unwrap();
+        assert_eq!(game.stored_materials(source).unwrap().len(), 5);
+
+        game.state.phase = Phase::WorkPhaseComplete;
+        game.state.current_player = None;
+        let before = game.state.players[0].inventory.clone();
+        apply(&mut game, Command::Advance);
+        let crop_stack = goods(&[(Good::Grain, 1), (Good::Vegetable, 1)]);
+        let stone_stack = goods(&[(Good::Stone, 2)]);
+        let select = |game: &mut Game, price, stack| {
+            let expected = TimingEffect::PayThenReceive {
+                cost: goods(&[(Good::Food, price)]),
+                goods: stack,
+            };
+            until(game, |game| {
+                game.timing_observation().is_some_and(|timing| {
+                    timing
+                        .choices
+                        .iter()
+                        .any(|choice| choice.source_card == card && choice.effect == expected)
+                })
+            });
+            let key = game
+                .timing_observation()
+                .unwrap()
+                .choices
+                .iter()
+                .find(|choice| choice.source_card == card && choice.effect == expected)
+                .unwrap()
+                .key;
+            apply(game, Command::ChooseEffect { player: 0, key });
+        };
+        select(&mut game, 2, crop_stack);
+        select(&mut game, 3, stone_stack);
+        until(&mut game, |game| {
+            game.timing_observation().is_some_and(|timing| {
+                timing
+                    .choices
+                    .iter()
+                    .any(|choice| choice.source_card == card)
+            })
+        });
+        let inventory = &game.state.players[0].inventory;
+        assert_eq!(inventory[&Good::Food], before[&Good::Food] - 5);
+        assert_eq!(
+            inventory[&Good::Grain],
+            before.get(&Good::Grain).copied().unwrap_or(0) + 1
+        );
+        assert_eq!(
+            inventory[&Good::Vegetable],
+            before.get(&Good::Vegetable).copied().unwrap_or(0) + 1
+        );
+        assert_eq!(
+            inventory[&Good::Stone],
+            before.get(&Good::Stone).copied().unwrap_or(0) + 2
+        );
+        assert_eq!(
+            game.stored_materials(source),
+            Some(&goods(&[(Good::Wood, 3), (Good::Clay, 3)]))
+        );
+        let remaining = game
+            .timing_observation()
+            .unwrap()
+            .choices
+            .iter()
+            .filter(|choice| choice.source_card == card)
+            .count();
+        assert_eq!(remaining, 2);
+    }
+
+    #[test]
+    fn fr_workaholic_takes_funded_stock_only_for_exactly_housed_milestones() {
+        use crate::farm::{Animal, AnimalPen, AnimalPlacement, CellId, FarmPlan};
+
+        let card = CardId::Workaholic;
+        let mut game = fixture(0, [vec![card], vec![], vec![], vec![], vec![]]);
+        let mut occupied = game.clone();
+        occupied.state.players[0].inventory.insert(Good::Sheep, 1);
+        occupied.state.players[0].housing = vec![AnimalPlacement {
+            animal: Animal::Sheep,
+            count: 1,
+            pen: AnimalPen::House {},
+        }];
+        let play = |game: &mut Game| {
+            apply(
+                game,
+                Command::Place {
+                    player: 0,
+                    worker: 0,
+                    space: "occupation".into(),
+                },
+            );
+            extra_card_play_select(game, card);
+            finish_retention_take(game);
+            game.state.current_player = Some(0);
+        };
+        play(&mut occupied);
+        let not_funded = occupied.state.card_table.rule_source(0, card).unwrap();
+        assert!(occupied.stored_materials(not_funded).is_none());
+
+        play(&mut game);
+        let source = game.state.card_table.rule_source(0, card).unwrap();
+        let mut edges = BTreeSet::new();
+        for edge in (2..=4).flat_map(|x| CellId::new(x, 1).unwrap().edges()) {
+            if !edges.insert(edge) {
+                edges.remove(&edge);
+            }
+        }
+        let state = &mut game.state.players[0];
+        state.farm = state
+            .farm
+            .plan(FarmPlan::Fence {
+                edges: edges.into_iter().collect(),
+            })
+            .unwrap()
+            .0;
+        let anchor = state.farm.pastures()[0].anchor();
+        let house = |game: &mut Game, count| {
+            let state = &mut game.state.players[0];
+            state.inventory.insert(Good::Sheep, count);
+            state.housing = vec![AnimalPlacement {
+                animal: Animal::Sheep,
+                count,
+                pen: AnimalPen::Pasture { anchor },
+            }];
+        };
+        let wood = game.state.players[0].inventory[&Good::Wood];
+        house(&mut game, 6);
+        assert!(game.during_ability_choices().is_empty());
+        house(&mut game, 5);
+        let claim = game
+            .during_ability_choices()
+            .into_iter()
+            .find(|cmd| matches!(cmd, Command::ChooseEffect { player: 0, .. }))
+            .unwrap();
+        apply(&mut game, claim);
+        finish_retention_take(&mut game);
+        assert_eq!(game.state.players[0].inventory[&Good::Wood], wood + 5);
+        assert_eq!(
+            game.stored_materials(source),
+            Some(&goods(&[(Good::Clay, 4), (Good::Stone, 3)]))
+        );
+        assert!(game.during_ability_choices().is_empty());
+    }
+
+    #[test]
+    fn fr_harvester_awards_every_qualifying_player_from_the_final_actual_harvest() {
+        use crate::farm::{CellId, Crop, FarmPlan, Planting};
+
+        let card = CardId::Harvester;
+        let mut game = fixture(0, [vec![card], vec![], vec![], vec![], vec![]]);
+        game.state.round = 5;
+        let wood = game.state.players[0].inventory[&Good::Wood];
+        apply(
+            &mut game,
+            Command::Place {
+                player: 0,
+                worker: 0,
+                space: "occupation".into(),
+            },
+        );
+        extra_card_play_select(&mut game, card);
+        finish_retention_take(&mut game);
+        assert_eq!(game.state.players[0].inventory[&Good::Wood], wood + 4);
+
+        for (player, count) in [(1, 5), (2, 4), (3, 5)] {
+            let farm = &mut game.state.players[player].farm;
+            let cells: Vec<_> = [(2, 0), (3, 0), (4, 0), (4, 1), (3, 1)]
+                .into_iter()
+                .take(count)
+                .map(|(x, y)| CellId::new(x, y).unwrap())
+                .collect();
+            *farm = farm
+                .plan(FarmPlan::Plow {
+                    source: PlowSource::Ordinary,
+                    cells: cells.clone(),
+                })
+                .unwrap()
+                .0;
+            let plantings = cells
+                .into_iter()
+                .map(|cell| Planting {
+                    site: cell.into(),
+                    crop: Crop::Grain,
+                })
+                .collect();
+            *farm = farm.plan(FarmPlan::Sow { plantings }).unwrap().0;
+        }
+        game.state.round = 14;
+        game.state.phase = Phase::WorkPhaseComplete;
+        game.state.current_player = None;
+        assert!(
+            game.calculate_outcome()
+                .scores
+                .iter()
+                .all(|score| score.cards == 0)
+        );
+        apply(&mut game, Command::Advance);
+        until(&mut game, |game| game.feeding_observation().is_some());
+        let points: Vec<_> = game
+            .calculate_outcome()
+            .scores
+            .iter()
+            .map(|player| player.cards)
+            .collect();
+        assert_eq!(points, [0, 3, 0, 3, 0]);
+    }
+
+    #[test]
+    fn fr_stroller_fills_all_four_material_types_and_withdraws_the_top_in_the_field_phase() {
+        let card = CardId::Stroller;
+        let mut game = fixture(0, [vec![card], vec![], vec![], vec![], vec![]]);
+        game.state.round = 4;
+        let before = game.state.players[0].inventory.clone();
+        apply(
+            &mut game,
+            Command::Place {
+                player: 0,
+                worker: 0,
+                space: "occupation".into(),
+            },
+        );
+        extra_card_play_select(&mut game, card);
+        until(&mut game, |game| {
+            game.immediate_card_choice_observation().is_some()
+        });
+        let choose = |game: &mut Game, good| {
+            apply(
+                game,
+                Command::ChooseImmediateCardEffect {
+                    player: 0,
+                    source_card: card,
+                    option: ImmediateCardOption::StrollerMaterial { good },
+                },
+            );
+        };
+        for _ in 0..3 {
+            choose(&mut game, Good::Wood);
+        }
+        let restored: Game = serde_json::from_str(&serde_json::to_string(&game).unwrap()).unwrap();
+        assert_eq!(game, restored);
+        let options = game.immediate_card_choice_observation().unwrap().options;
+        assert_eq!(
+            options,
+            [Good::Clay, Good::Reed, Good::Stone]
+                .map(|good| { ImmediateCardOption::StrollerMaterial { good } })
+        );
+        for good in [Good::Stone, Good::Clay, Good::Reed] {
+            choose(&mut game, good);
+        }
+        finish_retention_take(&mut game);
+        assert_eq!(
+            game.state.players[0].inventory[&Good::Wood],
+            before[&Good::Wood]
+        );
+
+        game.state.phase = Phase::WorkPhaseComplete;
+        game.state.current_player = None;
+        apply(&mut game, Command::Advance);
+        let key = extra_card_play_offer(&mut game, card);
+        apply(&mut game, Command::ChooseEffect { player: 0, key });
+        until(&mut game, |game| {
+            game.state.players[0].inventory[&Good::Wood] > before[&Good::Wood]
+        });
+        assert_eq!(
+            game.state.players[0].inventory[&Good::Wood],
+            before[&Good::Wood] + 1
+        );
+        let stock = game
+            .card_stock_observations()
+            .into_iter()
+            .find(|stock| stock.card == card)
+            .unwrap();
+        assert_eq!(
+            stock.goods,
+            [Good::Wood, Good::Wood, Good::Stone, Good::Clay, Good::Reed]
+        );
+    }
+
+    #[test]
+    fn fr_martial_artist_can_discard_two_minors_unless_lantern_wonder_protects_the_hand() {
+        let card = CardId::MartialArtist;
+        let lantern = CardId::LanternWonder;
+        let minor1 = CardId::CornSheaf;
+        let minor2 = CardId::Cart;
+        let mut game = fixture(
+            0,
+            [
+                vec![card, lantern, minor1, minor2],
+                vec![],
+                vec![],
+                vec![],
+                vec![],
+            ],
+        );
+        let mut protected = game.clone();
+        activate(&mut protected, 0, lantern);
+        let start_harvest = |game: &mut Game| {
+            activate(game, 0, card);
+            game.state.round = 4;
+            game.state.phase = Phase::WorkPhaseComplete;
+            game.state.current_player = None;
+            apply(game, Command::Advance);
+        };
+
+        start_harvest(&mut protected);
+        until(&mut protected, |game| {
+            assert!(!game.timing_observation().is_some_and(|timing| {
+                timing
+                    .choices
+                    .iter()
+                    .any(|choice| choice.source_card == card)
+            }));
+            game.feeding_observation().is_some()
+        });
+        assert_eq!(
+            protected.state.card_table.hand(0).unwrap(),
+            &BTreeSet::from([minor1, minor2])
+        );
+
+        let food = game.state.players[0].inventory[&Good::Food];
+        start_harvest(&mut game);
+        let key = extra_card_play_offer(&mut game, card);
+        let discard = Command::ChooseEffectOption {
+            player: 0,
+            key,
+            option: EffectOption::DiscardMinorsForFood {
+                choice: MinorFoodDiscard {
+                    first: minor1,
+                    second: Some(minor2),
+                },
+            },
+        };
+        assert!(game.legal_actions().contains(&discard));
+        apply(&mut game, discard);
+        until(&mut game, |game| game.feeding_observation().is_some());
+        assert_eq!(game.state.players[0].inventory[&Good::Food], food + 4);
+        assert_eq!(
+            game.state.card_table.hand(0).unwrap(),
+            &BTreeSet::from([lantern])
+        );
+    }
+
+    #[test]
+    fn fr_landscape_gardener_can_sow_two_different_crops_immediately_on_its_card() {
+        use crate::crop_fields::SowSite;
+        use crate::farm::{Crop, FarmPlan, Planting};
+
+        let card = CardId::LandscapeGardener;
+        let mut game = fixture(0, [vec![card], vec![], vec![], vec![], vec![]]);
+        game.state.players[0].inventory.insert(Good::Grain, 1);
+        game.state.players[0].inventory.insert(Good::Vegetable, 1);
+        let fields_before = game.calculate_outcome().scores[0].farm.fields;
+        apply(
+            &mut game,
+            Command::Place {
+                player: 0,
+                worker: 0,
+                space: "occupation".into(),
+            },
+        );
+        extra_card_play_select(&mut game, card);
+        let sow = Command::ChooseFarm {
+            player: 0,
+            plan: FarmPlan::Sow {
+                plantings: vec![
+                    Planting {
+                        site: SowSite::Card { card, slot: 0 },
+                        crop: Crop::Grain,
+                    },
+                    Planting {
+                        site: SowSite::Card { card, slot: 1 },
+                        crop: Crop::Vegetable,
+                    },
+                ],
+            },
+            room_costs: Vec::new(),
+            wood_substitution: None,
+            wood_carver: None,
+            decline_hedge_keeper: false,
+            renovation_cost: None,
+            construction_payment: None,
+        };
+        until(&mut game, |game| game.legal_actions().contains(&sow));
+        apply(&mut game, sow);
+        finish_retention_take(&mut game);
+        let stacks = &game.state.players[0].card_crops.stacks()[&card];
+        assert_eq!(stacks.len(), 2);
+        assert_eq!(stacks[&0].crop, Crop::Grain);
+        assert_eq!(stacks[&1].crop, Crop::Vegetable);
+        assert_eq!(
+            game.calculate_outcome().scores[0].farm.fields,
+            fields_before
+        );
+    }
+
+    #[test]
+    fn fr_wood_gatherers_combines_improvement_and_stable_payments_before_it_was_played() {
+        use crate::farm::{CellId, FarmPlan};
+
+        let card = CardId::WoodGatherers;
+        let cart = CardId::Cart;
+        let mut game = fixture(0, [vec![card, cart], vec![], vec![], vec![], vec![]]);
+        let initial = game.state.players[0].inventory[&Good::Wood];
+        apply(
+            &mut game,
+            Command::Place {
+                player: 0,
+                worker: 0,
+                space: "starting_player".into(),
+            },
+        );
+        extra_card_play_select(&mut game, cart);
+        finish_retention_take(&mut game);
+        let mut below_threshold = game.clone();
+
+        game.state.current_player = Some(0);
+        apply(
+            &mut game,
+            Command::Place {
+                player: 0,
+                worker: 1,
+                space: "build_rooms_or_stables".into(),
+            },
+        );
+        until(&mut game, |game| {
+            game.state
+                .pending
+                .as_ref()
+                .is_some_and(|pending| pending.stage == Stage::ActionChoice)
+        });
+        apply(
+            &mut game,
+            Command::ChooseFarm {
+                player: 0,
+                plan: FarmPlan::Build {
+                    rooms: Vec::new(),
+                    stables: vec![CellId::new(2, 0).unwrap()],
+                },
+                room_costs: Vec::new(),
+                wood_substitution: None,
+                wood_carver: None,
+                decline_hedge_keeper: false,
+                renovation_cost: None,
+                construction_payment: None,
+            },
+        );
+        finish_retention_take(&mut game);
+        assert_eq!(game.state.players[0].inventory[&Good::Wood], initial - 5);
+        for state in [&mut game, &mut below_threshold] {
+            activate(state, 0, card);
+            state.state.phase = Phase::RoundEnd;
+            let op = state.operation("round", None).unwrap();
+            let event = LifecycleStep::new(
+                Phase::RoundEnd,
+                state.state.round,
+                &op,
+                Some(Boundary::End),
+                None,
+                LifecycleEffect::None,
+            )
+            .event;
+            state
+                .enter_timing(TimingContext::from_lifecycle(&event).unwrap())
+                .unwrap();
+            finish_retention_take(state);
+        }
+        assert_eq!(game.state.players[0].inventory[&Good::Wood], initial - 3);
+        assert_eq!(
+            below_threshold.state.players[0].inventory[&Good::Wood],
+            initial - 3
+        );
+    }
+
+    #[test]
+    fn tenant_farmer_order_changes_pasteurization_expert_withdrawals() {
+        let tenant = CardId::TenantFarmer;
+        let expert = CardId::PasteurizationExpert;
+        let mut game = fixture(0, [vec![tenant, expert], vec![], vec![], vec![], vec![]]);
+        activate(&mut game, 0, expert);
+        apply(
+            &mut game,
+            Command::Place {
+                player: 0,
+                worker: 0,
+                space: "occupation".into(),
+            },
+        );
+        extra_card_play_select(&mut game, tenant);
+        until(&mut game, |game| {
+            game.immediate_card_choice_observation().is_some()
+        });
+
+        let test_order = |mut game: Game, first, second, expected| {
+            let choose = |game: &mut Game, good| {
+                apply(
+                    game,
+                    Command::ChooseImmediateCardEffect {
+                        player: 0,
+                        source_card: tenant,
+                        option: ImmediateCardOption::Receive {
+                            goods: goods(&[(good, 1)]),
+                        },
+                    },
+                );
+            };
+            choose(&mut game, first);
+            for _ in 0..100 {
+                if game.immediate_card_choice_observation().is_some() {
+                    break;
+                }
+                let command = game.recommend().expect("settle first animal");
+                apply(&mut game, command);
+            }
+            assert_eq!(
+                game.immediate_card_choice_observation()
+                    .unwrap()
+                    .options
+                    .len(),
+                2
+            );
+            choose(&mut game, second);
+            finish_retention_take(&mut game);
+            let receipts: Vec<_> = game
+                .state
+                .lifecycle_trace
+                .iter()
+                .filter(|event| event.boundary.is_none())
+                .filter_map(|event| match &event.result {
+                    Some(LifecycleResult::ImmediateCardReceipt { card, goods, .. })
+                        if *card == tenant =>
+                    {
+                        Some((event.operation.event_id, goods.clone()))
+                    }
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(receipts.len(), 3);
+            assert_eq!(receipts[0].1, goods(&[(first, 1)]));
+            assert_eq!(receipts[1].1, goods(&[(second, 1)]));
+            assert_eq!(
+                receipts
+                    .iter()
+                    .map(|(id, _)| id)
+                    .collect::<BTreeSet<_>>()
+                    .len(),
+                3
+            );
+            let stock = game
+                .card_stock_observations()
+                .into_iter()
+                .find(|stock| stock.card == expert)
+                .unwrap();
+            assert_eq!(stock.goods, expected);
+        };
+
+        test_order(
+            game.clone(),
+            Good::Boar,
+            Good::Sheep,
+            vec![Good::Boar, Good::Sheep, Good::Cattle],
+        );
+        test_order(
+            game,
+            Good::Sheep,
+            Good::Boar,
+            vec![Good::Sheep, Good::Cattle],
+        );
+    }
+
+    #[test]
+    fn fr_pasteurization_expert_and_delta_hunter_resolve_both_completed_sheep_receipts() {
+        let card = CardId::PasteurizationExpert;
+        let hunter = CardId::Hunter;
+        let mut game = fixture(0, [vec![card, hunter], vec![], vec![], vec![], vec![]]);
+        activate(&mut game, 0, hunter);
+        let initial_food = game.state.players[0].inventory[&Good::Food];
+        activate(&mut game, 0, card);
+        let stock = |game: &Game| {
+            game.card_stock_observations()
+                .into_iter()
+                .find(|stock| stock.card == card)
+                .unwrap()
+                .goods
+        };
+        assert_eq!(
+            stock(&game),
+            [Good::Sheep, Good::Boar, Good::Sheep, Good::Cattle]
+        );
+
+        let space = "sheep";
+        game.state.round = game.scheduled_space_round(space).unwrap();
+        crate::set_current_round_space_for_test(&mut game, space);
+        game.state
+            .spaces
+            .iter_mut()
+            .find(|s| s.id == space)
+            .unwrap()
+            .accumulation = goods(&[(Good::Sheep, 1)]);
+        apply(
+            &mut game,
+            Command::Place {
+                player: 0,
+                worker: 0,
+                space: space.into(),
+            },
+        );
+        let hunt = |game: &mut Game| {
+            let key = extra_card_play_offer(game, hunter);
+            let receipt = game.timing_observation().unwrap().operation.event_id;
+            apply(
+                game,
+                Command::ChooseEffectOption {
+                    player: 0,
+                    key,
+                    option: EffectOption::HuntReceivedAnimals { amount: 1 },
+                },
+            );
+            receipt
+        };
+        let original = hunt(&mut game);
+        let key = extra_card_play_offer(&mut game, card);
+        assert_eq!(game.state.players[0].inventory.get(&Good::Sheep), None);
+        apply(&mut game, Command::ChooseEffect { player: 0, key });
+        let extra = hunt(&mut game);
+        finish_retention_take(&mut game);
+        assert_ne!(original, extra);
+        assert_eq!(game.state.players[0].inventory.get(&Good::Sheep), None);
+        assert_eq!(game.state.players[0].inventory[&Good::Food], initial_food + 4);
+        assert_eq!(stock(&game), [Good::Boar, Good::Sheep, Good::Cattle]);
+        assert!(game.state.lifecycle_trace.iter().any(|event| {
+            event.operation.event_id == extra
+                && event.operation.parent_event_id == Some(original)
+                && matches!(&event.result, Some(LifecycleResult::AbilityReceipt {
+                    source, from: GoodsSource::CardStock { card: stored, .. }, goods: received, ..
+                }) if source.card() == card && *stored == card && received == &goods(&[(Good::Sheep, 1)]))
+        }));
+    }
+
+    #[test]
+    fn fr_pear_peeler_and_mushroom_collector_can_leave_the_whole_take_for_berry_picker() {
+        let pear = CardId::PearPeeler;
+        let mushroom = CardId::MushroomCollector;
+        let berry = CardId::BerryPicker;
+        let mut game = fixture(
+            0,
+            [vec![pear, mushroom, berry], vec![], vec![], vec![], vec![]],
+        );
+        for card in [pear, mushroom, berry] {
+            activate(&mut game, 0, card);
+        }
+        let before = game.state.players[0].inventory.clone();
+        game.state
+            .spaces
+            .iter_mut()
+            .find(|space| space.id == "forest")
+            .unwrap()
+            .accumulation = goods(&[(Good::Wood, 3)]);
+        apply(
+            &mut game,
+            Command::Place {
+                player: 0,
+                worker: 0,
+                space: "forest".into(),
+            },
+        );
+        let key = extra_card_play_offer(&mut game, mushroom);
+        apply(&mut game, Command::ChooseEffect { player: 0, key });
+        extra_card_play_offer(&mut game, pear);
+        let offers: Vec<_> = game
+            .timing_observation()
+            .unwrap()
+            .choices
+            .into_iter()
+            .filter(|choice| choice.source_card == pear)
+            .collect();
+        assert_eq!(offers.len(), 2);
+        let vegetables = offers
+            .into_iter()
+            .find(|choice| {
+                matches!(&choice.effect, TimingEffect::LeaveGoodsOnActionSpace { left, .. }
+                if left.get(&Good::Wood) == Some(&2))
+            })
+            .unwrap();
+        apply(
+            &mut game,
+            Command::ChooseEffect {
+                player: 0,
+                key: vegetables.key,
+            },
+        );
+        finish_retention_take(&mut game);
+
+        assert_eq!(
+            game.state.players[0].inventory[&Good::Wood],
+            before[&Good::Wood]
+        );
+        assert_eq!(
+            game.state.players[0].inventory[&Good::Food],
+            before[&Good::Food] + 3
+        );
+        assert_eq!(game.state.players[0].inventory[&Good::Vegetable], 1);
+        let forest = game
+            .state
+            .spaces
+            .iter()
+            .find(|space| space.id == "forest")
+            .unwrap();
+        assert_eq!(forest.accumulation[&Good::Wood], 3);
+    }
+
+    #[test]
+    fn fr_cowboy_and_mother_plows_instead_of_receiving_and_counts_the_third_guest_action() {
+        use crate::worker_availability::{GuestPlacementTiming, GuestUseDecision, GuestWorker};
+        let card = CardId::CowboyAndMother;
+        let mut game = fixture(0, [vec![card], vec![], vec![], vec![], vec![]]);
+        activate(&mut game, 0, card);
+        game.state.round = 12;
+        for (worker, space) in ["forest", "fishing"].into_iter().enumerate() {
+            game.state.current_player = Some(0);
+            apply(
+                &mut game,
+                Command::Place {
+                    player: 0,
+                    worker,
+                    space: space.into(),
+                },
+            );
+            finish_retention_take(&mut game);
+        }
+        let finish_work = |game: &mut Game| {
+            game.capture_work_phase_end();
+            game.state.phase = Phase::WorkPhaseComplete;
+            game.state.current_player = None;
+            apply(game, Command::Advance);
+        };
+
+        let mut guest = game.clone();
+        guest.state.current_player = Some(0);
+        guest.state.players[0].guest_workers.push(GuestWorker {
+            timing: GuestPlacementTiming::Ordinary,
+            use_decision: GuestUseDecision::Accepted,
+            round: 12,
+            space: None,
+        });
+        apply(
+            &mut guest,
+            Command::PlaceGuest {
+                player: 0,
+                guest: 0,
+                space: "day_laborer".into(),
+            },
+        );
+        finish_retention_take(&mut guest);
+        finish_work(&mut guest);
+        assert_eq!(
+            guest.state.work_phase_facts.players[0].completed_board_actions,
+            3
+        );
+        until(&mut guest, |game| {
+            assert!(!game.timing_observation().is_some_and(|timing| {
+                timing
+                    .choices
+                    .iter()
+                    .any(|choice| choice.source_card == card)
+            }));
+            game.state.phase == Phase::ReturnHome
+        });
+
+        let food = game.state.players[0].inventory[&Good::Food];
+        finish_work(&mut game);
+        extra_card_play_offer(&mut game, card);
+        let options = game.timing_observation().unwrap().choices;
+        assert!(options.iter().any(|choice| choice.source_card == card
+            && matches!(
+                &choice.effect,
+                TimingEffect::ChooseReceive { options } if options.len() == 4
+            )));
+        let plow = options
+            .into_iter()
+            .find(|choice| {
+                choice.source_card == card
+                    && matches!(choice.effect, TimingEffect::GrantAction { .. })
+            })
+            .unwrap();
+        apply(
+            &mut game,
+            Command::ChooseEffect {
+                player: 0,
+                key: plow.key,
+            },
+        );
+        until(&mut game, |game| {
+            game.legal_actions().iter().any(|command| {
+                matches!(
+                    command,
+                    Command::ChooseFarm {
+                        plan: farm::FarmPlan::Plow { .. },
+                        ..
+                    }
+                )
+            })
+        });
+        let plow = game
+            .legal_actions()
+            .into_iter()
+            .find(|command| {
+                matches!(
+                    command,
+                    Command::ChooseFarm {
+                        plan: farm::FarmPlan::Plow { .. },
+                        ..
+                    }
+                )
+            })
+            .unwrap();
+        apply(&mut game, plow);
+        until(&mut game, |game| {
+            game.state.pending.is_none()
+                && game.state.players[0].farm.fields().len() == 1
+                && !game.timing_observation().is_some_and(|timing| {
+                    timing
+                        .choices
+                        .iter()
+                        .any(|choice| choice.source_card == card)
+                })
+        });
+        assert_eq!(game.state.players[0].farm.fields().len(), 1);
+        assert_eq!(game.state.players[0].inventory[&Good::Food], food);
+    }
+
+    #[test]
+    fn fr_drawing_genius_buys_an_improvement_at_normal_cost_after_the_latest_round_space() {
+        let card = CardId::DrawingGenius;
+        let minor = CardId::CornSheaf;
+        let major = CardId::Fireplace2;
+        let mut game = fixture(0, [vec![card, minor], vec![], vec![], vec![], vec![]]);
+        activate(&mut game, 0, card);
+        let latest = "vegetable";
+        game.state.round = game.scheduled_space_round(latest).unwrap();
+        crate::set_current_round_space_for_test(&mut game, latest);
+        let mut earlier = game.clone();
+        apply(
+            &mut earlier,
+            Command::Place {
+                player: 0,
+                worker: 0,
+                space: "forest".into(),
+            },
+        );
+        until(&mut earlier, |game| {
+            assert!(!game.timing_observation().is_some_and(|timing| {
+                timing
+                    .choices
+                    .iter()
+                    .any(|choice| choice.source_card == card)
+            }));
+            game.state.pending.is_none() && game.state.lifecycle.is_empty()
+        });
+
+        let clay = game.state.players[0].inventory[&Good::Clay];
+        let food = game.state.players[0].inventory[&Good::Food];
+        apply(
+            &mut game,
+            Command::Place {
+                player: 0,
+                worker: 0,
+                space: latest.into(),
+            },
+        );
+        let key = extra_card_play_offer(&mut game, card);
+        apply(&mut game, Command::ChooseEffect { player: 0, key });
+        let purchase = |card| Command::ChooseCard {
+            player: 0,
+            card,
+            cost: CostChoice::Resources,
+        };
+        let buy_major = purchase(major);
+        until(&mut game, |game| game.legal_actions().contains(&buy_major));
+        assert!(game.legal_actions().contains(&purchase(minor)));
+        apply(&mut game, buy_major);
+        finish_retention_take(&mut game);
+        assert!(game.state.card_table.owned(0).unwrap().contains(&major));
+        assert_eq!(game.state.players[0].inventory[&Good::Clay], clay - 2);
+        assert_eq!(game.state.players[0].inventory[&Good::Food], food);
+    }
+
+    #[test]
+    fn fr_cattle_dealer_offers_one_pair_for_new_land_and_none_for_a_split() {
+        use crate::farm::{CellId, FarmPlan};
+
+        let card = CardId::CattleDealer;
+        let mut game = fixture(0, [vec![card], vec![], vec![], vec![], vec![]]);
+        activate(&mut game, 0, card);
+        game.state.players[0].inventory = goods(&[(Good::Wood, 15), (Good::Reed, 2)]);
+
+        let row_outline = |y| {
+            let mut edges = BTreeSet::new();
+            for edge in (2..=4).flat_map(|x| CellId::new(x, y).unwrap().edges()) {
+                if !edges.insert(edge) {
+                    edges.remove(&edge);
+                }
+            }
+            edges
+        };
+        let top = row_outline(1);
+        let bottom = row_outline(2);
+        let mut split = game.clone();
+        split.state.players[0].farm = split.state.players[0]
+            .farm
+            .plan(FarmPlan::Fence {
+                edges: top.symmetric_difference(&bottom).copied().collect(),
+            })
+            .unwrap()
+            .0;
+        let fence = |game: &mut Game, edges| {
+            let space = "fences";
+            game.state.round = game.scheduled_space_round(space).unwrap();
+            crate::set_current_round_space_for_test(game, space);
+            apply(
+                game,
+                Command::Place {
+                    player: 0,
+                    worker: 0,
+                    space: space.into(),
+                },
+            );
+            until(game, |game| {
+                game.state
+                    .pending
+                    .as_ref()
+                    .is_some_and(|pending| pending.stage == Stage::ActionChoice)
+            });
+            apply(
+                game,
+                Command::ChooseFarm {
+                    player: 0,
+                    plan: FarmPlan::Fence { edges },
+                    room_costs: Vec::new(),
+                    wood_substitution: None,
+                    wood_carver: None,
+                    decline_hedge_keeper: false,
+                    renovation_cost: None,
+                    construction_payment: None,
+                },
+            );
+        };
+        fence(&mut split, top.intersection(&bottom).copied().collect());
+        until(&mut split, |game| {
+            assert!(!game.timing_observation().is_some_and(|timing| {
+                timing
+                    .choices
+                    .iter()
+                    .any(|choice| choice.source_card == card)
+            }));
+            game.state.pending.is_none()
+        });
+        assert_eq!(split.state.players[0].farm.pastures().len(), 2);
+        assert_eq!(split.state.players[0].inventory[&Good::Reed], 2);
+
+        fence(&mut game, top.union(&bottom).copied().collect());
+        let key = extra_card_play_offer(&mut game, card);
+        let options: Vec<_> = game
+            .timing_observation()
+            .unwrap()
+            .choices
+            .into_iter()
+            .filter(|choice| choice.source_card == card)
+            .map(|choice| choice.effect)
+            .collect();
+        assert_eq!(
+            options,
+            [TimingEffect::PayThenReceive {
+                cost: goods(&[(Good::Reed, 1)]),
+                goods: goods(&[(Good::Cattle, 2)]),
+            }]
+        );
+        apply(&mut game, Command::ChooseEffect { player: 0, key });
+        finish_retention_take(&mut game);
+        assert_eq!(game.state.players[0].inventory[&Good::Cattle], 2);
+        assert_eq!(game.state.players[0].inventory[&Good::Reed], 1);
+        assert_eq!(game.state.players[0].farm.pastures().len(), 2);
+    }
+
+    #[test]
+    fn fr_child_care_worker_resolves_only_one_conversion_per_foreign_growth() {
+        let card = CardId::ChildCareWorker;
+        let mut game = fixture(1, [vec![card], vec![], vec![], vec![], vec![]]);
+        activate(&mut game, 0, card);
+        game.state.players[0].inventory = goods(&[(Good::Wood, 2), (Good::Reed, 1)]);
+        let growth = "family_growth_without_room";
+        game.state.round = game.scheduled_space_round(growth).unwrap();
+        crate::set_current_round_space_for_test(&mut game, growth);
+        apply(
+            &mut game,
+            Command::Place {
+                player: 1,
+                worker: 0,
+                space: growth.into(),
+            },
+        );
+        extra_card_play_offer(&mut game, card);
+        let options: Vec<_> = game
+            .timing_observation()
+            .unwrap()
+            .choices
+            .into_iter()
+            .filter(|choice| choice.source_card == card)
+            .collect();
+        assert_eq!(options.len(), 2);
+        let rich = options.into_iter().find(|choice| {
+            matches!(&choice.effect, TimingEffect::Convert { output, .. } if output.get(&Good::Food) == Some(&5))
+        }).unwrap();
+        apply(
+            &mut game,
+            Command::ChooseEffect {
+                player: 0,
+                key: rich.key,
+            },
+        );
+        finish_retention_take(&mut game);
+        assert_eq!(
+            game.state.players[0].inventory,
+            goods(&[(Good::Wood, 1), (Good::Food, 5)])
+        );
+        assert!(game.state.players[1].newborns.contains(&2));
+        assert_eq!(game.state.current_player, Some(2));
+    }
+
+    #[test]
+    fn fr_oceanographer_withdraws_only_after_exactly_one_field_is_plowed() {
+        let card = CardId::Oceanographer;
+        let harrow = CardId::Harrow;
+        let mut game = fixture(0, [vec![card, harrow], vec![], vec![], vec![], vec![]]);
+        activate(&mut game, 0, card);
+        activate(&mut game, 0, harrow);
+        let source = game.state.card_table.rule_source(0, card).unwrap();
+        let before = game.state.players[0].inventory[&Good::Wood];
+        apply(
+            &mut game,
+            Command::Place {
+                player: 0,
+                worker: 0,
+                space: "plow_field".into(),
+            },
+        );
+        let choice = |game: &Game, count| {
+            game.legal_actions().into_iter().find(|command| {
+                matches!(command, Command::ChooseFarm { plan: farm::FarmPlan::Plow { cells, .. }, .. } if cells.len() == count)
+            })
+        };
+        until(&mut game, |game| choice(game, 2).is_some());
+        let mut multi = game.clone();
+        let two = choice(&multi, 2).unwrap();
+        apply(&mut multi, two);
+        finish_retention_take(&mut multi);
+        assert_eq!(multi.state.players[0].farm.fields().len(), 2);
+        assert_eq!(multi.source_uses(source.use_key()), 0);
+        assert_eq!(multi.state.players[0].inventory[&Good::Wood], before);
+
+        let one = choice(&game, 1).unwrap();
+        apply(&mut game, one);
+        let key = extra_card_play_offer(&mut game, card);
+        apply(&mut game, Command::ChooseEffect { player: 0, key });
+        finish_retention_take(&mut game);
+        assert_eq!(game.state.players[0].inventory[&Good::Wood], before + 1);
+        assert_eq!(game.source_uses(source.use_key()), 1);
+        let stock = game
+            .card_stock_observations()
+            .into_iter()
+            .find(|entry| entry.card == card)
+            .unwrap();
+        assert_eq!(
+            stock.goods,
+            vec![Good::Clay, Good::Grain, Good::Stone, Good::Vegetable]
+        );
+    }
+
+    #[test]
+    fn fr_immigrants_son_plows_after_the_fifth_play_even_if_an_occupation_was_discarded() {
+        let card = CardId::ImmigrantsSon;
+        let fifth = CardId::Fisherman;
+        let cards = [
+            card,
+            CardId::Woodcutter,
+            CardId::ClayMixer,
+            CardId::Fieldsman,
+            fifth,
+        ];
+        let mut game = fixture(0, [cards.to_vec(), vec![], vec![], vec![], vec![]]);
+        for previous in &cards[..4] {
+            activate(&mut game, 0, *previous);
+        }
+        game.state
+            .card_table
+            .discard_owned_card(0, CardId::Woodcutter);
+        apply(
+            &mut game,
+            Command::Place {
+                player: 0,
+                worker: 0,
+                space: "occupation".into(),
+            },
+        );
+        extra_card_play_select(&mut game, fifth);
+        let key = extra_card_play_offer(&mut game, card);
+        apply(&mut game, Command::ChooseEffect { player: 0, key });
+        let plow = |game: &Game| {
+            game.legal_actions().into_iter().find(|command| {
+                matches!(command, Command::ChooseFarm { plan: farm::FarmPlan::Plow { cells, .. }, .. } if cells.len() == 1)
+            })
+        };
+        until(&mut game, |game| plow(game).is_some());
+        let command = plow(&game).unwrap();
+        apply(&mut game, command);
+        finish_retention_take(&mut game);
+        assert_eq!(game.state.players[0].farm.fields().len(), 1);
+    }
+
+    #[test]
+    fn fr_manual_labourer_counts_fiddlers_wood_when_it_is_the_only_building_receipt() {
+        let fiddler = CardId::Fiddler;
+        let labourer = CardId::ManualLabourer;
+        let mut game = fixture(0, [vec![fiddler, labourer], vec![], vec![], vec![], vec![]]);
+        activate(&mut game, 0, fiddler);
+        activate(&mut game, 0, labourer);
+        game.state.round = 2;
+        let mut mixed = game.clone();
+        let before = game.state.players[0].inventory.clone();
+        mixed
+            .state
+            .spaces
+            .iter_mut()
+            .find(|space| space.id == "forest")
+            .unwrap()
+            .accumulation = goods(&[(Good::Wood, 2), (Good::Clay, 1)]);
+        apply(
+            &mut mixed,
+            Command::Place {
+                player: 0,
+                worker: 0,
+                space: "forest".into(),
+            },
+        );
+        finish_retention_take(&mut mixed);
+        let after_mixed_receipt = mixed.state.players[0].inventory.clone();
+
+        for state in [&mut game, &mut mixed] {
+            state.state.phase = Phase::RoundEnd;
+            let op = state.operation("round", None).unwrap();
+            let event = LifecycleStep::new(
+                Phase::RoundEnd,
+                2,
+                &op,
+                Some(Boundary::End),
+                None,
+                LifecycleEffect::None,
+            )
+            .event;
+            state
+                .enter_timing(TimingContext::from_lifecycle(&event).unwrap())
+                .unwrap();
+            finish_retention_take(state);
+        }
+        assert_eq!(
+            game.state.players[0].inventory[&Good::Wood],
+            before[&Good::Wood] + 2
+        );
+        assert_eq!(
+            game.state.players[0].inventory[&Good::Food],
+            before[&Good::Food] + 1
+        );
+        assert_eq!(mixed.state.players[0].inventory, after_mixed_receipt);
+    }
+
+    #[test]
+    fn fr_fiddler_counts_receipts_even_after_the_material_was_spent() {
+        let card = CardId::Fiddler;
+        let mut game = fixture(0, [vec![card], vec![], vec![], vec![], vec![]]);
+        activate(&mut game, 0, card);
+        game.state.round = 2;
+        let mut earned = game.clone();
+        let before = game.state.players[0].inventory.clone();
+        earned
+            .state
+            .spaces
+            .iter_mut()
+            .find(|space| space.id == "forest")
+            .unwrap()
+            .accumulation = goods(&[(Good::Wood, 1)]);
+        apply(
+            &mut earned,
+            Command::Place {
+                player: 0,
+                worker: 0,
+                space: "forest".into(),
+            },
+        );
+        finish_retention_take(&mut earned);
+        assert_eq!(
+            earned.state.players[0].inventory[&Good::Wood],
+            before[&Good::Wood] + 1
+        );
+        earned.state.players[0]
+            .inventory
+            .insert(Good::Wood, before[&Good::Wood]);
+        assert_eq!(earned.state.players[0].inventory, before);
+
+        let round_end = |game: &mut Game| {
+            game.state.phase = Phase::RoundEnd;
+            let op = game.operation("round", None).unwrap();
+            let event = LifecycleStep::new(
+                Phase::RoundEnd,
+                2,
+                &op,
+                Some(Boundary::End),
+                None,
+                LifecycleEffect::None,
+            )
+            .event;
+            game.enter_timing(TimingContext::from_lifecycle(&event).unwrap())
+                .unwrap();
+            finish_retention_take(game);
+        };
+        round_end(&mut game);
+        assert_eq!(
+            game.state.players[0].inventory[&Good::Wood],
+            before[&Good::Wood] + 1
+        );
+        assert_eq!(
+            game.state.players[0].inventory[&Good::Food],
+            before[&Good::Food] + 1
+        );
+        round_end(&mut earned);
+        assert_eq!(earned.state.players[0].inventory, before);
+    }
+
+    #[test]
+    fn fr_journeyman_offers_one_paid_animal_choice_after_stone_renovation() {
+        let card = CardId::Journeyman;
+        let mut game = fixture(0, [vec![card], vec![], vec![], vec![], vec![]]);
+        activate(&mut game, 0, card);
+        let choice = |game: &Game| {
+            game.timing_observation()?
+                .choices
+                .into_iter()
+                .find(|choice| choice.source_card == card)
+        };
+        let mut wood = game.clone();
+        enter_round_start(&mut wood, 5);
+        assert!(choice(&wood).is_none());
+
+        game.state.players[0].farm = game.state.players[0]
+            .farm
+            .plan(farm::FarmPlan::Renovate {
+                route: farm::RenovationRoute::DirectToStone,
+            })
+            .unwrap()
+            .0;
+        game.state.players[0].inventory = goods(&[(Good::Food, 1)]);
+        enter_round_start(&mut game, 5);
+        let offered = choice(&game).unwrap();
+        let TimingEffect::ChoosePayThenReceive { cost, options } = offered.effect else {
+            panic!("expected one animal purchase");
+        };
+        assert_eq!(cost, goods(&[(Good::Food, 1)]));
+        assert_eq!(
+            options,
+            [Good::Sheep, Good::Boar, Good::Cattle].map(|animal| goods(&[(animal, 1)]))
+        );
+        apply(
+            &mut game,
+            Command::ChooseEffectOption {
+                player: 0,
+                key: offered.key,
+                option: EffectOption::PayThenReceive {
+                    cost,
+                    goods: goods(&[(Good::Cattle, 1)]),
+                },
+            },
+        );
+        finish_retention_take(&mut game);
+        assert_eq!(game.state.players[0].inventory, goods(&[(Good::Cattle, 1)]));
+        assert!(choice(&game).is_none());
+    }
+
+    #[test]
+    fn fr_wealthiest_european_offers_mixed_resources_only_for_the_first_occupation_play() {
+        let card = CardId::WealthiestEuropean;
+        let earlier = CardId::Woodcutter;
+        let mut game = fixture(0, [vec![card, earlier], vec![], vec![], vec![], vec![]]);
+        game.state.round = 4;
+        let mut prior = game.clone();
+        activate(&mut prior, 0, earlier);
+        prior.state.card_table.discard_owned_card(0, earlier);
+        let play = |game: &mut Game| {
+            apply(
+                game,
+                Command::Place {
+                    player: 0,
+                    worker: 0,
+                    space: "occupation".into(),
+                },
+            );
+            extra_card_play_select(game, card);
+        };
+        let before_wood = game.state.players[0].inventory[&Good::Wood];
+        let before_stone = game.state.players[0].inventory[&Good::Stone];
+        play(&mut game);
+        until(&mut game, |game| {
+            game.immediate_card_choice_observation().is_some()
+        });
+        let offer = game.immediate_card_choice_observation().unwrap();
+        assert_eq!(offer.options.len(), 20);
+        let mixed = ImmediateCardOption::Receive {
+            goods: goods(&[(Good::Wood, 2), (Good::Stone, 1)]),
+        };
+        assert!(
+            offer.options.contains(&mixed),
+            "{mixed:?} absent from {offer:?}"
+        );
+        apply(
+            &mut game,
+            Command::ChooseImmediateCardEffect {
+                player: 0,
+                source_card: card,
+                option: mixed,
+            },
+        );
+        finish_retention_take(&mut game);
+        assert_eq!(
+            game.state.players[0].inventory[&Good::Wood],
+            before_wood + 2
+        );
+        assert_eq!(
+            game.state.players[0].inventory[&Good::Stone],
+            before_stone + 1
+        );
+
+        play(&mut prior);
+        finish_retention_take(&mut prior);
+        assert_eq!(prior.state.players[0].inventory[&Good::Wood], before_wood);
+        assert_eq!(prior.state.players[0].inventory[&Good::Stone], before_stone);
+    }
+
+    #[test]
+    fn fr_head_of_the_revolution_rewards_the_next_completion_alongside_ebony_shoe() {
+        use crate::farm::{CellId, FarmPlan};
+
+        let head = CardId::HeadOfTheRevolution;
+        let shoe = CardId::EbonyShoe;
+        let mut game = fixture(0, [vec![head, shoe], vec![], vec![], vec![], vec![]]);
+        activate(&mut game, 0, shoe);
+        let last = CellId::new(4, 2).unwrap();
+        for player in [1, 2] {
+            let farm = &mut game.state.players[player].farm;
+            let cells = farm
+                .empty_cells()
+                .into_iter()
+                .filter(|&cell| player == 2 || cell != last)
+                .collect();
+            *farm = farm
+                .plan(FarmPlan::Plow {
+                    source: PlowSource::Ordinary,
+                    cells,
+                })
+                .unwrap()
+                .0;
+        }
+        game.state.round = 11;
+        let before_wood = game.state.players[0].inventory[&Good::Wood];
+        apply(
+            &mut game,
+            Command::Place {
+                player: 0,
+                worker: 0,
+                space: "occupation".into(),
+            },
+        );
+        extra_card_play_select(&mut game, head);
+        finish_retention_take(&mut game);
+        assert_eq!(
+            game.state.players[0].inventory[&Good::Wood],
+            before_wood + 2
+        );
+
+        apply(
+            &mut game,
+            Command::Place {
+                player: 1,
+                worker: 0,
+                space: "plow_field".into(),
+            },
+        );
+        let last_plow = |game: &Game| {
+            game.legal_actions()
+                .into_iter()
+                .find(|command| match command {
+                    Command::ChooseFarm {
+                        player: 1,
+                        plan: FarmPlan::Plow { cells, .. },
+                        ..
+                    } => cells.as_slice() == [last],
+                    _ => false,
+                })
+        };
+        until(&mut game, |game| last_plow(game).is_some());
+        let plow = last_plow(&game).unwrap();
+        apply(&mut game, plow);
+        finish_retention_take(&mut game);
+        let awards: BTreeSet<_> = game
+            .state
+            .lifecycle_trace
+            .iter()
+            .filter_map(|event| match event.result.as_ref()? {
+                LifecycleResult::CardPoints {
+                    source,
+                    bonus_points: 3,
+                } => Some((source.card, event.actor?)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(awards, BTreeSet::from([(head, 1), (shoe, 1)]));
+    }
+
+    #[test]
     fn fl_ebony_shoe_rewards_only_the_next_farm_completed_by_plowing_or_a_card_site() {
         use crate::farm::{CellId, FarmPlan};
         let shoe = CardId::EbonyShoe;
@@ -32870,6 +35983,185 @@ mod tests {
         assert!(game.timing_observation().is_none());
         assert_eq!(game.state.card_table.occupation_count(0).unwrap(), 3);
     }
+    #[test]
+    fn fr_turkey_breeder_builds_free_pieces_and_settles_wood_or_begging_at_final_harvest() {
+        let card = CardId::TurkeyBreeder;
+        let mut game = fixture(0, [vec![card], vec![], vec![], vec![], vec![]]);
+        game.state.players[0].inventory.remove(&Good::Wood);
+        begin_retention_take(&mut game, "occupation");
+        extra_card_play_select(&mut game, card);
+        extra_card_play_offer(&mut game, card);
+        let mut declined = game.clone();
+        finish_retention_take(&mut declined);
+        let cell = farm::CellId::new(2, 0).unwrap();
+        let mut edges = cell.edges().to_vec();
+        edges.sort_unstable();
+        for (is_fence, expected) in [
+            (true, farm::FarmPlan::Fence { edges }),
+            (
+                false,
+                farm::FarmPlan::Build {
+                    rooms: vec![],
+                    stables: vec![cell],
+                },
+            ),
+        ] {
+            let pick = |game: &Game| {
+                game.timing_observation()?.choices.into_iter().find(|choice| {
+                    choice.source_card == card
+                        && matches!(&choice.effect, TimingEffect::GrantAction { action }
+                            if if is_fence {
+                                matches!(action.base_action(), cards::GrantedAction::FenceWithDiscount { maximum: 4, .. })
+                            } else {
+                                matches!(action.base_action(), cards::GrantedAction::BuildStable { .. })
+                            }
+                        )
+                })
+            };
+            extra_card_play_until(&mut game, |game| pick(game).is_some());
+            let key = pick(&game).unwrap().key;
+            apply(&mut game, Command::ChooseEffect { player: 0, key });
+            let action = |game: &Game| {
+                game.legal_actions().into_iter().find(|command| {
+                matches!(command, Command::ChooseFarm { plan, .. } if plan == &expected)
+            })
+            };
+            until(&mut game, |game| action(game).is_some());
+            let command = action(&game).unwrap();
+            apply(&mut game, command);
+        }
+        finish_retention_take(&mut game);
+        assert_eq!(game.state.players[0].farm.fences().len(), 4);
+        assert!(game.state.players[0].farm.stables().contains(&cell));
+        assert!(!game.state.players[0].inventory.contains_key(&Good::Wood));
+
+        for (mut ending, wood, penalty) in [(game, 2, 2), (declined, 0, 4)] {
+            if wood > 0 {
+                ending.state.players[0].inventory.insert(Good::Wood, wood);
+            }
+            ending.state.round = 14;
+            ending.state.phase = Phase::WorkPhaseComplete;
+            ending.state.current_player = None;
+            for _ in 0..300 {
+                if ending.state.phase == Phase::GameComplete {
+                    break;
+                }
+                let command = ending.recommend().expect("final harvest continuation");
+                apply(&mut ending, command);
+            }
+            assert_eq!(ending.state.phase, Phase::GameComplete);
+            assert_eq!(ending.state.players[0].begging, penalty);
+            assert!(!ending.state.players[0].inventory.contains_key(&Good::Wood));
+            assert_eq!(
+                ending
+                    .state
+                    .lifecycle_trace
+                    .iter()
+                    .filter(|event| {
+                        event.boundary.is_none() && matches!(event.result, Some(LifecycleResult::TurkeyBreederSettlement {
+                    wood: returned, begging, ..
+                }) if returned == wood && begging == penalty)
+                    })
+                    .count(),
+                1
+            );
+        }
+    }
+
+    #[test]
+    fn fr_fencing_master_reserves_physical_pieces_and_spends_them_on_regular_fences() {
+        let master = CardId::FencingMaster;
+        let mut game = fixture(
+            0,
+            [
+                vec![
+                    master,
+                    CardId::Woodcutter,
+                    CardId::Stonecutter,
+                    CardId::Cook,
+                ],
+                vec![],
+                vec![],
+                vec![],
+                vec![],
+            ],
+        );
+        activate(&mut game, 0, CardId::Woodcutter);
+        activate(&mut game, 0, CardId::Stonecutter);
+        for (worker, space, card, amount) in [
+            (0, "occupation", master, 2),
+            (1, "p5_occupation_or_family_growth", CardId::Cook, 1),
+        ] {
+            game.state.current_player = Some(0);
+            apply(
+                &mut game,
+                Command::Place {
+                    player: 0,
+                    worker,
+                    space: space.into(),
+                },
+            );
+            extra_card_play_select(&mut game, card);
+            let key = extra_card_play_offer(&mut game, master);
+            assert!(
+                game.timing_observation()
+                    .unwrap()
+                    .choices
+                    .iter()
+                    .any(|choice| {
+                        choice.effect == (TimingEffect::ReserveFencePieces { maximum: amount })
+                    })
+            );
+            let choose = |amount| Command::ChooseEffectOption {
+                player: 0,
+                key,
+                option: EffectOption::ReserveFencePieces { amount },
+            };
+            assert!(game.legal_actions().contains(&choose(amount)));
+            assert!(!game.legal_actions().contains(&choose(amount + 1)));
+            apply(&mut game, choose(amount));
+            finish_retention_take(&mut game);
+        }
+        assert_eq!(game.fencing_master_pieces(0), 3);
+        assert_eq!(game.available_fence_pieces(0, None), 12);
+        assert_eq!(
+            game.available_fence_builds(0, Some(&cards::GrantedAction::FenceSingleSpaceOnly)),
+            12
+        );
+        assert_eq!(game.available_fence_builds(0, None), 15);
+
+        game.state.players[0].inventory = goods(&[(Good::Wood, 1)]);
+        crate::schedule_round_space_for_test(&mut game, "fences");
+        game.state.current_player = Some(0);
+        game.state.players[0].workers[0] = None;
+        begin_retention_take(&mut game, "fences");
+        let mut edges = farm::CellId::new(2, 0).unwrap().edges().to_vec();
+        edges.sort_unstable();
+        until(&mut game, |game| {
+            game.legal_actions().iter().any(|action| {
+                matches!(
+                    action, Command::ChooseFarm { plan: farm::FarmPlan::Fence { edges: actual }, .. }
+                        if actual == &edges
+                )
+            })
+        });
+        let fence = game
+            .legal_actions()
+            .into_iter()
+            .find(|action| {
+                matches!(
+                    action, Command::ChooseFarm { plan: farm::FarmPlan::Fence { edges: actual }, .. }
+                        if actual == &edges
+                )
+            })
+            .unwrap();
+        apply(&mut game, fence);
+        finish_retention_take(&mut game);
+        assert_eq!(game.state.players[0].farm.fences().len(), 4);
+        assert!(game.state.players[0].inventory.is_empty());
+        assert_eq!(game.fencing_master_pieces(0), 0);
+    }
+
     #[test]
     fn pi_pest_exterminator_returns_physical_fences_once_per_round_card() {
         let card = CardId::PestExterminator;
@@ -35520,6 +38812,53 @@ mod tests {
     }
 
     #[test]
+    fn fr_award_winner_only_pays_a_material_used_for_the_improvement() {
+        let award = CardId::AwardWinner;
+        let mut game = fixture(0, [vec![award], vec![], vec![], vec![], vec![]]);
+        activate(&mut game, 0, award);
+        crate::schedule_round_space_for_test(&mut game, "major_or_minor");
+        game.state.spaces.push(round_space("major_or_minor"));
+        let clay = game.state.players[0].inventory[&Good::Clay];
+        apply(
+            &mut game,
+            Command::Place {
+                player: 0,
+                worker: 0,
+                space: "major_or_minor".into(),
+            },
+        );
+        extra_card_play_select(&mut game, CardId::Fireplace2);
+        let key = extra_card_play_offer(&mut game, award);
+        let payments: Vec<_> = game
+            .legal_actions()
+            .into_iter()
+            .filter_map(|cmd| match cmd {
+                Command::ChooseEffectOption {
+                    key: option_key,
+                    option: EffectOption::PayThenReceive { cost, .. },
+                    ..
+                } if key == option_key => Some(cost),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(payments, [goods(&[(Good::Clay, 1)])]);
+        apply(
+            &mut game,
+            Command::ChooseEffectOption {
+                player: 0,
+                key,
+                option: EffectOption::PayThenReceive {
+                    cost: payments[0].clone(),
+                    goods: Inventory::new(),
+                },
+            },
+        );
+        finish_retention_take(&mut game);
+        assert_eq!(game.state.players[0].inventory[&Good::Clay], clay - 3);
+        assert_eq!(game.calculate_outcome().scores[0].cards, 2);
+    }
+
+    #[test]
     fn bi_spinning_mill_awards_only_accepted_offers_with_distinct_materials() {
         let card = CardId::RavensbergerSpinningMill;
         let mut game = fixture(0, [vec![card], vec![], vec![], vec![], vec![]]);
@@ -36650,6 +39989,75 @@ mod tests {
                 .any(|candidate| candidate.id == reservation
                     && candidate.status == ReservationStatus::Completed)
         );
+    }
+
+    #[test]
+    fn fr_stage_star_transfers_personal_wood_only_for_another_traveling_players_use() {
+        let card = CardId::StageStar;
+        let mut game = fixture(0, [vec![card], vec![], vec![], vec![], vec![]]);
+        let play = |game: &mut Game| {
+            apply(
+                game,
+                Command::Place {
+                    player: 0,
+                    worker: 0,
+                    space: "occupation".into(),
+                },
+            );
+            extra_card_play_select(game, card);
+            finish_retention_take(game);
+        };
+        let wood = game.state.players[0].inventory[&Good::Wood];
+        let mut late = game.clone();
+        late.state.round = 5;
+        play(&mut late);
+        assert_eq!(late.state.players[0].inventory[&Good::Wood], wood);
+        game.state.round = 4;
+        play(&mut game);
+        assert_eq!(game.state.players[0].inventory[&Good::Wood], wood + 6);
+
+        let space = "p5_build_room_or_traveling_players";
+        game.state.current_player = Some(1);
+        apply(
+            &mut game,
+            Command::Place {
+                player: 1,
+                worker: 0,
+                space: space.into(),
+            },
+        );
+        until(&mut game, |game| {
+            game.state
+                .pending
+                .as_ref()
+                .is_some_and(|pending| pending.stage == Stage::ActionChoice)
+        });
+
+        let mut room = game.clone();
+        let build = room.legal_actions().into_iter().find(|command| matches!(command,
+            Command::ChooseFarm { plan: farm::FarmPlan::Build { rooms, .. }, .. } if rooms.len() == 1
+        )).unwrap();
+        apply(&mut room, build);
+        finish_retention_take(&mut room);
+        assert_eq!(room.state.players[0].inventory[&Good::Wood], wood + 6);
+
+        let mut empty = game.clone();
+        empty.state.players[0].inventory.remove(&Good::Wood);
+        let actor_wood = game.state.players[1].inventory[&Good::Wood];
+        apply(&mut empty, Command::ChooseTravelingPlayers { player: 1 });
+        finish_retention_take(&mut empty);
+        assert_eq!(empty.state.players[1].inventory[&Good::Wood], actor_wood);
+
+        apply(&mut game, Command::ChooseTravelingPlayers { player: 1 });
+        finish_retention_take(&mut game);
+        assert_eq!(game.state.players[0].inventory[&Good::Wood], wood + 5);
+        assert_eq!(game.state.players[1].inventory[&Good::Wood], actor_wood + 1);
+        assert!(game.state.lifecycle_trace.iter().any(|event| matches!(
+            &event.result,
+            Some(LifecycleResult::AbilityReceipt {
+                source, from: GoodsSource::PlayerStock { player: 0 }, goods: received, ..
+            }) if source.card() == card && received == &goods(&[(Good::Wood, 1)])
+        )));
     }
 
     #[test]

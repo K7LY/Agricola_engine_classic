@@ -183,9 +183,45 @@ impl Game {
             .iter()
             .copied()
             .collect::<Vec<_>>();
-        let mut capacities = cards::animal_capacities(&self.state.players[player].farm, &owned)
-            .expect("owned supported cards");
+        let mut capacities =
+            self.animal_capacities_on(player, &self.state.players[player].farm, &owned);
         self.restrict_home_zoo_capacity(player, receipt_event_id, &mut capacities);
+        capacities
+    }
+
+    pub(crate) fn animal_capacities_on(
+        &self,
+        player: usize,
+        farm: &crate::farm::Farm,
+        owned: &[CardId],
+    ) -> Vec<crate::farm::AnimalCapacity> {
+        let mut capacities = cards::animal_capacities(farm, owned).expect("owned supported cards");
+        if owned.contains(&CardId::Reformer) {
+            let table = &self.state.card_table;
+            for (position, play) in table
+                .successful_plays()
+                .filter(|play| {
+                    play.owner == player
+                        && cards::metadata(play.card).kind == cards::CardKind::Occupation
+                })
+                .enumerate()
+            {
+                if table
+                    .activation(play.card)
+                    .is_some_and(|card| card.event_id == play.event_id)
+                    || table
+                        .marked_occupation_plays(player)
+                        .any(|marker| marker == play)
+                {
+                    capacities.push(crate::farm::AnimalCapacity {
+                        pen: crate::farm::AnimalPen::PlayedOccupation { position },
+                        capacities: [1; 3],
+                        sharing: crate::farm::AnimalSharing::SingleSpecies,
+                        constraint: None,
+                    });
+                }
+            }
+        }
         capacities
     }
 

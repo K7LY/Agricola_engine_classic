@@ -2,7 +2,7 @@
 //!
 //! This is deliberately not a complete Agricola engine. Unsupported action
 //! branches remain visible and reject execution. The trace exposes extension
-//! points. Ten majors and 974 handcards execute through explicit effects;
+//! points. Ten majors and 1020 handcards execute through explicit effects;
 //! the remaining physical cards are dealt but reject unsupported play.
 
 use serde::{Deserialize, Serialize};
@@ -158,6 +158,7 @@ mod rule_actions;
 pub use abilities::BoundaryKey;
 pub mod action_purchases;
 mod action_receipts;
+mod agrarian;
 mod delayed_guests;
 #[cfg(test)]
 mod delayed_guests_tests;
@@ -241,9 +242,10 @@ mod virtuous_hero;
 mod wine_closet;
 mod work_turn_skips;
 pub use action_spaces::CardActionSpaceChoice;
+use board_layout::ActionIntersection;
 pub use card_actions::{
     CardObservation, CardPlayFact, CardPlayResult, CardStockObservation, CardStockSelection,
-    ConversionUsage, ConversionUsageScope, SelfBeforePaymentSource,
+    ConversionUsage, ConversionUsageScope, ScheduledOccupationObservation, SelfBeforePaymentSource,
 };
 use card_table::{CardTable, PreparedPlay};
 pub use cards::Deck;
@@ -295,6 +297,7 @@ pub enum ImmediateCardOption {
     StoreKitchenTableFood,
     WinterDeadwood { keep: bool },
     MarkActionSpace { space: String },
+    MarkIntersection { intersection: ActionIntersection },
     DistributeVisitorFood { space: String },
     BackDoorFamily { worker: WorkerRef },
     CarriageBoardPlacement { worker: WorkerRef, space: String },
@@ -307,6 +310,9 @@ pub enum ImmediateCardOption {
     Receive { goods: Inventory },
     DiscardBegging { amount: u32 },
     ScheduleGoods { order: [Good; 4] },
+    StrollerMaterial { good: Good },
+    DebtCollectorRound { round: u8 },
+    WritingManiacSlot { round: u8, position: usize },
     PlaceMail { good: Good, space: String },
     ReserveStableDeliveries { rounds: Vec<u8> },
     HarvestCropRotatorField { source: CropStackRef },
@@ -1558,6 +1564,8 @@ pub struct Player {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub field_shelter_resident: Option<usize>,
     pub newborns: BTreeSet<usize>,
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    unicycle_roads: BTreeSet<board_layout::ActionRoad>,
     pub guest_workers: Vec<GuestWorker>,
     pub reed_hut_resident: Option<ReedHutResident>,
     pub begging: u32,
@@ -1613,6 +1621,8 @@ pub struct ActionSpaceObservation {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub returnee_grain: Vec<returnee::ReservedGrain>,
 
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agrarian_food: Option<usize>,
     pub refill: Inventory,
     pub immediate: Inventory,
     pub source: action_spaces::ActionSpaceSource,
@@ -2235,6 +2245,8 @@ pub struct Observation {
     pub players: Vec<Player>,
     pub worker_availability: Vec<Vec<worker_availability::WorkerAvailability>>,
     pub spaces: Vec<ActionSpaceObservation>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub unicycle_roads: Vec<board_layout::UnicycleRoadObservation>,
     pub pending: Option<PendingObservation>,
     pub deferred_action_receipts: Vec<mail_coach::DeferredActionReceipt>,
     pub trace: Vec<TraceEntry>,
@@ -2399,6 +2411,7 @@ impl Game {
                 id,
                 inventory: goods(&[(Good::Food, if id == starting_player { 2 } else { 3 })]),
                 workers: vec![None; WORKERS_PER_PLAYER],
+                unicycle_roads: BTreeSet::new(),
                 family_absences: BTreeMap::new(),
                 backyard_residence: None,
                 field_shelter_resident: None,
@@ -2585,7 +2598,7 @@ impl Game {
         {
             self.undo = None;
         }
-        let ebony_race = self.ebony_shoe_contenders();
+        let farm_completion_races = self.farm_completion_races();
         let previous_courtyard = self.occupied_beguine_courtyard();
         let hunter_stock = self.open_hunter_stock();
         let previous_lease = self.state.card_table.occupation_lease();
@@ -3060,8 +3073,8 @@ impl Game {
             self.collect_farm_site_food(&events, lifecycle_start)?;
             self.reconcile_backyard_residences()?;
             self.queue_courtyard_adults(previous_courtyard, &events, lifecycle_start)?;
-            if let Some(contenders) = ebony_race {
-                self.award_ebony_shoe(contenders, &events, lifecycle_start)?;
+            if let Some(races) = farm_completion_races {
+                self.award_farm_completion(races, &events, lifecycle_start)?;
             }
             self.consume_hunter_stock(hunter_stock);
         }
@@ -3568,6 +3581,7 @@ impl Game {
                 self.queue_badger_food(&pending)?;
                 self.queue_next_visitor_food(&pending)?;
                 self.queue_returnee_grain_receipt(&pending)?;
+                self.queue_agrarian_food_for_visitor(&pending)?;
                 self.queue_pickaxe_wood(&pending)?;
                 self.queue_action_space_fee(&mut pending)?;
                 self.queue_marked_action_choice(&pending)?;
@@ -4060,6 +4074,7 @@ impl Game {
             players: self.state.players.clone(),
             worker_availability: self.worker_availability_observations(),
             spaces: self.action_space_observations(),
+            unicycle_roads: self.unicycle_road_observations(),
             pending: self.state.pending.as_ref().map(Pending::observation),
             deferred_action_receipts: self.deferred_action_receipts(),
             trace: self.state.trace.clone(),

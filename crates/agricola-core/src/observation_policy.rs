@@ -207,6 +207,7 @@ impl Game {
             players: self.state.players.clone(),
             worker_availability: self.worker_availability_observations(),
             spaces: self.action_space_observations(),
+            unicycle_roads: self.unicycle_road_observations(),
             pending: self.state.pending.as_ref().map(Pending::observation),
             deferred_action_receipts: self.deferred_action_receipts(),
             trace: self.state.trace.clone(),

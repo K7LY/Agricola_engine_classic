@@ -595,6 +595,8 @@ fn g_job_seeker_does_not_satisfy_occupation_prerequisites_or_spoil_hermit_score(
         family_members: 2,
         external_crops: Inventory::new(),
         worked_people_in_round14: 0,
+        goods_harvested_in_round14: 0,
+        mastermind_bonus_icon_plays: 0,
         farm: &farm,
         inventory: &inventory,
         housing: &[],

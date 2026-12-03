@@ -13704,6 +13704,8 @@ fn clay_roof_real_e_hand_room_payment_save_retry_undo_and_public_record() {
     let choice = cards::RoomCostChoice::Modified {
         base_card: Some(CardId::Carpenter),
         substitutions: cards::HouseCostPlan {
+            miser: false,
+            cat_lover: None,
             spars: None,
             designer: None,
             construction_discount: None,
@@ -14693,10 +14695,21 @@ fn tenant_brush_real_deal_nested_cooking_save_retry_undo_and_public_record() {
         },
     );
     automatic(&mut game);
+    apply(
+        &mut game,
+        Command::ChooseImmediateCardEffect {
+            player: 0,
+            source_card: CardId::TenantFarmer,
+            option: ImmediateCardOption::Receive {
+                goods: goods(&[(Good::Boar, 1)]),
+            },
+        },
+    );
+    automatic(&mut game);
     assert!(game.housing_observation().is_some());
-    for good in [Good::Sheep, Good::Boar, Good::Cattle] {
-        assert_eq!(game.state.players[0].inventory[&good], 1);
-    }
+    assert_eq!(game.state.players[0].inventory[&Good::Boar], 1);
+    assert!(!game.state.players[0].inventory.contains_key(&Good::Sheep));
+    assert!(!game.state.players[0].inventory.contains_key(&Good::Cattle));
     assert_eq!(
         game.state.players[0].inventory[&Good::Food],
         before.players[0].inventory[&Good::Food] - 1,
@@ -20650,6 +20663,7 @@ fn k_stone_breaker_definition_is_paid_clay_only_renovation() {
     assert_eq!(
         a.condition,
         cards::Condition::OwnerHouseMaterialBetweenActions {
+            minimum_pastures: 0,
             material: HouseMaterial::Clay
         }
     );
@@ -20999,6 +21013,7 @@ fn k_yoke_ox_free_grant_is_bounded_atomic_ordinary_ploughing() {
             well_has_goblet: false,
             active_ploughs: count,
             uniquely_fewest_occupations: false,
+            first_occupation_play: false,
             timing: cards::CardPlayTiming::Ordinary,
             farm: cards::FarmFacts::default(),
         };
@@ -22936,7 +22951,7 @@ fn k_mixed_house_cost_normal_hand_build_save_retry_undo_public_record() {
     let command = game.legal_actions().into_iter().find(|command| matches!(command,
         Command::ChooseFarm { plan: FarmPlan::Build { rooms, stables }, room_costs, renovation_cost: None, .. }
         if rooms.len() == 1 && stables.is_empty() && room_costs == &[cards::RoomCostChoice::Modified {
-            base_card: None, substitutions: cards::HouseCostPlan { spars: None, expert_builder: Default::default(), designer: None, construction_discount: None, contractor_resource: None, reed: cards::ReedCostPlan::Roofs { clay: 0, wood: 2 }, frame: None }
+            base_card: None, substitutions: cards::HouseCostPlan { miser: false, cat_lover: None, spars: None, expert_builder: Default::default(), designer: None, construction_discount: None, contractor_resource: None, reed: cards::ReedCostPlan::Roofs { clay: 0, wood: 2 }, frame: None }
         }]
     )).expect("actual affordable brushwood roof choice");
     let receipt = game.apply("k-house-build", command.clone()).unwrap();
@@ -22988,6 +23003,8 @@ fn k_mixed_house_cost_actual_room_batch_uses_each_rooms_reduction_budget() {
         cards::RoomCostChoice::Modified {
             base_card: None,
             substitutions: cards::HouseCostPlan {
+                miser: false,
+                cat_lover: None,
                 spars: None,
                 designer: None,
                 construction_discount: None,
@@ -23000,6 +23017,8 @@ fn k_mixed_house_cost_actual_room_batch_uses_each_rooms_reduction_budget() {
         cards::RoomCostChoice::Modified {
             base_card: None,
             substitutions: cards::HouseCostPlan {
+                miser: false,
+                cat_lover: None,
                 spars: None,
                 designer: None,
                 construction_discount: None,
@@ -23099,6 +23118,8 @@ fn k_mixed_house_cost_live_sources_material_and_stock_are_checked_at_both_bodies
             room_costs: vec![cards::RoomCostChoice::Modified {
                 base_card: None,
                 substitutions: cards::HouseCostPlan {
+                    miser: false,
+                    cat_lover: None,
                     spars: None,
                     designer: None,
                     construction_discount: None,

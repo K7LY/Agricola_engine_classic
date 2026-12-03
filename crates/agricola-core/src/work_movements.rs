@@ -19,6 +19,7 @@ pub enum MovementOrigin {
     TravelingPlayers,
     CropSeeds,
     Fishing,
+    ConnectedRoad,
     CardSpace,
     Plowing,
 }
@@ -33,6 +34,7 @@ pub enum MovementLimit {
 pub enum MovementDestinations {
     Spaces { spaces: &'static [&'static str] },
     WoodAccumulation,
+    ConnectedRoad,
     AnyUnusedSpace,
     OriginallyFreeAction,
 }
@@ -103,6 +105,16 @@ pub fn movement_rule(card: CardId) -> Option<EndWorkMovementRule> {
             wood_cost: Some(1),
             maximum_total_uses: Some(3),
         }),
+        CardId::UnicycleDriver => Some(EndWorkMovementRule {
+            origin: MovementOrigin::ConnectedRoad,
+            destinations: MovementDestinations::ConnectedRoad,
+            limit: MovementLimit::OnePerson,
+            post_activation_placement: false,
+            allow_foreign_occupied: false,
+            food_cost: 0,
+            wood_cost: None,
+            maximum_total_uses: None,
+        }),
         CardId::Archway => Some(EndWorkMovementRule {
             maximum_total_uses: None,
             wood_cost: None,
@@ -125,8 +137,8 @@ fn origin_matches(rule: EndWorkMovementRule, space: &str, branches: &[ActionBran
         }
         MovementOrigin::CropSeeds => matches!(space, "grain_seeds" | "vegetable"),
         MovementOrigin::Fishing => space == "fishing",
-        MovementOrigin::CardSpace => false,
         MovementOrigin::Plowing => matches!(space, "plow_field" | "plow_and_sow"),
+        MovementOrigin::ConnectedRoad | MovementOrigin::CardSpace => false,
     }
 }
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -270,6 +282,20 @@ impl Game {
                     .card_table
                     .rule_source(player, source)
                     .expect("live movement source");
+                if rule.origin == MovementOrigin::ConnectedRoad {
+                    let actor = &self.state.players[player];
+                    if !actor.unicycle_roads.is_empty() {
+                        claims.extend(actor.people().into_iter().filter_map(|person| {
+                            if matches!(person, WorkerRef::Family { index } if actor.newborns.contains(&index)) {
+                                return None;
+                            }
+                            let from = actor.person_location(person)?.as_ref()?.clone();
+                            let worker = MovementPerson::new(self.worker_identity(player, person)?);
+                            Some(WorkMovementClaim { player, worker, source: qualified, from })
+                        }));
+                    }
+                    continue;
+                }
                 let activation = qualified.physical();
                 let activation_position = self.state.trace.iter().position(|entry| {
                     entry.stage == Stage::CardBody
@@ -406,6 +432,11 @@ impl Game {
                 movement_rule(movement.source.card()).map(|_| (entry.actor, movement))
             })
     }
+    fn current_work_movements(&self) -> impl Iterator<Item = (usize, &WorkerMovementFact)> {
+        Self::movement_results(&self.state.trace[self.state.round_context.work_trace_start..])
+            .filter(|(_, fact)| fact.work_phase_event_id == self.state.round_context.work_id)
+    }
+
     fn claim_available(&self, claim: &WorkMovementClaim) -> bool {
         let Some(rule) = movement_rule(claim.source.card()) else {
             return false;
@@ -413,34 +444,55 @@ impl Game {
         (rule.origin == MovementOrigin::CardSpace || claim.source.user() == claim.player)
             && !self.opportunist_final_action_taken(claim.player)
             && self.state.card_table.rule_source_live(claim.source)
-            && self.claim_person(claim).is_some_and(|person| {
-                self.state.players[claim.player]
-                    .person_location(person)
-                    .and_then(|location| location.as_deref())
-                    == Some(claim.from.as_str())
-            })
             && rule.maximum_total_uses.is_none_or(|limit| {
                 Self::movement_results(&self.state.trace)
                     .filter(|(_, fact)| fact.source.use_key() == claim.source.use_key())
                     .count()
                     < usize::from(limit)
             })
-            && !Self::movement_results(
-                &self.state.trace[self.state.round_context.work_trace_start..],
-            )
-            .any(|(player, fact)| {
-                fact.work_phase_event_id == self.state.round_context.work_id
-                    && player == claim.player
-                    && (fact.worker == claim.worker
+            && self.movement_claim_has_origin(claim)
+            && !self.current_work_movements().any(|(player, fact)| {
+                let same_kind = (claim.source.card() == CardId::UnicycleDriver)
+                    == (fact.source.card() == CardId::UnicycleDriver);
+                player == claim.player
+                    && ((fact.worker == claim.worker && same_kind)
                         || (rule.limit == MovementLimit::OnePerson
                             && fact.source.use_key() == claim.source.use_key()))
             })
     }
+    fn movement_claim_has_origin(&self, claim: &WorkMovementClaim) -> bool {
+        let Some(location) = self.movement_location(claim) else {
+            return false;
+        };
+        claim.source.card() == CardId::UnicycleDriver
+            || location == claim.from
+            || self.current_work_movements().any(|(player, fact)| {
+                // A road trip can precede a regular movement whose original space qualified.
+                player == claim.player
+                    && fact.worker == claim.worker
+                    && fact.source.card() == CardId::UnicycleDriver
+                    && fact.from == claim.from
+                    && fact.to == location
+            })
+    }
+
+    fn movement_location(&self, claim: &WorkMovementClaim) -> Option<&str> {
+        let person = self.claim_person(claim)?;
+        self.state.players[claim.player]
+            .person_location(person)?
+            .as_deref()
+    }
+
     fn claim_person(&self, claim: &WorkMovementClaim) -> Option<WorkerRef> {
         self.resolve_worker_identity(claim.player, claim.worker.identity())
     }
 
-    fn movement_destination(&self, rule: EndWorkMovementRule, destination: &str) -> bool {
+    fn movement_destination(
+        &self,
+        claim: &WorkMovementClaim,
+        rule: EndWorkMovementRule,
+        destination: &str,
+    ) -> bool {
         match rule.destinations {
             MovementDestinations::Spaces { spaces } => spaces.contains(&destination),
             MovementDestinations::AnyUnusedSpace => true,
@@ -453,6 +505,9 @@ impl Game {
                         .is_some_and(Vec::is_empty)
                 })
             }
+            MovementDestinations::ConnectedRoad => self
+                .movement_location(claim)
+                .is_some_and(|from| self.has_unicycle_road(claim.player, from, destination)),
             MovementDestinations::WoodAccumulation => self.state.spaces.iter().any(|space| {
                 space.id == destination
                     && space.refill.get(&crate::Good::Wood).copied().unwrap_or(0) > 0
@@ -480,7 +535,7 @@ impl Game {
             .ok_or(RuleError::NoResolutionPending)?;
         self.validate_board_action_access(claim.player, destination)?;
         let rule = movement_rule(claim.source.card()).expect("registered movement rule");
-        if !self.movement_destination(rule, destination)
+        if !self.movement_destination(claim, rule, destination)
             || self.claimed_space_used(claim.player, destination)
             || self.claim_person(claim).is_some_and(|person| {
                 self.caregiver_restricts_space(claim.player, person, destination)
@@ -1153,6 +1208,10 @@ impl Game {
         {
             return Err(RuleError::NoLegalAction(pending.space.clone()));
         }
+        let from = self
+            .movement_location(&claim)
+            .ok_or(RuleError::NoResolutionPending)?
+            .to_owned();
         *self.state.players[pending.player]
             .person_location_mut(pending.worker)
             .ok_or(RuleError::NoResolutionPending)? = Some(pending.space.clone());
@@ -1160,7 +1219,7 @@ impl Game {
             source,
             work_phase_event_id: self.state.round_context.work_id,
             worker: claim.worker,
-            from: claim.from,
+            from,
             to: pending.space.clone(),
         });
         Ok(())

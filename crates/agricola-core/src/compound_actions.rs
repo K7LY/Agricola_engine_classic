@@ -335,7 +335,7 @@ impl Game {
                 self.farm_plan_matches(player, space, plan) && progress.allows_farm(plan)
             })
             .any(|plan| {
-                self.farm_cost_choices(player, farm, plan, None)
+                self.printed_farm_cost_choices(player, farm, plan, space)
                     .iter()
                     .any(|choice| self.farm_choice_affordable(player, stock, choice, None))
             })
@@ -412,11 +412,13 @@ impl Game {
         let player = pending.player;
         self.state.card_table.hand(player).is_ok_and(|hand| hand.contains(&card))
             && self.vacant_family_rooms(player) != 0
-            && !self.family_growth_destinations(
+            && !self.growth_destinations_with_room_quota(
                 player,
                 self.acting_worker_for_pending(player, pending),
-                true,
+                cards::FamilyGrowthRoomRule::Ordinary,
                 1,
+                1,
+                false,
             ).is_empty()
             && !self.state.trace.iter().any(|event| {
                 event.actor == player && event.stage == Stage::FamilyGrowBody

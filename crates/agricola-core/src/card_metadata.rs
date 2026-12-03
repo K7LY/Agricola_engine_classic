@@ -152,6 +152,36 @@ pub fn has_pan_icon(id: CardId) -> bool {
     metadata(id).pan_icon
 }
 
+pub(crate) fn has_bonus_point_icon(id: CardId) -> bool {
+    BONUS_POINT_ICON_CARDS.binary_search(&id.numeric()).is_ok()
+}
+
+// Classic print icon flags, including the Gardening Enthusiast and Turkey Breeder corrections.
+#[rustfmt::skip]
+const BONUS_POINT_ICON_CARDS: &[u32] = &[
+    101007, 101008, 101009, 101021, 101023, 101028, 101076, 101083,
+    101089, 101094, 101098, 101100, 101110, 101122, 101123, 101133,
+    101135, 101144, 101146, 101156, 101170, 101172, 101173, 101174,
+    101177, 101189, 101197, 101217, 101221, 101227, 101236, 101246,
+    101273, 101274, 101276, 101280, 101282, 101337, 101339, 103315,
+    103317, 103319, 103320, 103321, 103323, 103330, 103333, 103335,
+    105009, 105011, 105012, 105014, 105015, 105016, 105018, 105023,
+    107009, 107015, 107017, 107018, 107023, 108002, 108003, 108007,
+    108019, 108021, 108023, 108027, 108028, 108030, 108058, 108066,
+    108067, 108070, 108081, 108088, 108098, 108109, 108111, 108114,
+    110010, 110026, 110030, 110031, 110038, 110046, 110050, 110051,
+    110052, 110053, 110060, 110063, 110065, 110068, 110071, 110072,
+    110081, 110083, 110086, 110087, 110097, 110098, 110104, 110114,
+    111018, 111020, 111034, 111035, 111050, 111065, 111066, 111075,
+    111082, 111087, 111089, 111090, 111091, 111101, 111107, 111120,
+    112004, 112013, 112016, 112023, 112024, 112039, 112047, 112059,
+    112105, 112109, 112115, 112121, 112125, 112128, 112139, 112146,
+    112150, 112152, 113002, 113009, 113013, 113018, 114005, 114006,
+    114007, 114010, 114012, 114021, 114023, 115004, 115008, 115041,
+    115043, 115052, 115058, 115059, 115064, 115067, 115073, 115082,
+    115085, 115086, 115093,
+];
+
 include!("card_metadata_static.rs");
 
 #[allow(non_upper_case_globals)]
@@ -275,7 +305,39 @@ impl CardId {
     pub const Recluse: Self = Self(112155);
     pub const Necklace: Self = Self(115037);
     pub const AnimalWelfarist: Self = Self(115062);
+    pub const CattleDealer: Self = Self(115070);
+    pub const ChildCareWorker: Self = Self(115071);
+    pub const CowboyAndMother: Self = Self(115075);
+    pub const DebtCollector: Self = Self(115076);
+    pub const DoveHunter: Self = Self(115077);
+    pub const DrawingGenius: Self = Self(115078);
+    pub const DrinkerOfAbsinthe: Self = Self(115079);
+    pub const Fiddler: Self = Self(115081);
+    pub const GardeningEnthusiast: Self = Self(115082);
+    pub const GoodFriend: Self = Self(115083);
+    pub const Harvester: Self = Self(115085);
+    pub const HeadOfTheRevolution: Self = Self(115086);
+    pub const ImmigrantsSon: Self = Self(115087);
+    pub const Journeyman: Self = Self(115088);
+    pub const LandscapeGardener: Self = Self(115089);
+    pub const LemonTrader: Self = Self(115090);
+    pub const ManualLabourer: Self = Self(115091);
+    pub const MartialArtist: Self = Self(115092);
+    pub const Mastermind: Self = Self(115093);
+    pub const Oceanographer: Self = Self(115096);
     pub const ParquetSetter: Self = Self(115097);
+    pub const PasteurizationExpert: Self = Self(115098);
+    pub const PearPeeler: Self = Self(115099);
+    pub const Prefect: Self = Self(115102);
+    pub const Prosecutor: Self = Self(115103);
+    pub const SailboatConstructor: Self = Self(115106);
+    pub const SculptorsSon: Self = Self(115107);
+    pub const StageStar: Self = Self(115109);
+    pub const Stroller: Self = Self(115110);
+    pub const WealthiestEuropean: Self = Self(115117);
+    pub const WoodGatherers: Self = Self(115118);
+    pub const Workaholic: Self = Self(115119);
+    pub const WritingManiac: Self = Self(115120);
     pub const Fireplace2: Self = Self(101001);
     pub const Fireplace3: Self = Self(101002);
     pub const CookingHearth4: Self = Self(101003);
@@ -1143,8 +1205,32 @@ impl CardId {
     pub const BranchCollector: Self = Self(110007);
     pub const StorageShed: Self = Self(110110);
     pub const ExpertBuilder: Self = Self(110018);
-    pub const IMPLEMENTED: [Self; 984] = [
+    pub const CatLover: Self = Self(115069);
+    pub const Miser: Self = Self(115094);
+    pub const Reformer: Self = Self(115105);
+    pub const AwardWinner: Self = Self(115064);
+    pub const Benefactor: Self = Self(115065);
+    pub const TowerBuilder: Self = Self(115112);
+    pub const Musketeer: Self = Self(115095);
+    pub const UnicycleDriver: Self = Self(115115);
+    pub const FencingMaster: Self = Self(115080);
+    pub const TurkeyBreeder: Self = Self(115114);
+    pub const Boatswain: Self = Self(115066);
+    pub const CabbageLover: Self = Self(115067);
+    pub const Agrarian: Self = Self(115061);
+    pub const CountryDoctor: Self = Self(115074);
+    pub const IMPLEMENTED: [Self; 1030] = [
+        Self::CountryDoctor,
+        Self::Agrarian,
+        Self::TurkeyBreeder,
+        Self::FencingMaster,
+        Self::Miser,
+        Self::CatLover,
         Self::WitchesDanceGround,
+        Self::TowerBuilder,
+        Self::Benefactor,
+        Self::AwardWinner,
+        Self::Reformer,
         Self::ShelterInTheField,
         Self::Footman,
         Self::Backpacker,
@@ -1192,6 +1278,10 @@ impl CardId {
         Self::BakingPowder,
         Self::BielefeldCards,
         Self::SparrenCastle,
+        Self::CabbageLover,
+        Self::Boatswain,
+        Self::UnicycleDriver,
+        Self::Musketeer,
         Self::KitchenTable,
         Self::SundaySchool,
         Self::ParkCemetery,
@@ -2055,7 +2145,39 @@ impl CardId {
         Self::Recluse,
         Self::Necklace,
         Self::AnimalWelfarist,
+        Self::CattleDealer,
+        Self::ChildCareWorker,
+        Self::DoveHunter,
+        Self::DrawingGenius,
+        Self::DrinkerOfAbsinthe,
+        Self::Fiddler,
+        Self::GoodFriend,
+        Self::SailboatConstructor,
+        Self::StageStar,
+        Self::PasteurizationExpert,
+        Self::CowboyAndMother,
+        Self::GardeningEnthusiast,
+        Self::Mastermind,
+        Self::Prefect,
+        Self::SculptorsSon,
+        Self::Prosecutor,
+        Self::DebtCollector,
+        Self::WritingManiac,
+        Self::Harvester,
+        Self::HeadOfTheRevolution,
+        Self::ImmigrantsSon,
+        Self::Journeyman,
+        Self::LandscapeGardener,
+        Self::LemonTrader,
+        Self::ManualLabourer,
+        Self::MartialArtist,
+        Self::Oceanographer,
         Self::ParquetSetter,
+        Self::PearPeeler,
+        Self::Stroller,
+        Self::WealthiestEuropean,
+        Self::WoodGatherers,
+        Self::Workaholic,
         Self::Engineer,
         Self::DutchWindmill,
         Self::ClutchDrive,
@@ -2226,7 +2348,7 @@ mod tests {
         assert_eq!(counts, [(53, 73), (43, 48), (43, 48)]);
         assert_eq!(Deck::ALL_ACTIVE.len(), 18);
         assert_eq!(all_metadata().len(), 1033);
-        assert_eq!(CardId::IMPLEMENTED.len(), 984);
+        assert_eq!(CardId::IMPLEMENTED.len(), 1030);
         assert_eq!(CardId::MAJORS.len(), 10);
         assert_eq!(
             CardId::IMPLEMENTED
@@ -2300,7 +2422,7 @@ mod tests {
                 .iter()
                 .filter(|&&id| metadata(id).kind == CardKind::Occupation)
                 .count(),
-            475
+            521
         );
         assert_eq!(
             CardId::IMPLEMENTED
@@ -2309,7 +2431,7 @@ mod tests {
                 .count(),
             499
         );
-        assert_eq!(CardId::IMPLEMENTED.len() - CardId::MAJORS.len(), 974);
+        assert_eq!(CardId::IMPLEMENTED.len() - CardId::MAJORS.len(), 1020);
         for id in CardId::MAJORS {
             assert_eq!(metadata(id).kind, CardKind::MajorImprovement);
         }

@@ -81,7 +81,7 @@ pub(crate) fn adjacent_to_occupied_family_growth(
 
 /// Equal dimensions and contiguous coordinates model the classic printed layout.
 /// Board seams do not break a line; a differently sized intervening space does.
-#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 struct ActionRectangle {
     left: u8,
     top: u8,
@@ -111,6 +111,76 @@ fn line_rectangle(space: &str, rounds: &[String], green: &[String; 6]) -> Option
         _ => return None,
     })
 }
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ActionIntersection {
+    pub column: u8,
+    pub row: u8,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(transparent)]
+pub(crate) struct ActionRoad([ActionRectangle; 2]);
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RoadChoice {
+    pub first: String,
+    pub second: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct UnicycleRoadObservation {
+    pub owner: usize,
+    pub road: RoadChoice,
+}
+
+pub(crate) fn unicycle_road_cost() -> Inventory {
+    goods(&[(Good::Stone, 1)])
+}
+
+pub(crate) fn intersection_spaces<'a>(
+    intersection: ActionIntersection,
+    rounds: &'a [String],
+    green: &'a [String; 6],
+) -> Option<[&'a str; 4]> {
+    let ActionIntersection { column, row } = intersection;
+    let (left, top) = (column.checked_sub(1)?, row.checked_sub(1)?);
+    let mut corners = [None; 4];
+    for space in FIXED_LEFT
+        .into_iter()
+        .chain(["forest", "clay_pit", "reed_bank", "fishing"])
+        .chain(green.iter().map(String::as_str))
+        .chain(rounds.iter().map(String::as_str))
+    {
+        let Some(rectangle) = line_rectangle(space, rounds, green) else {
+            continue;
+        };
+        for (index, (x, y)) in [(left, top), (column, top), (left, row), (column, row)]
+            .into_iter()
+            .enumerate()
+        {
+            if rectangle.left == x && (rectangle.top..rectangle.top + rectangle.height).contains(&y)
+            {
+                corners[index] = Some(space);
+            }
+        }
+    }
+    let [Some(tl), Some(tr), Some(bl), Some(br)] = corners else {
+        return None;
+    };
+    let adjacent = |a, b| cards::topology_edge(a, b, rounds, Some(green));
+    // At an offset board seam, a shared edge with a diagonal space rules out a four-way junction.
+    (adjacent(tl, tr)
+        && adjacent(bl, br)
+        && adjacent(tl, bl)
+        && adjacent(tr, br)
+        && !adjacent(tl, br)
+        && !adjacent(tr, bl))
+    .then_some([tl, tr, bl, br])
+}
+
 pub fn equal_size_line_points(
     spaces: &[String],
     rounds: &[String],
@@ -146,6 +216,184 @@ pub fn equal_size_line_points(
     }
 }
 impl Game {
+    fn board_road(&self, first: &str, second: &str, green: &[String; 6]) -> Option<ActionRoad> {
+        if !cards::topology_edge(first, second, &self.round_order, Some(green)) {
+            return None;
+        }
+        let mut endpoints = [
+            line_rectangle(first, &self.round_order, green)?,
+            line_rectangle(second, &self.round_order, green)?,
+        ];
+        endpoints.sort_unstable();
+        Some(ActionRoad(endpoints))
+    }
+
+    fn visible_board_roads(&self) -> Vec<(RoadChoice, ActionRoad)> {
+        let default = GREEN_ACTIONS.map(str::to_owned);
+        let green = self.green_action_layout().unwrap_or(&default);
+        let mut spaces: Vec<_> = self
+            .state
+            .spaces
+            .iter()
+            .filter(|space| matches!(space.source, action_spaces::ActionSpaceSource::Board))
+            .map(|space| space.id.as_str())
+            .collect();
+        spaces.sort_unstable();
+        spaces
+            .iter()
+            .enumerate()
+            .flat_map(|(index, &first)| {
+                spaces[index + 1..].iter().filter_map(move |&second| {
+                    let road = self.board_road(first, second, green)?;
+                    Some((
+                        RoadChoice {
+                            first: first.to_owned(),
+                            second: second.to_owned(),
+                        },
+                        road,
+                    ))
+                })
+            })
+            .collect()
+    }
+
+    pub(crate) fn unicycle_road_choices(&self, player: usize) -> Vec<RoadChoice> {
+        let personal = &self.state.players[player].inventory;
+        if self.available_fence_pieces(player, None) == 0
+            || self
+                .fraudster_materials_stock(player, personal)
+                .get(&Good::Stone)
+                .copied()
+                .unwrap_or(0)
+                == 0
+        {
+            return vec![];
+        }
+        self.visible_board_roads()
+            .into_iter()
+            .filter_map(|(choice, road)| {
+                (!self.state.players[player].unicycle_roads.contains(&road)).then_some(choice)
+            })
+            .collect()
+    }
+
+    pub(crate) fn unicycle_road_observations(&self) -> Vec<UnicycleRoadObservation> {
+        if self
+            .state
+            .players
+            .iter()
+            .all(|player| player.unicycle_roads.is_empty())
+        {
+            return vec![];
+        }
+        let roads = self.visible_board_roads();
+        self.state
+            .players
+            .iter()
+            .flat_map(|player| {
+                roads
+                    .iter()
+                    .filter(|(_, road)| player.unicycle_roads.contains(road))
+                    .map(|(choice, _)| UnicycleRoadObservation {
+                        owner: player.id,
+                        road: choice.clone(),
+                    })
+            })
+            .collect()
+    }
+
+    pub(crate) fn has_unicycle_road(&self, player: usize, first: &str, second: &str) -> bool {
+        let default = GREEN_ACTIONS.map(str::to_owned);
+        let green = self.green_action_layout().unwrap_or(&default);
+        self.board_road(first, second, green)
+            .is_some_and(|road| self.state.players[player].unicycle_roads.contains(&road))
+    }
+
+    pub(crate) fn build_unicycle_road(
+        &mut self,
+        source: &rule_actions::AbilityReceiptSource,
+        choice: &RoadChoice,
+    ) -> Result<(), RuleError> {
+        let player = source.source.user();
+        if source.card() != CardId::UnicycleDriver
+            || self
+                .in_flight_ability_operation(source)
+                .is_none_or(|operation| operation.target != "round-start-phase")
+            || self.available_fence_pieces(player, None) == 0
+        {
+            return Err(RuleError::InvalidDecision(
+                "Unicycle Driver has no fence available".into(),
+            ));
+        }
+        let cost = unicycle_road_cost();
+        let paid = self.state.lifecycle_trace.iter().rev().take_while(|event| event.round == self.state.round).any(|event| {
+            event.boundary.is_none() && event.actor == Some(player)
+                && event.operation.parent_event_id == Some(source.trigger_event_id)
+                && matches!(&event.subject, Some(rounds::LifecycleSubject::AbilityPayment { source: actual, goods })
+                    if actual == source && goods == &cost)
+                && matches!(&event.result, Some(LifecycleResult::Payment { goods }) if goods == &cost)
+        });
+        let road = self
+            .visible_board_roads()
+            .into_iter()
+            .find_map(|(candidate, road)| (&candidate == choice).then_some(road));
+        if !paid || road.is_none_or(|road| !self.state.players[player].unicycle_roads.insert(road))
+        {
+            return Err(RuleError::InvalidDecision(
+                "Unicycle Driver road payment or location changed".into(),
+            ));
+        }
+        Ok(())
+    }
+
+    pub(crate) fn musketeer_marker_choices(&self) -> Vec<ImmediateCardOption> {
+        let default = GREEN_ACTIONS.map(str::to_owned);
+        let green = self.green_action_layout().unwrap_or(&default);
+        (1..10)
+            .flat_map(|column| (1..6).map(move |row| ActionIntersection { column, row }))
+            .filter(|&intersection| {
+                intersection_spaces(intersection, &self.round_order, green).is_some()
+            })
+            .map(|intersection| ImmediateCardOption::MarkIntersection { intersection })
+            .collect()
+    }
+
+    pub(crate) fn musketeer_occupied_spaces(&self, owner: usize) -> Option<u8> {
+        let source = self
+            .state
+            .card_table
+            .physical_rule_source(owner, CardId::Musketeer)?;
+        let intersection = self.state.lifecycle_trace.iter().rev().find_map(|event| {
+            if event.boundary.is_some()
+                || event.operation.event_id != source.activation_event_id
+                || event.actor != Some(owner)
+            {
+                return None;
+            }
+            match event.result.as_ref()? {
+                LifecycleResult::ImmediateCardChoice {
+                    source_card: CardId::Musketeer,
+                    option: ImmediateCardOption::MarkIntersection { intersection },
+                } => Some(*intersection),
+                _ => None,
+            }
+        })?;
+        let default = GREEN_ACTIONS.map(str::to_owned);
+        let green = self.green_action_layout().unwrap_or(&default);
+        let spaces = intersection_spaces(intersection, &self.round_order, green)?;
+        let workers = &self.state.players[owner].workers;
+        Some(
+            spaces
+                .iter()
+                .filter(|&&space| {
+                    workers
+                        .iter()
+                        .any(|location| location.as_deref() == Some(space))
+                })
+                .count() as u8,
+        )
+    }
+
     pub(crate) fn green_action_layout(&self) -> Option<&[String; 6]> {
         self.state
             .lifecycle_trace
