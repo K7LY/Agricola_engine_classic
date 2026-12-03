@@ -232,6 +232,9 @@ pub enum LifecycleResult {
         source: crate::card_table::CardPlayHistory,
         worker: usize,
     },
+    FamilyMemberRemoved {
+        removed: crate::cypress::FamilyMemberRemoved,
+    },
     GovernorDraw {
         count: usize,
     },
@@ -685,6 +688,9 @@ pub enum LifecycleSubject {
     },
     PlayingWorkerReturn {
         returned: crate::played_worker_returns::PlayedWorkerReturn,
+    },
+    FamilyMemberRemoved {
+        removed: crate::cypress::FamilyMemberRemoved,
     },
     Governor {
         source: crate::card_table::CardPlayHistory,
@@ -1228,6 +1234,9 @@ pub(crate) enum LifecycleEffect {
     ReturnDiscovererWorker {
         source: crate::card_table::CardPlayHistory,
         worker: usize,
+    },
+    RemovePlayingWorker {
+        removed: crate::cypress::FamilyMemberRemoved,
     },
     DrawGovernorOccupations {
         player: usize,
@@ -2091,7 +2100,11 @@ impl Game {
                 + self.reserved_family_pieces(player),
         ) as u32
     }
-    fn growth_actor_for_pending(&self, player: usize, pending: &Pending) -> Option<WorkerRef> {
+    pub(crate) fn acting_worker_for_pending(
+        &self,
+        player: usize,
+        pending: &Pending,
+    ) -> Option<WorkerRef> {
         let cause = pending
             .action_cause()
             .filter(|cause| cause.player == player)?;
@@ -2118,7 +2131,7 @@ impl Game {
             .pending
             .as_ref()
             .filter(|pending| pending.action_cause() == Some(action_cause))
-            .and_then(|pending| self.growth_actor_for_pending(player, pending))
+            .and_then(|pending| self.acting_worker_for_pending(player, pending))
     }
     pub(crate) fn family_growth_destinations(
         &self,
@@ -2258,7 +2271,7 @@ impl Game {
         &self,
         pending: &Pending,
     ) -> Vec<FamilyGrowthDestination> {
-        let person = self.growth_actor_for_pending(pending.player, pending);
+        let person = self.acting_worker_for_pending(pending.player, pending);
         let (room_rule, count) = match pending
             .granted_action
             .as_ref()
@@ -2337,7 +2350,7 @@ impl Game {
         {
             return false;
         }
-        let person = self.growth_actor_for_pending(player, pending);
+        let person = self.acting_worker_for_pending(player, pending);
         pending.growth_destination.is_some_and(|destination| {
             self.pending_growth_destinations(pending)
                 .contains(&destination)
@@ -2512,7 +2525,7 @@ impl Game {
             self.record_source_use(source.use_key(), Some(pending.work_turn_event_id))?;
         }
         let location = self
-            .growth_actor_for_pending(pending.player, pending)
+            .acting_worker_for_pending(pending.player, pending)
             .and_then(|worker| self.state.players[pending.player].person_location(worker))
             .cloned()
             .flatten();
@@ -6103,6 +6116,10 @@ impl Game {
             LifecycleEffect::ReturnDiscovererWorker { source, worker } => {
                 self.return_discoverer_worker(source, worker, &step.event.operation)?;
                 step.event.result = Some(LifecycleResult::DiscovererArrival { source, worker });
+            }
+            LifecycleEffect::RemovePlayingWorker { removed } => {
+                self.remove_cypress_family(&removed, &step.event)?;
+                step.event.result = Some(LifecycleResult::FamilyMemberRemoved { removed });
             }
             LifecycleEffect::ReturnPlayingWorker { returned } => {
                 if step.event.operation.target != "worker-return"

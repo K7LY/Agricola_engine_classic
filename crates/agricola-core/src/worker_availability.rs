@@ -148,10 +148,13 @@ impl Player {
     pub(crate) fn family_present(&self, index: usize) -> bool {
         index < self.workers.len() && !self.family_absences.contains_key(&index)
     }
-    pub(crate) fn family_count(&self) -> usize {
+    pub fn family_count(&self) -> usize {
         self.workers
             .len()
             .saturating_sub(self.family_absences.len())
+    }
+    pub(crate) fn family_worker_indexes(&self) -> impl Iterator<Item = usize> + '_ {
+        (0..self.workers.len()).filter(|&index| self.family_present(index))
     }
     pub(crate) fn room_occupant_count(&self) -> usize {
         self.family_count()
@@ -162,8 +165,7 @@ impl Player {
                 .count()
     }
     pub(crate) fn people(&self) -> Vec<WorkerRef> {
-        (0..self.workers.len())
-            .filter(|&index| self.family_present(index))
+        self.family_worker_indexes()
             .map(|index| WorkerRef::Family { index })
             .chain((0..self.guest_workers.len()).map(|index| WorkerRef::Guest { index }))
             .chain(self.reed_hut_resident.iter().map(|_| WorkerRef::ReedHut))
@@ -171,7 +173,10 @@ impl Player {
     }
     pub(crate) fn person_location(&self, worker: WorkerRef) -> Option<&Option<String>> {
         match worker {
-            WorkerRef::Family { index } => self.workers.get(index),
+            WorkerRef::Family { index } => self
+                .workers
+                .get(index)
+                .filter(|_| self.family_present(index)),
             WorkerRef::ReedHut => self
                 .reed_hut_resident
                 .as_ref()
@@ -181,6 +186,7 @@ impl Player {
     }
     pub(crate) fn person_location_mut(&mut self, worker: WorkerRef) -> Option<&mut Option<String>> {
         match worker {
+            WorkerRef::Family { index } if !self.family_present(index) => None,
             WorkerRef::Family { index } => self.workers.get_mut(index),
             WorkerRef::ReedHut => self
                 .reed_hut_resident
@@ -249,8 +255,7 @@ impl Game {
         let actor = self.state.players.get(player)?;
         match worker {
             WorkerRef::Family { index } => actor
-                .workers
-                .get(index)
+                .person_location(worker)
                 .map(|_| WorkerIdentity::Family { index }),
             WorkerRef::Guest { index } => {
                 actor
@@ -484,6 +489,7 @@ impl Game {
         family_worker: usize,
     ) -> Result<WorkerAvailability, RuleError> {
         let actor = &self.state.players[player];
+        let ordinal = family_worker - actor.family_absences.range(..family_worker).count();
         for owner in 0..self.state.players.len() {
             if player == owner {
                 continue;
@@ -505,7 +511,7 @@ impl Game {
                 if definition.modifiers.iter().any(|modifier| {
                     matches!(modifier,
                     crate::cards::Modifier::OtherPlayerWorkerRestriction { rule }
-                        if rule.worker == family_worker && rule.rounds.contains(&self.state.round))
+                        if rule.worker == ordinal && rule.rounds.contains(&self.state.round))
                 }) {
                     let activation = self.state.card_table.activation(card).ok_or_else(|| {
                         RuleError::InvalidDecision("worker restriction has no activation".into())

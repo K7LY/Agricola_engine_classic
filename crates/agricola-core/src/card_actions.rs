@@ -417,6 +417,7 @@ impl Game {
                 })
                 .count() as u32,
             family_members: player.family_count() as u32,
+            eligible_family_action: false,
             vacant_family_rooms: player
                 .farm
                 .family_room_count()
@@ -484,7 +485,7 @@ impl Game {
     }
     pub(crate) fn card_farm_facts_for_play(&self, player: usize, card: CardId) -> cards::FarmFacts {
         let mut farm = self.card_farm_facts(player);
-        self.fill_card_specific_farm_facts(player, card, &mut farm);
+        self.fill_card_specific_farm_facts(player, card, &mut farm, self.state.pending.as_ref());
         farm
     }
     fn fill_card_specific_farm_facts(
@@ -492,6 +493,7 @@ impl Game {
         player: usize,
         card: CardId,
         farm: &mut cards::FarmFacts,
+        pending: Option<&Pending>,
     ) {
         if card == CardId::PigWallow {
             farm.pig_wallow_possible = self.pig_wallow_fields(player).next().is_some();
@@ -502,6 +504,18 @@ impl Game {
         }
         if card == CardId::BackDoor {
             farm.back_door_possible = !self.back_door_people(player).is_empty();
+        }
+        if card == CardId::Cypress {
+            farm.eligible_family_action = self.state.phase == Phase::Work
+                && pending.map_or_else(
+                    || self.has_available_family(player),
+                    |pending| {
+                        matches!(
+                            self.acting_worker_for_pending(player, pending),
+                            Some(WorkerRef::Family { .. })
+                        )
+                    },
+                );
         }
         if card == CardId::CarriageTrip {
             farm.extra_person_placement_possible = !self.carriage_trip_options(player).is_empty();
@@ -518,8 +532,22 @@ impl Game {
         card: CardId,
         occupation_food_cost: Option<u32>,
     ) -> CardPlayConditions {
+        self.card_play_conditions_with_pending(
+            player,
+            card,
+            occupation_food_cost,
+            self.state.pending.as_ref(),
+        )
+    }
+    fn card_play_conditions_with_pending(
+        &self,
+        player: usize,
+        card: CardId,
+        occupation_food_cost: Option<u32>,
+        pending: Option<&Pending>,
+    ) -> CardPlayConditions {
         let mut conditions = self.card_play_conditions(player, occupation_food_cost);
-        self.fill_card_specific_farm_facts(player, card, &mut conditions.farm);
+        self.fill_card_specific_farm_facts(player, card, &mut conditions.farm, pending);
         conditions
     }
     pub(crate) fn queue_card_receipts(
@@ -2469,10 +2497,11 @@ impl Game {
                 let willow = self.paid_willow_wood(pending.player, pending.card_payment_event_id);
                 // Recompute after before-effects. The receipt discounts the
                 // finalized quote, before stock prerequisites are checked.
-                let conditions = self.card_play_conditions_for(
+                let conditions = self.card_play_conditions_with_pending(
                     pending.player,
                     prior.card(),
                     prior.occupation_food_cost(),
+                    Some(pending),
                 );
                 let prepared = self
                     .state
@@ -2567,10 +2596,11 @@ impl Game {
                             prior.card(),
                             &self.state.players[pending.player].inventory,
                             prior.cost_choice().clone(),
-                            self.card_play_conditions_for(
+                            self.card_play_conditions_with_pending(
                                 pending.player,
                                 prior.card(),
                                 prior.occupation_food_cost(),
+                                Some(pending),
                             ),
                             contextual_cost,
                             self.state.round,
@@ -2594,10 +2624,13 @@ impl Game {
                     .commit_play_with_farm(
                         pending.card_play.as_ref().expect("selected card").clone(),
                         pending.card_event_id.expect("card activation ID"),
-                        self.card_farm_facts_for_play(
+                        self.card_play_conditions_with_pending(
                             pending.player,
                             pending.card_play.as_ref().expect("selected card").card(),
-                        ),
+                            None,
+                            Some(pending),
+                        )
+                        .farm,
                         play_timing,
                     )
                     .map_err(card_error)?;
@@ -2897,6 +2930,9 @@ impl Game {
                                 source_activation_event_id,
                                 pending.action_cause(),
                             )?;
+                        }
+                        cards::Effect::RemovePlayingFamily => {
+                            self.queue_cypress_removal(pending, source_activation_event_id)?;
                         }
                         cards::Effect::ReturnPlayingFamily { source }
                         | cards::Effect::SendPlayingFamily { source } => {

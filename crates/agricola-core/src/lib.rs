@@ -2,7 +2,7 @@
 //!
 //! This is deliberately not a complete Agricola engine. Unsupported action
 //! branches remain visible and reject execution. The trace exposes extension
-//! points. Ten majors and 755 handcards execute through explicit effects;
+//! points. Ten majors and 757 handcards execute through explicit effects;
 //! the remaining physical cards are dealt but reject unsupported play.
 
 use serde::{Deserialize, Serialize};
@@ -111,6 +111,7 @@ pub use crop_fields::{
 };
 pub use worker_availability::{GuestWorker, ReedHutResident, WorkerIdentity, WorkerRef};
 pub mod crop_withdrawals;
+mod cypress;
 mod farm_actions;
 mod final_housing_search;
 pub mod immediate_animal_purchase;
@@ -3933,10 +3934,12 @@ impl Game {
     }
 
     pub(crate) fn has_available_family(&self, player: usize) -> bool {
-        (0..self.state.players[player].workers.len()).any(|index| {
-            self.person_availability(player, WorkerRef::Family { index })
-                .is_ok_and(|a| a.is_available())
-        })
+        self.state.players[player]
+            .family_worker_indexes()
+            .any(|index| {
+                self.person_availability(player, WorkerRef::Family { index })
+                    .is_ok_and(|a| a.is_available())
+            })
     }
 
     fn placement_actions(&self, player: usize) -> Vec<Command> {
@@ -4255,6 +4258,7 @@ impl Game {
                 ));
             }
             self.validate_family_absences(player)?;
+            self.validate_family_retirement(player, actor)?;
             if let Some(patch) = &actor.raspberries {
                 patch.validate(self, player)?;
             }

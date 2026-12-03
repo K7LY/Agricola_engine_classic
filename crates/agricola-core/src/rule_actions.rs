@@ -26450,6 +26450,197 @@ mod tests {
     }
 
     #[test]
+    fn cypress_removes_the_acting_family_member_and_keeps_other_family_indexes() {
+        let card = CardId::Cypress;
+        let mut game = fixture(0, [vec![card], vec![], vec![], vec![], vec![]]);
+        assert!(
+            game.card_choices_for_card_at(0, "starting_player", card)
+                .is_empty()
+        );
+        game.state.players[0].workers.push(None);
+        game.state.players[0].guest_workers.push(GuestWorker {
+            timing: worker_availability::GuestPlacementTiming::Ordinary,
+            use_decision: worker_availability::GuestUseDecision::Accepted,
+            round: 1,
+            space: None,
+        });
+        let mut guest = game.clone();
+        apply(
+            &mut guest,
+            Command::PlaceGuest {
+                player: 0,
+                guest: 0,
+                space: "starting_player".into(),
+            },
+        );
+        until(&mut guest, |game| {
+            game.state
+                .pending
+                .as_ref()
+                .is_some_and(|pending| pending.stage == Stage::ActionChoice)
+        });
+        assert!(
+            guest
+                .card_choices_for_card_at(0, "starting_player", card)
+                .is_empty()
+        );
+        apply(
+            &mut game,
+            Command::Place {
+                player: 0,
+                worker: 1,
+                space: "starting_player".into(),
+            },
+        );
+        extra_card_play_select(&mut game, card);
+        finish_retention_take(&mut game);
+        assert!(game.space_occupants("starting_player").is_empty());
+        assert_eq!(game.state.starting_player, 0);
+        assert_eq!(
+            game.worker_availability(0, 1).unwrap(),
+            worker_availability::WorkerAvailability::Removed
+        );
+        assert_eq!(
+            game.worker_availability(0, 2).unwrap(),
+            worker_availability::WorkerAvailability::Available
+        );
+        assert_eq!(game.state.players[0].room_occupant_count(), 2);
+        assert_eq!(game.free_family_pieces(0), 2);
+        let score = &game.calculate_outcome().scores[0];
+        assert_eq!((score.family, score.cards), (6, 5));
+        let restored: Game = serde_json::from_str(&serde_json::to_string(&game).unwrap()).unwrap();
+        assert_eq!(
+            restored.worker_availability(0, 1).unwrap(),
+            worker_availability::WorkerAvailability::Removed
+        );
+        assert!(restored.legal_actions().contains(&Command::Place {
+            player: 1,
+            worker: 0,
+            space: "starting_player".into()
+        }));
+    }
+
+    #[test]
+    fn cypress_preserves_the_newborn_and_works_in_a_worker_granted_card_sequence() {
+        let card = CardId::Cypress;
+        let businesswoman = CardId::Businesswoman;
+        let mut growth = fixture(0, [vec![card], vec![], vec![], vec![], vec![]]);
+        growth.state.round = 6;
+        crate::set_current_round_space_for_test(&mut growth, "family_growth_then_minor");
+        growth.state.players[0].farm = growth.state.players[0]
+            .farm
+            .plan(farm::FarmPlan::Build {
+                rooms: vec![farm::CellId::new(2, 0).unwrap()],
+                stables: vec![],
+            })
+            .unwrap()
+            .0;
+        apply(
+            &mut growth,
+            Command::Place {
+                player: 0,
+                worker: 0,
+                space: "family_growth_then_minor".into(),
+            },
+        );
+        extra_card_play_select(&mut growth, card);
+        finish_retention_take(&mut growth);
+        assert_eq!(growth.state.players[0].newborns, [2].into_iter().collect());
+        assert_eq!(
+            growth.space_occupants("family_growth_then_minor"),
+            [crate::WorkerPlacement {
+                player: 0,
+                worker: WorkerRef::Family { index: 2 }
+            }]
+        );
+        assert_eq!(growth.state.players[0].family_count(), 2);
+
+        let mut nested = fixture(
+            0,
+            [vec![card, businesswoman], vec![], vec![], vec![], vec![]],
+        );
+        nested.state.players[0].workers.push(None);
+        apply(
+            &mut nested,
+            Command::Place {
+                player: 0,
+                worker: 2,
+                space: "occupation".into(),
+            },
+        );
+        extra_card_play_select(&mut nested, businesswoman);
+        extra_card_play_select(&mut nested, card);
+        until(
+            &mut nested,
+            |game| matches!(game.state.players[0].family_absences.get(&2), Some(FamilyAbsence::Retired { source }) if source.card == CardId::Cypress),
+        );
+        assert!(nested.space_occupants("occupation").is_empty());
+        assert_eq!(nested.state.players[0].family_count(), 2);
+    }
+
+    #[test]
+    fn sheep_herder_builds_one_free_stable_and_preserves_cow_bell_housing() {
+        use crate::farm::{Animal, AnimalPen, AnimalPlacement};
+        let card = CardId::SheepHerder;
+        let bell = CardId::CowBell;
+        let mut game = fixture(0, [vec![card, bell], vec![], vec![], vec![], vec![]]);
+        activate(&mut game, 0, bell);
+        game.state.players[0].inventory.remove(&Good::Wood);
+        apply(
+            &mut game,
+            Command::Place {
+                player: 0,
+                worker: 0,
+                space: "occupation".into(),
+            },
+        );
+        extra_card_play_select(&mut game, card);
+        let key = extra_card_play_offer(&mut game, card);
+        apply(&mut game, Command::ChooseEffect { player: 0, key });
+        until(&mut game, |game| {
+            game.legal_actions()
+                .iter()
+                .any(|action| matches!(action, Command::ChooseFarm { .. }))
+        });
+        let stable = farm::CellId::new(2, 1).unwrap();
+        let build = game.legal_actions().into_iter().find(|action| matches!(action,
+            Command::ChooseFarm { plan: farm::FarmPlan::Build { rooms, stables }, .. } if rooms.is_empty() && *stables == [stable])).unwrap();
+        apply(&mut game, build);
+        finish_retention_take(&mut game);
+        let farm = &game.state.players[0].farm;
+        assert_eq!(farm.stables(), [stable].into_iter().collect());
+        assert!(!game.state.players[0].inventory.contains_key(&Good::Wood));
+        let cells = farm.empty_cells();
+        let space = |index: usize, animal, count| AnimalPlacement {
+            pen: AnimalPen::FarmCell { cell: cells[index] },
+            animal,
+            count,
+        };
+        let capacities = game.effective_animal_capacities(0);
+        let split = [space(0, Animal::Sheep, 1), space(1, Animal::Sheep, 1)];
+        assert!(crate::livestock::validate_animal_layout(&capacities, &split).is_err());
+        let mut grouped = [
+            space(0, Animal::Sheep, 2),
+            space(0, Animal::Cattle, 2),
+            space(1, Animal::Cattle, 2),
+            space(2, Animal::Cattle, 1),
+        ];
+        assert!(crate::livestock::validate_animal_layout(&capacities, &grouped).is_err());
+        assert!(crate::livestock::validate_animal_layout(&capacities, &grouped[..3]).is_ok());
+        grouped[0].count = 3;
+        assert!(crate::livestock::validate_animal_layout(&capacities, &grouped[..3]).is_err());
+        let stock = goods(&[(Good::Sheep, 3), (Good::Cattle, 5)]);
+        let housing = crate::livestock::recommend_housing(&capacities, &stock).unwrap();
+        assert!(housing.released.is_empty());
+        assert_eq!(
+            crate::livestock::validate_animal_layout(&capacities, &housing.placements).unwrap(),
+            stock
+        );
+        let both = cards::animal_capacities(farm, &[card, bell, CardId::Sheepdog]).unwrap();
+        assert!(crate::livestock::validate_animal_layout(&both, &split).is_ok());
+    }
+
+    #[test]
     fn monastic_vows_receives_food_and_begging_before_a_real_temporary_guest_action() {
         let vow = CardId::MonasticVows;
         let earring = CardId::GoldenEarring;

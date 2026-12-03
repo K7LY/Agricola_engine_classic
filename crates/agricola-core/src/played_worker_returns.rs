@@ -275,7 +275,8 @@ impl Game {
                 ),
                 FamilyAbsence::Retired { source } => (
                     source,
-                    source.card == CardId::Matchmaker && source.round <= self.state.round,
+                    matches!(source.card, CardId::Matchmaker | CardId::Cypress)
+                        && source.round <= self.state.round,
                 ),
             };
             if !matches!(actor.workers.get(index), Some(None))
@@ -546,6 +547,13 @@ impl Game {
                     },
                 ) if returned.source.owner == player => {
                     self.worker_identity(player, returned.worker)
+                }
+                Some(LifecycleResult::FamilyMemberRemoved { removed })
+                    if removed.source.owner == player =>
+                {
+                    Some(WorkerIdentity::Family {
+                        index: removed.worker,
+                    })
                 }
                 Some(LifecycleResult::CardWorkerPlacement { source, person, .. })
                     if source.user() == player && source.card() != CardId::Chef =>

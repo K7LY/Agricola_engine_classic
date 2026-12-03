@@ -126,6 +126,9 @@ pub enum Prerequisite {
     FamilyMembers {
         minimum: u32,
     },
+    ExactFamilyMembersUsingFamily {
+        count: u32,
+    },
     None,
     BuiltStables {
         minimum: u32,
@@ -2491,6 +2494,26 @@ pub fn animal_capacities(
             }
         }
     }
+    if owned_cards.contains(&CardId::SheepHerder) && !owned_cards.contains(&CardId::Sheepdog) {
+        for cell in farm.empty_cells() {
+            let pen = AnimalPen::FarmCell { cell };
+            if let Some(existing) = capacities.iter_mut().find(|capacity| capacity.pen == pen) {
+                let shared = existing.shared_species_capacity();
+                existing.capacities[0] = existing.capacities[0].max(2);
+                existing.sharing = AnimalSharing::Mixed {
+                    shared_capacity: existing.capacities.iter().sum(),
+                };
+                existing.constraint = Some(AnimalCapacityConstraint::OneSheepHerderCell { shared });
+            } else {
+                capacities.push(AnimalCapacity {
+                    pen,
+                    capacities: [2, 0, 0],
+                    sharing: AnimalSharing::SingleSpecies,
+                    constraint: Some(AnimalCapacityConstraint::OneSheepHerderCell { shared: None }),
+                });
+            }
+        }
+    }
     if owned_cards.contains(&CardId::Cowboy) {
         capacities.extend(farm.empty_cells().into_iter().map(|cell| AnimalCapacity {
             pen: AnimalPen::CowboyCell { cell },
@@ -4477,7 +4500,7 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
         ),
         CardId::Stockpile => (CardKind::MinorImprovement, goods(&[(Wood, 5)]), 0, 1),
         CardId::EarlyGrain => (CardKind::MinorImprovement, Inventory::new(), 0, 0),
-        CardId::ConArtist => (CardKind::Occupation, Inventory::new(), 0, 0),
+        CardId::ConArtist | CardId::SheepHerder => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::Employer => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::Canal => (CardKind::MinorImprovement, Inventory::new(), 2, 0),
         CardId::Bottles => (CardKind::MinorImprovement, Inventory::new(), 0, 4),
@@ -4485,6 +4508,7 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
         CardId::NightWatch => (CardKind::MinorImprovement, Inventory::new(), 0, 2),
         CardId::HouseBoat => (CardKind::MinorImprovement, goods(&[(Wood, 2)]), 0, 1),
         CardId::MonasticVows => (CardKind::MinorImprovement, Inventory::new(), 0, 0),
+        CardId::Cypress => (CardKind::MinorImprovement, Inventory::new(), 0, 5),
         CardId::TavernKeeper => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::BoundaryStones => (CardKind::MinorImprovement, goods(&[(Stone, 1)]), 0, 0),
         CardId::Birdcage => (CardKind::MinorImprovement, goods(&[(Wood, 2)]), 0, 0),
@@ -7456,6 +7480,9 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
             claim.effect = AbilityEffect::ClaimFishingFood;
             d.abilities.push(claim);
         }
+        CardId::Cypress => {
+            d.prerequisite = Prerequisite::ExactFamilyMembersUsingFamily { count: 3 }
+        }
         CardId::MonasticVows => {
             let mut vow = ability(Target::WorkPhase, Selector::Owner, vec![]);
             vow.trigger.boundary = Boundary::End;
@@ -7511,6 +7538,15 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
                 },
             });
         }
+        CardId::SheepHerder => d.abilities.push(granted_action_ability(
+            Target::CardPlay,
+            Boundary::After,
+            Selector::OwnerSourcePlay,
+            Condition::Always,
+            GrantedAction::BuildStable {
+                cost: Inventory::new(),
+            },
+        )),
         CardId::Sheepdog => d.modifiers.extend([
             Modifier::FarmCellAnimalPen {
                 rule: FarmCellAnimalPenRule::UnusedCells {
@@ -11774,6 +11810,8 @@ pub struct FarmFacts {
     pub has_bee_stable: bool,
     pub unfenced_stables: u32,
     pub family_members: u32,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub eligible_family_action: bool,
     pub vacant_family_rooms: u32,
     pub unused_cells: u32,
     #[serde(default)]
@@ -11814,6 +11852,7 @@ impl Default for FarmFacts {
             has_bee_stable: false,
             unfenced_stables: 0,
             family_members: 0,
+            eligible_family_action: false,
             vacant_family_rooms: 0,
             unused_cells: 15,
             unused_house_neighbors: 0,
@@ -12043,6 +12082,12 @@ pub fn plan_play(
             }
             None
         }
+        Prerequisite::ExactFamilyMembersUsingFamily { count }
+            if ctx.farm.family_members != count || !ctx.farm.eligible_family_action =>
+        {
+            return Err(CardError::PrerequisiteNotMet);
+        }
+        Prerequisite::ExactFamilyMembersUsingFamily { .. } => None,
         Prerequisite::RevealedFamilyGrowthAndAvailablePerson => {
             if !ctx.farm.back_door_possible {
                 return Err(CardError::PrerequisiteNotMet);
@@ -14104,6 +14149,7 @@ pub enum Effect {
     SendPlayingFamily {
         source: CardId,
     },
+    RemovePlayingFamily,
     DrawGovernorOccupations,
     DrawFieldMessengerCell,
     ReturnPriceMarker {
@@ -14660,6 +14706,9 @@ pub fn on_play_with_facts(
     }
     if id == CardId::Discoverer {
         return Ok(vec![Effect::SendPlayingFamily { source: id }]);
+    }
+    if id == CardId::Cypress {
+        return Ok(vec![Effect::RemovePlayingFamily]);
     }
     if id == CardId::Bagpiper {
         return Ok(vec![
