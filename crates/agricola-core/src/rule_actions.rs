@@ -5546,6 +5546,17 @@ impl Game {
         {
             return Ok(None);
         }
+        if card == CardId::Scribbler
+            && context.target() == Some(Target::Round)
+            && self
+                .state
+                .trace
+                .iter()
+                .skip(self.state.round_context.round_trace_start)
+                .any(|entry| entry.stage == Stage::ActionUseAfter && entry.space == "day_laborer")
+        {
+            return Ok(None);
+        }
         if card == CardId::Accountant && self.stored_good_source(owner, card).is_none() {
             return Ok(None);
         }
@@ -8872,16 +8883,17 @@ impl Game {
                     .any(|choice| match (card_food, choice) {
                         (
                             Some(reserved),
-                            Command::ChooseCard {
-                                cost: CostChoice::OccupationCardFood { budget, .. },
-                                ..
-                            }
-                            | Command::ChooseRandomOccupation {
-                                cost: CostChoice::OccupationCardFood { budget, .. },
-                                ..
-                            },
-                        ) => self.headmaster_food(player).is_some_and(|(_, food)| {
-                            budget.maximum.get() <= food - reserved.amount.get()
+                            Command::ChooseCard { cost, .. }
+                            | Command::ChooseRandomOccupation { cost, .. },
+                        ) => cost.occupation_food_budgets().all(|budget| {
+                            let reserved = if budget.source == reserved.source {
+                                reserved.amount.get()
+                            } else {
+                                0
+                            };
+                            self.occupation_food_on(budget.source).is_some_and(|food| {
+                                budget.maximum.get() <= food.saturating_sub(reserved)
+                            })
                         }),
                         _ => true,
                     })
@@ -12834,7 +12846,10 @@ impl Game {
                     } => {
                         if binding.card() == CardId::FishPond {
                             "fishing-food-store"
-                        } else if matches!(binding.card(), CardId::Headmaster | CardId::PeltRoof) {
+                        } else if matches!(
+                            binding.card(),
+                            CardId::Headmaster | CardId::Scribbler | CardId::PeltRoof
+                        ) {
                             "supply-goods-store"
                         } else {
                             "conversion-goods-store"
@@ -28902,6 +28917,123 @@ mod tests {
                 (3, ReservationStatus::Declined),
                 (4, ReservationStatus::Cancelled),
             ]
+        );
+    }
+
+    #[test]
+    fn fl_scribbler_shares_day_laborer_and_combines_distinct_occupation_food_stocks() {
+        let card = CardId::Scribbler;
+        let mut game = fixture(
+            0,
+            [
+                vec![card, CardId::Headmaster, CardId::Chief],
+                vec![CardId::Academic],
+                vec![],
+                vec![],
+                vec![],
+            ],
+        );
+        activate(&mut game, 0, card);
+        activate(&mut game, 0, CardId::Headmaster);
+        let scribbler = game.state.card_table.rule_source(0, card).unwrap();
+        let headmaster = game
+            .state
+            .card_table
+            .rule_source(0, CardId::Headmaster)
+            .unwrap();
+        let round_end = |game: &mut Game| {
+            let round = game.operation("round", None).unwrap();
+            game.state.phase = Phase::RoundEnd;
+            let mut end = TimingContext::round_start(round, game.state.round);
+            end.boundary = Boundary::End;
+            game.enter_timing(end).unwrap();
+        };
+
+        let mut used = game.clone();
+        used.state.current_player = Some(1);
+        apply(
+            &mut used,
+            Command::Place {
+                player: 1,
+                worker: 0,
+                space: "day_laborer".into(),
+            },
+        );
+        finish_retention_take(&mut used);
+        assert_eq!(used.state.players[0].inventory[&Good::Food], 21);
+        assert_eq!(used.state.players[1].inventory[&Good::Food], 23);
+        round_end(&mut used);
+        assert!(used.timing_observation().is_none());
+        assert_eq!(used.occupation_food_on(scribbler), Some(0));
+
+        round_end(&mut game);
+        let key = game.timing_observation().unwrap().choices[0].key;
+        apply(
+            &mut game,
+            Command::ChooseEffectOption {
+                player: 0,
+                key,
+                option: EffectOption::StoreSupplyGood {
+                    amount: std::num::NonZeroU32::MIN,
+                },
+            },
+        );
+        while game.timing_observation().is_some() || !game.state.lifecycle.is_empty() {
+            let command = game.recommend().unwrap();
+            apply(&mut game, command);
+        }
+        assert_eq!(game.occupation_food_on(scribbler), Some(1));
+        assert_eq!(game.state.players[0].inventory[&Good::Food], 20);
+
+        game.state.phase = Phase::Work;
+        game.state.current_player = Some(1);
+        apply(
+            &mut game,
+            Command::Place {
+                player: 1,
+                worker: 0,
+                space: "p5_occupation_or_family_growth".into(),
+            },
+        );
+        extra_card_play_select(&mut game, CardId::Academic);
+        finish_retention_take(&mut game);
+        assert_eq!(game.occupation_food_on(headmaster), Some(1));
+
+        game.state.current_player = Some(0);
+        game.state.players[0].inventory.insert(Good::Food, 1);
+        apply(
+            &mut game,
+            Command::Place {
+                player: 0,
+                worker: 0,
+                space: "occupation".into(),
+            },
+        );
+        until(&mut game, |game| {
+            game.state
+                .pending
+                .as_ref()
+                .is_some_and(|pending| pending.stage == Stage::ActionChoice)
+        });
+        let choice = game
+            .legal_actions()
+            .into_iter()
+            .find(|command| {
+                matches!(command, Command::ChooseCard { card: CardId::Chief, cost, .. }
+                if cost.occupation_food_budgets().count() == 2)
+            })
+            .expect("both stocks can pay the same occupation");
+        apply(&mut game, choice);
+        finish_retention_take(&mut game);
+        assert_eq!(game.occupation_food_on(scribbler), Some(0));
+        assert_eq!(game.occupation_food_on(headmaster), Some(0));
+        assert!(!game.state.players[0].inventory.contains_key(&Good::Food));
+        assert!(
+            game.state
+                .card_table
+                .owned(0)
+                .unwrap()
+                .contains(&CardId::Chief)
         );
     }
 

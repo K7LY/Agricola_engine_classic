@@ -929,7 +929,9 @@ impl CardTable {
         choice: &CostChoice,
     ) -> Result<(), TableError> {
         if let CostChoice::OccupationCardFood { budget, base } = choice {
-            if budget.source.card() != CardId::Headmaster || !self.rule_source_live(budget.source) {
+            if !crate::headmaster::is_occupation_food_source(budget.source.card())
+                || !self.rule_source_live(budget.source)
+            {
                 return Err(TableError::InvalidState(
                     "occupation card Food source is no longer active",
                 ));
@@ -990,10 +992,7 @@ impl CardTable {
         contextual_cost: &Inventory,
         improvement_fee: u32,
     ) -> Result<PlayQuote, TableError> {
-        let (base, payment) = match choice {
-            CostChoice::OccupationCardFood { budget, base } => (*base, Some(budget)),
-            choice => (choice, None),
-        };
+        let (base, budgets) = choice.into_occupation_food_budgets();
         let quote =
             Self::with_contextual_play_cost(cards::plan_play(id, ctx, base)?, contextual_cost)?;
         let quote = if improvement_fee > 0 {
@@ -1013,13 +1012,7 @@ impl CardTable {
                 "a pawned improvement cannot leave play",
             ));
         }
-        match payment {
-            Some(payment) if ctx.owned_cards.contains(&CardId::Headmaster) => {
-                cards::split_card_food_budget(quote, payment).map_err(TableError::Card)
-            }
-            Some(_) => Err(TableError::Card(CardError::InvalidCostChoice)),
-            None => Ok(quote),
-        }
+        cards::split_card_food_budgets(quote, budgets, ctx.owned_cards).map_err(TableError::Card)
     }
     #[cfg(test)]
     pub fn plan_play(

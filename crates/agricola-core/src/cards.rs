@@ -1842,6 +1842,7 @@ pub enum EndScoreRule {
         vegetables: u32,
         points: u32,
     },
+    ScribblerStoredFood,
     StoredFoodByPlayerCount {
         four: std::num::NonZeroU32,
         five: std::num::NonZeroU32,
@@ -3935,7 +3936,7 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
             1,
         ),
         CardId::Returnee => (CardKind::Occupation, Inventory::new(), 0, 0),
-        CardId::Accountant => (CardKind::Occupation, Inventory::new(), 0, 0),
+        CardId::Accountant | CardId::Scribbler => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::FlemishPatriot => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::GoldWeigher => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::Anatomist => (CardKind::Occupation, Inventory::new(), 0, 0),
@@ -7729,6 +7730,26 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
             let mut reward = ability(Target::ActionUse, Selector::Owner, vec![]);
             reward.effect = AbilityEffect::ExtraAccumulationOnPlacement { ordinal: 2 };
             d.abilities.push(reward);
+        }
+        CardId::Scribbler => {
+            let action_space = Selector::OtherPlayerActionSpace {
+                space: "day_laborer",
+            };
+            let gain_food = ability(Target::ActionUse, action_space.clone(), vec![gain(Food, 1)]);
+            let mut share_food = ability(Target::ActionUse, action_space, vec![]);
+            share_food.effect = AbilityEffect::ReceiveTriggerActor {
+                gains: vec![gain(Food, 1)],
+            };
+            let mut stock = ability(Target::Round, Selector::Owner, vec![]);
+            stock.trigger.boundary = Boundary::End;
+            stock.effect = AbilityEffect::StoreSupplyGood {
+                good: Food,
+                amount: std::num::NonZeroU32::MIN,
+            };
+            d.abilities.extend([gain_food, share_food, stock]);
+            d.modifiers.push(Modifier::EndScore {
+                rule: EndScoreRule::ScribblerStoredFood,
+            });
         }
         CardId::NorthSeaFisherman => {
             let mut claim = ability(
@@ -11659,6 +11680,26 @@ impl<S> CostChoiceWithSource<S> {
 }
 
 impl CostChoiceWithSource<crate::occupation_sources::RuleSource> {
+    pub(crate) fn occupation_food_budgets(&self) -> impl Iterator<Item = CardFoodBudget> + '_ {
+        let mut current = self;
+        std::iter::from_fn(move || match current {
+            Self::OccupationCardFood { budget, base } => {
+                current = base;
+                Some(*budget)
+            }
+            _ => None,
+        })
+    }
+
+    pub(crate) fn into_occupation_food_budgets(mut self) -> (Self, Vec<CardFoodBudget>) {
+        let mut budgets = Vec::new();
+        while let Self::OccupationCardFood { budget, base } = self {
+            budgets.push(budget);
+            self = *base;
+        }
+        (self, budgets)
+    }
+
     pub(crate) fn occupation_fee_source(&self) -> Option<crate::occupation_sources::RuleSource> {
         match self {
             Self::OccupationFeeDiscount { source } => Some(*source),
@@ -12241,9 +12282,15 @@ pub struct CardFoodPayment {
     pub amount: std::num::NonZeroU32,
 }
 impl PlayQuote {
+    pub(crate) fn card_food_payments(&self) -> impl Iterator<Item = CardFoodPayment> + '_ {
+        self.card_food
+            .into_iter()
+            .chain(self.additional_card_food.iter().copied())
+    }
+
     pub(crate) fn total_payment(&self) -> Result<Inventory, CardError> {
         let mut total = self.pay.clone();
-        if let Some(payment) = self.card_food {
+        for payment in self.card_food_payments() {
             let food = total.entry(Good::Food).or_default();
             *food = food
                 .checked_add(payment.amount.get())
@@ -12252,13 +12299,29 @@ impl PlayQuote {
         Ok(total)
     }
 }
-pub(crate) fn split_card_food_budget(
+pub(crate) fn split_card_food_budgets(
+    mut quote: PlayQuote,
+    budgets: Vec<CardFoodBudget>,
+    owned_cards: &[CardId],
+) -> Result<PlayQuote, CardError> {
+    for (position, &budget) in budgets.iter().enumerate() {
+        if !owned_cards.contains(&budget.source.card())
+            || budgets[..position]
+                .iter()
+                .any(|other| other.source == budget.source)
+        {
+            return Err(CardError::InvalidCostChoice);
+        }
+        quote = split_card_food_budget(quote, budget)?;
+    }
+    Ok(quote)
+}
+fn split_card_food_budget(
     quote: PlayQuote,
     budget: CardFoodBudget,
 ) -> Result<PlayQuote, CardError> {
     if metadata(quote.card).kind != CardKind::Occupation
-        || budget.source.card() != CardId::Headmaster
-        || quote.card_food.is_some()
+        || !crate::headmaster::is_occupation_food_source(budget.source.card())
     {
         return Err(CardError::InvalidCostChoice);
     }
@@ -12284,8 +12347,10 @@ pub(crate) fn split_card_food(
     payment: CardFoodPayment,
 ) -> Result<PlayQuote, CardError> {
     if metadata(quote.card).kind != CardKind::Occupation
-        || payment.source.card() != CardId::Headmaster
-        || quote.card_food.is_some()
+        || !crate::headmaster::is_occupation_food_source(payment.source.card())
+        || quote
+            .card_food_payments()
+            .any(|prior| prior.source == payment.source)
     {
         return Err(CardError::InvalidCostChoice);
     }
@@ -12297,7 +12362,11 @@ pub(crate) fn split_card_food(
         .checked_sub(payment.amount.get())
         .ok_or(CardError::InvalidCostChoice)?;
     quote.pay.retain(|_, amount| *amount > 0);
-    quote.card_food = Some(payment);
+    if quote.card_food.is_some() {
+        quote.additional_card_food.push(payment);
+    } else {
+        quote.card_food = Some(payment);
+    }
     Ok(quote)
 }
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -12306,6 +12375,8 @@ pub struct PlayQuote {
     pub card: CardId,
     pub pay: Inventory,
     pub card_food: Option<CardFoodPayment>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub additional_card_food: Vec<CardFoodPayment>,
     pub return_cards: Vec<CardId>,
 }
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -12352,11 +12423,9 @@ pub fn plan_play(
     ctx: &PlayPlanContext<'_>,
     choice: CostChoice,
 ) -> Result<PlayQuote, CardError> {
-    if let CostChoice::OccupationCardFood { budget, base } = choice {
-        if !ctx.owned_cards.contains(&CardId::Headmaster) {
-            return Err(CardError::InvalidCostChoice);
-        }
-        return split_card_food_budget(plan_play(id, ctx, *base)?, budget);
+    if matches!(choice, CostChoice::OccupationCardFood { .. }) {
+        let (choice, budgets) = choice.into_occupation_food_budgets();
+        return split_card_food_budgets(plan_play(id, ctx, choice)?, budgets, ctx.owned_cards);
     }
     if ctx.owned_cards.contains(&id) {
         return Err(CardError::AlreadyOwned);
@@ -12642,6 +12711,7 @@ pub fn plan_play(
             card: id,
             pay: goods(&[(Good::Food, 1)]),
             card_food: None,
+            additional_card_food: Vec::new(),
             return_cards: vec![],
         });
     }
@@ -12866,6 +12936,7 @@ pub fn plan_play(
     }
     Ok(PlayQuote {
         card_food: None,
+        additional_card_food: Vec::new(),
         card: id,
         pay,
         return_cards,
@@ -13456,6 +13527,17 @@ fn end_score_points(
                 })
                 .count() as u32
                 * points_per_field
+        }
+        EndScoreRule::ScribblerStoredFood => {
+            let food = state
+                .and_then(|state| match &state.holding {
+                    crate::card_animals::CardAnimalHolding::StoredGoods { goods } => {
+                        goods.get(&Good::Food).copied()
+                    }
+                    _ => None,
+                })
+                .unwrap_or(0);
+            (food.saturating_sub(2) / 2).min(4)
         }
         EndScoreRule::StoredFoodByPlayerCount { four, five } => {
             let food = state

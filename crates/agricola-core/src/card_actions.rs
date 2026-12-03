@@ -24,6 +24,8 @@ pub struct CardPlayFact {
     pub card: CardId,
     pub payment: Inventory,
     pub card_food: Option<cards::CardFoodPayment>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub additional_card_food: Vec<cards::CardFoodPayment>,
     /// Unpaid food covered by the forced random occupation, after payment Body.
     pub begging: u32,
     pub return_cards: Vec<CardId>,
@@ -161,6 +163,7 @@ impl Pending {
                 .cost_choice()
                 .occupation_fee_source(),
             card_food: quote.card_food,
+            additional_card_food: quote.additional_card_food.clone(),
             original_improvements: self
                 .card_result
                 .as_ref()
@@ -2286,7 +2289,7 @@ impl Game {
                 self.state.round,
             )
             .map_err(card_error)?;
-        if let Some(payment) = prepared.quote().card_food {
+        for payment in prepared.quote().card_food_payments() {
             self.validate_card_food_payment(player, payment)?;
         }
         let before_inventory =
@@ -2546,7 +2549,7 @@ impl Game {
                     Self::return_to_card_choice(pending);
                     return Ok(Stage::ActionChoice);
                 }
-                if let Some(payment) = prepared.quote().card_food {
+                for payment in prepared.quote().card_food_payments() {
                     self.pay_card_food(pending.player, payment)?;
                 }
                 let personal = self.personal_wood_payment(
