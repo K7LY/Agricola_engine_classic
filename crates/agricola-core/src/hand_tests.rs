@@ -5031,7 +5031,8 @@ fn all_supported_handcards_activate_and_keep_scores_and_reservations() {
         let required_improvement = match definition.prerequisite {
             cards::Prerequisite::ReturnOwnedImprovement { one_of }
             | cards::Prerequisite::OwnedImprovement { one_of } => Some(match one_of {
-                cards::ImprovementGroup::Fireplace => CardId::Fireplace2,
+                cards::ImprovementGroup::Fireplace
+                | cards::ImprovementGroup::CookingImprovement => CardId::Fireplace2,
                 cards::ImprovementGroup::Oven | cards::ImprovementGroup::OvenOrCookingHearth => {
                     CardId::ClayOven
                 }

@@ -5597,7 +5597,7 @@ impl Game {
                 u32::try_from(self.state.players[owner].family_count())
                     .expect("a player cannot have more family members than u32"),
                 cards::TriggerFacts {
-                    remaining_full_harvests: if card == CardId::OxCart {
+                    remaining_full_harvests: if matches!(card, CardId::OxCart | CardId::Custard) {
                         self.remaining_full_harvests()
                     } else {
                         0
@@ -5806,7 +5806,7 @@ impl Game {
                         None
                     },
                     village_school_funds_ability,
-                    from_accumulation_space: card == CardId::CutWillows
+                    from_accumulation_space: matches!(card, CardId::CutWillows | CardId::Custard)
                         && context.action_space.as_ref().is_some_and(|id| {
                             self.state
                                 .spaces
@@ -28835,6 +28835,61 @@ mod tests {
                 _ => unreachable!("Carriage Trip placement"),
             }
         }
+    }
+
+    #[test]
+    fn bi_custard_feeds_for_remaining_harvests_and_retains_one_stone_on_the_board() {
+        let card = CardId::Custard;
+        let mut game = fixture(0, [vec![card], vec![], vec![], vec![], vec![]]);
+        assert!(
+            game.card_choices_for_card_at(0, "starting_player", card)
+                .is_empty()
+        );
+        activate(&mut game, 0, CardId::Fireplace2);
+        game.state.round = 7;
+        let food = game.state.players[0].inventory[&Good::Food];
+        let stone = game.state.players[0].inventory[&Good::Stone];
+        apply(
+            &mut game,
+            Command::Place {
+                player: 0,
+                worker: 0,
+                space: "starting_player".into(),
+            },
+        );
+        extra_card_play_select(&mut game, card);
+        finish_retention_take(&mut game);
+        assert_eq!(game.state.players[0].inventory[&Good::Food], food + 5);
+
+        if !game.state.spaces.iter().any(|space| space.id == "stone_1") {
+            game.state.spaces.push(round_space("stone_1"));
+        }
+        game.state
+            .spaces
+            .iter_mut()
+            .find(|space| space.id == "stone_1")
+            .unwrap()
+            .accumulation = goods(&[(Good::Stone, 3)]);
+        game.state.current_player = Some(0);
+        apply(
+            &mut game,
+            Command::Place {
+                player: 0,
+                worker: 1,
+                space: "stone_1".into(),
+            },
+        );
+        finish_retention_take(&mut game);
+        assert_eq!(game.state.players[0].inventory[&Good::Stone], stone + 2);
+        assert_eq!(
+            game.state
+                .spaces
+                .iter()
+                .find(|space| space.id == "stone_1")
+                .unwrap()
+                .accumulation,
+            goods(&[(Good::Stone, 1)])
+        );
     }
 
     #[test]

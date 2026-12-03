@@ -69,6 +69,7 @@ impl CardCost {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ImprovementGroup {
+    CookingImprovement,
     Fireplace,
     Oven,
     Well,
@@ -105,6 +106,9 @@ impl ImprovementGroup {
                 Self::Oven.contains(card) || Self::CookingHearth.contains(card)
             }
             Self::CookingHearth => Self::COOKING_HEARTHS.contains(&card),
+            Self::CookingImprovement => {
+                metadata(card).kind != CardKind::Occupation && has_pan_icon(card)
+            }
         }
     }
 }
@@ -756,6 +760,7 @@ pub enum Quantity {
         per_count: u32,
     },
     ByHarvestOrdinal,
+    ByRemainingFullHarvests,
     ByFarmCount {
         fact: FarmCountFact,
         thresholds: [QuantityThreshold; 4],
@@ -940,6 +945,7 @@ impl Quantity {
             Self::ByFarmCountTimes { fact, per_count } => {
                 ctx.owner_farm.count(fact).saturating_mul(per_count)
             }
+            Self::ByRemainingFullHarvests => ctx.card_facts.remaining_full_harvests,
             Self::ByHarvestOrdinal => match ctx.round {
                 4 => 1,
                 7 => 2,
@@ -3775,6 +3781,7 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
         CardId::BakingPowder => (CardKind::MinorImprovement, Inventory::new(), 0, 0),
         CardId::Spielwiese => (CardKind::MinorImprovement, goods(&[(Food, 1)]), 0, 0),
         CardId::Conspiracy => (CardKind::MinorImprovement, Inventory::new(), 0, 0),
+        CardId::Custard => (CardKind::MinorImprovement, Inventory::new(), 0, 0),
         CardId::RavensbergerSpinningMill => (CardKind::MinorImprovement, Inventory::new(), 0, 0),
         CardId::HomeZoo => (
             CardKind::MinorImprovement,
@@ -11329,6 +11336,31 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
         CardId::LoversTryst => d.prerequisite = Prerequisite::Occupations { minimum: 2 },
         CardId::BielefeldCards => d.prerequisite = Prerequisite::NoOccupations,
         CardId::Spielwiese => d.prerequisite = Prerequisite::AtMostOccupations { maximum: 1 },
+        CardId::Custard => {
+            d.prerequisite = Prerequisite::OwnedImprovement {
+                one_of: ImprovementGroup::CookingImprovement,
+            };
+            d.abilities.push(ability(
+                Target::CardPlay,
+                Selector::OwnerSourcePlay,
+                vec![Gain {
+                    good: Food,
+                    quantity: Quantity::ByRemainingFullHarvests,
+                }],
+            ));
+            let mut retain = ability(
+                Target::GoodsTake,
+                Selector::OwnerTakeFromActionSpace { good: Stone },
+                vec![],
+            );
+            retain.trigger.boundary = Boundary::Before;
+            retain.condition = Condition::FromAccumulationSpace;
+            retain.effect = AbilityEffect::LeaveGoodsOnActionSpace {
+                left: goods(&[(Stone, 1)]),
+                reward: Inventory::new(),
+            };
+            d.abilities.push(retain);
+        }
         CardId::RavensbergerSpinningMill => {
             d.prerequisite = Prerequisite::InventoryGood {
                 good: Sheep,
@@ -18460,7 +18492,12 @@ pub fn trigger_effect(
             }
         }
         AbilityEffect::LeaveGoodsOnActionSpace { left, reward } => {
-            if left.is_empty() || left.values().any(|amount| *amount == 0) || reward.is_empty() {
+            if left.is_empty()
+                || left
+                    .values()
+                    .chain(reward.values())
+                    .any(|amount| *amount == 0)
+            {
                 return Err(CardError::InvalidEffectOptions);
             }
             if affordable(ctx.taken_from_action_space, &left).is_err() {
