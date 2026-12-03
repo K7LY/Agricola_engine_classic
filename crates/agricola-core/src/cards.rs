@@ -1022,6 +1022,7 @@ pub enum AbilityEffect {
     ScheduleWine,
     BuyMail,
     VillageSchoolDiscount,
+    WoodWorkerTrade,
     GemHunter,
     RemodelBeforeRenovation,
     CovetousFarmer,
@@ -4141,6 +4142,7 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
         CardId::HutBuilder => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::Heiress => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::Chef => (CardKind::Occupation, Inventory::new(), 0, 0),
+        CardId::WoodWorker => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::TavernKeeper => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::BoundaryStones => (CardKind::MinorImprovement, goods(&[(Stone, 1)]), 0, 0),
         CardId::Birdcage => (CardKind::MinorImprovement, goods(&[(Wood, 2)]), 0, 0),
@@ -5556,6 +5558,13 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
             d.modifiers.push(Modifier::EndScore {
                 rule: EndScoreRule::EmptyHomeRooms,
             });
+        }
+        CardId::WoodWorker => {
+            let mut trade = ability(Target::ActionUse, Selector::Owner, vec![]);
+            trade.trigger.boundary = Boundary::After;
+            trade.execution = Execution::Optional;
+            trade.effect = AbilityEffect::WoodWorkerTrade;
+            d.abilities.push(trade);
         }
         CardId::BoundaryStones => d.modifiers.push(Modifier::EndScore {
             rule: EndScoreRule::FieldsWithOneNeighbor,
@@ -12542,6 +12551,7 @@ pub enum Effect {
     RemodelBeforeRenovation {
         source: CardId,
     },
+    WoodWorkerTrade,
     ReceiveAnimalOrAlternate {
         source: CardId,
         primary: Animal,
@@ -15972,6 +15982,14 @@ pub fn trigger_effect(
                 source: id,
                 action: GrantedAction::BuildUpToTwoStables { wood_each: 1 },
             }
+        }
+        AbilityEffect::WoodWorkerTrade => {
+            if !ctx.cause_is_action
+                || ctx.owner_inventory.get(&Good::Food).copied().unwrap_or(0) == 0
+            {
+                return Ok(None);
+            }
+            Effect::WoodWorkerTrade
         }
         AbilityEffect::GemHunter => {
             let take = ctx

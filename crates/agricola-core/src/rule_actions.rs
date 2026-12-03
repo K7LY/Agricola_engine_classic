@@ -153,6 +153,9 @@ pub enum TimingEffect {
         positions: Vec<usize>,
         resources: Vec<Good>,
     },
+    WoodWorkerTrade {
+        space: String,
+    },
     ExchangeNurseryReed {
         options: Vec<ReedNurseryPayment>,
     },
@@ -979,6 +982,24 @@ impl TimingContext {
                             from: bundle.from.clone(),
                             cause: cards::GoodsReceiptCause::Action,
                         }),
+                    Some(LifecycleResult::WoodWorkerFood { space, food }) => {
+                        Some(cards::GoodsReceiveFact {
+                            goods: goods(&[(Good::Food, *food)]),
+                            from: GoodsSource::ActionSpace {
+                                space: space.clone(),
+                            },
+                            cause: cards::GoodsReceiptCause::Action,
+                        })
+                    }
+                    Some(LifecycleResult::WoodWorkerTrade { .. }) => {
+                        Some(cards::GoodsReceiveFact {
+                            goods: goods(&[(Good::Wood, 1)]),
+                            from: GoodsSource::GeneralStock,
+                            cause: cards::GoodsReceiptCause::Card {
+                                card: CardId::WoodWorker,
+                            },
+                        })
+                    }
                     Some(LifecycleResult::CardActionSpaceReceipt {
                         source,
                         space,
@@ -1185,6 +1206,9 @@ enum TimingChildEffect {
     VillageSchoolDiscount {
         position: usize,
         resource: Good,
+    },
+    WoodWorkerTrade {
+        space: String,
     },
     ExchangeNurseryReed {
         payment: ReedNurseryPayment,
@@ -5611,6 +5635,16 @@ impl Game {
                     self.is_between_actions_for_timing(frame),
                 )?;
                 let effect = effect.and_then(|effect| match &effect {
+                    Effect::WoodWorkerTrade
+                        if self
+                            .wood_worker_trade_space(
+                                binding.owner(),
+                                frame.context.operation.event_id,
+                            )
+                            .is_none() =>
+                    {
+                        None
+                    }
                     Effect::Convert { input, output, .. }
                         if crate::animal_actions::has_animals(input)
                             && self.resolving_breeding()
@@ -7204,6 +7238,15 @@ impl Game {
                     Effect::ChooseGrantAction { actions, .. } => {
                         TimingEffect::ChooseGrantAction { actions }
                     }
+                    Effect::WoodWorkerTrade => TimingEffect::WoodWorkerTrade {
+                        space: self
+                            .wood_worker_trade_space(
+                                candidate.owner,
+                                frame.context.operation.event_id,
+                            )
+                            .expect("applicable trade")
+                            .into(),
+                    },
                     Effect::LeaveGoodsOnActionSpace { left, reward, .. } => {
                         TimingEffect::LeaveGoodsOnActionSpace { left, reward }
                     }
@@ -9864,6 +9907,18 @@ impl Game {
             {
                 (vec![], None, None, None, Some(action))
             }
+            (Effect::WoodWorkerTrade, None) => (
+                vec![],
+                None,
+                None,
+                Some(TimingChildEffect::WoodWorkerTrade {
+                    space: self
+                        .wood_worker_trade_space(player, frame.context.operation.event_id)
+                        .ok_or_else(|| invalid("invalid Wood Worker trade"))?
+                        .into(),
+                }),
+                None,
+            ),
             (Effect::LeaveGoodsOnActionSpace { left, reward, .. }, None) => (
                 vec![],
                 None,
@@ -10611,6 +10666,7 @@ impl Game {
                     TimingChildEffect::PawnImprovement { .. } => "pawn-improvement",
                     TimingChildEffect::Place { .. } => "action-space-goods-place",
                     TimingChildEffect::ReplaceOccupation => "occupation-replacement",
+                    TimingChildEffect::WoodWorkerTrade { .. } => "goods-receive",
                     TimingChildEffect::Auction { .. } => "auction",
                     TimingChildEffect::AdmitReservedAdult { .. } => "adult-admission",
                     TimingChildEffect::BuyMail { .. } => "goods-receive",
@@ -10689,6 +10745,15 @@ impl Game {
                         other_player: *other_player,
                     }
                 }
+                TimingChildEffect::WoodWorkerTrade { space } => LifecycleEffect::WoodWorkerTrade {
+                    player,
+                    source: AbilityReceiptSource {
+                        key,
+                        source: binding.source,
+                        trigger_event_id: trigger.event_id,
+                    },
+                    space: space.clone(),
+                },
                 TimingChildEffect::Auction { reservation_id } => LifecycleEffect::AwaitAuction {
                     auction: crate::auctions::Auction::new(*reservation_id),
                 },
@@ -11427,6 +11492,13 @@ impl Game {
                             card: *card,
                         }
                     }
+                    TimingChildEffect::WoodWorkerTrade { space } => {
+                        LifecycleSubject::ActionSpaceGoodsPlacement {
+                            source_card: binding.card(),
+                            goods: goods(&[(Good::Food, 1)]),
+                            space: space.clone(),
+                        }
+                    }
                     TimingChildEffect::Place { goods, space } => {
                         LifecycleSubject::ActionSpaceGoodsPlacement {
                             source_card: binding.card(),
@@ -11980,6 +12052,7 @@ impl Game {
                 | TimingEffect::TakeFirstWorkTurn { .. }
                 | TimingEffect::RevealFutureRoundActions
                 | TimingEffect::ReplaceOccupation
+                | TimingEffect::WoodWorkerTrade { .. }
                 | TimingEffect::Auction
                 | TimingEffect::AdmitReservedAdult { .. }
                 | TimingEffect::BuyMail { .. }
@@ -23929,6 +24002,86 @@ mod tests {
             goods(&[(Good::Food, 1), (Good::Grain, 1)])
         );
         assert_eq!(game.calculate_outcome().scores[0].cards, 2);
+    }
+
+    #[test]
+    fn wood_worker_food_persists_on_the_space_and_can_pay_for_the_next_visit() {
+        let card = CardId::WoodWorker;
+        let space = "major_or_minor";
+        let mut game = fixture(
+            0,
+            [
+                vec![card, CardId::Spices],
+                vec![CardId::GoldenHands],
+                vec![],
+                vec![],
+                vec![],
+            ],
+        );
+        activate(&mut game, 0, card);
+        game.state.players[0].inventory = goods(&[(Good::Food, 1)]);
+        game.state.players[1].inventory.clear();
+        crate::schedule_round_space_for_test(&mut game, space);
+        game.state.spaces.push(round_space(space));
+        let place = |player| Command::Place {
+            player,
+            worker: 0,
+            space: space.into(),
+        };
+        assert!(!game.has_card_opportunity_at(1, space));
+
+        let mut guest = game.clone();
+        guest.state.players[0].guest_workers.push(GuestWorker {
+            use_decision: crate::worker_availability::GuestUseDecision::Accepted,
+            timing: worker_availability::GuestPlacementTiming::Ordinary,
+            round: guest.state.round,
+            space: None,
+        });
+        apply(
+            &mut guest,
+            Command::PlaceGuest {
+                player: 0,
+                guest: 0,
+                space: space.into(),
+            },
+        );
+        extra_card_play_select(&mut guest, CardId::Spices);
+        until(&mut guest, |game| game.state.pending.is_none());
+        assert!(guest.state.wood_worker_food.is_empty());
+
+        apply(&mut game, place(0));
+        extra_card_play_select(&mut game, CardId::Spices);
+        let choice = extra_card_play_offer(&mut game, card);
+        let timing = game.timing_observation().unwrap();
+        assert_eq!(timing.operation.target, "action-use");
+        assert_eq!(timing.boundary, Boundary::After);
+        assert!(game.state.wood_worker_food.is_empty());
+        apply(
+            &mut game,
+            Command::ChooseEffect {
+                player: 0,
+                key: choice,
+            },
+        );
+        finish_retention_take(&mut game);
+        assert_eq!(game.state.players[0].inventory, goods(&[(Good::Wood, 1)]));
+        assert_eq!(game.state.wood_worker_food.get(space), Some(&1));
+
+        game = serde_json::from_value(serde_json::to_value(&game).unwrap()).unwrap();
+        game.state.players[0].workers[0] = None;
+        assert!(game.legal_actions().contains(&place(1)));
+        apply(&mut game, place(1));
+        extra_card_play_select(&mut game, CardId::GoldenHands);
+        finish_retention_take(&mut game);
+        assert!(game.state.wood_worker_food.is_empty());
+        assert!(game.state.players[1].inventory.is_empty());
+        assert!(
+            game.state
+                .card_table
+                .active_owned(1)
+                .unwrap()
+                .contains(&CardId::GoldenHands)
+        );
     }
 
     #[test]

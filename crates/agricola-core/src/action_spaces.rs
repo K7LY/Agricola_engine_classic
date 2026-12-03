@@ -1030,6 +1030,7 @@ impl crate::Game {
             .spaces
             .iter()
             .map(|space| crate::ActionSpaceObservation {
+                wood_worker_food: self.state.wood_worker_food.get(&space.id).copied(),
                 early_access: self.early_round_access(&space.id),
                 id: space.id.clone(),
                 name: space.name.clone(),

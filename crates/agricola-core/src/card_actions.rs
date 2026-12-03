@@ -1679,6 +1679,9 @@ impl Game {
                         !self.granted_card_choices(player, &action).is_empty()
                     })
             })
+            || self
+                .wood_worker_food_projection(player, space)
+                .is_some_and(|projected| projected.has_card_opportunity_at(player, space))
     }
     pub(crate) fn card_choices_at(&self, player: usize, space: &str) -> Vec<Command> {
         self.card_choices_at_with_fee(player, space, self.occupation_fee(player, space))

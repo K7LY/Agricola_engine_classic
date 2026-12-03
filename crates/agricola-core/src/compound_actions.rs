@@ -207,6 +207,9 @@ impl Game {
                     self.farm_work_turn(),
                 )))
             || (space == "sow_and_bake" && !self.begin_bake_candidates(player).is_empty())
+            || self
+                .wood_worker_food_projection(player, space)
+                .is_some_and(|projected| projected.has_farm_action(player, space))
     }
     pub(crate) fn compound_choices(&self, player: usize) -> Vec<Command> {
         let pending = self.state.pending.as_ref().expect("compound choice");

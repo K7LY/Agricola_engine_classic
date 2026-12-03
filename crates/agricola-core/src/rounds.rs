@@ -61,6 +61,13 @@ pub enum LifecycleResult {
         source: AbilityReceiptSource,
         card: CardId,
     },
+    WoodWorkerFood {
+        space: String,
+        food: u32,
+    },
+    WoodWorkerTrade {
+        space: String,
+    },
     ArchivedHandCard {
         source: RuleSource,
     },
@@ -892,6 +899,16 @@ pub(crate) enum LifecycleEffect {
         player: usize,
         source: AbilityReceiptSource,
         card: CardId,
+    },
+    TakeWoodWorkerFood {
+        player: usize,
+        space: String,
+        food: u32,
+    },
+    WoodWorkerTrade {
+        player: usize,
+        source: AbilityReceiptSource,
+        space: String,
     },
     PayLivestockBreeding {
         player: usize,
@@ -4534,6 +4551,22 @@ impl Game {
                     space,
                     goods,
                 });
+            }
+            LifecycleEffect::TakeWoodWorkerFood {
+                player,
+                space,
+                food,
+            } => {
+                self.take_wood_worker_food(player, &space, food, step.event.action_cause)?;
+                step.event.result = Some(LifecycleResult::WoodWorkerFood { space, food });
+            }
+            LifecycleEffect::WoodWorkerTrade {
+                player,
+                source,
+                space,
+            } => {
+                self.buy_wood_worker_stock(player, &source, &space)?;
+                step.event.result = Some(LifecycleResult::WoodWorkerTrade { space });
             }
             LifecycleEffect::ReceiveClaimedFood {
                 player,
