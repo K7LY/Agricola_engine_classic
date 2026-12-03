@@ -1086,6 +1086,7 @@ pub enum AbilityEffect {
     ReturnPriceMarker,
     BuyPriceMarkerStock,
     CollectGrowthFood,
+    CollectTravelingFood,
     ClaimActionSpace,
     AwardEqualSizeLinePoints,
     PlaceRoomMarker {
@@ -4159,6 +4160,7 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
         ),
         CardId::Stockpile => (CardKind::MinorImprovement, goods(&[(Wood, 5)]), 0, 1),
         CardId::EarlyGrain => (CardKind::MinorImprovement, Inventory::new(), 0, 0),
+        CardId::ConArtist => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::Employer => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::Canal => (CardKind::MinorImprovement, Inventory::new(), 2, 0),
         CardId::Bottles => (CardKind::MinorImprovement, Inventory::new(), 0, 4),
@@ -5730,6 +5732,22 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
             a.execution = Execution::Optional;
             a.effect = AbilityEffect::BuyActionAnimals;
             d.abilities.push(a);
+        }
+        CardId::ConArtist => {
+            for selector in [
+                Selector::OtherPlayerActionSpace {
+                    space: "traveling_players",
+                },
+                Selector::OtherPlayerActionBranch {
+                    space: "p5_build_room_or_traveling_players",
+                    branch: ActionBranch::TravelingPlayers,
+                },
+            ] {
+                let mut collect = ability(Target::ActionUse, selector, vec![]);
+                collect.trigger.boundary = Boundary::After;
+                collect.effect = AbilityEffect::CollectTravelingFood;
+                d.abilities.push(collect);
+            }
         }
         CardId::Juggler => {
             let mut a = ability(
@@ -12642,6 +12660,7 @@ pub enum Effect {
     CollectGrowthFood {
         source: CardId,
     },
+    CollectTravelingFood,
     ClaimActionSpace {
         source: CardId,
     },
@@ -15987,6 +16006,7 @@ pub fn trigger_effect(
         }
         AbilityEffect::BuyActionGood { terms } => Effect::BuyActionGood { source: id, terms },
         AbilityEffect::ClaimActionSpace => Effect::ClaimActionSpace { source: id },
+        AbilityEffect::CollectTravelingFood => Effect::CollectTravelingFood,
         AbilityEffect::CollectGrowthFood => {
             if ctx.actor_is_owner
                 || ctx.card_facts.source_uses != 0

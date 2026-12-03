@@ -96,15 +96,15 @@ pub(crate) fn free_converted_ranges(
     free
 }
 impl Game {
-    pub(crate) fn queue_draw_receipt(
+    pub(crate) fn queue_follow_up_receipt(
         &mut self,
         player: usize,
         source: AbilityReceiptSource,
         goods: Inventory,
         from: GoodsSource,
-        draw: &OperationRef,
+        origin: &OperationRef,
     ) -> Result<(), RuleError> {
-        let receive = self.operation("goods-receive", Some(draw.event_id))?;
+        let receive = self.operation("goods-receive", Some(origin.event_id))?;
         let bundle_id = self.allocate_id()?;
         let mut steps = std::collections::VecDeque::new();
         Self::queue_operation(
@@ -133,7 +133,7 @@ impl Game {
             .state
             .lifecycle
             .iter()
-            .position(|s| s.event.operation != *draw)
+            .position(|s| s.event.operation != *origin)
             .unwrap_or(self.state.lifecycle.len());
         for (offset, step) in steps.into_iter().enumerate() {
             self.state.lifecycle.insert(position + offset, step);

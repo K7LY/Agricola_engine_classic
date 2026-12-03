@@ -47,7 +47,7 @@ impl Game {
         } else {
             recipients[0]
         };
-        self.queue_draw_receipt(
+        self.queue_follow_up_receipt(
             recipient,
             source,
             goods(&[(Good::Food, 1)]),

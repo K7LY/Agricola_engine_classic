@@ -74,7 +74,7 @@ impl Game {
         stock.remove(&good);
         self.state.card_random = random;
         self.undo = None;
-        self.queue_draw_receipt(
+        self.queue_follow_up_receipt(
             player,
             source.clone(),
             goods(&[(good, 1)]),

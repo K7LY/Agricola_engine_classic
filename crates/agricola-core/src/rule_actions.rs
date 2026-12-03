@@ -146,6 +146,9 @@ pub enum EffectOption {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum TimingEffect {
+    CollectTravelingFood {
+        payer: usize,
+    },
     EastIndiaCompanyDraw {
         remaining: Inventory,
     },
@@ -1167,6 +1170,9 @@ impl HandBinding {
 }
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum TimingChildEffect {
+    CollectTravelingFood {
+        payer: usize,
+    },
     EastIndiaCompanyDraw,
     PoorhouseDraw,
     BuyMail {
@@ -2642,7 +2648,13 @@ impl Game {
                     .iter()
                     .flat_map(|frame| &frame.suspended_lifecycle),
             )
-            .any(|step| matches!(step.effect, LifecycleEffect::CollectGrowthFood { .. }));
+            .any(|step| {
+                matches!(
+                    step.effect,
+                    LifecycleEffect::CollectGrowthFood { .. }
+                        | LifecycleEffect::CollectTravelingFood { .. }
+                )
+            });
         // Funding conversions cannot reopen unrelated actions before the committed fee settles.
         if self.grain_sale().is_some() || growth_fee_pending {
             return vec![];
@@ -3255,6 +3267,28 @@ impl Game {
             return None;
         }
         self.animal_purchase_physical_budget(player, &self.state.timing_frames.last()?.context)
+    }
+
+    pub(crate) fn traveling_food_fee_active(
+        &self,
+        payer: usize,
+        source: &AbilityReceiptSource,
+    ) -> bool {
+        source.card() == CardId::ConArtist
+            && source.source.user() != payer
+            && self.ability_payment_active(source.source.user(), source)
+            && self.state.timing_frames.last().is_some_and(|frame| {
+                frame.context.actor == Some(payer)
+                    && frame.context.target() == Some(Target::ActionUse)
+                    && frame.context.boundary == Boundary::After
+                    && (frame.context.action_space.as_deref() == Some("traveling_players")
+                        || (frame.context.action_space.as_deref()
+                            == Some("p5_build_room_or_traveling_players")
+                            && frame
+                                .context
+                                .completed_action_branches
+                                .contains(&ActionBranch::TravelingPlayers)))
+            })
     }
 
     pub(crate) fn growth_food_fee_active(
@@ -6608,6 +6642,9 @@ impl Game {
                         }
                     }
                     Effect::HarvestWinterRoom { .. } => TimingEffect::HarvestWinterRoom,
+                    Effect::CollectTravelingFood => TimingEffect::CollectTravelingFood {
+                        payer: frame.context.actor.expect("Traveling Players user"),
+                    },
                     Effect::CollectGrowthFood { .. } => TimingEffect::CollectGrowthFood {
                         payer: frame.context.actor.expect("successful growth actor"),
                     },
@@ -8705,6 +8742,15 @@ impl Game {
                     None,
                 )
             }
+            (Effect::CollectTravelingFood, None) => (
+                vec![],
+                None,
+                None,
+                Some(TimingChildEffect::CollectTravelingFood {
+                    payer: frame.context.actor.expect("Traveling Players user"),
+                }),
+                None,
+            ),
             (Effect::CollectGrowthFood { .. }, None) => (
                 vec![],
                 None,
@@ -10284,7 +10330,8 @@ impl Game {
                     TimingChildEffect::EastIndiaCompanyDraw
                     | TimingChildEffect::PoorhouseDraw
                     | TimingChildEffect::DrawAnimals => "card-random-draw",
-                    TimingChildEffect::CollectGrowthFood { .. } => "goods-receive",
+                    TimingChildEffect::CollectTravelingFood { .. }
+                    | TimingChildEffect::CollectGrowthFood { .. } => "goods-receive",
                     TimingChildEffect::TakeFirstWorkTurn { .. } => "goods-transfer",
                     TimingChildEffect::RevealFutureRounds => "round-cards-request",
                     TimingChildEffect::PlaceCrops { .. } => "crop-place",
@@ -10591,6 +10638,17 @@ impl Game {
                         activation_event_id: binding.activation_event_id(),
                     },
                 },
+                TimingChildEffect::CollectTravelingFood { payer } => {
+                    LifecycleEffect::CollectTravelingFood {
+                        payer: *payer,
+                        source: AbilityReceiptSource {
+                            key,
+                            source: binding.source,
+                            trigger_event_id: trigger.event_id,
+                        },
+                        bundle_id: self.allocate_id()?,
+                    }
+                }
                 TimingChildEffect::CollectGrowthFood { payer } => {
                     LifecycleEffect::CollectGrowthFood {
                         player,
@@ -11019,6 +11077,16 @@ impl Game {
                     | TimingChildEffect::OfferGrainSale
                     | TimingChildEffect::ReplaceOccupation => {
                         unreachable!()
+                    }
+                    TimingChildEffect::CollectTravelingFood { payer } => {
+                        LifecycleSubject::TravelingFoodFee {
+                            payer: *payer,
+                            source: AbilityReceiptSource {
+                                key,
+                                source: binding.source,
+                                trigger_event_id: trigger.event_id,
+                            },
+                        }
                     }
                     TimingChildEffect::CollectGrowthFood { payer } => {
                         LifecycleSubject::GrowthFoodFee {
@@ -11667,6 +11735,7 @@ impl Game {
                 | TimingEffect::ClaimFishingFood { .. }
                 | TimingEffect::ExtraFieldHarvest
                 | TimingEffect::ExtraBreeding { .. }
+                | TimingEffect::CollectTravelingFood { .. }
                 | TimingEffect::CollectGrowthFood { .. }
                 | TimingEffect::TakeFirstWorkTurn { .. }
                 | TimingEffect::RevealFutureRoundActions
@@ -23117,6 +23186,103 @@ mod tests {
                 .lifecycle_trace
                 .iter()
                 .all(|event| !matches!(event.result, Some(LifecycleResult::FamilyGrowth { .. })))
+        );
+    }
+
+    #[test]
+    fn con_artist_collects_another_players_traveling_fee_and_an_independent_food() {
+        let card = CardId::ConArtist;
+        let mut game = fixture(
+            1,
+            [
+                vec![card],
+                vec![CardId::Storyteller],
+                vec![],
+                vec![],
+                vec![],
+            ],
+        );
+        activate(&mut game, 0, card);
+        activate(&mut game, 1, CardId::Storyteller);
+        game.state.players[0].inventory.clear();
+        let space = "p5_build_room_or_traveling_players";
+        apply(
+            &mut game,
+            Command::Place {
+                player: 1,
+                worker: 0,
+                space: space.into(),
+            },
+        );
+        until(&mut game, |game| {
+            game.state
+                .pending
+                .as_ref()
+                .is_some_and(|pending| pending.stage == Stage::ActionChoice)
+        });
+
+        let mut room = game.clone();
+        let build = room.legal_actions().into_iter().find(|command| matches!(command,
+            Command::ChooseFarm { plan: farm::FarmPlan::Build { rooms, .. }, .. } if rooms.len() == 1
+        )).unwrap();
+        apply(&mut room, build);
+        until(&mut room, |game| game.state.pending.is_none());
+        assert!(room.state.players[0].inventory.is_empty());
+
+        game.state.players[1].inventory = goods(&[(Good::Grain, 1)]);
+        apply(&mut game, Command::ChooseTravelingPlayers { player: 1 });
+        let story = extra_card_play_offer(&mut game, CardId::Storyteller);
+        apply(
+            &mut game,
+            Command::ChooseEffect {
+                player: 1,
+                key: story,
+            },
+        );
+        let key = extra_card_play_offer(&mut game, card);
+        assert_eq!(
+            game.timing_observation().unwrap().choices[0].effect,
+            TimingEffect::CollectTravelingFood { payer: 1 }
+        );
+        apply(&mut game, Command::ChooseEffect { player: 0, key });
+
+        until(&mut game, |game| game.card_food_funding_player() == Some(1));
+        let mut unpaid = game.clone();
+        apply(&mut unpaid, Command::Advance);
+        finish_retention_take(&mut unpaid);
+        assert_eq!(unpaid.state.players[0].inventory, goods(&[(Good::Food, 1)]));
+        let payment = Command::ConvertRaw {
+            player: 1,
+            good: Good::Grain,
+            amount: 1,
+        };
+        assert!(game.legal_actions().contains(&payment));
+        apply(&mut game, payment);
+        finish_retention_take(&mut game);
+        assert_eq!(game.state.players[0].inventory, goods(&[(Good::Food, 2)]));
+        assert_eq!(
+            game.state.players[1].inventory,
+            goods(&[(Good::Vegetable, 1)])
+        );
+        let sources: Vec<_> = game
+            .state
+            .lifecycle_trace
+            .iter()
+            .filter_map(|event| match (&event.result, event.boundary) {
+                (Some(LifecycleResult::AbilityReceipt { source, from, .. }), None)
+                    if source.card() == card =>
+                {
+                    Some(from)
+                }
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            sources,
+            [
+                &GoodsSource::PlayerStock { player: 1 },
+                &GoodsSource::GeneralStock
+            ]
         );
     }
 

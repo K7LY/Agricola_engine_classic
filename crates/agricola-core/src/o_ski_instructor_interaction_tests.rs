@@ -712,7 +712,7 @@ fn o_ski_instructor_interaction_cooking_funds_fee_and_blocks_global_growth_durin
             if fee_body(candidate)
                 && candidate.state.players[0].inventory.get(&Good::Food) == Some(&2)
             {
-                assert!(candidate.growth_food_funding_player().is_none());
+                assert!(candidate.card_food_funding_player().is_none());
                 assert!(!candidate.raw_conversion_allowed(0));
             }
             let command = next_command(candidate);

@@ -521,6 +521,10 @@ pub enum LifecycleResult {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum LifecycleSubject {
+    TravelingFoodFee {
+        payer: usize,
+        source: AbilityReceiptSource,
+    },
     EastIndiaCompanyDraw {
         source: RuleSource,
     },
@@ -885,6 +889,11 @@ pub(crate) struct PastureReceiptPlacement {
 }
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) enum LifecycleEffect {
+    CollectTravelingFood {
+        payer: usize,
+        source: AbilityReceiptSource,
+        bundle_id: u64,
+    },
     EastIndiaCompanyDraw {
         source: AbilityReceiptSource,
     },
@@ -1762,7 +1771,7 @@ impl Game {
         // same-owner attempt; a foreign decision's checkpoint stays closed.
         let first_timing_conversion = (self.timing_observation().is_some()
             || self.table_conversion_observation().is_some()
-            || self.growth_food_funding_player() == Some(player))
+            || self.card_food_funding_player() == Some(player))
             && self.undo.is_none();
         let preserves_extra_field_attempt = self.has_in_flight_extra_field_harvest(player)
             && self
@@ -3642,6 +3651,46 @@ impl Game {
                     bonus_points,
                 });
             }
+            LifecycleEffect::CollectTravelingFood {
+                payer,
+                source,
+                bundle_id,
+            } => {
+                if !self.traveling_food_fee_active(payer, &source) {
+                    return Err(RuleError::InvalidDecision(
+                        "Traveling Players fee lost its action".into(),
+                    ));
+                }
+                let player = source.source.user();
+                let paid = u32::from(self.unreserved_action_food(payer) > 0);
+                self.state.players[player]
+                    .inventory
+                    .get(&Good::Food)
+                    .copied()
+                    .unwrap_or(0)
+                    .checked_add(paid + 1)
+                    .ok_or_else(|| {
+                        RuleError::InvalidDecision("Traveling Players receipt overflow".into())
+                    })?;
+                let food = goods(&[(Good::Food, 1)]);
+                if paid > 0 {
+                    farm_actions::pay_inventory(&mut self.state.players[payer].inventory, &food)?;
+                    add_goods(&mut self.state.players[player].inventory, &food);
+                    step.event.result = Some(LifecycleResult::AbilityReceipt {
+                        bundle_id,
+                        source: source.clone(),
+                        from: GoodsSource::PlayerStock { player: payer },
+                        goods: food.clone(),
+                    });
+                }
+                self.queue_follow_up_receipt(
+                    player,
+                    source,
+                    food,
+                    GoodsSource::GeneralStock,
+                    &step.event.operation,
+                )?;
+            }
             LifecycleEffect::CollectGrowthFood {
                 player,
                 payer,
@@ -3771,7 +3820,7 @@ impl Game {
             LifecycleEffect::DrawAnimals { player, source } => {
                 let (drawn, kept) = self.draw_veterinarian(player, &source)?;
                 if let Some(animal) = kept {
-                    self.queue_draw_receipt(
+                    self.queue_follow_up_receipt(
                         player,
                         source.clone(),
                         goods(&[(animal, 1)]),
@@ -6518,24 +6567,31 @@ impl Game {
         }
     }
 
-    pub(crate) fn growth_food_funding_player(&self) -> Option<usize> {
-        let LifecycleEffect::CollectGrowthFood {
-            player,
-            payer,
-            source,
-            ..
-        } = &self.state.lifecycle.front()?.effect
-        else {
-            return None;
-        };
-        (self.growth_food_fee_active(*player, *payer, source)
-            && self.state.players[*payer]
-                .inventory
-                .get(&Good::Food)
-                .copied()
-                .unwrap_or(0)
-                == 0)
-            .then_some(*payer)
+    pub(crate) fn card_food_funding_player(&self) -> Option<usize> {
+        match &self.state.lifecycle.front()?.effect {
+            LifecycleEffect::CollectGrowthFood {
+                player,
+                payer,
+                source,
+                ..
+            } if self.growth_food_fee_active(*player, *payer, source)
+                && self.state.players[*payer]
+                    .inventory
+                    .get(&Good::Food)
+                    .copied()
+                    .unwrap_or(0)
+                    == 0 =>
+            {
+                Some(*payer)
+            }
+            LifecycleEffect::CollectTravelingFood { payer, source, .. }
+                if self.traveling_food_fee_active(*payer, source)
+                    && self.unreserved_action_food(*payer) == 0 =>
+            {
+                Some(*payer)
+            }
+            _ => None,
+        }
     }
 
     pub(crate) fn raw_conversion_allowed(&self, player: usize) -> bool {
@@ -6544,7 +6600,7 @@ impl Game {
         {
             return *owner == player;
         }
-        if let Some(payer) = self.growth_food_funding_player() {
+        if let Some(payer) = self.card_food_funding_player() {
             return payer == player;
         }
         if let Some(offer) = self.table_conversion_observation() {
@@ -6763,7 +6819,7 @@ impl Game {
     }
     pub(crate) fn lifecycle_observation(&self) -> Option<LifecycleObservation> {
         let next = self.state.lifecycle.front()?;
-        let funding_choice = self.growth_food_funding_player().is_some_and(|payer| {
+        let funding_choice = self.card_food_funding_player().is_some_and(|payer| {
             !self.raw_conversion_candidates(payer).is_empty()
                 || self.has_conversion_draft_opportunity(payer)
         });
@@ -6914,7 +6970,7 @@ impl Game {
             actions.extend(self.card_conversion_candidates(player));
             return actions;
         }
-        if let Some(payer) = self.growth_food_funding_player() {
+        if let Some(payer) = self.card_food_funding_player() {
             let mut actions = self.raw_conversion_candidates(payer);
             actions.extend(self.card_conversion_candidates(payer));
             actions.push(Command::Advance);
