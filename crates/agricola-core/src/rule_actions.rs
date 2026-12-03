@@ -21514,6 +21514,61 @@ mod tests {
     }
 
     #[test]
+    fn obedient_brother_pairs_third_and_fourth_family_on_one_action() {
+        let card = CardId::ObedientBrother;
+        let mut game = fixture(0, [vec![card], vec![], vec![], vec![], vec![]]);
+        activate(&mut game, 0, card);
+        game.state.players[0].workers = vec![None; 4];
+        game.state.players[0].guest_workers.push(GuestWorker {
+            timing: worker_availability::GuestPlacementTiming::Ordinary,
+            use_decision: worker_availability::GuestUseDecision::Accepted,
+            round: game.state.round,
+            space: None,
+        });
+        apply(
+            &mut game,
+            Command::PlaceGuest {
+                player: 0,
+                guest: 0,
+                space: "fishing".into(),
+            },
+        );
+        until(&mut game, |g| {
+            g.state.pending.is_none() && g.state.lifecycle.is_empty()
+        });
+        let place = |worker, space: &str| Command::Place {
+            player: 0,
+            worker,
+            space: space.into(),
+        };
+        for (index, destination) in [(0, "forest"), (1, "reed_bank"), (2, "day_laborer")] {
+            game.state.current_player = Some(0);
+            apply(&mut game, place(index, destination));
+            until(&mut game, |g| {
+                g.state.lifecycle.is_empty()
+                    && g.state
+                        .pending
+                        .as_ref()
+                        .is_some_and(|pending| pending.stage == Stage::Handoff)
+            });
+            if index != 2 {
+                assert!(game.person_pair_placement_actions().is_empty());
+                apply(&mut game, Command::Advance);
+            }
+        }
+        let food = game.state.players[0].inventory[&Good::Food];
+        let duplicate = place(3, "day_laborer");
+        assert!(game.person_pair_placement_actions().contains(&duplicate));
+        apply(&mut game, duplicate);
+        until(&mut game, |g| {
+            g.state.pending.is_none() && g.state.lifecycle.is_empty()
+        });
+        assert_eq!(game.state.current_player, Some(1));
+        assert_eq!(game.state.players[0].inventory[&Good::Food], food + 2);
+        assert_eq!(game.space_occupants("day_laborer").len(), 2);
+    }
+
+    #[test]
     fn docker_defers_the_owed_work_turn_without_spending_a_person() {
         let card = CardId::Docker;
         let mut initial = fixture(0, [vec![card], vec![], vec![], vec![], vec![]]);

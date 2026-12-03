@@ -4227,7 +4227,7 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
         CardId::MilkingHand => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::Greenhouse => (CardKind::MinorImprovement, goods(&[(Wood, 2)]), 1, 1),
         CardId::Maid => (CardKind::Occupation, Inventory::new(), 0, 0),
-        CardId::JourneymanThatcher | CardId::Docker => {
+        CardId::JourneymanThatcher | CardId::Docker | CardId::ObedientBrother => {
             (CardKind::Occupation, Inventory::new(), 0, 0)
         }
         CardId::SixthSenseAcademy => (CardKind::MinorImprovement, goods(&[(Food, 2)]), 1, 0),
@@ -10251,7 +10251,7 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
         | CardId::Schoolhouse
         | CardId::Businesswoman
         | CardId::SunriseAdmirer => {}
-        CardId::ClayStarter | CardId::JourneymanThatcher => {}
+        CardId::ClayStarter | CardId::JourneymanThatcher | CardId::ObedientBrother => {}
         _ => unreachable!("definition match above rejects unsupported identities"),
     }
     Ok(d)

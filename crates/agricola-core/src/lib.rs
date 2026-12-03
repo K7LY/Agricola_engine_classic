@@ -2,7 +2,7 @@
 //!
 //! This is deliberately not a complete Agricola engine. Unsupported action
 //! branches remain visible and reject execution. The trace exposes extension
-//! points. Ten majors and 678 handcards execute through explicit effects;
+//! points. Ten majors and 679 handcards execute through explicit effects;
 //! the remaining physical cards are dealt but reject unsupported play.
 
 use serde::{Deserialize, Serialize};
@@ -2889,7 +2889,15 @@ impl Game {
             .find(|s| s.id == space_id)
             .ok_or_else(|| RuleError::UnknownSpace(space_id.into()))?
             .clone();
-        let placement_permission = self.placement_permission(player, worker, space_id)?;
+        let first_turn = match completion {
+            PendingCompletion::PersonPairSecond {
+                first_work_turn_event_id,
+                ..
+            } => Some(first_work_turn_event_id),
+            _ => None,
+        };
+        let placement_permission =
+            self.placement_permission_after_pair_origin(player, worker, space_id, first_turn)?;
         let action_space_fee = self.action_space_fee(player, space_id)?;
         if self.marked_empty_accumulation(player, &space)
             && !self.marked_space_bake_available(player, space_id)
@@ -3129,8 +3137,20 @@ impl Game {
             }
             Stage::WorkerPlaceBody => {
                 self.require_available_person(pending.player, pending.worker)?;
-                if let PendingCompletion::PersonPairSecond { source, .. } = pending.completion {
-                    if source.user() != pending.player {
+                if let PendingCompletion::PersonPairSecond {
+                    source,
+                    first_work_turn_event_id,
+                    ..
+                } = pending.completion
+                {
+                    if source.user() != pending.player
+                        || (source.card() == CardId::ObedientBrother
+                            && self.obedient_brother_source(
+                                pending.player,
+                                pending.worker,
+                                first_work_turn_event_id,
+                            ) != Some(source))
+                    {
                         return Err(RuleError::InvalidDecision(
                             "person pair source owner changed".into(),
                         ));
@@ -3814,6 +3834,14 @@ impl Game {
     }
 
     fn placement_actions(&self, player: usize) -> Vec<Command> {
+        self.placement_actions_after_pair_origin(player, None)
+    }
+
+    fn placement_actions_after_pair_origin(
+        &self,
+        player: usize,
+        first_turn: Option<u64>,
+    ) -> Vec<Command> {
         let available_workers: Vec<_> = self.state.players[player]
             .people()
             .into_iter()
@@ -3861,7 +3889,10 @@ impl Game {
                     .iter()
                     .copied()
                     .filter(move |&worker| {
-                        self.placement_permission(player, worker, &space.id).is_ok()
+                        self.placement_permission_after_pair_origin(
+                            player, worker, &space.id, first_turn,
+                        )
+                        .is_ok()
                             && (!Self::family_space(&space.id)
                                 || self.can_grow_family_with_person(player, &space.id, worker)
                                 || (space.id == "p5_occupation_or_family_growth"
@@ -3906,22 +3937,28 @@ impl Game {
         let Some((player, first)) = self.person_pair_origin() else {
             return vec![];
         };
-        self.placement_actions(player)
+        let first_turn = self
+            .person_pair_first_turn()
+            .expect("live first person turn");
+        self.placement_actions_after_pair_origin(player, Some(first_turn))
             .into_iter()
             .chain(self.card_worker_placement_actions(player))
             .filter(|command| {
-                let second = match command {
-                    Command::Place { space, .. }
-                    | Command::PlaceGuest { space, .. }
-                    | Command::PlaceReedHut { space, .. } => {
-                        cards::PersonPlacementDestination::ActionSpace(space)
+                use cards::PersonPlacementDestination::{ActionSpace, Card};
+                let (second, worker) = match command {
+                    Command::Place { space, worker, .. } => {
+                        (ActionSpace(space), WorkerRef::Family { index: *worker })
                     }
-                    Command::PlacePersonOnCard { card, .. } => {
-                        cards::PersonPlacementDestination::Card(*card)
+                    Command::PlaceGuest { space, guest, .. } => {
+                        (ActionSpace(space), WorkerRef::Guest { index: *guest })
                     }
+                    Command::PlaceReedHut { space, .. } => (ActionSpace(space), WorkerRef::ReedHut),
+                    Command::PlacePersonOnCard { card, worker, .. } => (Card(*card), *worker),
                     _ => return false,
                 };
-                self.person_pair_source(player, first, second).is_some()
+                self.obedient_brother_source(player, worker, first_turn)
+                    .or_else(|| self.person_pair_source(player, first, second))
+                    .is_some()
             })
             .collect()
     }
@@ -3960,22 +3997,14 @@ impl Game {
             ));
         }
         let (_, first) = self.person_pair_origin().expect("first person turn");
+        let first_work_turn_event_id = self
+            .person_pair_first_turn()
+            .expect("live first person turn");
         let source = self
-            .person_pair_source(player, first, destination)
+            .obedient_brother_source(player, worker, first_work_turn_event_id)
+            .or_else(|| self.person_pair_source(player, first, destination))
             .expect("legal person pair source");
         let checkpoint = self.undo.clone();
-        let first_work_turn_event_id = self
-            .state
-            .pending
-            .as_ref()
-            .map(|pending| pending.work_turn_event_id)
-            .or_else(|| {
-                self.state
-                    .lifecycle
-                    .front()
-                    .map(|step| step.event.operation.event_id)
-            })
-            .expect("first person turn has its work operation");
         let early_turn = self.early_work_turn_player() == Some(player);
         if self.state.pending.is_some() {
             self.advance()?;

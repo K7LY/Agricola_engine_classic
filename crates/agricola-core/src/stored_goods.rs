@@ -691,8 +691,18 @@ impl Game {
                     "paid occupied-space permission changed".into(),
                 ));
             }
-        } else if self.placement_permission(pending.player, pending.worker, &pending.space)?
-            != pending.placement_permission
+        } else if self.placement_permission_after_pair_origin(
+            pending.player,
+            pending.worker,
+            &pending.space,
+            match pending.completion {
+                crate::PendingCompletion::PersonPairSecond {
+                    first_work_turn_event_id,
+                    ..
+                } => Some(first_work_turn_event_id),
+                _ => None,
+            },
+        )? != pending.placement_permission
         {
             return Err(RuleError::InvalidDecision(
                 "stale occupied-space permission".into(),
