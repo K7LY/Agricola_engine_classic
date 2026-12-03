@@ -2734,6 +2734,15 @@ impl Game {
                                 space: None,
                             });
                         }
+                        cards::Effect::ReserveConstructionMaterials { source, ref goods } => {
+                            let source = self.state.card_table.physical_rule_source(pending.player, source)
+                                .filter(|source| source.activation_event_id == source_activation_event_id)
+                                .ok_or_else(|| RuleError::InvalidDecision("stored materials lost their play".into()))?;
+                            self.state.card_animal_states.push(crate::card_animals::CardAnimalState {
+                                source: crate::occupation_sources::RuleSource::Physical { source },
+                                holding: crate::card_animals::CardAnimalHolding::StoredGoods { goods: goods.clone() },
+                            });
+                        }
                         cards::Effect::ReserveGuests { source, ref rounds } => {
                             let source = crate::occupation_sources::RuleSource::Physical {
                                 source: crate::occupation_sources::PhysicalRuleSource {
@@ -3572,7 +3581,7 @@ impl Game {
         self.quote_action_advance_conversion(player, &quote.input, &quote.output)?;
         self.record_pieceworker_conversion(player, &quote.input, &quote.output)?;
         // This inventory debit is the convert body, never a goods-pay operation.
-        farm_actions::pay_inventory(&mut self.state.players[player].inventory, &quote.input)?;
+        self.pay_with_fraudster_materials(player, &quote.input)?;
         add_goods(&mut self.state.players[player].inventory, &quote.output);
         self.record_conversion_usage(source, recipe_index, quote.limit, opportunity_id, units)?;
         Ok(quote)

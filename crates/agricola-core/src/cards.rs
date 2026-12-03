@@ -4329,7 +4329,9 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
         CardId::Caregiver | CardId::TravelAgent | CardId::SeedScatterer => {
             (CardKind::Occupation, Inventory::new(), 0, 0)
         }
-        CardId::SodaProducer => (CardKind::Occupation, Inventory::new(), 0, 0),
+        CardId::SodaProducer | CardId::GoodsFraudster => {
+            (CardKind::Occupation, Inventory::new(), 0, 0)
+        }
         CardId::SixthSenseAcademy => (CardKind::MinorImprovement, goods(&[(Food, 2)]), 1, 0),
         CardId::Archway => (CardKind::MinorImprovement, goods(&[(Clay, 2)]), 0, 4),
         CardId::RiverPort => (CardKind::MinorImprovement, goods(&[(Food, 1)]), 0, 1),
@@ -10484,7 +10486,8 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
         | CardId::Businesswoman
         | CardId::SunriseAdmirer
         | CardId::MasterDetective
-        | CardId::Caregiver => {}
+        | CardId::Caregiver
+        | CardId::GoodsFraudster => {}
         CardId::ClayStarter
         | CardId::JourneymanThatcher
         | CardId::ObedientBrother
@@ -11341,11 +11344,17 @@ pub fn plan_play(
         base,
     } = choice
     {
+        let permitted = match source.card() {
+            CardId::SodaProducer => {
+                is_well_improvement(id) && goods.len() == 1 && goods.contains_key(&Good::Stone)
+            }
+            CardId::GoodsFraudster => goods.keys().copied().all(is_building_resource),
+            _ => false,
+        };
         if !ctx.owned_cards.contains(&source.card())
-            || source.card() != CardId::SodaProducer
-            || !is_well_improvement(id)
-            || goods.len() != 1
-            || goods.get(&Good::Stone).copied().unwrap_or(0) == 0
+            || !permitted
+            || goods.is_empty()
+            || goods.values().any(|&amount| amount == 0)
         {
             return Err(CardError::InvalidCostChoice);
         }
@@ -13415,6 +13424,10 @@ pub enum Effect {
         source: CardId,
         rounds: Vec<u8>,
     },
+    ReserveConstructionMaterials {
+        source: CardId,
+        goods: Inventory,
+    },
     CreateGuest {
         source: CardId,
         round: u8,
@@ -14005,6 +14018,17 @@ pub fn on_play_with_facts(
         return Ok(vec![Effect::CreateRoomResidentGuest {
             source: id,
             round: round + 1,
+        }]);
+    }
+    if id == CardId::GoodsFraudster {
+        return Ok(vec![Effect::ReserveConstructionMaterials {
+            source: id,
+            goods: goods(&[
+                (Good::Wood, 2),
+                (Good::Clay, 2),
+                (Good::Reed, 1),
+                (Good::Stone, 1),
+            ]),
         }]);
     }
     if id == CardId::Caregiver {

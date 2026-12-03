@@ -5234,6 +5234,17 @@ impl Game {
         } else {
             &self.state.players[owner].inventory
         };
+        let payment_stock = ability
+            .is_some_and(|ability| {
+                matches!(
+                    ability.effect,
+                    cards::AbilityEffect::PayThenReceive { .. }
+                        | cards::AbilityEffect::ChoosePayOrReceive { .. }
+                        | cards::AbilityEffect::Convert { .. }
+                )
+            })
+            .then(|| self.fraudster_materials_stock(owner, inventory));
+        let inventory = payment_stock.as_deref().unwrap_or(inventory);
         let opportunist_facts = if card == CardId::Opportunist {
             self.opportunist_trigger_facts(owner, context)
         } else {
@@ -21576,6 +21587,115 @@ mod tests {
         assert!(game.state.players[0].inventory.is_empty());
         assert_eq!(game.state.card_table.occupation_count(0).unwrap(), 0);
         assert!(game.state.card_table.hand(1).unwrap().contains(&card));
+    }
+
+    #[test]
+    fn goods_fraudster_funds_a_real_build_and_charges_only_unspent_materials() {
+        let card = CardId::GoodsFraudster;
+        let mut game = fixture(
+            0,
+            [vec![card, CardId::Turner], vec![], vec![], vec![], vec![]],
+        );
+        activate(&mut game, 0, CardId::Turner);
+        game.state.players[0].inventory = goods(&[(Good::Food, 20)]);
+        apply(
+            &mut game,
+            Command::Place {
+                player: 0,
+                worker: 0,
+                space: "occupation".into(),
+            },
+        );
+        let play = Command::ChooseCard {
+            player: 0,
+            card,
+            cost: CostChoice::Resources,
+        };
+        until(&mut game, |g| g.legal_actions().contains(&play));
+        apply(&mut game, play);
+        until(&mut game, |g| {
+            g.state.pending.is_none() && g.state.lifecycle.is_empty()
+        });
+        let source = game.state.card_table.rule_source(0, card).unwrap();
+        assert_eq!(
+            game.stored_materials(source).unwrap().values().sum::<u32>(),
+            6
+        );
+        assert!(!game.state.players[0].inventory.contains_key(&Good::Wood));
+        game.state.current_player = Some(0);
+        let mut convert = game.clone();
+        let food_before_conversion = convert.state.players[0].inventory[&Good::Food];
+        apply(
+            &mut convert,
+            Command::ConvertCard {
+                player: 0,
+                card: CardId::Turner,
+                recipe_index: 0,
+                units: 1,
+            },
+        );
+        until(&mut convert, |g| g.state.lifecycle.is_empty());
+        assert_eq!(convert.stored_materials(source).unwrap()[&Good::Wood], 1);
+        assert_eq!(
+            convert.state.players[0].inventory[&Good::Food],
+            food_before_conversion + 1
+        );
+
+        apply(
+            &mut game,
+            Command::Place {
+                player: 0,
+                worker: 1,
+                space: "build_rooms_or_stables".into(),
+            },
+        );
+        until(&mut game, |g| {
+            g.state.lifecycle.is_empty()
+                && g.state
+                    .pending
+                    .as_ref()
+                    .is_some_and(|p| p.stage == Stage::ActionChoice)
+        });
+        let build = game.legal_actions().into_iter().find(|command| matches!(command,
+            Command::ChooseFarm { plan: crate::farm::FarmPlan::Build { rooms, stables }, .. }
+                if rooms.is_empty() && stables.len() == 1
+        )).unwrap();
+        apply(&mut game, build);
+        for _ in 0..80 {
+            if game.state.pending.is_none() && game.state.lifecycle.is_empty() {
+                break;
+            }
+            let step = game
+                .recommend()
+                .expect("Fraudster construction continuation");
+            apply(&mut game, step);
+        }
+        assert_eq!(game.state.players[0].farm.stables().len(), 1);
+        let remaining = goods(&[(Good::Clay, 2), (Good::Reed, 1), (Good::Stone, 1)]);
+        assert_eq!(game.stored_materials(source), Some(&remaining));
+        for player in &mut game.state.players {
+            for worker in &mut player.workers {
+                if worker.is_none() {
+                    *worker = Some("fixture".into());
+                }
+            }
+        }
+        game.state.round = 4;
+        game.state.phase = Phase::WorkPhaseComplete;
+        game.state.current_player = None;
+        for _ in 0..400 {
+            if game.stored_materials(source).is_none() {
+                break;
+            }
+            let step = game.recommend().expect("Fraudster harvest continuation");
+            apply(&mut game, step);
+        }
+        assert!(game.stored_materials(source).is_none());
+        assert_eq!(game.state.players[0].begging, 4);
+        assert!(game.state.lifecycle_trace.iter().any(|event| matches!(&event.result,
+            Some(LifecycleResult::FraudsterSettlement { source: settled, forfeited, begging: 4 })
+                if *settled == source && forfeited == &remaining
+        )));
     }
 
     #[test]

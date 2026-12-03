@@ -212,6 +212,7 @@ impl Game {
             return true;
         }
         let actor = &self.state.players[player];
+        let stock = self.fraudster_materials_stock(player, &actor.inventory);
         let progress = ActionProgress::initial(space);
         let has_simple_plan = self
             .simple_farm_plans(player)
@@ -221,17 +222,15 @@ impl Game {
             .any(|plan| {
                 self.farm_cost_choices(player, &actor.farm, plan, None)
                     .iter()
-                    .any(|choice| {
-                        self.farm_choice_affordable(player, &actor.inventory, choice, None)
-                    })
+                    .any(|choice| self.farm_choice_affordable(player, &stock, choice, None))
             });
         has_simple_plan
             || (matches!(space, "sow_and_bake" | "plow_and_sow")
-                && self.has_legal_sow_plan(player, &actor.inventory, None))
+                && self.has_legal_sow_plan(player, &stock, None))
             || (space == "fences"
                 && actor.farm.has_legal_fence_plan(self.fence_piece_budget(
                     player,
-                    &actor.inventory,
+                    &stock,
                     None,
                     self.farm_work_turn(),
                 )))

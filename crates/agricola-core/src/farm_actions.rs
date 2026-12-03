@@ -708,6 +708,8 @@ impl Game {
         action: &cards::GrantedAction,
         stock: &Inventory,
     ) -> Vec<FarmChoice> {
+        let available = self.fraudster_materials_stock(player, stock);
+        let stock = available.as_ref();
         if matches!(
             action.base_action(),
             cards::GrantedAction::CopyExtension { .. }
@@ -1493,7 +1495,9 @@ impl Game {
             truncated: true,
             room_cost_choices,
             wood_substitutions,
-            inventory: self.state.players[viewer].inventory.clone(),
+            inventory: self
+                .fraudster_materials_stock(viewer, &self.state.players[viewer].inventory)
+                .into_owned(),
         })
     }
     fn compact_payment_candidates(
@@ -2604,18 +2608,19 @@ impl Game {
             return vec![];
         }
         let actor = &self.state.players[player];
+        let stock = self.fraudster_materials_stock(player, &actor.inventory);
         let mut plans = self.simple_farm_plans(player);
         plans.extend(self.upgraded_plow_plans(player, space));
         if space == "build_rooms_or_stables" {
             plans.retain(|plan| !matches!(plan, FarmPlan::Build { .. }));
         }
         if matches!(space, "sow_and_bake" | "plow_and_sow") {
-            plans.extend(self.legal_sow_plans(player, &actor.inventory, None));
+            plans.extend(self.legal_sow_plans(player, &stock, None));
         }
         if matches!(space, "fences" | "renovate_then_fences") {
             plans.extend(actor.farm.legal_fence_plans(self.fence_piece_budget(
                 player,
-                &actor.inventory,
+                &stock,
                 None,
                 self.farm_work_turn(),
             )));
@@ -2633,8 +2638,7 @@ impl Game {
                 | cards::GrantedAction::PlowOneOf { .. }
                 | cards::GrantedAction::PlowThenSowGrain
                 | cards::GrantedAction::SowGrainInNewField { .. } => {
-                    plans =
-                        self.granted_farm_candidates_for_stock(player, action, &actor.inventory);
+                    plans = self.granted_farm_candidates_for_stock(player, action, &stock);
                 }
                 cards::GrantedAction::CopyExtension { .. } => {
                     plans.retain(|plan| !matches!(plan, FarmPlan::Build { .. }));
@@ -2643,17 +2647,12 @@ impl Game {
                 | cards::GrantedAction::RotateCrops { .. }
                 | cards::GrantedAction::SowReducedGrain
                 | cards::GrantedAction::SowFiveYearPlan => {
-                    plans.extend(self.granted_farm_candidates_for_stock(
-                        player,
-                        action,
-                        &actor.inventory,
-                    ));
+                    plans.extend(self.granted_farm_candidates_for_stock(player, action, &stock));
                 }
                 cards::GrantedAction::SplitPastures { .. }
                 | cards::GrantedAction::BuildUpToTwoStables { .. }
                 | cards::GrantedAction::FenceSingleSpaceOnly => {
-                    plans =
-                        self.granted_farm_candidates_for_stock(player, action, &actor.inventory);
+                    plans = self.granted_farm_candidates_for_stock(player, action, &stock);
                 }
                 cards::GrantedAction::Fence
                 | cards::GrantedAction::FenceAfterAction
@@ -2662,7 +2661,7 @@ impl Game {
                 | cards::GrantedAction::FenceNewStable { .. } => {
                     plans.extend(actor.farm.legal_fence_plans(self.fence_piece_budget(
                         player,
-                        &actor.inventory,
+                        &stock,
                         Some(action),
                         self.farm_work_turn(),
                     )));
@@ -2688,7 +2687,7 @@ impl Game {
                 )
             })
         {
-            choices.extend(self.build_choices(player, &actor.inventory));
+            choices.extend(self.build_choices(player, &stock));
         }
         if let Some(action) = granted
             && matches!(
@@ -2696,11 +2695,7 @@ impl Game {
                 cards::GrantedAction::CopyExtension { .. }
             )
         {
-            choices.extend(self.copy_extension_farm_choices_for_stock(
-                player,
-                action,
-                &actor.inventory,
-            ));
+            choices.extend(self.copy_extension_farm_choices_for_stock(player, action, &stock));
         }
         let choices: Vec<_> = choices
             .into_iter()
@@ -2727,7 +2722,7 @@ impl Game {
                         |p| p.progress.allows_farm(plan),
                     )
             })
-            .filter(|choice| self.farm_choice_affordable(player, &actor.inventory, choice, granted))
+            .filter(|choice| self.farm_choice_affordable(player, &stock, choice, granted))
             .collect();
         if self
             .state
@@ -2737,12 +2732,11 @@ impl Game {
         {
             return choices;
         }
-        let limit =
-            if self.compact_payment_candidates(player, &actor.farm, &actor.inventory, granted) {
-                4
-            } else {
-                64
-            };
+        let limit = if self.compact_payment_candidates(player, &actor.farm, &stock, granted) {
+            4
+        } else {
+            64
+        };
         let mut build_counts = std::collections::BTreeMap::new();
         let mut fence_counts = std::collections::BTreeMap::new();
         choices
@@ -2896,7 +2890,9 @@ impl Game {
             self.stored_reed_payment(player, &room_costs, renovation_cost, &full_cost)?;
         }
         let mut farm = self.state.players[player].farm.clone();
-        let mut stock = self.state.players[player].inventory.clone();
+        let mut stock = self
+            .fraudster_materials_stock(player, &self.state.players[player].inventory)
+            .into_owned();
         let mut village_school_available = self
             .village_school_source(player, Some(&pending), None)
             .is_some();
@@ -3156,13 +3152,9 @@ impl Game {
             .stored_reed_payment(player, &fact.room_costs, fact.renovation_cost, &cost)
             .ok()?;
         let personal = pelt_roof::personal_cost(cost.clone(), stored_reed).ok()?;
-        if !affordable(&actor.inventory, &personal)
-            && !self.village_school_projected_farm_cost(
-                player,
-                &fact.plan,
-                &actor.inventory,
-                &personal,
-            )
+        let stock = self.fraudster_materials_stock(player, &actor.inventory);
+        if !affordable(&stock, &personal)
+            && !self.village_school_projected_farm_cost(player, &fact.plan, &stock, &personal)
         {
             return None;
         }
@@ -3332,7 +3324,7 @@ impl Game {
                         ));
                     }
                     let personal = pelt_roof::personal_cost(cost.clone(), stored_reed)?;
-                    pay_inventory(&mut self.state.players[pending.player].inventory, &personal)?;
+                    self.pay_with_fraudster_materials(pending.player, &personal)?;
                     if let Some(payment) = stored_reed {
                         self.pay_stored_reed(pending.player, payment)?;
                     }
@@ -3417,10 +3409,7 @@ impl Game {
                             | FarmPlan::SowWithSmallholder { .. }
                             | FarmPlan::SowWithScarecrow { .. }
                     ) {
-                        pay_inventory(
-                            &mut self.state.players[pending.player].inventory,
-                            &fact.cost,
-                        )?;
+                        self.pay_with_fraudster_materials(pending.player, &fact.cost)?;
                     }
                     pending.progress.complete_farm(&fact.plan);
                     // These are normal action-space subactions only. Granted

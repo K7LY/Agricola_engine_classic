@@ -4,6 +4,97 @@ use crate::occupation_sources::RuleSource;
 use crate::*;
 
 impl Game {
+    fn fraudster_payment(&self, player: usize, cost: &Inventory) -> Option<CardMaterialPayment> {
+        let source = self
+            .state
+            .card_table
+            .rule_source(player, CardId::GoodsFraudster)?;
+        let stock = self.stored_materials(source)?;
+        let goods = cost
+            .iter()
+            .filter_map(|(good, amount)| {
+                let amount = stock.get(good).copied().unwrap_or(0).min(*amount);
+                (amount > 0).then_some((*good, amount))
+            })
+            .collect::<Inventory>();
+        (!goods.is_empty()).then_some(CardMaterialPayment { source, goods })
+    }
+
+    pub(crate) fn fraudster_materials_stock<'a>(
+        &self,
+        player: usize,
+        personal: &'a Inventory,
+    ) -> std::borrow::Cow<'a, Inventory> {
+        let Some(stock) = self
+            .state
+            .card_table
+            .rule_source(player, CardId::GoodsFraudster)
+            .and_then(|source| self.stored_materials(source))
+            .filter(|stock| !stock.is_empty())
+        else {
+            return std::borrow::Cow::Borrowed(personal);
+        };
+        let mut available = personal.clone();
+        for (&good, &amount) in stock {
+            let current = available.entry(good).or_default();
+            *current = current.saturating_add(amount);
+        }
+        std::borrow::Cow::Owned(available)
+    }
+
+    pub(crate) fn split_fraudster_materials(
+        &self,
+        player: usize,
+        cost: &Inventory,
+    ) -> (Inventory, Option<CardMaterialPayment>) {
+        let mut personal = cost.clone();
+        let contribution = self.fraudster_payment(player, cost);
+        if let Some(payment) = &contribution {
+            crate::farm_actions::pay_inventory(&mut personal, &payment.goods)
+                .expect("contribution is bounded by the cost");
+        }
+        (personal, contribution)
+    }
+
+    pub(crate) fn pay_with_fraudster_materials(
+        &mut self,
+        player: usize,
+        cost: &Inventory,
+    ) -> Result<(), RuleError> {
+        let (personal, contribution) = self.split_fraudster_materials(player, cost);
+        crate::farm_actions::pay_inventory(&mut self.state.players[player].inventory, &personal)?;
+        if let Some(payment) = contribution {
+            self.pay_card_materials(player, &payment)?;
+        }
+        Ok(())
+    }
+
+    pub(crate) fn settle_fraudster_materials(
+        &mut self,
+        source: RuleSource,
+    ) -> Result<(Inventory, u32), RuleError> {
+        let Some(index) = self
+            .state
+            .card_animal_states
+            .iter()
+            .position(|state| state.source == source)
+        else {
+            return Err(RuleError::InvalidDecision(
+                "Goods Fraudster lacks its pending stock".into(),
+            ));
+        };
+        let crate::card_animals::CardAnimalHolding::StoredGoods { goods } =
+            self.state.card_animal_states.remove(index).holding
+        else {
+            return Err(RuleError::InvalidDecision(
+                "Goods Fraudster has mismatched stock".into(),
+            ));
+        };
+        let penalty = goods.values().sum();
+        self.receive_begging(source.user(), crate::begging::BeggingOrigin::Other, penalty)?;
+        Ok((goods, penalty))
+    }
+
     pub(crate) fn stored_materials(&self, source: RuleSource) -> Option<&Inventory> {
         self.state
             .card_animal_states
@@ -59,6 +150,47 @@ impl Game {
         card: CardId,
         choices: &mut Vec<CostChoice>,
     ) {
+        self.extend_soda_choices(player, card, choices);
+        let Some(source) = self
+            .state
+            .card_table
+            .rule_source(player, CardId::GoodsFraudster)
+        else {
+            return;
+        };
+        if self
+            .stored_materials(source)
+            .is_none_or(Inventory::is_empty)
+        {
+            return;
+        }
+        let extras = choices
+            .iter()
+            .filter_map(|base| {
+                let quote = self
+                    .state
+                    .card_table
+                    .plan_play_with_conditions_and_cost(
+                        player,
+                        card,
+                        base.clone(),
+                        self.card_play_conditions_for(player, card, None),
+                        Inventory::new(),
+                        self.state.round,
+                    )
+                    .ok()?;
+                let payment = self.fraudster_payment(player, &quote.quote().pay)?;
+                Some(CostChoice::CardMaterials {
+                    source,
+                    goods: payment.goods,
+                    base: Box::new(base.clone()),
+                })
+            })
+            .collect::<Vec<_>>();
+        choices.extend(extras);
+    }
+
+    fn extend_soda_choices(&self, player: usize, card: CardId, choices: &mut Vec<CostChoice>) {
         if !cards::is_well_improvement(card) {
             return;
         }

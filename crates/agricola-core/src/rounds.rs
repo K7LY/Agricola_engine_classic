@@ -435,6 +435,11 @@ pub enum LifecycleResult {
     HideRound {
         space: String,
     },
+    FraudsterSettlement {
+        source: RuleSource,
+        forfeited: Inventory,
+        begging: u32,
+    },
     Replenishment {
         added: BTreeMap<String, Inventory>,
     },
@@ -1489,6 +1494,9 @@ pub(crate) enum LifecycleEffect {
         source: crate::action_spaces::CardActionSpaceRef,
     },
     HideDetectiveRound,
+    SettleFraudsterMaterials {
+        source: RuleSource,
+    },
     HarvestCrop {
         player: usize,
         source: CropStackRef,
@@ -2614,6 +2622,23 @@ impl Game {
                 ));
             }
             Self::queue_boundary(&mut queue, Phase::Harvest, r, &breeding, Boundary::End);
+            let fraudster_stock = self
+                .state
+                .card_animal_states
+                .iter()
+                .find(|holding| holding.source.card() == CardId::GoodsFraudster)
+                .map(|holding| holding.source);
+            if let Some(source) = fraudster_stock {
+                let operation = self.operation("settle-material-stock", Some(harvest.event_id))?;
+                queue.push_back(LifecycleStep::new(
+                    Phase::Harvest,
+                    r,
+                    &operation,
+                    None,
+                    Some(source.user()),
+                    LifecycleEffect::SettleFraudsterMaterials { source },
+                ));
+            }
             Self::queue_boundary(&mut queue, Phase::Harvest, r, &harvest, Boundary::End);
         }
         queue.push_back(LifecycleStep::new(
@@ -5235,7 +5260,7 @@ impl Game {
                 }
                 let oak = self.validate_oak_payment(player, &source, &goods)?;
                 let stored_crop = self.validate_crop_storage_payment(player, &source, &goods)?;
-                farm_actions::pay_inventory(&mut self.state.players[player].inventory, &paid)?;
+                self.pay_with_fraudster_materials(player, &paid)?;
                 if stored_crop || oak {
                     self.record_source_use(source.use_key(), None)?;
                 }
@@ -5417,6 +5442,14 @@ impl Game {
             }
             LifecycleEffect::RevealDetectiveRound { source } => {
                 step.event.result = Some(self.reveal_detective_round(source)?);
+            }
+            LifecycleEffect::SettleFraudsterMaterials { source } => {
+                let (forfeited, begging) = self.settle_fraudster_materials(source)?;
+                step.event.result = Some(LifecycleResult::FraudsterSettlement {
+                    source,
+                    forfeited,
+                    begging,
+                });
             }
             LifecycleEffect::HideDetectiveRound => {
                 step.event.result = self
@@ -5910,7 +5943,8 @@ impl Game {
                 let mut available = self.conversion_input_stock(player);
                 crate::farm_actions::pay_inventory(&mut available, &input)?;
                 let mut converted_inventory = self.state.players[player].inventory.clone();
-                crate::farm_actions::pay_inventory(&mut converted_inventory, &input)?;
+                let (personal, materials) = self.split_fraudster_materials(player, &input);
+                crate::farm_actions::pay_inventory(&mut converted_inventory, &personal)?;
                 for (&good, &amount) in &output {
                     converted_inventory
                         .get(&good)
@@ -5922,6 +5956,9 @@ impl Game {
                         })?;
                 }
                 add_goods(&mut converted_inventory, &output);
+                if let Some(payment) = &materials {
+                    self.pay_card_materials(player, payment)?;
+                }
                 self.state.players[player].inventory = converted_inventory;
                 let animal_input = crate::animal_actions::has_animals(&input);
                 let animal_output = crate::animal_actions::has_animals(&output);
@@ -6692,7 +6729,8 @@ impl Game {
                 available.insert(Good::Grain, grain);
             }
         }
-        available
+        self.fraudster_materials_stock(player, &available)
+            .into_owned()
     }
     pub(crate) fn consume_terminal_animals(&mut self, player: usize, removed: &Inventory) {
         if let Some(protected) = self
