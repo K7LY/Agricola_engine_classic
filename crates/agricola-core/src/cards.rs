@@ -2677,6 +2677,8 @@ pub enum RoomCostChoice {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct HouseCostPlan {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub spars: Option<SparsReed>,
     pub reed: ReedCostPlan,
     pub frame: Option<FrameMaterial>,
     pub construction_discount: Option<Good>,
@@ -2785,6 +2787,20 @@ pub(crate) fn wood_replacement_choices(
     }
     choices
 }
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SparsReed {
+    One,
+    Two,
+}
+impl SparsReed {
+    fn amount(self) -> u32 {
+        match self {
+            Self::One => 1,
+            Self::Two => 2,
+        }
+    }
+}
 impl ReedCostPlan {
     pub(crate) fn stored_reed(self) -> u32 {
         match self {
@@ -2803,7 +2819,8 @@ impl RoomCostChoice {
 }
 impl HouseCostPlan {
     pub(crate) fn is_ordinary(self) -> bool {
-        self.reed == ReedCostPlan::Ordinary
+        self.spars.is_none()
+            && self.reed == ReedCostPlan::Ordinary
             && self.frame.is_none()
             && self.construction_discount.is_none()
             && self.contractor_resource.is_none()
@@ -3079,6 +3096,20 @@ fn quote_house_cost(
         }
         cost = substitute_inventory_resource(cost, resource, Good::Food, None)?;
     }
+    if let Some(waiver) = plan.and_then(|p| p.spars) {
+        if !owned.contains(&CardId::Spars) {
+            return Err(CardError::InvalidCostChoice);
+        }
+        let reed = cost
+            .get_mut(&Good::Reed)
+            .ok_or(CardError::InvalidCostChoice)?;
+        *reed = reed
+            .checked_sub(waiver.amount())
+            .ok_or(CardError::InvalidCostChoice)?;
+        if *reed == 0 {
+            cost.remove(&Good::Reed);
+        }
+    }
     if plan
         .is_some_and(|plan| plan.reed.stored_reed() > cost.get(&Good::Reed).copied().unwrap_or(0))
     {
@@ -3168,6 +3199,7 @@ fn house_cost_plans_with_room_discount(
         for frame in [None, Some(FrameMaterial::Clay), Some(FrameMaterial::Stone)] {
             for &designer in &designers {
                 let plan = HouseCostPlan {
+                    spars: None,
                     reed,
                     frame,
                     designer,
@@ -3189,6 +3221,7 @@ fn house_cost_plans_with_room_discount(
         for choice in choices {
             let cost = quote_house_cost(base.clone(), operation, choice, owned, room_discount)?;
             let mut plan = choice.unwrap_or(HouseCostPlan {
+                spars: None,
                 reed: ReedCostPlan::Ordinary,
                 frame: None,
                 construction_discount: None,
@@ -3204,6 +3237,28 @@ fn house_cost_plans_with_room_discount(
                 if let Ok(cost) =
                     quote_house_cost(base.clone(), operation, Some(plan), owned, room_discount)
                     && costs.insert((cost, plan.reed.stored_reed()))
+                {
+                    plans.push(Some(plan));
+                }
+            }
+        }
+    }
+    if owned.contains(&CardId::Spars) {
+        let mut waived_costs = std::collections::BTreeSet::new();
+        for ordinary in plans.clone() {
+            let mut plan = ordinary.unwrap_or(HouseCostPlan {
+                spars: None,
+                reed: ReedCostPlan::Ordinary,
+                frame: None,
+                designer: None,
+                contractor_resource: None,
+                construction_discount: None,
+            });
+            for waiver in [SparsReed::One, SparsReed::Two] {
+                plan.spars = Some(waiver);
+                if let Ok(cost) =
+                    quote_house_cost(base.clone(), operation, Some(plan), owned, room_discount)
+                    && waived_costs.insert((cost, plan.reed.stored_reed()))
                 {
                     plans.push(Some(plan));
                 }
@@ -3755,6 +3810,7 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
             0,
             1,
         ),
+        CardId::Spars => (CardKind::MinorImprovement, Inventory::new(), 0, 0),
         CardId::Retirement => (CardKind::MinorImprovement, Inventory::new(), 1, 1),
         CardId::AngryDuck | CardId::LandscapeDesign => {
             (CardKind::MinorImprovement, Inventory::new(), 0, 0)
@@ -7767,7 +7823,7 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
                 thresholds: &[1, 2, 3, 5, 8],
             },
         }),
-        CardId::Professor => {}
+        CardId::Professor | CardId::Spars => {}
         CardId::Retirement => {
             let mut food = ability(Target::Round, Selector::Owner, vec![gain(Food, 1)]);
             food.trigger.boundary = Boundary::Start;
@@ -20497,6 +20553,7 @@ mod tests {
             CardId::FrameBuilder,
         ];
         let plan = |reed, frame| HouseCostPlan {
+            spars: None,
             reed,
             frame,
             construction_discount: None,
@@ -20684,6 +20741,7 @@ mod tests {
     fn alpha_contractor_substitutes_one_resource_in_rooms_renovations_and_major_improvements() {
         let owner = &[CardId::Contractor];
         let choose = |base| HouseCostPlan {
+            spars: None,
             reed: ReedCostPlan::Ordinary,
             frame: None,
             construction_discount: None,

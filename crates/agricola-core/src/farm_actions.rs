@@ -1022,6 +1022,7 @@ impl Game {
                     cards::RoomCostChoice::Ordinary => (
                         None,
                         cards::HouseCostPlan {
+                            spars: None,
                             designer: None,
                             reed: cards::ReedCostPlan::Ordinary,
                             frame: None,
@@ -1032,6 +1033,7 @@ impl Game {
                     cards::RoomCostChoice::Card { card } => (
                         Some(card),
                         cards::HouseCostPlan {
+                            spars: None,
                             designer: None,
                             reed: cards::ReedCostPlan::Ordinary,
                             frame: None,
@@ -1211,6 +1213,7 @@ impl Game {
                                 return vec![ordinary];
                             }
                             let mut selected = ordinary.unwrap_or(cards::HouseCostPlan {
+                                spars: None,
                                 designer: None,
                                 reed: cards::ReedCostPlan::Ordinary,
                                 frame: None,
@@ -3869,6 +3872,7 @@ mod tests {
 
     fn clay_roof_substitution(amount: u32) -> cards::HouseCostPlan {
         cards::HouseCostPlan {
+            spars: None,
             construction_discount: None,
             contractor_resource: None,
             designer: None,
@@ -3919,6 +3923,7 @@ mod tests {
                     },
                 );
                 let substitutions = cards::HouseCostPlan {
+                    spars: None,
                     designer: None,
                     construction_discount: None,
                     contractor_resource: None,
@@ -4393,6 +4398,82 @@ mod tests {
                 .farm_choices(0, "renovate_then_improvement")
                 .iter()
                 .any(|c| c.plan == direct)
+        );
+    }
+
+    #[test]
+    fn pi_spars_scores_each_completed_room_or_renovation_and_only_waives_required_reed() {
+        use cards::SparsReed;
+        let select = |waiver| cards::HouseCostPlan {
+            spars: Some(waiver),
+            reed: cards::ReedCostPlan::Ordinary,
+            frame: None,
+            construction_discount: None,
+            contractor_resource: None,
+            designer: None,
+        };
+        let space = "build_rooms_or_stables";
+        let mut game = cost_reduction_fixture(
+            goods(&[(Good::Wood, 10), (Good::Reed, 1)]),
+            &[CardId::Spars],
+        );
+        start(&mut game, space);
+        let command = Command::ChooseFarm {
+            player: 0,
+            plan: FarmPlan::Build {
+                rooms: vec![CellId::new(2, 0).unwrap(), CellId::new(2, 1).unwrap()],
+                stables: vec![],
+            },
+            room_costs: [SparsReed::One, SparsReed::Two]
+                .map(|w| cards::RoomCostChoice::Modified {
+                    base_card: None,
+                    substitutions: select(w),
+                })
+                .to_vec(),
+            renovation_cost: None,
+            wood_substitution: None,
+            wood_carver: None,
+            decline_hedge_keeper: false,
+            construction_payment: None,
+        };
+        game.apply("build", command).unwrap();
+        finish(&mut game);
+        assert_eq!(game.state.players[0].farm.room_count(), 4);
+        assert!(game.state.players[0].inventory.is_empty());
+        assert_eq!(game.calculate_outcome().scores[0].cards, -2);
+
+        let space = "renovate_then_improvement";
+        let mut game = cost_reduction_fixture(goods(&[(Good::Clay, 2)]), &[CardId::Spars]);
+        crate::set_current_round_space_for_test(&mut game, space);
+        start(&mut game, space);
+        let command = |w| Command::ChooseFarm {
+            player: 0,
+            plan: FarmPlan::Renovate {
+                route: crate::farm::RenovationRoute::NextMaterial,
+            },
+            room_costs: vec![],
+            renovation_cost: Some(select(w)),
+            wood_substitution: None,
+            wood_carver: None,
+            decline_hedge_keeper: false,
+            construction_payment: None,
+        };
+        assert!(!game.legal_actions().contains(&command(SparsReed::Two)));
+        assert!(game.legal_actions().contains(&command(SparsReed::One)));
+        game.apply("renovate", command(SparsReed::One)).unwrap();
+        finish(&mut game);
+        assert_eq!(game.state.players[0].farm.material(), HouseMaterial::Clay);
+        assert_eq!(game.calculate_outcome().scores[0].cards, -1);
+        let mut no_reed = select(SparsReed::One);
+        no_reed.reed = cards::ReedCostPlan::Collector;
+        assert!(
+            cards::quote_renovation_cost(
+                goods(&[(Good::Clay, 2), (Good::Reed, 1)]),
+                HouseMaterial::Clay,
+                Some(no_reed),
+                &[CardId::Spars, CardId::BrushwoodCollector]
+            )
+            .is_err()
         );
     }
 
@@ -5748,6 +5829,7 @@ mod tests {
                         plan: plan.clone(),
                         room_costs: vec![],
                         renovation_cost: Some(cards::HouseCostPlan {
+                            spars: None,
                             construction_discount: None,
                             contractor_resource: None,
                             designer: None,
