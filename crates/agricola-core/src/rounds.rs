@@ -765,6 +765,9 @@ pub enum LifecycleSubject {
     VirtuousFenceTransfer {
         source: AbilityReceiptSource,
     },
+    PlantSupplyGrain {
+        source: AbilityReceiptSource,
+    },
     UnicycleRoad {
         source: AbilityReceiptSource,
         road: crate::board_layout::RoadChoice,
@@ -1244,6 +1247,9 @@ pub(crate) enum LifecycleEffect {
     },
     ServeHashWithFries {
         source: crate::card_table::CardPlayHistory,
+    },
+    PlantSupplyGrain {
+        source: AbilityReceiptSource,
     },
     BuildUnicycleRoad {
         source: AbilityReceiptSource,
@@ -5486,6 +5492,47 @@ impl Game {
                     recipient,
                     goods: payment,
                 });
+            }
+            LifecycleEffect::PlantSupplyGrain { source } => {
+                let player = source.source.user();
+                let active = self
+                    .in_flight_ability_operation(&source)
+                    .is_some_and(|operation| operation.target == "action-use");
+                if source.card() != CardId::Boatswain
+                    || !active
+                    || self.state.pending.as_ref().is_none_or(|pending| {
+                        pending.player != player
+                            || pending.space != "fishing"
+                            || pending.action_event_id != source.trigger_event_id
+                    })
+                {
+                    return Err(RuleError::InvalidDecision(
+                        "lost Boatswain Fishing grounds".into(),
+                    ));
+                }
+                let actor = &mut self.state.players[player];
+                let before = actor.farm.clone();
+                let mut after = before.clone();
+                let stacks = after
+                    .plant_supply_grain()
+                    .map_err(|error| RuleError::InvalidFarmPlan(error.to_string()))?;
+                let result = LifecycleResult::CropPlacement {
+                    source,
+                    stacks,
+                    amount: 1,
+                    before: Box::new(before),
+                    after: Box::new(after.clone()),
+                    before_card_crops: Box::new(actor.card_crops.clone()),
+                    after_card_crops: Box::new(actor.card_crops.clone()),
+                };
+                actor.farm = after;
+                if let Some(next) = self.state.lifecycle.iter_mut().find(|queued| {
+                    queued.event.operation == step.event.operation
+                        && queued.event.boundary == Some(Boundary::After)
+                }) {
+                    next.event.result = Some(result.clone());
+                }
+                step.event.result = Some(result);
             }
             LifecycleEffect::PlaceCrops {
                 player,

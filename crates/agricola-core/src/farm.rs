@@ -2894,15 +2894,11 @@ impl Farm {
                         || (mixed_field == Some(cell)
                             && matches!(stacks.as_slice(), [stack] if stack.crop.companion() == Some(planting.crop))) =>
                 {
-                    let id = CropStackId(next_stack_id);
-                    next_stack_id = next_stack_id
-                        .checked_add(1)
-                        .ok_or_else(|| invalid("crop stack IDs exhausted"))?;
-                    stacks.push(CropStack {
-                        id,
-                        crop: planting.crop,
-                        count: base.initial_count(planting.crop),
-                    });
+                    stacks.push(create_crop_stack(
+                        &mut next_stack_id,
+                        planting.crop,
+                        base.initial_count(planting.crop),
+                    )?);
                     add(&mut cost, planting.crop.good(), 1);
                 }
                 Cell::Field { stacks, .. } if resow => {
@@ -2930,26 +2926,40 @@ impl Farm {
             next.0.next_stack_id = next_stack_id;
         }
         if let Some(cell) = scarecrow {
-            let id = CropStackId(next.0.next_stack_id);
-            next.0.next_stack_id = next
-                .0
-                .next_stack_id
-                .checked_add(1)
-                .ok_or_else(|| invalid("crop stack IDs exhausted"))?;
+            let new = create_crop_stack(
+                &mut next.0.next_stack_id,
+                Crop::Grain,
+                base.initial_count(Crop::Grain),
+            )?;
             let Cell::Field { stacks, .. } = next.cell_mut(cell) else {
                 unreachable!("validated field")
             };
-            stacks.push(CropStack {
-                id,
-                crop: Crop::Grain,
-                count: base.initial_count(Crop::Grain),
-            });
+            stacks.push(new);
             add(&mut cost, Good::Grain, 1);
             add(&mut cost, Good::Wood, 1);
         }
         self.validate_poppy_transition(&mut next)?;
         Ok((next, cost))
     }
+    pub(crate) fn plant_supply_grain(&mut self) -> Result<Vec<crate::CropStackRef>, FarmError> {
+        self.empty_fields()
+            .into_iter()
+            .map(|cell| {
+                let new = create_crop_stack(&mut self.0.next_stack_id, Crop::Grain, 1)?;
+                let Cell::Field { id: field, stacks } = self.cell_mut(cell) else {
+                    unreachable!("empty field was enumerated")
+                };
+                let reference = crate::CropStackRef::Farm {
+                    cell,
+                    field: *field,
+                    stack: new.id,
+                };
+                stacks.push(new);
+                Ok(reference)
+            })
+            .collect()
+    }
+
     /// Removes one crop from each occupied field; the resolver owns the receive
     /// events. Depleted stacks disappear while the field identity remains.
     pub fn harvest_fields(&mut self) -> Inventory {
@@ -3570,6 +3580,14 @@ fn boundary_edges(cells: &BTreeSet<CellId>) -> BTreeSet<EdgeId> {
 fn affordable_inventory(stock: &Inventory, cost: &Inventory) -> bool {
     cost.iter()
         .all(|(good, amount)| stock.get(good).copied().unwrap_or(0) >= *amount)
+}
+
+fn create_crop_stack(next_id: &mut u64, crop: Crop, count: u32) -> Result<CropStack, FarmError> {
+    let id = CropStackId(*next_id);
+    *next_id = next_id
+        .checked_add(1)
+        .ok_or_else(|| invalid("crop stack IDs exhausted"))?;
+    Ok(CropStack { id, crop, count })
 }
 
 fn add(stock: &mut Inventory, good: Good, amount: u32) {

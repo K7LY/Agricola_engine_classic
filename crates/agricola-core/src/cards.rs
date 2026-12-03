@@ -1190,11 +1190,13 @@ pub enum ConversionStoreRule {
     BasinWood,
     PeltFood,
     BirdcageFood,
+    CabbageClay,
 }
 impl ConversionStoreRule {
     pub fn good(self) -> Good {
         match self {
             Self::BasinWood => Good::Wood,
+            Self::CabbageClay => Good::Clay,
             Self::PeltFood | Self::BirdcageFood => Good::Food,
         }
     }
@@ -1239,6 +1241,7 @@ pub enum AbilityEffect {
     },
     ReturnRoundFence,
     RetainOneAnimalOrResource,
+    PlantSupplyGrain,
     BankOneStone,
     RowToFishing,
     MoveToBothy,
@@ -5721,7 +5724,7 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
         CardId::Priest => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::Recluse => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::Necklace => (CardKind::MinorImprovement, goods(&[(Stone, 1)]), 1, 0),
-        CardId::Musketeer | CardId::UnicycleDriver => {
+        CardId::Boatswain | CardId::CabbageLover | CardId::Musketeer | CardId::UnicycleDriver => {
             (CardKind::Occupation, Inventory::new(), 0, 0)
         }
         CardId::AnimalWelfarist
@@ -6866,6 +6869,16 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
             baking.execution = Execution::Optional;
             baking.effect = AbilityEffect::BakeOpportunity;
             d.abilities.push(baking);
+        }
+        CardId::Boatswain => {
+            let mut grain = ability(
+                Target::ActionUse,
+                Selector::OwnerActionSpace { space: "fishing" },
+                vec![],
+            );
+            grain.execution = Execution::Optional;
+            grain.effect = AbilityEffect::PlantSupplyGrain;
+            d.abilities.push(grain);
         }
         CardId::FishermansApprentice => d.abilities.push(granted_action_ability(
             Target::ActionUse,
@@ -12834,6 +12847,20 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
             a.effect = AbilityEffect::StoreSheepConversionFood;
             d.abilities.push(a);
         }
+        CardId::CabbageLover => {
+            let rule = ConversionStoreRule::CabbageClay;
+            d.modifiers.push(Modifier::EndScore {
+                rule: EndScoreRule::StoredConversionGoods { rule },
+            });
+            let mut store = ability(
+                Target::GoodsConvert,
+                Selector::OwnerGoodToFoodConversion { good: Vegetable },
+                vec![],
+            );
+            store.execution = Execution::Optional;
+            store.effect = AbilityEffect::StoreConversionGoods { rule };
+            d.abilities.push(store);
+        }
         CardId::BasinMaker | CardId::Pelts => {
             let rule = if id == CardId::BasinMaker {
                 ConversionStoreRule::BasinWood
@@ -17004,6 +17031,7 @@ fn end_score_points(
                 .unwrap_or(0);
             match rule {
                 ConversionStoreRule::PeltFood | ConversionStoreRule::BirdcageFood => count,
+                ConversionStoreRule::CabbageClay => count.min(5),
                 ConversionStoreRule::BasinWood => {
                     count - [1, 4, 7, 10].into_iter().filter(|n| *n <= count).count() as u32
                 }
@@ -17886,6 +17914,7 @@ pub enum Effect {
         space: String,
     },
     ScheduleTowheadGrowth,
+    PlantSupplyGrain,
     RowToFishing,
     MoveToBothy,
     CollectDisasterDues,
@@ -18715,6 +18744,12 @@ pub fn on_play_with_facts(
         return Ok(vec![Effect::Receive {
             source: id,
             goods: goods(&[(Good::Wood, 2)]),
+        }]);
+    }
+    if id == CardId::CabbageLover {
+        return Ok(vec![Effect::Receive {
+            source: id,
+            goods: goods(&[(Good::Vegetable, 1)]),
         }]);
     }
     if id == CardId::GlassesMaker {
@@ -22351,6 +22386,7 @@ pub fn trigger_effect(
         AbilityEffect::HarvestOneField => Effect::HarvestOneField,
         AbilityEffect::MoveBadgerMarker => Effect::MoveBadgerMarker,
         AbilityEffect::BuildUnicycleRoad => Effect::BuildUnicycleRoad,
+        AbilityEffect::PlantSupplyGrain => Effect::PlantSupplyGrain,
         AbilityEffect::HarvestWinterRoom => Effect::HarvestWinterRoom { source: id },
         AbilityEffect::ExtraFieldHarvest => Effect::ExtraFieldHarvest { source: id },
         AbilityEffect::HarvestOtherGrainField => Effect::HarvestOtherGrainField { source: id },
@@ -23588,6 +23624,9 @@ pub fn trigger_effect(
             let good = rule.good();
             let credit = match rule {
                 ConversionStoreRule::BirdcageFood => 1,
+                ConversionStoreRule::CabbageClay => {
+                    ctx.food_conversion_input(Good::Vegetable, false)
+                }
                 ConversionStoreRule::BasinWood => ctx
                     .unallocated_converted_animals(id, Good::Boar)
                     .saturating_mul(2),

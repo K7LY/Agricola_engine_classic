@@ -281,6 +281,9 @@ pub enum TimingEffect {
     TakeBoardResource {
         choices: Vec<crate::matched_accumulation::AccumulationChoice>,
     },
+    PlantSupplyGrain {
+        fields: Vec<crate::farm::CellId>,
+    },
     BuildUnicycleRoad {
         roads: Vec<crate::board_layout::RoadChoice>,
     },
@@ -1572,6 +1575,7 @@ enum TimingChildEffect {
     VirtuousFenceTransfer {
         change: VirtuousFenceChange,
     },
+    PlantSupplyGrain,
     BuildUnicycleRoad {
         road: crate::board_layout::RoadChoice,
     },
@@ -6926,6 +6930,9 @@ impl Game {
                     Effect::HarvestOneField => self.garden_harvest_crops(owner).next().is_some(),
                     Effect::MoveBadgerMarker => !self.badger_move_spaces(owner).is_empty(),
                     Effect::BuildUnicycleRoad => !self.unicycle_road_choices(owner).is_empty(),
+                    Effect::PlantSupplyGrain => {
+                        !self.state.players[owner].farm.empty_fields().is_empty()
+                    }
                     Effect::HarvestWinterRoom { .. } => self.winter_room_source(owner).is_some(),
                     Effect::ClaimMinerStone { .. } => {
                         source.is_some_and(|source| !self.miner_stone_spaces(source).is_empty())
@@ -8931,6 +8938,9 @@ impl Game {
                             ),
                         }
                     }
+                    Effect::PlantSupplyGrain => TimingEffect::PlantSupplyGrain {
+                        fields: self.state.players[candidate.owner].farm.empty_fields(),
+                    },
                     Effect::HarvestOneField => TimingEffect::HarvestOneField {
                         crops: self.garden_harvest_crops(candidate.owner).collect(),
                     },
@@ -12838,6 +12848,13 @@ impl Game {
                     None,
                 )
             }
+            (Effect::PlantSupplyGrain, None) => (
+                vec![],
+                None,
+                None,
+                Some(TimingChildEffect::PlantSupplyGrain),
+                None,
+            ),
             (Effect::BuildUnicycleRoad, Some(EffectOption::BuildUnicycleRoad { road }))
                 if self.unicycle_road_choices(player).contains(road) =>
             {
@@ -15199,6 +15216,7 @@ impl Game {
                     TimingChildEffect::HarvestOneField { .. } => "harvest-one-field",
                     TimingChildEffect::MoveBadgerMarker { .. } => "action-space-marker-move",
                     TimingChildEffect::BuildUnicycleRoad { .. } => "action-road-build",
+                    TimingChildEffect::PlantSupplyGrain => "crop-place",
                     TimingChildEffect::OfferPaidBake { .. } => "paid-bake-offer",
                     TimingChildEffect::RevealNextRoundForOwner => "round-card-reveal",
                     TimingChildEffect::RevealFutureRounds => "round-cards-request",
@@ -15643,6 +15661,13 @@ impl Game {
                         trigger_event_id: trigger.event_id,
                     },
                     crop: *crop,
+                },
+                TimingChildEffect::PlantSupplyGrain => LifecycleEffect::PlantSupplyGrain {
+                    source: AbilityReceiptSource {
+                        key,
+                        source: binding.source,
+                        trigger_event_id: trigger.event_id,
+                    },
                 },
                 TimingChildEffect::BuildUnicycleRoad { road } => {
                     LifecycleEffect::BuildUnicycleRoad {
@@ -16435,6 +16460,13 @@ impl Game {
                     TimingChildEffect::HarvestOneField { crop } => {
                         LifecycleSubject::CropStack { source: *crop }
                     }
+                    TimingChildEffect::PlantSupplyGrain => LifecycleSubject::PlantSupplyGrain {
+                        source: AbilityReceiptSource {
+                            key,
+                            source: binding.source,
+                            trigger_event_id: trigger.event_id,
+                        },
+                    },
                     TimingChildEffect::BuildUnicycleRoad { road } => {
                         LifecycleSubject::UnicycleRoad {
                             source: AbilityReceiptSource {
@@ -17267,6 +17299,7 @@ impl Game {
                 | TimingEffect::RedeemConvertedAnimals { .. }
                 | TimingEffect::StoreAllConvertedAnimals { .. }
                 | TimingEffect::HarvestWinterRoom
+                | TimingEffect::PlantSupplyGrain { .. }
                 | TimingEffect::DivertActionSpaceGoods { .. }
                 | TimingEffect::ClaimFishingFood { .. }
                 | TimingEffect::HouseBoatFishing { .. }
