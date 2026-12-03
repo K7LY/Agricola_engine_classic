@@ -7827,6 +7827,118 @@ mod tests {
     }
 
     #[test]
+    fn wa_beer_table_pays_with_harvested_grain_and_feeds_only_the_other_players() {
+        let card = CardId::BeerTable;
+        let mut game = work_end_fixture(4, 0);
+        game.state.card_table =
+            crate::card_table::CardTable::new([vec![card], vec![], vec![], vec![], vec![]])
+                .unwrap();
+        let stock = goods(&[(Good::Wood, 2)]);
+        let conditions = crate::card_table::CardPlayConditions {
+            occupation_food_cost: None,
+            farm: cards::FarmFacts {
+                planted_grain: 1,
+                ..Default::default()
+            },
+            owner_on_fishing: false,
+        };
+        assert!(
+            game.state
+                .card_table
+                .prepare_play_with_conditions(
+                    0,
+                    card,
+                    &stock,
+                    cards::CostChoice::Resources,
+                    conditions,
+                    4,
+                )
+                .is_err()
+        );
+        let prepared = game
+            .state
+            .card_table
+            .prepare_play(0, card, &stock, cards::CostChoice::Resources, None, 4)
+            .unwrap();
+        let activation = game.allocate_id().unwrap();
+        game.state
+            .card_table
+            .commit_play(prepared, activation)
+            .unwrap();
+        let cell = crate::farm::CellId::new(2, 0).unwrap();
+        let actor = &mut game.state.players[0];
+        actor.inventory.remove(&Good::Grain);
+        actor.farm = actor
+            .farm
+            .plan(crate::farm::FarmPlan::Plow {
+                source: crate::PlowSource::Ordinary,
+                cells: vec![cell],
+            })
+            .unwrap()
+            .0
+            .plan(crate::farm::FarmPlan::Sow {
+                plantings: vec![crate::farm::Planting {
+                    site: cell.into(),
+                    crop: crate::farm::Crop::Grain,
+                }],
+            })
+            .unwrap()
+            .0;
+        let food_before: [u32; PLAYER_COUNT] = std::array::from_fn(|player| {
+            game.state.players[player]
+                .inventory
+                .get(&Good::Food)
+                .copied()
+                .unwrap_or(0)
+        });
+        run_until(&mut game, "beer-table-offer", |game| {
+            game.timing_observation().is_some_and(|window| {
+                window
+                    .choices
+                    .iter()
+                    .any(|choice| choice.source_card == card)
+            })
+        });
+        let window = game.timing_observation().unwrap();
+        assert_eq!(window.boundary, Boundary::End);
+        assert_eq!(window.operation.target, "harvest-field");
+        assert_eq!(game.state.players[0].inventory[&Good::Grain], 1);
+        let key = window
+            .choices
+            .iter()
+            .find(|choice| choice.source_card == card)
+            .unwrap()
+            .key;
+        let option = crate::rule_actions::EffectOption::PayThenReceive {
+            cost: goods(&[(Good::Grain, 1)]),
+            goods: Inventory::new(),
+        };
+        game.apply(
+            "beer-table-pay",
+            Command::ChooseEffectOption {
+                player: 0,
+                key,
+                option,
+            },
+        )
+        .unwrap();
+        run_until(&mut game, "beer-table-complete", |game| {
+            game.calculate_outcome().scores[0].cards == 2
+        });
+        assert_eq!(game.state.players[0].inventory.get(&Good::Grain), None);
+        for (player, food) in food_before.into_iter().enumerate() {
+            assert_eq!(
+                game.state.players[player]
+                    .inventory
+                    .get(&Good::Food)
+                    .copied()
+                    .unwrap_or(0),
+                food + u32::from(player != 0)
+            );
+        }
+    }
+
+    #[test]
     fn crop_rotator_resows_cash_crop_after_its_final_points_harvest() {
         let cash = CardId::CashCrop;
         let rotator = CardId::CropRotator;

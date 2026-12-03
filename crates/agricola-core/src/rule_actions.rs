@@ -225,6 +225,8 @@ pub enum TimingEffect {
     PayForPointsWithGoods {
         costs: Vec<Inventory>,
         points: u32,
+        #[serde(default, skip_serializing_if = "Inventory::is_empty")]
+        other_receipt: Inventory,
     },
     ChooseCropBonus {
         stacks: Vec<CropStackRef>,
@@ -7161,9 +7163,16 @@ impl Game {
                     Effect::ExchangeNurseryReed { .. } => TimingEffect::ExchangeNurseryReed {
                         options: self.reed_nursery_payments(candidate.owner),
                     },
-                    Effect::PayForPointsWithGoods { costs, points, .. } => {
-                        TimingEffect::PayForPointsWithGoods { costs, points }
-                    }
+                    Effect::PayForPointsWithGoods {
+                        costs,
+                        points,
+                        other_receipt,
+                        ..
+                    } => TimingEffect::PayForPointsWithGoods {
+                        costs,
+                        points,
+                        other_receipt,
+                    },
                     Effect::PlaceRoomMarker {
                         material, rooms, ..
                     } => TimingEffect::PlaceRoomMarker { material, rooms },
@@ -9992,22 +10001,44 @@ impl Game {
                 None,
             ),
             (
-                Effect::PayForPointsWithGoods { costs, points, .. },
+                Effect::PayForPointsWithGoods {
+                    costs,
+                    points,
+                    other_receipt,
+                    ..
+                },
                 Some(EffectOption::PayThenReceive {
                     cost,
                     goods: output,
                 }),
-            ) if output.is_empty() && costs.contains(cost) => (
-                vec![],
-                None,
-                None,
-                Some(TimingChildEffect::Convert {
-                    bonus_points: points,
-                    input: cost.clone(),
-                    output: Inventory::new(),
-                }),
-                None,
-            ),
+            ) if output.is_empty() && costs.contains(cost) => {
+                if other_receipt.is_empty() {
+                    (
+                        vec![],
+                        None,
+                        None,
+                        Some(TimingChildEffect::Convert {
+                            bonus_points: points,
+                            input: cost.clone(),
+                            output: Inventory::new(),
+                        }),
+                        None,
+                    )
+                } else {
+                    (
+                        (0..PLAYER_COUNT)
+                            .filter(|&recipient| recipient != player)
+                            .map(|recipient| (recipient, other_receipt.clone()))
+                            .collect(),
+                        Some(cost.clone()),
+                        None,
+                        Some(TimingChildEffect::AwardPoints {
+                            bonus_points: points,
+                        }),
+                        None,
+                    )
+                }
+            }
             (Effect::PayForTwins { .. }, None) => {
                 (vec![], Some(goods(&[(Good::Food, 3)])), None, None, None)
             }

@@ -123,6 +123,7 @@ pub enum Prerequisite {
     NoInventoryGood {
         good: Good,
     },
+    NoOwnedGrain,
     InventoryGood {
         good: Good,
         minimum: u32,
@@ -1061,6 +1062,8 @@ pub enum AbilityEffect {
     PayForPointsWithGoods {
         costs: Vec<Inventory>,
         points: u32,
+        #[serde(skip_serializing_if = "Inventory::is_empty")]
+        other_receipt: Inventory,
     },
     ExchangeNurseryReed,
     ChooseCropBonus {
@@ -3658,6 +3661,7 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
         CardId::Environmentalist => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::Magnate => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::AnimalHolder => (CardKind::Occupation, Inventory::new(), 0, 0),
+        CardId::BeerTable => (CardKind::MinorImprovement, goods(&[(Wood, 2)]), 0, 0),
         CardId::BeerMuseum => (
             CardKind::MinorImprovement,
             goods(&[(Wood, 2), (Clay, 2)]),
@@ -4998,6 +5002,7 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
             payment.effect = AbilityEffect::PayForPointsWithGoods {
                 costs: vec![goods(&[(Sheep, 1)])],
                 points: 1,
+                other_receipt: Inventory::new(),
             };
             d.abilities.push(payment);
         }
@@ -7965,6 +7970,7 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
                     .map(|good| goods(&[(Grain, 1), (good, 1)]))
                     .collect(),
                 points: 3,
+                other_receipt: Inventory::new(),
             };
             d.abilities.push(bonus);
         }
@@ -9487,6 +9493,19 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
                 }],
             ));
         }
+        CardId::BeerTable => {
+            d.prerequisite = Prerequisite::NoOwnedGrain;
+            let mut a = ability(Target::HarvestField, Selector::Owner, vec![]);
+            a.trigger.boundary = Boundary::End;
+            a.limit = Limit::OncePerFullHarvest;
+            a.execution = Execution::Optional;
+            a.effect = AbilityEffect::PayForPointsWithGoods {
+                costs: vec![goods(&[(Grain, 1)])],
+                points: 2,
+                other_receipt: goods(&[(Food, 1)]),
+            };
+            d.abilities.push(a);
+        }
         CardId::BeerMuseum => {
             d.prerequisite = Prerequisite::OwnedGrain { minimum: 2 };
             let mut conversion = inventory_recipe(
@@ -10970,6 +10989,7 @@ pub fn plan_play(
         Prerequisite::VacantFamilyRoom => None,
         Prerequisite::None => None,
         Prerequisite::NoInventoryGood { .. }
+        | Prerequisite::NoOwnedGrain
         | Prerequisite::InventoryGood { .. }
         | Prerequisite::OwnedGrain { .. } => None,
         Prerequisite::NoOccupations if prerequisite_occupations > 0 => {
@@ -11420,23 +11440,27 @@ pub(crate) fn validate_play_stock(
         ctx.inventory,
         &required_play_stock(id, ctx.round, ctx.farm, &quote.pay)?,
     )?;
-    if let Prerequisite::NoInventoryGood { good } = card(id)?.prerequisite
-        && ctx.inventory.get(&good).copied().unwrap_or(0) > 0
-    {
-        return Err(CardError::PrerequisiteNotMet);
-    }
-    if let Prerequisite::InventoryGood { good, minimum } = card(id)?.prerequisite
-        && ctx.inventory.get(&good).copied().unwrap_or(0) < minimum
-    {
-        return Err(CardError::PrerequisiteNotMet);
-    }
-    if let Prerequisite::OwnedGrain { minimum } = card(id)?.prerequisite
-        && u64::from(ctx.inventory.get(&Good::Grain).copied().unwrap_or(0))
+    let prerequisite = card(id)?.prerequisite;
+    let amount = |good| ctx.inventory.get(&good).copied().unwrap_or(0);
+    let owned_grain = || {
+        u64::from(amount(Good::Grain))
             + u64::from(ctx.farm.planted_grain)
             + u64::from(ctx.farm.card_planted_grain)
-            < u64::from(minimum)
-    {
-        return Err(CardError::PrerequisiteNotMet);
+    };
+    match prerequisite {
+        Prerequisite::NoInventoryGood { good } if amount(good) > 0 => {
+            return Err(CardError::PrerequisiteNotMet);
+        }
+        Prerequisite::InventoryGood { good, minimum } if amount(good) < minimum => {
+            return Err(CardError::PrerequisiteNotMet);
+        }
+        Prerequisite::OwnedGrain { minimum } if owned_grain() < u64::from(minimum) => {
+            return Err(CardError::PrerequisiteNotMet);
+        }
+        Prerequisite::NoOwnedGrain if owned_grain() > 0 => {
+            return Err(CardError::PrerequisiteNotMet);
+        }
+        _ => {}
     }
     Ok(())
 }
@@ -12844,6 +12868,7 @@ pub enum Effect {
         source: CardId,
         costs: Vec<Inventory>,
         points: u32,
+        other_receipt: Inventory,
     },
     ExchangeNurseryReed {
         source: CardId,
@@ -16703,7 +16728,11 @@ pub fn trigger_effect(
             }
         }
         AbilityEffect::ExchangeNurseryReed => Effect::ExchangeNurseryReed { source: id },
-        AbilityEffect::PayForPointsWithGoods { costs, points } => {
+        AbilityEffect::PayForPointsWithGoods {
+            costs,
+            points,
+            other_receipt,
+        } => {
             let costs = costs
                 .into_iter()
                 .filter(|cost| affordable(ctx.owner_inventory, cost).is_ok())
@@ -16715,6 +16744,7 @@ pub fn trigger_effect(
                 source: id,
                 costs,
                 points,
+                other_receipt,
             }
         }
         AbilityEffect::PayForBornFamilyPoints { good, retroactive } => {
