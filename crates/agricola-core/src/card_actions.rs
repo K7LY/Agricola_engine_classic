@@ -5551,6 +5551,71 @@ mod tests {
     }
 
     #[test]
+    fn nl_farmers_daughter_schedules_evens_on_clay_renovation_or_earlier_stone_house() {
+        let mut game = fixture();
+        let daughter = CardId::FarmersDaughter;
+        game.state.round = 10;
+        game.state.card_table =
+            CardTable::new([vec![daughter], vec![], vec![], vec![], vec![]]).unwrap();
+        let collect = |game: &Game| {
+            game.state
+                .card_table
+                .reservations()
+                .map(|reservation| (reservation.round, reservation.goods.clone()))
+                .collect::<Vec<_>>()
+        };
+        let expected = vec![
+            (12, goods(&[(Good::Grain, 1)])),
+            (14, goods(&[(Good::Grain, 1)])),
+        ];
+        let mut stone = game.clone();
+        for _ in 0..2 {
+            stone.state.players[0].farm = stone.state.players[0]
+                .farm
+                .plan(FarmPlan::Renovate {
+                    route: farm::RenovationRoute::NextMaterial,
+                })
+                .unwrap()
+                .0;
+        }
+        acquire_at(&mut stone, "occupation", daughter, CostChoice::Resources);
+        assert_eq!(collect(&stone), expected);
+
+        activate_from_hand(&mut game, daughter);
+        assert!(collect(&game).is_empty());
+        let space = "renovate_then_improvement";
+        crate::set_current_round_space_for_test(&mut game, space);
+        apply(
+            &mut game,
+            Command::Place {
+                player: 0,
+                worker: 0,
+                space: space.into(),
+            },
+        );
+        let is_renovation = |command: &Command| {
+            matches!(
+                command,
+                Command::ChooseFarm {
+                    plan: FarmPlan::Renovate { .. },
+                    ..
+                }
+            )
+        };
+        run_until(&mut game, |game| {
+            game.legal_actions().iter().any(is_renovation)
+        });
+        let renovate = game
+            .legal_actions()
+            .into_iter()
+            .find(is_renovation)
+            .unwrap();
+        apply(&mut game, renovate);
+        run_until(&mut game, |game| game.state.pending.is_none());
+        assert_eq!(collect(&game), expected);
+    }
+
+    #[test]
     fn gamma_silo_girl_reserves_the_remaining_calendar_when_played_in_a_stone_house() {
         let mut game = fixture();
         let girl = CardId::SiloGirl;
