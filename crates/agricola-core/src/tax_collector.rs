@@ -2,6 +2,14 @@ use super::*;
 
 impl Game {
     pub(crate) fn completed_card_payment(&self, operation: u64) -> Option<&Inventory> {
+        self.completed_card_play(operation)
+            .map(|(_, fact)| &fact.payment)
+    }
+
+    pub(crate) fn completed_card_play(
+        &self,
+        operation: u64,
+    ) -> Option<(usize, &crate::card_actions::CardPlayFact)> {
         self.state.trace.iter().find_map(|entry| {
             (entry.stage == Stage::CardBody
                 && entry
@@ -11,7 +19,7 @@ impl Game {
             .then_some(entry.card.as_ref())
             .flatten()
             .filter(|fact| fact.result.is_some())
-            .map(|fact| &fact.payment)
+            .map(|fact| (entry.actor, fact))
         })
     }
 

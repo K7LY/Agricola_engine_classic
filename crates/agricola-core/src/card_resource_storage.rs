@@ -172,6 +172,7 @@ impl Game {
                     | CardId::SodaProducer
                     | CardId::GoodsFraudster
                     | CardId::Workaholic
+                    | CardId::GoodFriend
             ) && self.state.card_table.rule_source_live(state.source)
             {
                 stored.insert(

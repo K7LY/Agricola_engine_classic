@@ -6235,6 +6235,8 @@ impl Game {
                     owner_occupation_play_ordinal: (card == CardId::ImmigrantsSon)
                         .then(|| self.occupation_play_ordinal(owner, context.operation.event_id))
                         .flatten(),
+                    good_friend_materials: source.filter(|_| card == CardId::GoodFriend)
+                        .map_or_else(Vec::new, |source| self.good_friend_materials(source, operation_event_id)),
                     workaholic_materials: source.filter(|_| card == CardId::Workaholic)
                         .and_then(|source| self.workaholic_materials(owner, source)),
                     stroller_material: source.filter(|_| card == CardId::Stroller)
@@ -9323,6 +9325,7 @@ impl Game {
                                         owner_construction_wood_paid: 0,
                                         stroller_material: None,
                                         workaholic_materials: None,
+                                        good_friend_materials: Vec::new(),
                                         owner_occupation_play_ordinal: (binding.card() == CardId::ImmigrantsSon)
                                             .then(|| self.occupation_play_ordinal(binding.owner(), frame.context.operation.event_id))
                                             .flatten(),
@@ -14044,7 +14047,8 @@ impl Game {
                         match &definition.abilities[usize::from(ability_index)].effect {
                             cards::AbilityEffect::BuyCardStock { .. }
                             | cards::AbilityEffect::ReceiveStrollerMaterial
-                            | cards::AbilityEffect::ClaimWorkaholicMaterials => true,
+                            | cards::AbilityEffect::ClaimWorkaholicMaterials
+                            | cards::AbilityEffect::CollectGoodFriendMaterial => true,
                             cards::AbilityEffect::TakeOrderedCardGoods { top_first, .. } => {
                                 self.source_uses(binding.source.use_key()) as usize
                                     <= top_first.len()
@@ -30805,6 +30809,79 @@ mod tests {
                 .card_choices_for_card_at(0, "starting_player", broom)
                 .is_empty()
         );
+    }
+
+    #[test]
+    fn fr_good_friend_uses_only_actual_materials_for_a_major_played_as_a_minor() {
+        let card = CardId::GoodFriend;
+        let well_builder = CardId::WellBuilder;
+        let well = CardId::Well;
+        let free = CardId::CornSheaf;
+        let mut game = fixture(
+            0,
+            [vec![card], vec![well_builder, free], vec![], vec![], vec![]],
+        );
+
+        apply(
+            &mut game,
+            Command::Place {
+                player: 0,
+                worker: 0,
+                space: "occupation".into(),
+            },
+        );
+        extra_card_play_select(&mut game, card);
+        finish_retention_take(&mut game);
+        let source = game.state.card_table.rule_source(0, card).unwrap();
+
+        let start = Command::Place {
+            player: 1,
+            worker: 0,
+            space: "starting_player".into(),
+        };
+        let mut no_payment = game.clone();
+        apply(&mut no_payment, start.clone());
+        extra_card_play_select(&mut no_payment, free);
+        until(&mut no_payment, |game| {
+            assert!(!game.timing_observation().is_some_and(|timing| {
+                timing
+                    .choices
+                    .iter()
+                    .any(|choice| choice.source_card == card)
+            }));
+            game.state.pending.is_none() && game.state.lifecycle.is_empty()
+        });
+        activate(&mut game, 1, well_builder);
+        apply(&mut game, start);
+        extra_card_play_select(&mut game, well);
+        let key = extra_card_play_offer(&mut game, card);
+        let offer = game
+            .timing_observation()
+            .unwrap()
+            .choices
+            .into_iter()
+            .find(|choice| choice.key == key)
+            .unwrap();
+        let TimingEffect::ChooseReceive { options } = offer.effect else {
+            panic!("expected a paid-material choice");
+        };
+        let stone = goods(&[(Good::Stone, 1)]);
+        assert_eq!(options, [goods(&[(Good::Wood, 1)]), stone.clone()]);
+        let before_stone = game.state.players[0].inventory[&Good::Stone];
+        apply(
+            &mut game,
+            Command::ChooseEffectOption {
+                player: 0,
+                key,
+                option: EffectOption::Receive { goods: stone },
+            },
+        );
+        finish_retention_take(&mut game);
+        assert_eq!(
+            game.state.players[0].inventory[&Good::Stone],
+            before_stone + 1
+        );
+        assert_eq!(game.stored_materials(source).unwrap()[&Good::Stone], 1);
     }
 
     #[test]

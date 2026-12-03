@@ -10,6 +10,8 @@ pub struct CardPlayResult {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub disaster_rounds: Option<std::ops::RangeInclusive<u8>>,
     pub bonus_points: u32,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub major_played_as_minor: bool,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub improvement_payment_sources: Vec<crate::occupation_sources::PhysicalRuleSource>,
     pub original_improvements: Option<cards::OriginalImprovementFact>,
@@ -1532,6 +1534,46 @@ impl Game {
             .collect();
         cards::is_minor_improvement_for(card, &owned, self.card_farm_facts(player))
     }
+    fn major_is_played_as_minor(&self, pending: &Pending, card: CardId) -> bool {
+        use cards::{GrantedAction, ImprovementOpportunity};
+
+        if cards::metadata(card).kind != cards::CardKind::MajorImprovement {
+            return false;
+        }
+        if let Some(replacement) = pending.school_replacement {
+            return replacement.opportunity == ImprovementOpportunity::Minor;
+        }
+        let major_only = match pending
+            .granted_action
+            .as_ref()
+            .map(GrantedAction::base_action)
+        {
+            Some(
+                GrantedAction::PlayMajorImprovement { .. } | GrantedAction::InvestorMajors { .. },
+            ) => true,
+            Some(GrantedAction::PlayImprovement { opportunity, .. }) => {
+                matches!(opportunity, ImprovementOpportunity::Major { .. })
+            }
+            Some(
+                GrantedAction::OriginalImprovementSequence {
+                    opportunities,
+                    index,
+                }
+                | GrantedAction::AdditionalImprovementSequence {
+                    opportunities,
+                    index,
+                },
+            ) => {
+                matches!(
+                    opportunities.get(*index),
+                    Some(ImprovementOpportunity::Major { .. })
+                )
+            }
+            _ => false,
+        };
+        !major_only && self.minor_improvement_for_player(pending.player, card)
+    }
+
     fn card_kind_at(&self, player: usize, space: &str, card: CardId) -> bool {
         use cards::CardKind::*;
         if self.additional_space_occupation_fee(space).is_some() {
@@ -3020,6 +3062,7 @@ impl Game {
                         Some(pending),
                     )
                     .farm;
+                let major_played_as_minor = self.major_is_played_as_minor(pending, prepared.card());
                 let improvement_payment_sources = if self.records_improvement_payment_sources() {
                     self.state
                         .card_table
@@ -3863,6 +3906,7 @@ impl Game {
                         .then(|| self.disaster_rounds())
                         .flatten(),
                     bonus_points: bonus_points - u32::from(current_harvest_started),
+                    major_played_as_minor,
                     improvement_payment_sources,
                     original_improvements: self.successful_improvement_fact(pending),
                     card: outcome.quote.card,
