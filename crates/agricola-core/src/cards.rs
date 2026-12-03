@@ -292,6 +292,7 @@ pub enum Target {
     FieldPlow,
     FenceBuild,
     HouseExtend,
+    RoomBuild,
     StableBuild,
     HouseRenovate,
     FamilyGrowth,
@@ -656,6 +657,8 @@ pub struct FarmChangeFacts {
     /// Fields created by this completed plow operation. This is immutable
     /// operation evidence, never inferred from the current farm.
     pub fields_plowed: u32,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub paid_stone_for_room: bool,
     pub plough_card: Option<CardId>,
     pub rooms_before: u32,
     pub rooms_after: u32,
@@ -1306,6 +1309,7 @@ pub enum AbilityEffect {
     JoyHouseLowerSpace,
     Irrigate,
     GroundPickaxePlow,
+    RockPyramidPlow,
     HarvestOneField,
     HarvestWinterRoom,
     ExtraFieldHarvest,
@@ -4611,6 +4615,7 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
             (CardKind::MinorImprovement, goods(&[(Stone, 1)]), 0, 1)
         }
         CardId::Grotto => (CardKind::MinorImprovement, Inventory::new(), 2, 0),
+        CardId::RockPyramid => (CardKind::MinorImprovement, Inventory::new(), 0, 0),
         CardId::PeasantsBoutique => (CardKind::MinorImprovement, Inventory::new(), 0, 3),
         CardId::StrawThatchedHut => (CardKind::MinorImprovement, Inventory::new(), 0, 0),
         CardId::ThreshingMachinePlow => (CardKind::MinorImprovement, goods(&[(Wood, 1)]), 0, 0),
@@ -7956,6 +7961,12 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
             slots: 3,
         }),
         CardId::LiquidManure => d.modifiers.push(Modifier::ExtraCropOnSow { amount: 1 }),
+        CardId::RockPyramid => {
+            let mut plow = ability(Target::RoomBuild, Selector::Owner, vec![]);
+            plow.execution = Execution::Optional;
+            plow.effect = AbilityEffect::RockPyramidPlow;
+            d.abilities.push(plow);
+        }
         CardId::GroundPickaxePlow => {
             d.modifiers.push(Modifier::PloughIdentity);
             for target in [Target::FieldPlow, Target::ActionUse] {
@@ -19439,6 +19450,20 @@ pub fn trigger_effect(
         AbilityEffect::RowToFishing => Effect::RowToFishing,
         AbilityEffect::Irrigate => Effect::Irrigate { source: id },
         AbilityEffect::GroundPickaxePlow => Effect::GroundPickaxePlow,
+        AbilityEffect::RockPyramidPlow => {
+            if ctx.farm_change.house_material_after != Some(HouseMaterial::Stone)
+                || ctx.farm_change.rooms_after <= ctx.farm_change.rooms_before
+            {
+                return Ok(None);
+            }
+            Effect::GrantAction {
+                source: id,
+                action: GrantedAction::Plow {
+                    maximum_fields: 1 + u32::from(ctx.farm_change.paid_stone_for_room),
+                    cost: Inventory::new(),
+                },
+            }
+        }
         AbilityEffect::HarvestOneField => Effect::HarvestOneField,
         AbilityEffect::MoveBadgerMarker => Effect::MoveBadgerMarker,
         AbilityEffect::HarvestWinterRoom => Effect::HarvestWinterRoom { source: id },

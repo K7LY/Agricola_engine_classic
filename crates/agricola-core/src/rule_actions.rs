@@ -781,6 +781,7 @@ impl TimingContext {
             "field-plow" => Some(Target::FieldPlow),
             "fence-build" => Some(Target::FenceBuild),
             "house-extend" => Some(Target::HouseExtend),
+            "room-build" => Some(Target::RoomBuild),
             "stable-build" => Some(Target::StableBuild),
             "house-renovate" => Some(Target::HouseRenovate),
             "family-growth" => Some(Target::FamilyGrowth),
@@ -897,6 +898,8 @@ impl TimingContext {
                     return cards::FarmChangeFacts::default();
                 };
                 cards::FarmChangeFacts {
+                    paid_stone_for_room: operation.target == "room-build"
+                        && fact.cost.get(&Good::Stone).is_some_and(|&paid| paid > 0),
                     plough_card: fact.plow_source.map(|source| source.card),
                     fields_plowed: match &fact.plan {
                         crate::farm::FarmPlan::Plow { cells, .. }

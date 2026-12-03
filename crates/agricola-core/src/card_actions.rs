@@ -8646,6 +8646,83 @@ mod tests {
     }
 
     #[test]
+    fn fr_rock_pyramid_offers_one_or_two_fields_from_the_actual_room_payment() {
+        let card = CardId::RockPyramid;
+        for free in [false, true] {
+            let mut game = fixture();
+            game.state.card_table = CardTable::new([
+                vec![card, CardId::StoneHouseExtension],
+                vec![],
+                vec![],
+                vec![],
+                vec![],
+            ])
+            .unwrap();
+            setup_owned(&mut game, card);
+            for _ in 0..2 {
+                game.state.players[0].farm = game.state.players[0]
+                    .farm
+                    .plan(FarmPlan::Renovate {
+                        route: farm::RenovationRoute::NextMaterial,
+                    })
+                    .unwrap()
+                    .0;
+            }
+            game.state.players[0].inventory = goods(&[(Good::Stone, 5), (Good::Reed, 2)]);
+            apply(
+                &mut game,
+                Command::Place {
+                    player: 0,
+                    worker: 0,
+                    space: if free {
+                        "starting_player"
+                    } else {
+                        "build_rooms_or_stables"
+                    }
+                    .into(),
+                },
+            );
+            if free {
+                let extension = Command::ChooseCard {
+                    player: 0,
+                    card: CardId::StoneHouseExtension,
+                    cost: CostChoice::Resources,
+                };
+                run_until(&mut game, |g| g.legal_actions().contains(&extension));
+                apply(&mut game, extension);
+            }
+            let room = |g: &Game| {
+                g.legal_actions().into_iter().find(|action| {
+                    matches!(action,
+                Command::ChooseFarm { plan: FarmPlan::Build { rooms, stables }, .. }
+                if rooms.len() == 1 && stables.is_empty())
+                })
+            };
+            run_until(&mut game, |g| room(g).is_some());
+            let build = room(&game).unwrap();
+            apply(&mut game, build);
+            let grant = |g: &Game| {
+                g.timing_observation().and_then(|observation| {
+                    observation
+                        .choices
+                        .into_iter()
+                        .find(|choice| choice.source_card == card)
+                })
+            };
+            run_until(&mut game, |g| grant(g).is_some());
+            let choice = grant(&game).unwrap();
+            assert!(matches!(choice.effect, TimingEffect::GrantAction {
+                action: cards::GrantedAction::Plow { maximum_fields, .. }
+            } if maximum_fields == if free { 1 } else { 2 }));
+            apply(&mut game, Command::FinishTiming { player: 0 });
+            run_until(&mut game, |g| {
+                g.state.pending.is_none() && g.state.lifecycle.is_empty()
+            });
+            assert_eq!(game.state.players[0].farm.room_count(), 3);
+        }
+    }
+
+    #[test]
     fn fr_peasants_boutique_returns_the_workshop_and_replaces_its_reed_bonus() {
         let mut game = fixture();
         let card = CardId::PeasantsBoutique;
