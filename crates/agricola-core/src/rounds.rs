@@ -4500,6 +4500,42 @@ impl Game {
                     GoodsSource::ActionSpace {
                         space: space.clone(),
                     }
+                } else if card == CardId::FrankiPile {
+                    let built = self
+                        .state
+                        .trace
+                        .iter()
+                        .rev()
+                        .find(|entry| {
+                            entry.stage == Stage::FarmBody
+                                && entry.actor == player
+                                && entry.operation.as_ref().is_some_and(|operation| {
+                                    step.event.operation.parent_event_id == Some(operation.event_id)
+                                })
+                        })
+                        .and_then(|entry| entry.farm.as_ref());
+                    let supported = built.is_some_and(|fact| {
+                        let crate::farm::FarmPlan::Build { rooms, .. } = &fact.plan else {
+                            return false;
+                        };
+                        fact.result.as_ref().is_some_and(|built| {
+                            rooms.iter().any(|&cell| {
+                                built.before.franki_stone(cell).is_some_and(|source| {
+                                    source.owner == player
+                                        && source.activation_event_id == activation_event_id
+                                }) && built.after.franki_stone(cell).is_none()
+                            })
+                        })
+                    });
+                    if !supported || goods != crate::goods(&[(Good::Stone, 1)]) {
+                        return Err(RuleError::InvalidDecision(
+                            "Franki Pile receipt lost its built room".into(),
+                        ));
+                    }
+                    GoodsSource::CardStock {
+                        card,
+                        activation_event_id,
+                    }
                 } else {
                     GoodsSource::GeneralStock
                 };

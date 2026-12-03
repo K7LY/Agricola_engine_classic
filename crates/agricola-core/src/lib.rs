@@ -2,7 +2,7 @@
 //!
 //! This is deliberately not a complete Agricola engine. Unsupported action
 //! branches remain visible and reject execution. The trace exposes extension
-//! points. Ten majors and 675 handcards execute through explicit effects;
+//! points. Ten majors and 676 handcards execute through explicit effects;
 //! the remaining physical cards are dealt but reject unsupported play.
 
 use serde::{Deserialize, Serialize};
@@ -228,6 +228,8 @@ pub const WORKERS_PER_PLAYER: usize = 2;
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum ImmediateCardOption {
     BeggingLetterCard { position: usize },
+    FrankiStone { cell: farm::CellId },
+    FinishFrankiStones,
     FishPondSite { cell: farm::CellId },
     ReturnEmptyField { cell: farm::CellId },
     BackDoorFamily { worker: WorkerRef },

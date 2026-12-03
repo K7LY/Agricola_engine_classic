@@ -525,7 +525,7 @@ impl Game {
             action_cause,
         )
     }
-    fn queue_card_receipts_from(
+    pub(crate) fn queue_card_receipts_from(
         &mut self,
         card: CardId,
         activation_event_id: u64,
@@ -568,6 +568,32 @@ impl Game {
         Ok(())
     }
 
+    fn queue_franki_stones(
+        &mut self,
+        player: usize,
+        activation_event_id: u64,
+        parent_event_id: u64,
+        cause: Option<ActionUseCause>,
+    ) {
+        let sites = self.state.players[player].farm.empty_cells();
+        if sites.is_empty() {
+            return;
+        }
+        let options = sites
+            .into_iter()
+            .map(|cell| ImmediateCardOption::FrankiStone { cell })
+            .chain([ImmediateCardOption::FinishFrankiStones])
+            .collect();
+        self.queue_immediate_card_choice(
+            player,
+            CardId::FrankiPile,
+            activation_event_id,
+            options,
+            parent_event_id,
+            cause,
+        );
+    }
+
     fn queue_immediate_card_choice(
         &mut self,
         player: usize,
@@ -588,6 +614,8 @@ impl Game {
             .into_iter()
             .filter(|option| match option {
                 ImmediateCardOption::BeggingLetterCard { .. } => false,
+                ImmediateCardOption::FrankiStone { .. }
+                | ImmediateCardOption::FinishFrankiStones => true,
                 ImmediateCardOption::FishPondSite { .. }
                 | ImmediateCardOption::ReturnEmptyField { .. }
                 | ImmediateCardOption::BackDoorFamily { .. }
@@ -795,6 +823,28 @@ impl Game {
         let parent_event_id = marker.event.operation.parent_event_id;
         self.state.lifecycle_trace.push(marker.event);
         match option {
+            ImmediateCardOption::FrankiStone { cell } => {
+                let source = self
+                    .state
+                    .card_table
+                    .physical_rule_source(player, CardId::FrankiPile)
+                    .filter(|source| source.activation_event_id == activation_event_id)
+                    .ok_or_else(|| {
+                        RuleError::InvalidDecision("Franki Pile lost its active play".into())
+                    })?;
+                let actor = &mut self.state.players[player];
+                actor.farm = actor
+                    .farm
+                    .place_franki_stone(cell, source)
+                    .map_err(|error| RuleError::InvalidFarmPlan(error.to_string()))?;
+                self.queue_franki_stones(
+                    player,
+                    activation_event_id,
+                    parent_event_id.expect("card action"),
+                    action_cause,
+                );
+            }
+            ImmediateCardOption::FinishFrankiStones => {}
             ImmediateCardOption::BeggingLetterCard { .. } => {
                 unreachable!("letter choice handled above")
             }
@@ -2695,6 +2745,9 @@ impl Game {
                                 },
                             )?;
                         }
+                        cards::Effect::PlaceFrankiStones => self.queue_franki_stones(
+                            pending.player, source_activation_event_id, pending.action_event_id, pending.action_cause(),
+                        ),
                         cards::Effect::BeggingLetterExchange => self.queue_begging_letter(pending)?,
                         cards::Effect::DrawGovernorOccupations => {
                             self.queue_governor_draw(
@@ -5484,6 +5537,106 @@ mod tests {
                 .iter()
                 .any(|s| s.source.card == pond && s.goods == goods(&[(Good::Food, 3)]))
         );
+    }
+
+    #[test]
+    fn wa_franki_pile_marks_unused_sites_and_each_completed_room_funds_the_next() {
+        let card = CardId::FrankiPile;
+        let mut game = fixture();
+        game.state.card_table = CardTable::new([
+            vec![card, CardId::Woodcutter, CardId::ClayWorker],
+            vec![],
+            vec![],
+            vec![],
+            vec![],
+        ])
+        .unwrap();
+        for occupation in [CardId::Woodcutter, CardId::ClayWorker] {
+            direct_play(&mut game, 0, occupation, CostChoice::Resources);
+        }
+        for _ in 0..2 {
+            game.state.players[0].farm = game.state.players[0]
+                .farm
+                .plan(FarmPlan::Renovate {
+                    route: crate::farm::RenovationRoute::NextMaterial,
+                })
+                .unwrap()
+                .0;
+        }
+        let first = c(2, 0);
+        let second = c(3, 0);
+        let before = game.state.players[0].farm.unused_cells();
+        begin_immediate_farm_play(&mut game, card);
+        run_until(&mut game, |game| {
+            game.immediate_card_choice_observation().is_some()
+        });
+        for option in [
+            ImmediateCardOption::FrankiStone { cell: first },
+            ImmediateCardOption::FrankiStone { cell: second },
+            ImmediateCardOption::FinishFrankiStones,
+        ] {
+            apply(
+                &mut game,
+                Command::ChooseImmediateCardEffect {
+                    player: 0,
+                    source_card: card,
+                    option,
+                },
+            );
+        }
+        run_until(&mut game, |game| {
+            game.state.pending.is_none() && game.state.lifecycle.is_empty()
+        });
+        let farm = &game.state.players[0].farm;
+        assert_eq!(farm.unused_cells(), before);
+        assert!(!farm.legal_field_cells().contains(&first));
+        assert!(!farm.legal_stable_cells().contains(&first));
+        assert!(
+            farm.plan(FarmPlan::Fence {
+                edges: first.edges().to_vec()
+            })
+            .is_err()
+        );
+        game.state.current_player = Some(0);
+        game.state.players[0].inventory = goods(&[(Good::Stone, 7), (Good::Reed, 4)]);
+        apply(
+            &mut game,
+            Command::Place {
+                player: 0,
+                worker: 1,
+                space: "build_rooms_or_stables".into(),
+            },
+        );
+        run_until(&mut game, |game| {
+            game.state
+                .pending
+                .as_ref()
+                .is_some_and(|pending| pending.stage == Stage::ActionChoice)
+        });
+        let discount = cards::RoomCostChoice::Ordinary.with_franki_discount(Good::Stone);
+        let build = |rooms: Vec<_>| Command::ChooseFarm {
+            player: 0,
+            room_costs: vec![discount; rooms.len()],
+            plan: FarmPlan::Build {
+                rooms,
+                stables: vec![],
+            },
+            renovation_cost: None,
+            wood_substitution: None,
+            wood_carver: None,
+            decline_hedge_keeper: false,
+            construction_payment: None,
+        };
+        assert!(game.apply("franki-unmarked", build(vec![c(1, 1)])).is_err());
+        let plan = build(vec![first, second]);
+        assert!(game.legal_actions().contains(&plan));
+        apply(&mut game, plan);
+        run_until(&mut game, |game| {
+            game.state.pending.is_none() && game.state.lifecycle.is_empty()
+        });
+        assert_eq!(game.state.players[0].inventory, goods(&[(Good::Stone, 1)]));
+        assert_eq!(game.state.players[0].farm.room_count(), 4);
+        assert!(game.state.players[0].farm.purpose_markers().is_empty());
     }
 
     #[test]

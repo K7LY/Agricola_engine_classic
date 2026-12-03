@@ -2424,6 +2424,11 @@ pub fn fence_payment(
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum RoomCostChoice {
+    Franki {
+        base_card: Option<CardId>,
+        substitutions: HouseCostPlan,
+        resource: Good,
+    },
     Ordinary,
     Card {
         card: CardId,
@@ -2555,9 +2560,69 @@ impl ReedCostPlan {
     }
 }
 impl RoomCostChoice {
+    pub(crate) fn franki_resource(self) -> Option<Good> {
+        match self {
+            Self::Franki { resource, .. } => Some(resource),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn without_franki_discount(self) -> Self {
+        let Self::Franki {
+            base_card,
+            substitutions,
+            ..
+        } = self
+        else {
+            return self;
+        };
+        if substitutions.is_ordinary() {
+            base_card.map_or(Self::Ordinary, |card| Self::Card { card })
+        } else {
+            Self::Modified {
+                base_card,
+                substitutions,
+            }
+        }
+    }
+
+    pub(crate) fn with_franki_discount(self, resource: Good) -> Self {
+        let (base_card, substitutions) = match self {
+            Self::Ordinary | Self::Card { .. } => (
+                match self {
+                    Self::Card { card } => Some(card),
+                    _ => None,
+                },
+                HouseCostPlan {
+                    reed: ReedCostPlan::Ordinary,
+                    frame: None,
+                    construction_discount: None,
+                    contractor_resource: None,
+                    designer: None,
+                },
+            ),
+            Self::Modified {
+                base_card,
+                substitutions,
+            }
+            | Self::Franki {
+                base_card,
+                substitutions,
+                ..
+            } => (base_card, substitutions),
+        };
+        Self::Franki {
+            base_card,
+            substitutions,
+            resource,
+        }
+    }
+
     pub(crate) fn stored_reed(self) -> u32 {
         match self {
-            Self::Modified { substitutions, .. } => substitutions.reed.stored_reed(),
+            Self::Modified { substitutions, .. } | Self::Franki { substitutions, .. } => {
+                substitutions.reed.stored_reed()
+            }
             _ => 0,
         }
     }
@@ -2580,6 +2645,11 @@ impl<'de> Deserialize<'de> for RoomCostChoice {
             Card {
                 card: CardId,
             },
+            Franki {
+                base_card: Option<CardId>,
+                substitutions: HouseCostPlan,
+                resource: Good,
+            },
             Modified {
                 base_card: Option<CardId>,
                 substitutions: HouseCostPlan,
@@ -2588,6 +2658,15 @@ impl<'de> Deserialize<'de> for RoomCostChoice {
         Ok(match Input::deserialize(deserializer)? {
             Input::Ordinary {} => Self::Ordinary,
             Input::Card { card } => Self::Card { card },
+            Input::Franki {
+                base_card,
+                substitutions,
+                resource,
+            } => Self::Franki {
+                base_card,
+                substitutions,
+                resource,
+            },
             Input::Modified {
                 base_card,
                 substitutions,
@@ -3076,6 +3155,7 @@ pub(crate) fn quote_room_cost_with_discount(
             base_card,
             substitutions,
         } => (base_card, Some(substitutions)),
+        RoomCostChoice::Franki { .. } => return Err(CardError::InvalidCostChoice),
     };
     quote_house_cost(
         room_base_cost(material, base_card, owned)?,
@@ -3667,6 +3747,7 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
         CardId::AnimalHolder => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::BeerTable => (CardKind::MinorImprovement, goods(&[(Wood, 2)]), 0, 0),
         CardId::BeerParlor => (CardKind::MinorImprovement, goods(&[(Clay, 2)]), 0, 0),
+        CardId::FrankiPile => (CardKind::MinorImprovement, Inventory::new(), 2, 0),
         CardId::BowlerHat => (CardKind::MinorImprovement, goods(&[(Reed, 1)]), 0, 0),
         CardId::SteamEngine => (CardKind::MinorImprovement, goods(&[(Wood, 2)]), 0, 1),
         CardId::ComicShop => (
@@ -10076,7 +10157,7 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
             grow.limit = Limit::OncePerSource;
             d.abilities.push(grow);
         }
-        CardId::BeggingLetter | CardId::Governor | CardId::Nicholas => {}
+        CardId::BeggingLetter | CardId::FrankiPile | CardId::Governor | CardId::Nicholas => {}
         CardId::JackOfAllTrades => {
             for (target, boundary) in [
                 (Target::Game, Boundary::During),
@@ -12897,6 +12978,7 @@ pub enum Effect {
     },
     DrawGovernorOccupations,
     BeggingLetterExchange,
+    PlaceFrankiStones,
     ReturnPriceMarker {
         source: CardId,
         remaining: u8,
@@ -13411,6 +13493,9 @@ pub fn on_play_with_facts(
             source: id,
             goods: goods(&[(Good::Grain, 1)]),
         }]);
+    }
+    if id == CardId::FrankiPile {
+        return Ok(vec![Effect::PlaceFrankiStones]);
     }
     if id == CardId::BeggingLetter {
         return Ok(vec![Effect::BeggingLetterExchange]);
