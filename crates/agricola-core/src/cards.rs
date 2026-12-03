@@ -519,6 +519,9 @@ pub enum Condition {
     ActualFieldsPlowedExactly {
         amount: u32,
     },
+    NetNewPasturesCoveringThreeSpaces {
+        minimum: u32,
+    },
     ActualStablesBuiltAtLeast {
         amount: u32,
     },
@@ -5100,7 +5103,8 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
         | CardId::ManualLabourer
         | CardId::ImmigrantsSon
         | CardId::Oceanographer
-        | CardId::ChildCareWorker => (CardKind::Occupation, Inventory::new(), 0, 0),
+        | CardId::ChildCareWorker
+        | CardId::CattleDealer => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::DoveHunter
         | CardId::HeadOfTheRevolution
         | CardId::ParquetSetter
@@ -6562,6 +6566,20 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
                 cost: Inventory::new(),
             },
         )),
+        CardId::CattleDealer => {
+            for count in 1..=4 {
+                let mut purchase = ability(Target::FenceBuild, Selector::Owner, vec![]);
+                purchase.execution = Execution::Optional;
+                purchase.limit = Limit::OncePerBoundary;
+                purchase.condition =
+                    Condition::NetNewPasturesCoveringThreeSpaces { minimum: count };
+                purchase.effect = AbilityEffect::PayThenReceive {
+                    cost: goods(&[(Reed, count)]),
+                    gains: vec![gain(Cattle, count * 2)],
+                };
+                d.abilities.push(purchase);
+            }
+        }
         CardId::ChildCareWorker => {
             for (input, food) in [
                 (goods(&[(Wood, 1)]), 2),
@@ -18308,6 +18326,7 @@ pub struct TriggerFacts<'a> {
     pub conversion_harvest_event_id: Option<u64>,
     pub source_resolved_this_window: bool,
     pub newly_fenced_unused_pastures: u32,
+    pub net_new_pastures_covering_three_spaces: u32,
     pub between_actions: bool,
     pub owner_grain_square: bool,
     pub owner_used_family_growth_space: bool,
@@ -19391,6 +19410,11 @@ pub fn trigger_effect(
         {
             return Ok(None);
         }
+        Condition::NetNewPasturesCoveringThreeSpaces { minimum }
+            if ctx.card_facts.net_new_pastures_covering_three_spaces < *minimum =>
+        {
+            return Ok(None);
+        }
         Condition::ActualFieldsPlowedExactly { amount }
             if ctx.farm_change.fields_plowed != *amount =>
         {
@@ -19813,6 +19837,7 @@ pub fn trigger_effect(
         | Condition::CompletedSourcePlough
         | Condition::ActualFieldsPlowedAtLeast { .. }
         | Condition::ActualFieldsPlowedExactly { .. }
+        | Condition::NetNewPasturesCoveringThreeSpaces { .. }
         | Condition::ActualStablesBuiltAtLeast { .. }
         | Condition::OwnerHasNoEmptyField
         | Condition::OwnerHasEmptyHomeRoom

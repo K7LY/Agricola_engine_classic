@@ -5100,9 +5100,9 @@ impl Game {
             && !Self::farm_only_space(&space.id)
     }
 
-    fn newly_fenced_unused_pastures(&self, context: &TimingContext) -> u32 {
+    fn fenced_pasture_change(&self, context: &TimingContext) -> Option<&farm::PastureChange> {
         if context.target() != Some(Target::FenceBuild) || context.boundary != Boundary::After {
-            return 0;
+            return None;
         }
         self.state
             .trace
@@ -5120,13 +5120,28 @@ impl Game {
                 }
                 fact.result.as_ref()?.pasture_change.as_ref()
             })
-            .map_or(0, |change| {
-                change
-                    .newly_enclosed
+    }
+
+    fn net_new_pastures_covering_three_spaces(&self, context: &TimingContext) -> u32 {
+        self.fenced_pasture_change(context).map_or(0, |change| {
+            let qualifying = |pastures: &[farm::Pasture]| {
+                pastures
                     .iter()
-                    .filter(|pasture| !pasture.cells.is_disjoint(&change.previously_unused_cells))
-                    .count() as u32
-            })
+                    .filter(|pasture| pasture.cells.len() >= 3)
+                    .count()
+            };
+            qualifying(&change.after).saturating_sub(qualifying(&change.before)) as u32
+        })
+    }
+
+    fn newly_fenced_unused_pastures(&self, context: &TimingContext) -> u32 {
+        self.fenced_pasture_change(context).map_or(0, |change| {
+            change
+                .newly_enclosed
+                .iter()
+                .filter(|pasture| !pasture.cells.is_disjoint(&change.previously_unused_cells))
+                .count() as u32
+        })
     }
     fn source_resolved_this_window(
         &self,
@@ -6142,6 +6157,11 @@ impl Game {
                     resource_seller_receipt: None,
                     animal_purchase_budget: self.animal_purchase_physical_budget(owner, context),
                     newly_fenced_unused_pastures: self.newly_fenced_unused_pastures(context),
+                    net_new_pastures_covering_three_spaces: if card == CardId::CattleDealer {
+                        self.net_new_pastures_covering_three_spaces(context)
+                    } else {
+                        0
+                    },
                     source_resolved_this_window: source
                         .is_some_and(|source| self.source_resolved_this_window(source, context)),
                     deferred_conversion_output: None,
@@ -9212,6 +9232,7 @@ impl Game {
                                             ),
                                         newly_fenced_unused_pastures: self
                                             .newly_fenced_unused_pastures(&frame.context),
+                                        net_new_pastures_covering_three_spaces: 0,
                                         source_resolved_this_window: self
                                             .source_resolved_this_window(
                                                 binding.source,
@@ -30600,6 +30621,89 @@ mod tests {
                 .card_choices_for_card_at(0, "starting_player", broom)
                 .is_empty()
         );
+    }
+
+    #[test]
+    fn fr_cattle_dealer_buys_two_cattle_per_new_three_space_pasture() {
+        use crate::farm::{CellId, FarmPlan};
+
+        let card = CardId::CattleDealer;
+        let mut game = fixture(0, [vec![card], vec![], vec![], vec![], vec![]]);
+        activate(&mut game, 0, card);
+        game.state.players[0].inventory = goods(&[(Good::Wood, 15), (Good::Reed, 2)]);
+        let fences = "fences";
+        game.state.round = game.scheduled_space_round(fences).unwrap();
+        crate::set_current_round_space_for_test(&mut game, fences);
+        apply(
+            &mut game,
+            Command::Place {
+                player: 0,
+                worker: 0,
+                space: fences.into(),
+            },
+        );
+        until(&mut game, |game| {
+            game.state
+                .pending
+                .as_ref()
+                .is_some_and(|pending| pending.stage == Stage::ActionChoice)
+        });
+
+        let mut edges = BTreeSet::new();
+        for y in [1, 2] {
+            let mut pasture = BTreeSet::new();
+            for edge in (2..=4).flat_map(|x| CellId::new(x, y).unwrap().edges()) {
+                if !pasture.insert(edge) {
+                    pasture.remove(&edge);
+                }
+            }
+            edges.extend(pasture);
+        }
+        apply(
+            &mut game,
+            Command::ChooseFarm {
+                player: 0,
+                plan: FarmPlan::Fence {
+                    edges: edges.into_iter().collect(),
+                },
+                room_costs: Vec::new(),
+                wood_substitution: None,
+                wood_carver: None,
+                decline_hedge_keeper: false,
+                renovation_cost: None,
+                construction_payment: None,
+            },
+        );
+        extra_card_play_offer(&mut game, card);
+        let timing = game.timing_observation().unwrap();
+        assert_eq!(
+            timing
+                .choices
+                .iter()
+                .filter(|choice| choice.source_card == card)
+                .count(),
+            2
+        );
+        let both = timing
+            .choices
+            .into_iter()
+            .find(|choice| {
+                choice.source_card == card
+                    && matches!(&choice.effect,
+                TimingEffect::PayThenReceive { cost, .. } if cost.get(&Good::Reed) == Some(&2))
+            })
+            .unwrap();
+        apply(
+            &mut game,
+            Command::ChooseEffect {
+                player: 0,
+                key: both.key,
+            },
+        );
+        finish_retention_take(&mut game);
+        assert_eq!(game.state.players[0].inventory[&Good::Cattle], 4);
+        assert!(!game.state.players[0].inventory.contains_key(&Good::Reed));
+        assert_eq!(game.state.players[0].farm.pastures().len(), 2);
     }
 
     #[test]
