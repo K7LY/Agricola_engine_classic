@@ -1171,6 +1171,7 @@ pub enum AbilityEffect {
     WithdrawPlantedCrops,
     ClaimMajorFoodMarker,
     DepositPineForest,
+    AccountantTrade,
     DepositSupplyToCardStock {
         good: Good,
         amount: std::num::NonZeroU32,
@@ -3594,6 +3595,24 @@ fn recipe(input: Good, rate: u32, target: Target, maximum: Option<u32>) -> Conve
         ConversionCondition::Always,
     )
 }
+pub(crate) fn accountant_offers(food: u32) -> Vec<GoodsExchange> {
+    [
+        (Good::Sheep, 2),
+        (Good::Stone, 2),
+        (Good::Boar, 3),
+        (Good::Grain, 3),
+        (Good::Cattle, 4),
+        (Good::Vegetable, 4),
+    ]
+    .into_iter()
+    .filter(|&(_, cost)| food >= cost)
+    .map(|(product, cost)| GoodsExchange {
+        input: goods(&[(Good::Food, cost)]),
+        output: goods(&[(product, 1)]),
+    })
+    .collect()
+}
+
 pub(crate) fn cockaigne_requirements() -> Inventory {
     use Good::*;
 
@@ -3916,6 +3935,7 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
             1,
         ),
         CardId::Returnee => (CardKind::Occupation, Inventory::new(), 0, 0),
+        CardId::Accountant => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::FlemishPatriot => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::GoldWeigher => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::Anatomist => (CardKind::Occupation, Inventory::new(), 0, 0),
@@ -5238,6 +5258,25 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
                 maximum: None,
             };
             d.abilities.extend([store, withdraw]);
+        }
+        CardId::Accountant => {
+            for selector in [
+                Selector::OwnerSourcePlay,
+                Selector::OwnerOccupationPlay,
+                Selector::OtherPlayerOccupationPlay,
+            ] {
+                let mut deposit = ability(Target::CardPlay, selector, vec![]);
+                deposit.effect = AbilityEffect::DepositSupplyToCardStock {
+                    good: Food,
+                    amount: std::num::NonZeroU32::MIN,
+                };
+                d.abilities.push(deposit);
+            }
+            let mut trade = ability(Target::Game, Selector::Owner, vec![]);
+            trade.trigger.boundary = Boundary::During;
+            trade.execution = Execution::Optional;
+            trade.effect = AbilityEffect::AccountantTrade;
+            d.abilities.push(trade);
         }
         CardId::Brakelhuhner => {
             let mut deposit = ability(Target::Harvest, Selector::Owner, vec![]);
@@ -14346,6 +14385,9 @@ pub enum Effect {
     DepositPineForest {
         source: CardId,
     },
+    AccountantTrade {
+        options: Vec<GoodsExchange>,
+    },
     DepositSupplyToCardStock {
         source: CardId,
         good: Good,
@@ -18411,6 +18453,13 @@ pub fn trigger_effect(
             Effect::ScheduleWine { source: id }
         }
         AbilityEffect::DepositPineForest => Effect::DepositPineForest { source: id },
+        AbilityEffect::AccountantTrade => {
+            let options = accountant_offers(ctx.card_facts.finite_stock_remaining);
+            if options.is_empty() {
+                return Ok(None);
+            }
+            Effect::AccountantTrade { options }
+        }
         AbilityEffect::DepositSupplyToCardStock { good, amount } => {
             Effect::DepositSupplyToCardStock {
                 source: id,

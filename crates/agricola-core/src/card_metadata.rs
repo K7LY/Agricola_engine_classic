@@ -950,7 +950,9 @@ impl CardId {
     pub const SpeculoosBakery: Self = Self(112126);
     pub const GoldWeigher: Self = Self(112158);
     pub const FlemishPatriot: Self = Self(112156);
-    pub const IMPLEMENTED: [Self; 791] = [
+    pub const Accountant: Self = Self(112149);
+    pub const IMPLEMENTED: [Self; 792] = [
+        Self::Accountant,
         Self::FlemishPatriot,
         Self::GoldWeigher,
         Self::SpeculoosBakery,

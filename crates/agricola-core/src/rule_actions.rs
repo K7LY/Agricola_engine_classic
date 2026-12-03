@@ -543,6 +543,9 @@ pub enum TimingEffect {
         good: Good,
         amount: u32,
     },
+    AccountantTrade {
+        options: Vec<cards::GoodsExchange>,
+    },
     RetainReceiptGoods {
         options: Vec<cards::GoodsExchange>,
     },
@@ -1400,6 +1403,10 @@ enum TimingChildEffect {
         good: Good,
         amount: std::num::NonZeroU32,
     },
+    AccountantPurchase {
+        product: Good,
+        food: u32,
+    },
     RemoveFromCardStock {
         good: Good,
         destination: crate::stored_goods::CardStockDestination,
@@ -2056,6 +2063,12 @@ impl Game {
             .map(|ability| &ability.effect)
         {
             Some(cards::AbilityEffect::BuyCardStock { good, quantity, .. }) => (good, quantity),
+            Some(cards::AbilityEffect::AccountantTrade) => {
+                return self
+                    .stored_good_source(source.user(), card)
+                    .filter(|play| play.event_id == source.activation_event_id())
+                    .map_or(0, |play| self.stored_good_remaining(play, Good::Food));
+            }
             Some(cards::AbilityEffect::RemoveFromCardStock { good, .. })
             | Some(cards::AbilityEffect::DepositSupplyToCardStock { good, .. }) => {
                 return self
@@ -3363,6 +3376,21 @@ impl Game {
                 };
                 let definition = cards::card(card).expect("owned card has definition");
                 match &definition.abilities[usize::from(ability_index)].effect {
+                    cards::AbilityEffect::AccountantTrade => self
+                        .stored_good_source(player, card)
+                        .into_iter()
+                        .flat_map(|source| {
+                            cards::accountant_offers(self.stored_good_remaining(source, Good::Food))
+                        })
+                        .map(|trade| Command::ChooseEffectOption {
+                            player,
+                            key,
+                            option: EffectOption::PayThenReceive {
+                                cost: trade.input,
+                                goods: trade.output,
+                            },
+                        })
+                        .collect(),
                     cards::AbilityEffect::ScheduleWine => {
                         crate::wine_closet::future_wine_rounds(self.state.round)
                             .map(|due| Command::ChooseEffectOption {
@@ -5516,6 +5544,9 @@ impl Game {
                         .any(cards::is_building_resource)
             })
         {
+            return Ok(None);
+        }
+        if card == CardId::Accountant && self.stored_good_source(owner, card).is_none() {
             return Ok(None);
         }
         if card == CardId::FlemishPatriot
@@ -7910,6 +7941,9 @@ impl Game {
                     Effect::Receive { goods, .. } => TimingEffect::Receive { goods },
                     Effect::ReceiveForPlayer { player, goods, .. } => {
                         TimingEffect::ReceiveForPlayer { player, goods }
+                    }
+                    Effect::AccountantTrade { options } => {
+                        TimingEffect::AccountantTrade { options }
                     }
                     Effect::ChooseConversion { options, .. } => {
                         TimingEffect::ChooseConversion { options }
@@ -11434,6 +11468,24 @@ impl Game {
                 (vec![(player, goods)], None, None, None, None)
             }
             (
+                Effect::AccountantTrade { options },
+                Some(EffectOption::PayThenReceive { cost, goods }),
+            ) if options
+                .iter()
+                .any(|option| option.input == *cost && option.output == *goods) =>
+            {
+                (
+                    vec![],
+                    None,
+                    None,
+                    Some(TimingChildEffect::AccountantPurchase {
+                        product: *goods.keys().next().expect("one chosen good"),
+                        food: cost[&Good::Food],
+                    }),
+                    None,
+                )
+            }
+            (
                 Effect::ChooseConversion { options, .. },
                 Some(EffectOption::PayThenReceive { cost, goods }),
             ) if options
@@ -12715,6 +12767,7 @@ impl Game {
                     TimingChildEffect::DepositPineForest
                     | TimingChildEffect::DepositSupplyToCardStock { .. }
                     | TimingChildEffect::DepositBountifulHarvest { .. } => "card-stock",
+                    TimingChildEffect::AccountantPurchase { .. } => "goods-pay",
                     TimingChildEffect::RemoveFromCardStock { destination, .. } => match destination
                     {
                         crate::stored_goods::CardStockDestination::Owner => "goods-receive",
@@ -12931,6 +12984,22 @@ impl Game {
                             harvest: *harvest,
                             receipt_key: key,
                             trigger_event_id: trigger.event_id,
+                        },
+                    }
+                }
+                TimingChildEffect::AccountantPurchase { product, food } => {
+                    let source = self
+                        .stored_good_source(player, CardId::Accountant)
+                        .filter(|source| source.event_id == binding.activation_event_id())
+                        .ok_or_else(|| invalid("accountant lost its stored food source"))?;
+                    LifecycleEffect::ChangeStoredGood {
+                        source,
+                        good: Good::Food,
+                        amount: *food,
+                        change: crate::stored_goods::StoredGoodChange::AccountantPurchase {
+                            receipt_key: key,
+                            trigger_event_id: trigger.event_id,
+                            product: *product,
                         },
                     }
                 }
@@ -13336,7 +13405,9 @@ impl Game {
                     source,
                     good,
                     amount,
-                    change: crate::stored_goods::StoredGoodChange::TriggeredSupplyReturn { .. },
+                    change:
+                        crate::stored_goods::StoredGoodChange::TriggeredSupplyReturn { .. }
+                        | crate::stored_goods::StoredGoodChange::AccountantPurchase { .. },
                 } => Some(LifecycleSubject::StoredGoodPayment {
                     source: *source,
                     good: *good,
@@ -13626,6 +13697,7 @@ impl Game {
                     TimingChildEffect::ReceiveFromActionSpace { .. }
                     | TimingChildEffect::DeactivateOccupation { .. }
                     | TimingChildEffect::ReceiveResourceStock { .. }
+                    | TimingChildEffect::AccountantPurchase { .. }
                     | TimingChildEffect::RemoveFromCardStock { .. } => {
                         stock_subject.clone().expect("stock movement subject")
                     }
@@ -14502,7 +14574,8 @@ impl Game {
                         option: EffectOption::DiscardBegging { amount },
                     }));
                 }
-                TimingEffect::ChooseConversion { options }
+                TimingEffect::AccountantTrade { options }
+                | TimingEffect::ChooseConversion { options }
                 | TimingEffect::RetainReceiptGoods { options } => {
                     actions.extend(options.iter().map(|option| Command::ChooseEffectOption {
                         player: timing.player,
@@ -28830,6 +28903,65 @@ mod tests {
                 (4, ReservationStatus::Cancelled),
             ]
         );
+    }
+
+    #[test]
+    fn fl_accountant_receives_occupation_food_and_spends_only_its_ledger() {
+        let card = CardId::Accountant;
+        let mut game = fixture(
+            0,
+            [vec![card], vec![CardId::Academic], vec![], vec![], vec![]],
+        );
+        apply(
+            &mut game,
+            Command::Place {
+                player: 0,
+                worker: 0,
+                space: "occupation".into(),
+            },
+        );
+        extra_card_play_select(&mut game, card);
+        finish_retention_take(&mut game);
+        let source = game.stored_good_source(0, card).unwrap();
+        assert_eq!(game.stored_good_remaining(source, Good::Food), 1);
+
+        game.state.current_player = Some(1);
+        apply(
+            &mut game,
+            Command::Place {
+                player: 1,
+                worker: 0,
+                space: "p5_occupation_or_family_growth".into(),
+            },
+        );
+        extra_card_play_select(&mut game, CardId::Academic);
+        finish_retention_take(&mut game);
+        assert_eq!(game.stored_good_remaining(source, Good::Food), 2);
+        game.state.current_player = Some(0);
+        let before = game.state.players[0].inventory.clone();
+        let purchase = game
+            .legal_actions()
+            .into_iter()
+            .find(|command| {
+                matches!(command,
+                    Command::ChooseEffectOption {
+                        player: 0, option: EffectOption::PayThenReceive { cost, goods: reward }, ..
+                    } if *cost == goods(&[(Good::Food, 2)]) && *reward == goods(&[(Good::Stone, 1)])
+                )
+            })
+            .unwrap();
+        apply(&mut game, purchase.clone());
+        finish_retention_take(&mut game);
+        assert_eq!(
+            game.state.players[0].inventory[&Good::Food],
+            before[&Good::Food]
+        );
+        assert_eq!(
+            game.state.players[0].inventory[&Good::Stone],
+            before[&Good::Stone] + 1
+        );
+        assert_eq!(game.stored_good_remaining(source, Good::Food), 0);
+        assert!(!game.legal_actions().contains(&purchase));
     }
 
     #[test]

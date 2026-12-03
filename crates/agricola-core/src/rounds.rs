@@ -3893,6 +3893,18 @@ impl Game {
                 change,
             } => {
                 self.change_stored_good(source, good, amount, change)?;
+                if let crate::stored_goods::StoredGoodChange::AccountantPurchase {
+                    product, ..
+                } = change
+                {
+                    self.queue_card_receipts(
+                        source.card,
+                        source.event_id,
+                        step.event.operation.event_id,
+                        vec![(source.owner, goods(&[(product, 1)]))],
+                        step.event.action_cause,
+                    )?;
+                }
                 if source.card == CardId::PineForest
                     && matches!(
                         change,

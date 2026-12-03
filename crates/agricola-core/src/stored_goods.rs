@@ -30,6 +30,11 @@ pub enum StoredGoodChange {
         receipt_key: BoundaryKey,
         trigger_event_id: u64,
     },
+    AccountantPurchase {
+        receipt_key: BoundaryKey,
+        trigger_event_id: u64,
+        product: Good,
+    },
     TriggeredSupplyReturn {
         receipt_key: BoundaryKey,
         trigger_event_id: u64,
@@ -59,9 +64,11 @@ pub enum PlacementPermission {
 }
 pub(crate) fn ledger_card_stock_good(card: CardId) -> Option<Good> {
     match card {
-        CardId::Bureaucrat | CardId::BountifulHarvest | CardId::OakCask | CardId::Brakelhuhner => {
-            Some(Good::Food)
-        }
+        CardId::Bureaucrat
+        | CardId::BountifulHarvest
+        | CardId::OakCask
+        | CardId::Brakelhuhner
+        | CardId::Accountant => Some(Good::Food),
         CardId::StoneBank => Some(Good::Stone),
         CardId::GrainSilo => Some(Good::Grain),
         CardId::BeanBasket => Some(Good::Vegetable),
@@ -140,6 +147,7 @@ impl Game {
                     StoredGoodChange::PlacementPayment { .. }
                     | StoredGoodChange::RoundFuel { .. }
                     | StoredGoodChange::AuctionPayment { .. }
+                    | StoredGoodChange::AccountantPurchase { .. }
                     | StoredGoodChange::TriggeredSupplyReturn { .. } => {
                         balance = balance
                             .checked_sub(*amount)
@@ -601,6 +609,19 @@ impl Game {
                     || self.state.lifecycle_trace.iter().any(|event| event.round == self.state.round && event.boundary.is_none() && matches!(event.result, Some(LifecycleResult::StoredGoodChange { source: actual, change: StoredGoodChange::SupplyDeposit { .. }, .. }) if actual == source))
                 {
                     return Err(RuleError::InvalidDecision("Pine Forest deposit lost its live round or zero-wood condition".into()));
+                }
+            }
+            StoredGoodChange::AccountantPurchase { receipt_key, trigger_event_id, product } => {
+                if source.card != CardId::Accountant
+                    || !matches!(
+                        self.live_card_stock_effect(source, receipt_key, trigger_event_id),
+                        Some(cards::Effect::AccountantTrade { options }) if options.iter().any(|offer| {
+                            offer.input == goods(&[(Good::Food, amount)])
+                                && offer.output == goods(&[(product, 1)])
+                        })
+                    )
+                {
+                    return Err(RuleError::InvalidDecision("accountant trade lost its stored payment".into()));
                 }
             }
             StoredGoodChange::TriggeredSupplyDeposit { receipt_key, trigger_event_id }
