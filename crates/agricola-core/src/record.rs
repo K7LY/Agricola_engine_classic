@@ -431,6 +431,11 @@ pub enum RecordDecision {
         effect: EffectReference,
         crops: Vec<CropSelection>,
     },
+    ChooseHarvestOwnField {
+        player: usize,
+        effect: EffectReference,
+        crop: CropSelection,
+    },
     ChooseHarvestOtherGrainField {
         player: usize,
         effect: EffectReference,
@@ -748,6 +753,11 @@ impl<'de> Deserialize<'de> for RecordDecision {
                 player: usize,
                 effect: EffectReference,
                 crops: Vec<CropSelection>,
+            },
+            ChooseHarvestOwnField {
+                player: usize,
+                effect: EffectReference,
+                crop: CropSelection,
             },
             ChooseHarvestOtherGrainField {
                 player: usize,
@@ -1143,11 +1153,12 @@ impl<'de> Deserialize<'de> for RecordDecision {
                 ));
             }
             Input::ChooseEffectOption {
-                option: EffectOption::HarvestOtherGrainField { .. },
+                option:
+                    EffectOption::HarvestOtherGrainField { .. } | EffectOption::HarvestOwnField { .. },
                 ..
             } => {
                 return Err(serde::de::Error::custom(
-                    "public grain-field selection requires a cultivation site",
+                    "public field selection requires a cultivation site",
                 ));
             }
             Input::ChooseEffectOption {
@@ -1194,6 +1205,15 @@ impl<'de> Deserialize<'de> for RecordDecision {
                 player,
                 effect,
                 crops,
+            },
+            Input::ChooseHarvestOwnField {
+                player,
+                effect,
+                crop,
+            } => Self::ChooseHarvestOwnField {
+                player,
+                effect,
+                crop,
             },
             Input::ChooseHarvestOtherGrainField {
                 player,
@@ -1986,6 +2006,15 @@ impl Game {
             Command::ChooseEffectOption {
                 player,
                 key,
+                option: EffectOption::HarvestOwnField { source },
+            } => RecordDecision::ChooseHarvestOwnField {
+                player: *player,
+                effect: self.effect_reference(*player, *key)?,
+                crop: CropSelection::capture(self, *player, *source)?,
+            },
+            Command::ChooseEffectOption {
+                player,
+                key,
                 option:
                     EffectOption::HarvestOtherGrainField {
                         player: source_player,
@@ -2582,6 +2611,17 @@ impl RecordDecision {
                         .collect::<Result<_, _>>()?,
                 },
             },
+            Self::ChooseHarvestOwnField {
+                player,
+                effect,
+                crop,
+            } => Command::ChooseEffectOption {
+                player: *player,
+                key: game.resolve_effect_reference(*player, effect)?,
+                option: EffectOption::HarvestOwnField {
+                    source: crop.resolve(game, *player)?,
+                },
+            },
             Self::ChooseHarvestOtherGrainField {
                 player,
                 effect,
@@ -2610,6 +2650,7 @@ impl RecordDecision {
                 option:
                     EffectOption::PlaceCrops { .. }
                     | EffectOption::HarvestOtherGrainField { .. }
+                    | EffectOption::HarvestOwnField { .. }
                     | EffectOption::ConvertStoredCrop { .. }
                     | EffectOption::OccupationGrantCardFood { .. },
                 ..

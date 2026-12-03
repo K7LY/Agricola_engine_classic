@@ -142,6 +142,9 @@ pub enum EffectOption {
     BuyAnimals {
         animals: Inventory,
     },
+    HarvestOwnField {
+        source: CropStackRef,
+    },
     HarvestOtherGrainField {
         player: usize,
         source: CropStackRef,
@@ -415,6 +418,9 @@ pub enum TimingEffect {
     },
     HarvestWinterRoom,
     ExtraFieldHarvest,
+    HarvestOwnField {
+        fields: Vec<CropStackRef>,
+    },
     HarvestOtherGrainField {
         fields: Vec<(usize, CropStackRef)>,
     },
@@ -5497,6 +5503,12 @@ impl Game {
         {
             return Ok(None);
         }
+        if card == CardId::BirdTrap
+            && (self.state.round_context.harvest_id.is_none()
+                || context.operation.parent_event_id != self.state.round_context.harvest_id)
+        {
+            return Ok(None);
+        }
         let activation = source.map(|source| source.activation_event_id());
         let owner_cards: Vec<_> = self
             .state
@@ -5967,6 +5979,7 @@ impl Game {
                                 .fishing_claim_food(owner, *source, activation)
                                 .is_some()
                     }
+                    Effect::HarvestOwnField { .. } => !self.harvest_sources(owner).is_empty(),
                     Effect::HarvestOtherGrainField { .. } => {
                         !self.other_grain_fields(owner).is_empty()
                     }
@@ -7572,6 +7585,9 @@ impl Game {
                         }
                     }
                     Effect::ExtraFieldHarvest { .. } => TimingEffect::ExtraFieldHarvest,
+                    Effect::HarvestOwnField { .. } => TimingEffect::HarvestOwnField {
+                        fields: self.harvest_sources(candidate.owner),
+                    },
                     Effect::HarvestOtherGrainField { .. } => TimingEffect::HarvestOtherGrainField {
                         fields: self.other_grain_fields(candidate.owner),
                     },
@@ -9464,6 +9480,7 @@ impl Game {
         player: usize,
         key: BoundaryKey,
         source: CardId,
+        stack: Option<CropStackRef>,
     ) -> Result<(), RuleError> {
         let frame = self.active_timing_frame().expect("bound field harvest");
         let trigger = frame.context.operation.clone();
@@ -9484,33 +9501,44 @@ impl Game {
         let phase = self.state.phase;
         let round = self.state.round;
         let mut steps = VecDeque::new();
-        let field = self.operation("harvest-field", Some(trigger.event_id))?;
-        if source == CardId::GrainReaper {
-            self.queue_owner_partial_field_phase(&mut steps, &field, player)?;
+        if let Some(stack) = stack {
+            self.queue_crop_harvest_sources(
+                &mut steps,
+                phase,
+                round,
+                &trigger,
+                player,
+                vec![stack],
+            )?;
         } else {
-            if !self.state.deferred_conversion_outputs.is_empty() {
+            let field = self.operation("harvest-field", Some(trigger.event_id))?;
+            if source == CardId::GrainReaper {
+                self.queue_owner_partial_field_phase(&mut steps, &field, player)?;
+            } else {
+                if !self.state.deferred_conversion_outputs.is_empty() {
+                    steps.push_back(LifecycleStep::new(
+                        phase,
+                        round,
+                        &field,
+                        None,
+                        Some(player),
+                        LifecycleEffect::DispatchDeferredConversionOutputs {
+                            owner: Some(player),
+                        },
+                    ));
+                }
+                self.queue_player_crop_harvest(&mut steps, phase, round, &field, player, false)?;
+                // Only the owner's field-phase completion is emitted. Ordinary harvest
+                // income, feeding and breeding are not part of this opportunity.
                 steps.push_back(LifecycleStep::new(
                     phase,
                     round,
                     &field,
-                    None,
+                    Some(Boundary::End),
                     Some(player),
-                    LifecycleEffect::DispatchDeferredConversionOutputs {
-                        owner: Some(player),
-                    },
+                    LifecycleEffect::None,
                 ));
             }
-            self.queue_player_crop_harvest(&mut steps, phase, round, &field, player, false)?;
-            // Only the owner's field-phase completion is emitted. Ordinary harvest
-            // income, feeding and breeding are not part of this opportunity.
-            steps.push_back(LifecycleStep::new(
-                phase,
-                round,
-                &field,
-                Some(Boundary::End),
-                Some(player),
-                LifecycleEffect::None,
-            ));
         }
         steps.push_back(LifecycleStep::new(
             phase,
@@ -10502,7 +10530,14 @@ impl Game {
             if option.is_some() {
                 return Err(invalid("extra field harvest has no target option"));
             }
-            return self.choose_extra_field_harvest(player, key, source);
+            return self.choose_extra_field_harvest(player, key, source, None);
+        }
+        if let Effect::HarvestOwnField { source: card } = effect {
+            let Some(EffectOption::HarvestOwnField { source }) = option else {
+                return Err(invalid("a planted field is required"));
+            };
+            self.validate_crop_source(player, *source)?;
+            return self.choose_extra_field_harvest(player, key, card, Some(*source));
         }
         if matches!(effect, Effect::HarvestOtherGrainField { .. }) {
             let Some(EffectOption::HarvestOtherGrainField {
@@ -14138,6 +14173,13 @@ impl Game {
                         key: choice.key,
                         option: EffectOption::StoreConvertedAnimals { amount },
                     }))
+                }
+                TimingEffect::HarvestOwnField { fields } => {
+                    actions.extend(fields.iter().map(|&source| Command::ChooseEffectOption {
+                        player: timing.player,
+                        key: choice.key,
+                        option: EffectOption::HarvestOwnField { source },
+                    }));
                 }
                 TimingEffect::HarvestOtherGrainField { fields } => {
                     actions.extend(fields.iter().map(|&(player, source)| {

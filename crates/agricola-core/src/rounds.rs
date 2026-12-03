@@ -3035,7 +3035,7 @@ impl Game {
         Ok(())
     }
 
-    fn queue_crop_harvest_sources(
+    pub(crate) fn queue_crop_harvest_sources(
         &mut self,
         queue: &mut VecDeque<LifecycleStep>,
         phase: Phase,
@@ -12001,6 +12001,141 @@ mod tests {
             game.state.players[1].workers = vec![Some("forest".into()); 4];
             assert_eq!(game.feeding_required(1), 8, "another player has no Cook");
         }
+    }
+
+    #[test]
+    fn fl_bird_trap_adds_food_and_harvests_one_live_field_in_a_full_harvest() {
+        let mut game = work_end_fixture(4, 0);
+        let card = CardId::BirdTrap;
+        game.state.card_table =
+            crate::card_table::CardTable::new([vec![card], vec![], vec![], vec![], vec![]])
+                .unwrap();
+        let [grain, vegetable] = [2, 3].map(|x| CellId::new(x, 0).unwrap());
+        let (farm, _) = game.state.players[0]
+            .farm
+            .plan(FarmPlan::Plow {
+                source: crate::PlowSource::Ordinary,
+                cells: vec![grain, vegetable],
+            })
+            .unwrap();
+        game.state.players[0].farm = farm
+            .plan(FarmPlan::Sow {
+                plantings: vec![
+                    Planting {
+                        site: grain.into(),
+                        crop: Crop::Grain,
+                    },
+                    Planting {
+                        site: vegetable.into(),
+                        crop: Crop::Vegetable,
+                    },
+                ],
+            })
+            .unwrap()
+            .0;
+        game.state.players[0].inventory = goods(&[(Good::Wood, 2)]);
+        let play = game
+            .state
+            .card_table
+            .prepare_play_with_conditions(
+                0,
+                card,
+                &game.state.players[0].inventory,
+                cards::CostChoice::Resources,
+                game.card_play_conditions(0, None),
+                4,
+            )
+            .unwrap();
+        let event = game.allocate_id().unwrap();
+        let facts = game.card_farm_facts_for_play(0, card);
+        game.state
+            .card_table
+            .commit_play_with_farm(play, event, facts, cards::CardPlayTiming::Ordinary)
+            .unwrap();
+        game.state.players[0].inventory.clear();
+        run_until(&mut game, "bird-trap-food-window", |game| {
+            game.timing_observation().is_some_and(|window| {
+                window
+                    .choices
+                    .iter()
+                    .any(|choice| choice.source_card == card)
+            })
+        });
+        let food_window = game.timing_observation().unwrap();
+        assert_eq!(food_window.boundary, Boundary::Start);
+        let food_key = food_window
+            .choices
+            .iter()
+            .find(|choice| choice.source_card == card)
+            .unwrap()
+            .key;
+        game.apply(
+            "bird-trap-food",
+            Command::ChooseEffect {
+                player: 0,
+                key: food_key,
+            },
+        )
+        .unwrap();
+        for step in 0..100 {
+            if game.timing_observation().is_some_and(|window| {
+                window.choices.iter().any(|choice| {
+                    choice.source_card == card
+                        && matches!(
+                            choice.effect,
+                            crate::rule_actions::TimingEffect::HarvestOwnField { .. }
+                        )
+                })
+            }) {
+                break;
+            }
+            let command = game.recommend().expect("field harvest continues");
+            game.apply(&format!("bird-trap-field-{step}"), command)
+                .unwrap();
+        }
+        assert_eq!(
+            game.state.players[0].inventory,
+            goods(&[(Good::Food, 1), (Good::Grain, 1), (Good::Vegetable, 1)])
+        );
+        let window = game.timing_observation().unwrap();
+        let choice = window
+            .choices
+            .iter()
+            .find(|choice| choice.source_card == card)
+            .unwrap();
+        let crate::rule_actions::TimingEffect::HarvestOwnField { fields } = &choice.effect else {
+            unreachable!()
+        };
+        assert_eq!(fields.len(), 2);
+        let field = fields
+            .iter()
+            .copied()
+            .find(|&field| game.crop_good(0, field) == Ok(Good::Vegetable))
+            .unwrap();
+        let command = Command::ChooseEffectOption {
+            player: 0,
+            key: choice.key,
+            option: crate::rule_actions::EffectOption::HarvestOwnField { source: field },
+        };
+        assert_eq!(
+            game.record_decision(&command)
+                .unwrap()
+                .unwrap()
+                .resolve(&game)
+                .unwrap(),
+            command
+        );
+        game.apply("bird-trap-extra", command).unwrap();
+        run_until(&mut game, "bird-trap-goods", |game| {
+            game.state.players[0].inventory[&Good::Vegetable] == 2
+        });
+        assert!(
+            game.state.players[0]
+                .farm
+                .field_stacks(vegetable)
+                .is_empty()
+        );
+        assert_eq!(game.state.players[0].farm.field_stacks(grain)[0].count, 2);
     }
 
     #[test]

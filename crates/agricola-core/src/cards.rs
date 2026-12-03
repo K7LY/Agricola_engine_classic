@@ -1253,6 +1253,7 @@ pub enum AbilityEffect {
     HarvestWinterRoom,
     ExtraFieldHarvest,
     HarvestOtherGrainField,
+    HarvestOwnField,
     SowReceivedVegetables,
     ExtraBreeding {
         animal: Animal,
@@ -4531,7 +4532,9 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
         ),
         CardId::TavernKeeper => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::BoundaryStones => (CardKind::MinorImprovement, goods(&[(Stone, 1)]), 0, 0),
-        CardId::Birdcage => (CardKind::MinorImprovement, goods(&[(Wood, 2)]), 0, 0),
+        CardId::Birdcage | CardId::BirdTrap => {
+            (CardKind::MinorImprovement, goods(&[(Wood, 2)]), 0, 0)
+        }
         CardId::LivestockKeeper => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::Remodeler => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::PloughDriver => (CardKind::Occupation, Inventory::new(), 0, 0),
@@ -7216,6 +7219,16 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
                 other_player_food_fee: (id == CardId::Harrow).then_some(2),
             },
         }),
+        CardId::BirdTrap => {
+            d.prerequisite = Prerequisite::GrainFields { minimum: 1 };
+            let mut food = ability(Target::HarvestField, Selector::Owner, vec![gain(Food, 1)]);
+            food.trigger.boundary = Boundary::Start;
+            let mut extra = ability(Target::HarvestField, Selector::Owner, vec![]);
+            extra.trigger.boundary = Boundary::End;
+            extra.execution = Execution::Optional;
+            extra.effect = AbilityEffect::HarvestOwnField;
+            d.abilities.extend([food, extra]);
+        }
         CardId::GrainReaper => {
             let mut harvest = ability(
                 Target::ActionUse,
@@ -14376,6 +14389,9 @@ pub enum Effect {
     HarvestOtherGrainField {
         source: CardId,
     },
+    HarvestOwnField {
+        source: CardId,
+    },
     ExtraBreeding {
         source: CardId,
         animal: Animal,
@@ -17745,6 +17761,7 @@ pub fn trigger_effect(
         AbilityEffect::HarvestWinterRoom => Effect::HarvestWinterRoom { source: id },
         AbilityEffect::ExtraFieldHarvest => Effect::ExtraFieldHarvest { source: id },
         AbilityEffect::HarvestOtherGrainField => Effect::HarvestOtherGrainField { source: id },
+        AbilityEffect::HarvestOwnField => Effect::HarvestOwnField { source: id },
         AbilityEffect::CollectDisasterDues => {
             if !ctx.card_facts.disaster_dues_due {
                 return Ok(None);

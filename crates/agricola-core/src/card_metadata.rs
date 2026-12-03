@@ -934,7 +934,9 @@ impl CardId {
     pub const FryCook: Self = Self(112141);
     pub const Rainmaker: Self = Self(112142);
     pub const MeatSupplier: Self = Self(112150);
-    pub const IMPLEMENTED: [Self; 775] = [
+    pub const BirdTrap: Self = Self(112129);
+    pub const IMPLEMENTED: [Self; 776] = [
+        Self::BirdTrap,
         Self::MeatSupplier,
         Self::Rainmaker,
         Self::FryCook,
