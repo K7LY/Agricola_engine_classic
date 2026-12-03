@@ -51,6 +51,9 @@ pub enum EffectOption {
     MoochPlayer {
         player: usize,
     },
+    RewardRoundCardPlayer {
+        player: usize,
+    },
     ArchiveHandCard {
         position: usize,
     },
@@ -172,6 +175,9 @@ pub enum TimingEffect {
         vegetables: u32,
     },
     ChooseMoochPeer {
+        players: Vec<usize>,
+    },
+    RewardRoundCardPlayer {
         players: Vec<usize>,
     },
     ClaimMinerStone {
@@ -2192,6 +2198,20 @@ impl Game {
         ordinary + immediate
     }
 
+    fn round_card_players(&self, context: &TimingContext) -> [bool; PLAYER_COUNT] {
+        let mut players = [false; PLAYER_COUNT];
+        if context.target() == Some(Target::ReturnHome) && context.boundary == Boundary::End {
+            for play in self
+                .state
+                .card_table
+                .successful_plays()
+                .filter(|play| play.round == context.round)
+            {
+                players[play.owner] = true;
+            }
+        }
+        players
+    }
     fn owner_emptied_crop_fields(&self, owner: usize, context: &TimingContext) -> u32 {
         if context.target() != Some(Target::GoodsReceive)
             || context.boundary != Boundary::After
@@ -4879,6 +4899,11 @@ impl Game {
                 u32::try_from(self.state.players[owner].workers.len())
                     .expect("a player cannot have more family members than u32"),
                 cards::TriggerFacts {
+                    round_card_players: if card == CardId::ProlificWriter {
+                        self.round_card_players(context)
+                    } else {
+                        [false; PLAYER_COUNT]
+                    },
                     owner_card_supply_food: if card == CardId::Pilgrim
                         && context.target() == Some(Target::Round)
                         && context.boundary == Boundary::Start
@@ -6082,6 +6107,7 @@ impl Game {
                     .is_some()
             });
         let players = self.player_boundary_facts(needs_occupations);
+        let round_card_players = self.round_card_players(&context);
         for owner in 0..PLAYER_COUNT {
             let opportunist_facts = self.opportunist_trigger_facts(owner, &context);
             let owner_cards: Vec<_> = self
@@ -6099,6 +6125,7 @@ impl Game {
                 u32::try_from(self.state.players[owner].workers.len())
                     .expect("a player cannot have more family members than u32"),
                 cards::TriggerFacts {
+                    round_card_players,
                     owner_card_supply_food: 0,
                     bountiful_harvest: None,
                     occupation_fee_discount_used: self
@@ -6562,6 +6589,9 @@ impl Game {
                         }
                     }
                     Effect::ExtraBreeding { animal, .. } => TimingEffect::ExtraBreeding { animal },
+                    Effect::RewardRoundCardPlayer { players, .. } => {
+                        TimingEffect::RewardRoundCardPlayer { players }
+                    }
                     Effect::ChooseMoochPeer { .. } => TimingEffect::ChooseMoochPeer {
                         players: (0..PLAYER_COUNT)
                             .filter(|player| *player != candidate.owner)
@@ -7228,6 +7258,11 @@ impl Game {
                                     )
                                     .expect("a player cannot have more family members than u32"),
                                     cards::TriggerFacts {
+                                        round_card_players: if binding.card() == CardId::ProlificWriter {
+                                            self.round_card_players(&frame.context)
+                                        } else {
+                                            [false; PLAYER_COUNT]
+                                        },
                                         owner_card_supply_food: 0,
                                         family_took_one_accumulated_building_resource: false,
                                         village_school_offer: None,
@@ -9271,6 +9306,23 @@ impl Game {
                 },
                 None,
             ) => (vec![], None, Some((receipts, repeat)), None, None),
+            (
+                Effect::RewardRoundCardPlayer { players, .. },
+                Some(EffectOption::RewardRoundCardPlayer { player: recipient }),
+            ) => {
+                if !players.contains(recipient) {
+                    return Err(invalid(
+                        "the selected player did not play a card this round",
+                    ));
+                }
+                (
+                    vec![(*recipient, goods(&[(Good::Food, 1)]))],
+                    None,
+                    None,
+                    None,
+                    None,
+                )
+            }
             (
                 Effect::ChooseMoochPeer { .. },
                 Some(EffectOption::MoochPlayer {
@@ -11372,6 +11424,13 @@ impl Game {
                             amount: std::num::NonZeroU32::new(amount).unwrap(),
                         },
                     }));
+                }
+                TimingEffect::RewardRoundCardPlayer { players } => {
+                    actions.extend(players.iter().map(|&player| Command::ChooseEffectOption {
+                        player: timing.player,
+                        key: choice.key,
+                        option: EffectOption::RewardRoundCardPlayer { player },
+                    }))
                 }
                 TimingEffect::ChooseMoochPeer { players } => actions.extend(players.iter().map(
                     |other_player| Command::ChooseEffectOption {
@@ -24267,6 +24326,96 @@ mod tests {
                     .as_ref()
                     .is_some_and(|operation| operation.target == "crop-sow")
         }));
+    }
+
+    #[test]
+    fn prolific_writer_funds_its_fee_and_must_reward_a_current_card_player() {
+        let card = CardId::ProlificWriter;
+        let mut game = fixture(
+            0,
+            [
+                vec![CardId::Academic, card],
+                vec![CardId::FieldWorker],
+                vec![],
+                vec![],
+                vec![],
+            ],
+        );
+        activate(&mut game, 0, CardId::Academic);
+        activate(&mut game, 1, CardId::FieldWorker);
+        game.state.players[0].inventory.clear();
+        apply(
+            &mut game,
+            Command::Place {
+                player: 0,
+                worker: 0,
+                space: "occupation".into(),
+            },
+        );
+        let play = Command::ChooseCard {
+            player: 0,
+            card,
+            cost: CostChoice::Resources,
+        };
+        until(&mut game, |game| game.legal_actions().contains(&play));
+        apply(&mut game, play);
+        finish_retention_take(&mut game);
+        assert!(game.state.card_table.has_played_occupation(0, card));
+        let payment = game
+            .state
+            .trace
+            .iter()
+            .find_map(|entry| {
+                let played = entry.card.as_ref()?;
+                (entry.stage == Stage::CardAfter && played.card == card)
+                    .then(|| played.payment.get(&Good::Food).copied().unwrap_or(0))
+            })
+            .unwrap();
+        assert!(payment > 0);
+        assert_eq!(
+            game.state.players[0]
+                .inventory
+                .get(&Good::Food)
+                .copied()
+                .unwrap_or(0),
+            2 - payment
+        );
+
+        game.state.phase = Phase::WorkPhaseComplete;
+        game.state.current_player = None;
+        for player in &mut game.state.players {
+            player.workers.fill(Some("forest".into()));
+        }
+        until(&mut game, |game| game.timing_observation().is_some());
+        let window = game.timing_observation().unwrap();
+        assert_eq!(window.operation.target, "return-home-phase");
+        let choice = &window.choices[0];
+        assert_eq!(choice.source_card, card);
+        assert_eq!(
+            choice.effect,
+            TimingEffect::RewardRoundCardPlayer {
+                players: vec![0, 1]
+            }
+        );
+        assert!(
+            !game
+                .legal_actions()
+                .contains(&Command::FinishTiming { player: 0 })
+        );
+        let reward = |player| Command::ChooseEffectOption {
+            player: 0,
+            key: choice.key,
+            option: EffectOption::RewardRoundCardPlayer { player },
+        };
+        assert!(
+            game.apply("writer-ineligible-recipient", reward(2))
+                .is_err()
+        );
+        let before = game.state.players[1].inventory[&Good::Food];
+        apply(&mut game, reward(1));
+        until(&mut game, |game| {
+            game.state.players[1].inventory[&Good::Food] == before + 1
+        });
     }
 
     #[test]

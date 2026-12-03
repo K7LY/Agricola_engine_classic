@@ -1025,6 +1025,7 @@ pub enum AbilityEffect {
     GemHunter,
     RemodelBeforeRenovation,
     ChooseMoochPeer,
+    RewardRoundCardPlayer,
     ClaimMinerStone,
     SeekOccupation,
     ChooseNewActionResource,
@@ -3540,7 +3541,9 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
         CardId::Mailman => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::Politician => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::BargainingBaker => (CardKind::Occupation, Inventory::new(), 0, 0),
-        CardId::GemHunter | CardId::Rationalist => (CardKind::Occupation, Inventory::new(), 0, 0),
+        CardId::GemHunter | CardId::Rationalist | CardId::ProlificWriter => {
+            (CardKind::Occupation, Inventory::new(), 0, 0)
+        }
         CardId::ClearCutting => (CardKind::MinorImprovement, goods(&[(Wood, 1)]), 1, 0),
         CardId::DebrisDealer => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::HillFarmer
@@ -4396,7 +4399,7 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
         cost,
         self_before_payment_receipt: if id == CardId::DanceInstructor {
             goods(&[(Food, 4)])
-        } else if id == CardId::Pilgrim {
+        } else if matches!(id, CardId::Pilgrim | CardId::ProlificWriter) {
             goods(&[(Food, 2)])
         } else {
             Inventory::new()
@@ -4625,6 +4628,12 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
             a.limit = Limit::OncePerSource;
             a.effect = AbilityEffect::ChooseMoochPeer;
             d.abilities.push(a);
+        }
+        CardId::ProlificWriter => {
+            let mut reward = ability(Target::ReturnHome, Selector::Owner, vec![]);
+            reward.trigger.boundary = Boundary::End;
+            reward.effect = AbilityEffect::RewardRoundCardPlayer;
+            d.abilities.push(reward);
         }
         CardId::Miner => {
             let mut a = ability(Target::ReturnHome, Selector::Owner, vec![]);
@@ -12537,6 +12546,10 @@ pub enum Effect {
     ChooseMoochPeer {
         source: CardId,
     },
+    RewardRoundCardPlayer {
+        source: CardId,
+        players: Vec<usize>,
+    },
     ClaimMinerStone {
         source: CardId,
     },
@@ -14337,6 +14350,7 @@ pub enum WorkerActionRepeat {
 
 #[derive(Clone, Default)]
 pub struct TriggerFacts<'a> {
+    pub round_card_players: [bool; crate::PLAYER_COUNT],
     pub village_school_offer: Option<(Vec<usize>, Vec<Good>, bool)>,
     pub village_school_funds_ability: bool,
     pub owner_renovated_this_round: bool,
@@ -16856,6 +16870,22 @@ pub fn trigger_effect(
             }
         }
         AbilityEffect::ChooseMoochPeer => Effect::ChooseMoochPeer { source: id },
+        AbilityEffect::RewardRoundCardPlayer => {
+            let players: Vec<_> = ctx
+                .card_facts
+                .round_card_players
+                .iter()
+                .enumerate()
+                .filter_map(|(player, &played)| played.then_some(player))
+                .collect();
+            if players.is_empty() {
+                return Ok(None);
+            }
+            Effect::RewardRoundCardPlayer {
+                source: id,
+                players,
+            }
+        }
         AbilityEffect::ClaimMinerStone => Effect::ClaimMinerStone { source: id },
         AbilityEffect::SeekOccupation => {
             let counts = ctx.card_facts.players;
