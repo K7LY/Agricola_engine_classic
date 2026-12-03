@@ -7326,6 +7326,26 @@ impl Game {
                         ));
                     }
                 }
+                if source.card() == CardId::GardeningEnthusiast {
+                    let valid = self.ability_payment_active(player, &source)
+                        && source.key.ability_index().is_some_and(|index| {
+                            cards::card(source.card()).is_ok_and(|definition| {
+                                matches!(&definition.abilities[usize::from(index)].effect,
+                                    cards::AbilityEffect::PayThenReceive { cost, gains }
+                                        if cost == &goods && gains.is_empty())
+                            })
+                        })
+                        && !self
+                            .state
+                            .card_animal_states
+                            .iter()
+                            .any(|holding| holding.source == source.source);
+                    if !valid {
+                        return Err(RuleError::InvalidDecision(
+                            "crop loan already settled or terms changed".into(),
+                        ));
+                    }
+                }
                 let mut paid = goods.clone();
                 self.apply_village_school_discount(
                     player,
@@ -7357,6 +7377,16 @@ impl Game {
                         step.event.action_cause,
                         worker_availability::GuestPlacementTiming::Ordinary,
                     )?;
+                }
+                if source.card() == CardId::GardeningEnthusiast {
+                    self.state
+                        .card_animal_states
+                        .push(crate::card_animals::CardAnimalState {
+                            source: source.source,
+                            holding: crate::card_animals::CardAnimalHolding::CropLoanReturned {
+                                crops: goods.clone(),
+                            },
+                        });
                 }
                 if source.card() == CardId::TrappistBeer {
                     self.skip_paid_harvest_phases(&source);

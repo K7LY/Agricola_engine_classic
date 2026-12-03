@@ -17,6 +17,9 @@ pub enum CardAnimalHolding {
     LoanReturned {
         animals: Inventory,
     },
+    CropLoanReturned {
+        crops: Inventory,
+    },
     StoredConverted {
         animals: Inventory,
     },

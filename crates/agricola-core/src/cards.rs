@@ -649,6 +649,10 @@ pub enum Condition {
         maximum: Option<usize>,
     },
     WorkFamilyOnAllBoards,
+    WorkActionsAndFamilyAtMost {
+        maximum: u32,
+        minimum_round: u8,
+    },
     WorkUsedFirstAndLastRoundCards,
     WorkBuildingResourcesGained {
         minimum: u64,
@@ -2136,6 +2140,7 @@ pub enum EndScoreRule {
     StandingMaypole {
         points: u32,
     },
+    CropLoanPenalty,
     AnimalLoanPenalty {
         animals: [Animal; 3],
         suppressed_by: Option<CardId>,
@@ -5739,7 +5744,9 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
         | CardId::GoodFriend
         | CardId::SailboatConstructor
         | CardId::StageStar
-        | CardId::PasteurizationExpert => (CardKind::Occupation, Inventory::new(), 0, 0),
+        | CardId::PasteurizationExpert
+        | CardId::CowboyAndMother
+        | CardId::GardeningEnthusiast => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::DoveHunter
         | CardId::HeadOfTheRevolution
         | CardId::ParquetSetter
@@ -7478,6 +7485,38 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
                     .collect(),
             };
             d.abilities.push(purchase);
+        }
+        CardId::CowboyAndMother => {
+            let mut receive = receive_choice_ability(
+                Target::WorkPhase,
+                Selector::Owner,
+                std::iter::once(gain_option(Food, GainOptionCondition::Always))
+                    .chain([Sheep, Boar, Cattle].into_iter().map(|animal| {
+                        gain_option(animal, GainOptionCondition::RoundAtLeast { minimum: 8 })
+                    }))
+                    .collect(),
+            );
+            receive.trigger.boundary = Boundary::End;
+            receive.condition = Condition::WorkActionsAndFamilyAtMost {
+                maximum: 2,
+                minimum_round: 4,
+            };
+            receive.limit = Limit::OncePerBoundary;
+            let mut plow = granted_action_ability(
+                Target::WorkPhase,
+                Boundary::End,
+                Selector::Owner,
+                Condition::WorkActionsAndFamilyAtMost {
+                    maximum: 2,
+                    minimum_round: 12,
+                },
+                GrantedAction::Plow {
+                    maximum_fields: 1,
+                    cost: Inventory::new(),
+                },
+            );
+            plow.limit = Limit::OncePerBoundary;
+            d.abilities.extend([receive, plow]);
         }
         CardId::DoveHunter => {
             for (animal, food) in [(Sheep, 4), (Cattle, 6)] {
@@ -12517,6 +12556,31 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
             };
             d.abilities.push(a);
         }
+        CardId::GardeningEnthusiast => {
+            d.modifiers.push(Modifier::EndScore {
+                rule: EndScoreRule::CropLoanPenalty,
+            });
+            for costs in [
+                &[(Grain, 1)][..],
+                &[(Vegetable, 1)],
+                &[(Grain, 1), (Vegetable, 1)],
+            ] {
+                for (target, boundary) in [
+                    (Target::FinalScoring, Boundary::Start),
+                    (Target::Game, Boundary::During),
+                ] {
+                    let mut repayment = ability(target, Selector::Owner, vec![]);
+                    repayment.trigger.boundary = boundary;
+                    repayment.execution = Execution::Optional;
+                    repayment.limit = Limit::OncePerSource;
+                    repayment.effect = AbilityEffect::PayThenReceive {
+                        cost: goods(costs),
+                        gains: vec![],
+                    };
+                    d.abilities.push(repayment);
+                }
+            }
+        }
         CardId::TenantFarmer => {
             d.modifiers.push(Modifier::EndScore {
                 rule: EndScoreRule::AnimalLoanPenalty {
@@ -16885,6 +16949,20 @@ fn end_score_points(
                 _ => 0,
             }
         }
+        EndScoreRule::CropLoanPenalty => {
+            if owner.owned_cards.contains(&CardId::YeomanFarmer) {
+                return Ok(0);
+            }
+            let repaid = state
+                .and_then(|state| match &state.holding {
+                    crate::card_animals::CardAnimalHolding::CropLoanReturned { crops } => {
+                        Some(crops)
+                    }
+                    _ => None,
+                })
+                .map_or(0, |crops| crops.len() as i32);
+            return Ok(repaid - 2);
+        }
         EndScoreRule::AnimalLoanPenalty {
             animals,
             suppressed_by,
@@ -19203,6 +19281,12 @@ pub fn on_play_with_facts(
             goods: goods(&[(animal, 1)]),
         }]);
     }
+    if id == CardId::GardeningEnthusiast {
+        return Ok(vec![Effect::Receive {
+            source: id,
+            goods: goods(&[(Good::Grain, 1), (Good::Vegetable, 1)]),
+        }]);
+    }
     if id == CardId::TenantFarmer {
         return Ok(vec![Effect::ChooseTenantAnimalReceiptOrder]);
     }
@@ -20598,6 +20682,10 @@ pub struct WorkPhasePlayerFacts {
     pub building_resources_gained: u64,
     pub spaces: Vec<String>,
     pub worked_people: u32,
+    #[serde(default)]
+    pub completed_board_actions: u32,
+    #[serde(default)]
+    pub family_members: u32,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub on_lowest_occupied_round_space: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -21940,6 +22028,16 @@ pub fn trigger_effect(
         {
             return Ok(None);
         }
+        Condition::WorkActionsAndFamilyAtMost {
+            maximum,
+            minimum_round,
+        } if ctx.round < *minimum_round
+            || work_player(ctx).is_none_or(|work| {
+                work.completed_board_actions > *maximum || work.family_members > *maximum
+            }) =>
+        {
+            return Ok(None);
+        }
         Condition::WorkUsedFirstAndLastRoundCards
             if !work_player(ctx).is_some_and(|facts| {
                 let rounds = ctx.card_facts.round_action_spaces;
@@ -22138,6 +22236,7 @@ pub fn trigger_effect(
         | Condition::WorkFamilySameBoardCount { .. }
         | Condition::WorkFamilyOnAllBoards
         | Condition::WorkUsedFirstAndLastRoundCards
+        | Condition::WorkActionsAndFamilyAtMost { .. }
         | Condition::WorkBuildingResourcesGained { .. }
         | Condition::WorkVerticalColumn
         | Condition::WorkOrthogonallyAdjacent

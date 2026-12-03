@@ -209,6 +209,8 @@ impl Game {
                     building_resources_gained: 0,
                     spaces: Vec::new(),
                     worked_people: 0,
+                    completed_board_actions: 0,
+                    family_members: 0,
                     on_lowest_occupied_round_space: false,
                     marked_intersection: None,
                     start_unused_farm_spaces: u32::try_from(player.farm.unused_cells().len())
@@ -269,6 +271,18 @@ impl Game {
                     .map(|admission| (entry.actor, admission.family_worker))
             })
             .collect();
+        let mut completed_board_actions = [0_u32; PLAYER_COUNT];
+        for entry in &self.state.trace[self.state.round_context.work_trace_start..] {
+            if entry.stage == Stage::ActionUseAfter
+                && self
+                    .state
+                    .spaces
+                    .iter()
+                    .any(|space| space.id == entry.space)
+            {
+                completed_board_actions[entry.actor] += 1;
+            }
+        }
         for (index, player) in self.state.players.iter().enumerate() {
             let worked_people = self.worked_people_at_end(index);
             let marked_intersection = self.musketeer_occupied_spaces(index);
@@ -302,6 +316,8 @@ impl Game {
                 )
                 .collect();
             facts.worked_people = worked_people;
+            facts.completed_board_actions = completed_board_actions[index];
+            facts.family_members = player.family_count() as u32;
             facts.on_lowest_occupied_round_space =
                 lowest_occupants.iter().any(|person| person.player == index);
             facts.marked_intersection = marked_intersection;
