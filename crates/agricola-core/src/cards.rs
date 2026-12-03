@@ -1670,6 +1670,7 @@ pub struct ScheduledReceipt {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum EndScoreRule {
+    RectangularFieldsAndPastures,
     Fixed {
         points: u32,
     },
@@ -4333,9 +4334,10 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
         CardId::SodaProducer | CardId::GoodsFraudster => {
             (CardKind::Occupation, Inventory::new(), 0, 0)
         }
-        CardId::StreetChansonnier | CardId::Surrealist | CardId::Tinkerer => {
-            (CardKind::Occupation, Inventory::new(), 0, 0)
-        }
+        CardId::StreetChansonnier
+        | CardId::Surrealist
+        | CardId::Tinkerer
+        | CardId::GermanByChoice => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::SixthSenseAcademy => (CardKind::MinorImprovement, goods(&[(Food, 2)]), 1, 0),
         CardId::Archway => (CardKind::MinorImprovement, goods(&[(Clay, 2)]), 0, 4),
         CardId::RiverPort => (CardKind::MinorImprovement, goods(&[(Food, 1)]), 0, 1),
@@ -6696,6 +6698,9 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
             a.effect = AbilityEffect::OfferGrainSale;
             d.abilities.push(a);
         }
+        CardId::GermanByChoice => d.modifiers.push(Modifier::EndScore {
+            rule: EndScoreRule::RectangularFieldsAndPastures,
+        }),
         CardId::Tinkerer => d.modifiers.push(Modifier::AdditionalActionSpace {
             rule: crate::action_spaces::AdditionalActionSpaceRule {
                 id: crate::action_spaces::TINKERER_SPACE,
@@ -12329,6 +12334,18 @@ fn improvements_in_play(owner: &ScorePlayerContext<'_>) -> usize {
         .count()
 }
 
+fn forms_rectangle(cells: impl Iterator<Item = crate::farm::CellId>) -> bool {
+    let cells: BTreeSet<_> = cells.collect();
+    let bounds = |axis: fn(crate::farm::CellId) -> u8| {
+        let min = cells.iter().copied().map(axis).min()?;
+        let max = cells.iter().copied().map(axis).max()?;
+        Some(usize::from(max - min + 1))
+    };
+    bounds(crate::farm::CellId::x)
+        .zip(bounds(crate::farm::CellId::y))
+        .is_some_and(|(width, height)| width * height == cells.len())
+}
+
 fn end_score_points(
     source: CardId,
     rule: &EndScoreRule,
@@ -12351,6 +12368,16 @@ fn end_score_points(
     });
     let points = match rule {
         EndScoreRule::Fixed { points } => *points,
+        EndScoreRule::RectangularFieldsAndPastures => {
+            let farm = owner.farm;
+            let fields = crate::farm::CellId::all()
+                .filter(|&cell| matches!(farm.cell(cell), crate::farm::Cell::Field { .. }));
+            let pastures = farm
+                .pastures()
+                .into_iter()
+                .flat_map(|pasture| pasture.cells);
+            3 * u32::from(forms_rectangle(fields) && forms_rectangle(pastures))
+        }
         EndScoreRule::FishPondFood => {
             let food = state
                 .and_then(|s| match &s.holding {
@@ -18899,6 +18926,60 @@ mod tests {
             quote_play(CardId::Keys, &context, swap(Good::Stone)),
             Err(CardError::InvalidCostChoice)
         );
+    }
+
+    #[test]
+    fn german_by_choice_scores_two_separate_nonempty_footprints() {
+        use crate::farm::{CellId, FarmPlan};
+
+        let cell = |x, y| CellId::new(x, y).unwrap();
+        let occupation = CardId::GermanByChoice;
+        let inventory = Inventory::new();
+        let score = |farm: &Farm| {
+            let context = ScoreContext {
+                players: &[ScorePlayerContext {
+                    family_members: 2,
+                    worked_people_in_round14: 0,
+                    external_crops: goods(&[(Good::Grain, 3)]),
+                    farm,
+                    inventory: &inventory,
+                    housing: &[],
+                    owned_cards: &[occupation],
+                    played_cards: &[(occupation, 1)],
+                }],
+                card_animal_states: &[],
+            };
+            evaluate_end_score(&context, 0, base_score(farm, &inventory))
+                .unwrap()
+                .cards
+        };
+        let plow = |farm: &Farm, cells| {
+            farm.plan(FarmPlan::Plow {
+                cells,
+                source: crate::PlowSource::Ordinary,
+            })
+            .unwrap()
+            .0
+        };
+        let farm = plow(
+            &Farm::new(),
+            vec![cell(0, 1), cell(1, 1), cell(0, 2), cell(1, 2)],
+        );
+        assert_eq!(score(&farm), 0);
+        let (farm, _) = farm
+            .plan(FarmPlan::Fence {
+                edges: [cell(3, 0).edges(), cell(4, 0).edges()]
+                    .into_iter()
+                    .flatten()
+                    .collect::<BTreeSet<_>>()
+                    .into_iter()
+                    .collect(),
+            })
+            .unwrap();
+        assert_eq!(farm.pastures().len(), 2);
+        assert_eq!(score(&farm), 3);
+        let irregular = plow(&farm, vec![cell(2, 2)]);
+        assert_eq!(score(&irregular), 0);
     }
 
     #[test]
