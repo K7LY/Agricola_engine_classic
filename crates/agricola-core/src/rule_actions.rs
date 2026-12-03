@@ -513,7 +513,7 @@ impl AbilityReceiptSource {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct TakeRetention {
-    source: AbilityReceiptSource,
+    pub(crate) source: AbilityReceiptSource,
     pub(crate) left: Inventory,
     reward: Inventory,
 }
@@ -5562,6 +5562,15 @@ impl Game {
                             .is_some()
                         })
                     }
+                    Effect::LeaveGoodsOnActionSpace {
+                        source: CardId::StoneBank,
+                        ..
+                    } => self.state.pending.as_ref().is_some_and(|pending| {
+                        self.state.spaces.iter().any(|s| {
+                            s.id == pending.space
+                                && s.refill.get(&Good::Stone).is_some_and(|&n| n > 0)
+                        })
+                    }),
                     Effect::RowToFishing => !self.row_boat_people(owner).is_empty(),
                     Effect::Irrigate { .. } => self.has_irrigation_choice(owner, &timing_operation),
                     Effect::HarvestWinterRoom { .. } => self.winter_room_source(owner).is_some(),
@@ -6240,11 +6249,10 @@ impl Game {
         animal_rewards: bool,
     ) -> Result<(), RuleError> {
         let mut steps = VecDeque::new();
-        for retention in pending
-            .take_retentions
-            .iter()
-            .filter(|retention| animal_actions::has_animals(&retention.reward) == animal_rewards)
-        {
+        for retention in pending.take_retentions.iter().filter(|retention| {
+            !retention.reward.is_empty()
+                && animal_actions::has_animals(&retention.reward) == animal_rewards
+        }) {
             if retention.source.card() == CardId::GemHunter
                 && !pending.original_take_snapshot.as_ref().is_some_and(|bundles| {
                     bundles.iter().any(|bundle| bundle.base
@@ -20423,6 +20431,78 @@ mod tests {
             );
             assert!(game.work_resource_stock_before(&Command::Advance).is_none());
         }
+    }
+
+    #[test]
+    fn stone_bank_keeps_one_stone_off_pocket_and_discounts_subsequent_improvements() {
+        let bank = CardId::StoneBank;
+        let garden = CardId::FrontGarden;
+        let mut game = fixture(
+            0,
+            [
+                vec![CardId::Tutor, bank, CardId::ResourceLender, garden],
+                vec![],
+                vec![],
+                vec![],
+                vec![],
+            ],
+        );
+        for card in [CardId::Tutor, bank, CardId::ResourceLender] {
+            activate(&mut game, 0, card);
+        }
+        crate::set_current_round_space_for_test(&mut game, "stone_1");
+        game.state.players[0].inventory = goods(&[(Good::Clay, 3)]);
+        game.state
+            .spaces
+            .iter_mut()
+            .find(|s| s.id == "stone_1")
+            .unwrap()
+            .accumulation = goods(&[(Good::Stone, 3), (Good::Wood, 1)]);
+        begin_retention_take(&mut game, "stone_1");
+        select_take_retention(&mut game, bank);
+        finish_retention_take(&mut game);
+        let source = game.stored_good_source(0, bank).unwrap();
+        assert_eq!(game.stored_good_remaining(source, Good::Stone), 1);
+        assert_eq!(
+            game.state
+                .spaces
+                .iter()
+                .find(|s| s.id == "stone_1")
+                .unwrap()
+                .accumulation,
+            goods(&[(Good::Stone, 2)])
+        );
+        assert_eq!(
+            game.state.players[0].inventory,
+            goods(&[(Good::Clay, 3), (Good::Wood, 1)])
+        );
+        assert!(
+            game.card_choices_at(0, "major_or_minor")
+                .contains(&Command::ChooseCard {
+                    player: 0,
+                    card: CardId::ClayOven,
+                    cost: CostChoice::Resources
+                })
+        );
+        game.state.current_player = Some(0);
+        apply(
+            &mut game,
+            Command::Place {
+                player: 0,
+                worker: 1,
+                space: "starting_player".into(),
+            },
+        );
+        let play = Command::ChooseCard {
+            player: 0,
+            card: garden,
+            cost: CostChoice::Resources,
+        };
+        until(&mut game, |g| g.legal_actions().contains(&play));
+        apply(&mut game, play);
+        finish_retention_take(&mut game);
+        assert!(game.state.card_table.owned(0).unwrap().contains(&garden));
+        assert_eq!(game.stored_good_remaining(source, Good::Stone), 1);
     }
 
     #[test]

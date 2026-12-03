@@ -140,7 +140,7 @@ impl Game {
             }) {
             (
                 ResourceLoanTarget::Pending(cause),
-                building_resources(pending.original_take_snapshot.as_ref()?),
+                pending.original_resources_available_for_loan()?,
                 building_resources(&pending.bundles),
             )
         } else if self.state.phase == Phase::ReturnHome

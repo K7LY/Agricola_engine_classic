@@ -398,6 +398,9 @@ impl Game {
             unused_cells.contains(&farm::CellId::new(x, 1).expect("center farm coordinate"))
         });
         cards::FarmFacts {
+            banked_stone: self
+                .stored_good_source(player.id, CardId::StoneBank)
+                .map_or(0, |source| self.stored_good_remaining(source, Good::Stone)),
             back_door_possible: false,
             pig_wallow_possible: false,
             remodeling_possible: None,

@@ -1037,6 +1037,7 @@ pub enum CropBonusRule {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum AbilityEffect {
+    BankOneStone,
     RowToFishing,
     CollectDisasterDues,
     ExtraOffspringFromPlantedGrain,
@@ -3875,6 +3876,7 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
         CardId::MinimumWage => (CardKind::MinorImprovement, Inventory::new(), 0, 0),
         CardId::RowBoat => (CardKind::MinorImprovement, goods(&[(Wood, 1)]), 1, 1),
         CardId::WoodenShoes => (CardKind::MinorImprovement, goods(&[(Wood, 1)]), 0, 0),
+        CardId::StoneBank => (CardKind::MinorImprovement, Inventory::new(), 1, 0),
         CardId::WaterHouse => (
             CardKind::MinorImprovement,
             goods(&[(Stone, 1), (Clay, 1)]),
@@ -5999,6 +6001,17 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
             rowing.execution = Execution::Optional;
             rowing.effect = AbilityEffect::RowToFishing;
             d.abilities.push(rowing);
+        }
+        CardId::StoneBank => {
+            let mut take = ability(
+                Target::GoodsTake,
+                Selector::OwnerTakeFromActionSpace { good: Stone },
+                vec![],
+            );
+            take.trigger.boundary = Boundary::Before;
+            take.execution = Execution::Optional;
+            take.effect = AbilityEffect::BankOneStone;
+            d.abilities.push(take);
         }
         CardId::DutchClaypipe => {
             let mut reward = ability(Target::ReturnHome, Selector::Owner, vec![gain(Food, 2)]);
@@ -10824,6 +10837,8 @@ pub struct PlayPlanContext<'a> {
 #[serde(deny_unknown_fields)]
 pub struct FarmFacts {
     #[serde(default)]
+    pub banked_stone: u32,
+    #[serde(default)]
     pub back_door_possible: bool,
     #[serde(default)]
     pub pig_wallow_possible: bool,
@@ -10864,6 +10879,7 @@ pub struct FarmFacts {
 impl Default for FarmFacts {
     fn default() -> Self {
         Self {
+            banked_stone: 0,
             back_door_possible: false,
             pig_wallow_possible: false,
             remodeling_possible: None,
@@ -11487,6 +11503,14 @@ pub fn plan_play(
             CostOperation::Improvement { card: id },
             ctx.owned_cards,
         )?;
+        if ctx.owned_cards.contains(&CardId::StoneBank)
+            && let Some(stone) = pay.get_mut(&Good::Stone)
+        {
+            *stone = stone.saturating_sub(ctx.farm.banked_stone);
+            if *stone == 0 {
+                pay.remove(&Good::Stone);
+            }
+        }
     }
     if wood_carver {
         let wood = pay
@@ -16517,6 +16541,25 @@ pub fn trigger_effect(
                 return Ok(None);
             }
             Effect::WoodWorkerTrade
+        }
+        AbilityEffect::BankOneStone => {
+            let stone = ctx
+                .taken_from_action_space
+                .get(&Good::Stone)
+                .copied()
+                .unwrap_or(0);
+            if stone == 0 {
+                return Ok(None);
+            }
+            Effect::LeaveGoodsOnActionSpace {
+                source: id,
+                left: if stone > 1 {
+                    goods(&[(Good::Stone, stone - 1)])
+                } else {
+                    Inventory::new()
+                },
+                reward: Inventory::new(),
+            }
         }
         AbilityEffect::GemHunter => {
             let take = ctx
