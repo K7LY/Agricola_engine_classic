@@ -1070,6 +1070,7 @@ pub enum AbilityEffect {
     CopyExtension,
     CopyRenovation,
     ChooseZeroStockReward,
+    ChooseMissingBuildingResources,
     TakeMatchedAccumulation {
         minimum_round: u8,
     },
@@ -4134,6 +4135,7 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
         CardId::Heiress => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::Chef => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::WoodenGable => (CardKind::MinorImprovement, goods(&[(Wood, 2)]), 0, 0),
+        CardId::Canal => (CardKind::MinorImprovement, Inventory::new(), 2, 0),
         CardId::Bottles => (CardKind::MinorImprovement, Inventory::new(), 0, 4),
         CardId::LumberMill => (CardKind::MinorImprovement, goods(&[(Stone, 2)]), 0, 2),
         CardId::TavernKeeper => (CardKind::Occupation, Inventory::new(), 0, 0),
@@ -5636,6 +5638,17 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
                 },
             ],
         )),
+        CardId::Canal => {
+            let mut receive = ability(
+                Target::ActionUse,
+                Selector::OwnerActionSpace { space: "fishing" },
+                vec![],
+            );
+            receive.trigger.boundary = Boundary::After;
+            receive.execution = Execution::Optional;
+            receive.effect = AbilityEffect::ChooseMissingBuildingResources;
+            d.abilities.push(receive);
+        }
         CardId::Harbormaster => {
             d.abilities.push(ability(
                 Target::ActionUse,
@@ -16841,6 +16854,28 @@ pub fn trigger_effect(
                     .iter()
                     .map(|&g| goods(&[(g, 1)]))
                     .collect(),
+            }
+        }
+        AbilityEffect::ChooseMissingBuildingResources => {
+            let missing: Vec<_> = [Good::Wood, Good::Clay, Good::Reed, Good::Stone]
+                .into_iter()
+                .filter(|good| ctx.owner_inventory.get(good).copied().unwrap_or(0) == 0)
+                .collect();
+            if missing.is_empty() {
+                return Ok(None);
+            }
+            let mut options = Vec::new();
+            for (index, &good) in missing.iter().enumerate() {
+                options.push(goods(&[(good, 1)]));
+                options.extend(
+                    missing[index + 1..]
+                        .iter()
+                        .map(|&other| goods(&[(good, 1), (other, 1)])),
+                );
+            }
+            Effect::ChooseReceive {
+                source: id,
+                options,
             }
         }
         AbilityEffect::ChooseZeroStockReward => {

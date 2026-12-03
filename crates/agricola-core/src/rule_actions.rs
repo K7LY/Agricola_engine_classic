@@ -23013,6 +23013,75 @@ mod tests {
     }
 
     #[test]
+    fn canal_selects_at_most_one_of_each_missing_building_resource_on_fishing() {
+        let card = CardId::Canal;
+        let mut game = fixture(
+            0,
+            [
+                vec![card, CardId::Bricklayer, CardId::Fisherman],
+                vec![],
+                vec![],
+                vec![],
+                vec![],
+            ],
+        );
+        activate(&mut game, 0, CardId::Bricklayer);
+        activate(&mut game, 0, CardId::Fisherman);
+        activate(&mut game, 0, card);
+        game.state.players[0].inventory = goods(&[(Good::Wood, 4), (Good::Reed, 2)]);
+        apply(
+            &mut game,
+            Command::Place {
+                player: 0,
+                worker: 0,
+                space: "fishing".into(),
+            },
+        );
+        until(&mut game, |game| {
+            game.timing_observation().is_some_and(|timing| {
+                timing
+                    .choices
+                    .iter()
+                    .any(|choice| choice.source_card == CardId::Fisherman)
+            })
+        });
+        apply(&mut game, Command::FinishTiming { player: 0 });
+        let key = extra_card_play_offer(&mut game, card);
+        let observation = game.timing_observation().unwrap();
+        let TimingEffect::ChooseReceive { options } = &observation.choices[0].effect else {
+            panic!("fishing offers the canal goods");
+        };
+        let pair = goods(&[(Good::Clay, 1), (Good::Stone, 1)]);
+        assert_eq!(
+            options,
+            &[
+                goods(&[(Good::Clay, 1)]),
+                pair.clone(),
+                goods(&[(Good::Stone, 1)])
+            ]
+        );
+        apply(
+            &mut game,
+            Command::ChooseEffectOption {
+                player: 0,
+                key,
+                option: EffectOption::Receive { goods: pair },
+            },
+        );
+        finish_retention_take(&mut game);
+        assert_eq!(
+            game.state.players[0].inventory,
+            goods(&[
+                (Good::Food, 1),
+                (Good::Wood, 4),
+                (Good::Reed, 2),
+                (Good::Clay, 1),
+                (Good::Stone, 1),
+            ])
+        );
+    }
+
+    #[test]
     fn wooden_gable_needs_exact_family_occupancy_including_a_converted_family_room() {
         let card = CardId::WoodenGable;
         let mut game = fixture(0, [vec![card], vec![], vec![], vec![], vec![]]);
