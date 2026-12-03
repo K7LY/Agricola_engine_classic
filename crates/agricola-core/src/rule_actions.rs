@@ -5588,6 +5588,14 @@ impl Game {
     }
 
     pub(crate) fn full_harvest_ancestor(&self, operation: &OperationRef) -> Option<u64> {
+        self.operation_ancestor(operation, |target| target == "harvest")
+    }
+
+    fn operation_ancestor(
+        &self,
+        operation: &OperationRef,
+        matches: impl Fn(&str) -> bool,
+    ) -> Option<u64> {
         let pending_actions: Vec<_> =
             std::iter::successors(self.state.pending.as_ref(), |pending| {
                 pending.suspended_pending.as_deref()
@@ -5596,7 +5604,7 @@ impl Game {
             .collect();
         let mut current = operation;
         loop {
-            if current.target == "harvest" {
+            if matches(&current.target) {
                 return Some(current.event_id);
             }
             let parent = current.parent_event_id?;
@@ -6504,6 +6512,11 @@ impl Game {
                         .map(|marker| marker.space.as_str()),
                     action_receipts: self.action_receipt_facts(),
                     goods_receipt: None,
+                    goods_receipt_in_breeding: card == CardId::PasteurizationExpert
+                        && context.goods_receipt.is_some()
+                        && self.operation_ancestor(&context.operation, |target| {
+                            matches!(target, "harvest-breeding" | "card-breeding")
+                        }).is_some(),
                     full_harvest_event_id: self.full_harvest_ancestor(&context.operation),
                     conversion_harvest_event_id: self
                         .conversion_harvest_ancestor(owner, &context.operation),
@@ -9815,6 +9828,7 @@ impl Game {
                                             .map(|marker| marker.space.as_str()),
                                         action_receipts: self.action_receipt_facts(),
                                         goods_receipt: None,
+                                        goods_receipt_in_breeding: false,
                                         full_harvest_event_id: self.full_harvest_ancestor(&frame.context.operation),
                                         conversion_harvest_event_id: self.conversion_harvest_ancestor(binding.owner(), &frame.context.operation),
                                         resource_seller_receipt: None,
@@ -32573,6 +32587,57 @@ mod tests {
             below_threshold.state.players[0].inventory[&Good::Wood],
             initial - 3
         );
+    }
+
+    #[test]
+    fn fr_pasteurization_expert_uses_completed_receipt_and_a_second_animal_receipt() {
+        let card = CardId::PasteurizationExpert;
+        let mut game = fixture(0, [vec![card], vec![], vec![], vec![], vec![]]);
+        activate(&mut game, 0, card);
+        let stock = |game: &Game| {
+            game.card_stock_observations()
+                .into_iter()
+                .find(|stock| stock.card == card)
+                .unwrap()
+                .goods
+        };
+        assert_eq!(
+            stock(&game),
+            [Good::Sheep, Good::Boar, Good::Sheep, Good::Cattle]
+        );
+
+        let space = "sheep";
+        game.state.round = game.scheduled_space_round(space).unwrap();
+        crate::set_current_round_space_for_test(&mut game, space);
+        game.state
+            .spaces
+            .iter_mut()
+            .find(|s| s.id == space)
+            .unwrap()
+            .accumulation = goods(&[(Good::Sheep, 1)]);
+        apply(
+            &mut game,
+            Command::Place {
+                player: 0,
+                worker: 0,
+                space: space.into(),
+            },
+        );
+        let key = extra_card_play_offer(&mut game, card);
+        let original = game.timing_observation().unwrap().operation.event_id;
+        assert_eq!(game.state.players[0].inventory[&Good::Sheep], 1);
+        apply(&mut game, Command::ChooseEffect { player: 0, key });
+        until(&mut game, |game| {
+            game.state.players[0].inventory[&Good::Sheep] == 2
+        });
+        assert_eq!(stock(&game), [Good::Boar, Good::Sheep, Good::Cattle]);
+        assert!(game.state.lifecycle_trace.iter().any(|event| {
+            event.operation.event_id != original
+                && event.operation.parent_event_id == Some(original)
+                && matches!(&event.result, Some(LifecycleResult::AbilityReceipt {
+                    source, from: GoodsSource::CardStock { card: stored, .. }, goods: received, ..
+                }) if source.card() == card && *stored == card && received == &goods(&[(Good::Sheep, 1)]))
+        }));
     }
 
     #[test]

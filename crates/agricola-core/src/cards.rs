@@ -552,6 +552,9 @@ pub enum Condition {
         amount: u32,
     },
     NewlyEnclosedThreeSpacePasture,
+    ReceivedOrderedAnimalStockSpecies {
+        top_first: &'static [(Good, u32)],
+    },
     ActualStablesBuiltAtLeast {
         amount: u32,
     },
@@ -5570,7 +5573,8 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
         | CardId::Workaholic
         | CardId::GoodFriend
         | CardId::SailboatConstructor
-        | CardId::StageStar => (CardKind::Occupation, Inventory::new(), 0, 0),
+        | CardId::StageStar
+        | CardId::PasteurizationExpert => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::DoveHunter
         | CardId::HeadOfTheRevolution
         | CardId::ParquetSetter
@@ -7201,6 +7205,16 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
                 };
                 d.abilities.push(option);
             }
+        }
+        CardId::PasteurizationExpert => {
+            let top_first = &[(Sheep, 1), (Boar, 1), (Sheep, 1), (Cattle, 1)];
+            let mut reward = ability(Target::GoodsReceive, Selector::Owner, vec![]);
+            reward.condition = Condition::ReceivedOrderedAnimalStockSpecies { top_first };
+            reward.effect = AbilityEffect::TakeOrderedCardGoods {
+                top_first,
+                after_depleted: None,
+            };
+            d.abilities.push(reward);
         }
         CardId::Oceanographer => {
             let top_first = &[(Wood, 1), (Clay, 1), (Grain, 1), (Stone, 1), (Vegetable, 1)];
@@ -20194,6 +20208,7 @@ pub struct TriggerFacts<'a> {
     pub family_growth: Option<&'a crate::FamilyGrowthFact>,
     pub action_receipts: Option<crate::ActionReceiptFacts<'a>>,
     pub goods_receipt: Option<&'a GoodsReceiveFact>,
+    pub goods_receipt_in_breeding: bool,
     pub full_harvest_event_id: Option<u64>,
     pub resource_seller_receipt: Option<&'a Inventory>,
     /// Actual Food from the matching physical Traveling Players take.
@@ -21352,6 +21367,15 @@ pub fn trigger_effect(
         {
             return Ok(None);
         }
+        Condition::ReceivedOrderedAnimalStockSpecies { top_first }
+            if ctx.card_facts.goods_receipt_in_breeding
+                || !top_first
+                    .get(ctx.card_facts.source_uses as usize)
+                    .and_then(|(good, _)| ctx.card_facts.goods_receipt?.goods.get(good))
+                    .is_some_and(|&received| received > 0) =>
+        {
+            return Ok(None);
+        }
         Condition::NewlyEnclosedThreeSpacePasture
             if !ctx.card_facts.newly_enclosed_three_space_pasture =>
         {
@@ -21787,6 +21811,7 @@ pub fn trigger_effect(
         | Condition::ActualFieldsPlowedAtLeast { .. }
         | Condition::ActualFieldsPlowedExactly { .. }
         | Condition::NewlyEnclosedThreeSpacePasture
+        | Condition::ReceivedOrderedAnimalStockSpecies { .. }
         | Condition::ActualStablesBuiltAtLeast { .. }
         | Condition::OwnerHasNoEmptyField
         | Condition::OwnerHasEmptyHomeRoom
