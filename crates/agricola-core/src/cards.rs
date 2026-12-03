@@ -1786,6 +1786,9 @@ pub enum Modifier {
         resources_per_point: u32,
     },
     SameBoardPersonPair,
+    FirstTurnDifferentBoardPair {
+        food_cost: u32,
+    },
     CardWorkerPlacement {
         points: u32,
         #[serde(skip_serializing_if = "Option::is_none")]
@@ -3551,7 +3554,8 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
         | CardId::ProlificWriter
         | CardId::Thresher
         | CardId::CanalBoatman
-        | CardId::Collector => (CardKind::Occupation, Inventory::new(), 0, 0),
+        | CardId::Collector
+        | CardId::Suffragette => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::ClearCutting => (CardKind::MinorImprovement, goods(&[(Wood, 1)]), 1, 0),
         CardId::DebrisDealer => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::HillFarmer
@@ -6256,6 +6260,9 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
             },
         }),
         CardId::Waltzer => d.modifiers.push(Modifier::SameBoardPersonPair),
+        CardId::Suffragette => d
+            .modifiers
+            .push(Modifier::FirstTurnDifferentBoardPair { food_cost: 2 }),
         CardId::FamilySingers => d.modifiers.push(Modifier::CardWorkerPlacement {
             points: 1,
             food_cost: None,
@@ -12482,6 +12489,7 @@ pub fn evaluate_end_score(
                 | Modifier::HouseReedExemption
                 | Modifier::ReplaceOriginalImprovementOpportunity
                 | Modifier::SameBoardPersonPair
+                | Modifier::FirstTurnDifferentBoardPair { .. }
                 | Modifier::DelayOtherActionGoods
                 | Modifier::CardWorkerPlacement { .. }
                 | Modifier::ImprovementResourceSubstitution { .. }
@@ -14581,7 +14589,7 @@ fn action_space_position(
         _ => return None,
     })
 }
-fn action_space_board(space: &str, rounds: &[String]) -> Option<u8> {
+pub(crate) fn action_space_board(space: &str, rounds: &[String]) -> Option<u8> {
     if crate::board_layout::GREEN_ACTIONS.contains(&space) {
         Some(0)
     } else {

@@ -24390,6 +24390,56 @@ mod tests {
     }
 
     #[test]
+    fn suffragette_pays_for_a_second_person_on_a_different_board() {
+        let card = CardId::Suffragette;
+        let mut game = fixture(0, [vec![card], vec![], vec![], vec![], vec![]]);
+        activate(&mut game, 0, card);
+        game.state.players[0].inventory = goods(&[(Good::Food, 2)]);
+        apply(
+            &mut game,
+            Command::Place {
+                player: 0,
+                worker: 0,
+                space: "forest".into(),
+            },
+        );
+        until(&mut game, |game| {
+            game.state
+                .pending
+                .as_ref()
+                .is_some_and(|pending| pending.stage == Stage::Handoff)
+        });
+        let second = |space: &str| Command::Place {
+            player: 0,
+            worker: 1,
+            space: space.into(),
+        };
+        assert!(!game.legal_actions().contains(&second("fishing")));
+        assert!(game.legal_actions().contains(&second("day_laborer")));
+        let mut without_food = game.clone();
+        without_food.state.players[0].inventory.remove(&Good::Food);
+        assert!(
+            !without_food
+                .legal_actions()
+                .contains(&second("day_laborer"))
+        );
+        apply(&mut game, second("day_laborer"));
+        until(&mut game, |game| {
+            game.state.players[0].workers[1].as_deref() == Some("day_laborer")
+        });
+        assert_eq!(game.state.players[0].inventory.get(&Good::Food), None);
+        assert_eq!(game.state.players[0].workers[0].as_deref(), Some("forest"));
+        assert!(game.state.lifecycle_trace.iter().any(|event| {
+            event.boundary.is_none()
+                && matches!(event.subject, Some(LifecycleSubject::SuffragettePairPayment { source }) if source.card() == card)
+                && matches!(&event.result, Some(LifecycleResult::Payment { goods: cost }) if *cost == goods(&[(Good::Food, 2)]))
+        }));
+        finish_retention_take(&mut game);
+        assert_eq!(game.state.players[0].inventory.get(&Good::Food), Some(&2));
+        assert_eq!(game.state.current_player, Some(1));
+    }
+
+    #[test]
     fn collector_awards_distinct_goods_and_nonrepayable_begging_for_four_visits() {
         let card = CardId::Collector;
         let mut game = fixture(0, [vec![card], vec![], vec![], vec![], vec![]]);

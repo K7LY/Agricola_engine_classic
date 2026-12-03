@@ -602,6 +602,9 @@ pub enum LifecycleSubject {
         source: RuleSource,
         person: WorkerIdentity,
     },
+    SuffragettePairPayment {
+        source: RuleSource,
+    },
     PriceMarkerReturn {
         source: AbilityReceiptSource,
         remaining_before: u8,
@@ -1098,6 +1101,10 @@ pub(crate) enum LifecycleEffect {
     },
     ArrangeBoardActions {
         source: crate::card_table::CardPlayHistory,
+    },
+    PaySuffragettePair {
+        source: RuleSource,
+        placement: u64,
     },
     PayCardWorkerFood {
         source: RuleSource,
@@ -3454,6 +3461,11 @@ impl Game {
             }
             LifecycleEffect::ArrangeBoardActions { source } => {
                 step.event.result = Some(self.draw_green_action_layout(source)?);
+            }
+            LifecycleEffect::PaySuffragettePair { source, placement } => {
+                step.event.result = Some(LifecycleResult::Payment {
+                    goods: self.pay_suffragette_pair(source, placement)?,
+                });
             }
             LifecycleEffect::PayCardWorkerFood { source, person } => {
                 step.event.result = Some(LifecycleResult::Payment {

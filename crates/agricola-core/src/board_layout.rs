@@ -1,8 +1,9 @@
 //! Printed board geometry and the actual placement of player-count action cards.
 use crate::card_table::CardPlayHistory;
 use crate::cards::PersonPlacementDestination;
-use crate::rounds::LifecycleEffect;
+use crate::rounds::{LifecycleEffect, LifecycleStep};
 use crate::*;
+use std::collections::VecDeque;
 
 pub const GREEN_ACTIONS: [&str; 6] = [
     "p5_reed_stone_wood",
@@ -221,13 +222,15 @@ impl Game {
             return None;
         }
         let owned = self.state.card_table.rule_cards(player).ok()?;
-        let card = cards::person_pair_card(
+        let Some(card) = cards::person_pair_card(
             &owned,
             first,
             second,
             &self.round_order,
             self.green_action_layout(),
-        )?;
+        ) else {
+            return self.suffragette_pair_source(player, first, second);
+        };
         if card == CardId::Waltzer
             && [first, second].iter().any(|destination| match destination {
                 PersonPlacementDestination::ActionSpace(id) => {
@@ -241,6 +244,128 @@ impl Game {
             return None;
         }
         self.state.card_table.rule_source(player, card)
+    }
+    fn suffragette_pair_source(
+        &self,
+        player: usize,
+        first: PersonPlacementDestination<'_>,
+        second: PersonPlacementDestination<'_>,
+    ) -> Option<crate::occupation_sources::RuleSource> {
+        let source = self
+            .state
+            .card_table
+            .rule_source(player, CardId::Suffragette)?;
+        let pending = self
+            .state
+            .pending
+            .as_ref()
+            .filter(|pending| pending.player == player)?;
+        if self.has_placed_person_before_action(player, Some(pending.work_turn_event_id)) {
+            return None;
+        }
+        let (
+            PersonPlacementDestination::ActionSpace(first),
+            PersonPlacementDestination::ActionSpace(second),
+        ) = (first, second)
+        else {
+            return None;
+        };
+        let board = |id| {
+            self.state
+                .spaces
+                .iter()
+                .any(|space| {
+                    space.id == id && space.source == action_spaces::ActionSpaceSource::Board
+                })
+                .then(|| cards::action_space_board(id, &self.round_order))
+                .flatten()
+        };
+        if board(first)? == board(second)? {
+            return None;
+        }
+        let fee = self
+            .action_space_fee(player, second)
+            .ok()?
+            .map_or(0, |fee| fee.goods.get(&Good::Food).copied().unwrap_or(0));
+        let food = Self::suffragette_food_cost().checked_add(fee)?;
+        self.action_food_ability_payment_available(player, &goods(&[(Good::Food, food)]))
+            .then_some(source)
+    }
+
+    fn suffragette_food_cost() -> u32 {
+        cards::card(CardId::Suffragette)
+            .expect("Suffragette definition")
+            .modifiers
+            .into_iter()
+            .find_map(|modifier| match modifier {
+                cards::Modifier::FirstTurnDifferentBoardPair { food_cost } => Some(food_cost),
+                _ => None,
+            })
+            .expect("Suffragette pair cost")
+    }
+
+    pub(crate) fn queue_suffragette_pair_payment(
+        &mut self,
+        source: crate::occupation_sources::RuleSource,
+    ) -> Result<(), RuleError> {
+        if source.card() != CardId::Suffragette {
+            return Ok(());
+        }
+        let placement = self
+            .state
+            .pending
+            .as_ref()
+            .expect("board pair placement")
+            .worker_event_id;
+        let operation = self.operation("goods-pay", Some(placement))?;
+        let mut steps = VecDeque::new();
+        Self::queue_operation(
+            &mut steps,
+            Phase::Work,
+            self.state.round,
+            &operation,
+            Some(source.user()),
+            LifecycleEffect::PaySuffragettePair { source, placement },
+        );
+        for step in &mut steps {
+            step.event.subject = Some(LifecycleSubject::SuffragettePairPayment { source });
+        }
+        self.state.lifecycle.append(&mut steps);
+        Ok(())
+    }
+
+    pub(crate) fn pay_suffragette_pair(
+        &mut self,
+        source: crate::occupation_sources::RuleSource,
+        placement: u64,
+    ) -> Result<Inventory, RuleError> {
+        self.validate_person_pair_source(source)?;
+        let valid = self.state.pending.as_ref().is_some_and(|pending| {
+            pending.player == source.user() && pending.worker_event_id == placement
+                && pending.stage == Stage::WorkerPlaceBefore
+                && matches!(pending.completion, PendingCompletion::PersonPairSecond { source: pair, .. } if pair == source)
+        });
+        if source.card() != CardId::Suffragette || !valid {
+            return Err(RuleError::InvalidDecision(
+                "invalid consecutive placement payment".into(),
+            ));
+        }
+        let cost = goods(&[(Good::Food, Self::suffragette_food_cost())]);
+        farm_actions::pay_inventory(&mut self.state.players[source.user()].inventory, &cost)?;
+        Ok(cost)
+    }
+
+    pub(crate) fn suffragette_pair_has_paid(
+        &self,
+        source: crate::occupation_sources::RuleSource,
+        placement: u64,
+    ) -> bool {
+        source.card() != CardId::Suffragette || self.state.lifecycle_trace.iter().rev()
+            .take_while(|event| event.round == self.state.round).any(|event| {
+                event.operation.parent_event_id == Some(placement) && event.boundary.is_none()
+                    && event.subject == Some(LifecycleSubject::SuffragettePairPayment { source })
+                    && matches!(&event.result, Some(LifecycleResult::Payment { goods }) if goods.get(&Good::Food) == Some(&Self::suffragette_food_cost()))
+            })
     }
     pub(crate) fn validate_person_pair_source(
         &self,
