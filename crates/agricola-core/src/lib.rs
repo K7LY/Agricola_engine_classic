@@ -2116,6 +2116,7 @@ struct StateWire {
     virtuous_hero_fences: BTreeMap<usize, BTreeSet<usize>>,
     #[serde(default)]
     returnee_grain: Vec<returnee::ReturneeGrain>,
+    #[serde(default)]
     ground_pickaxe_wood: Vec<ploughs::PickaxeSlot>,
     pending: Option<Pending>,
     trace: Vec<TraceEntry>,
