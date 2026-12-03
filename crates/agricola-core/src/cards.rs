@@ -19,6 +19,9 @@ pub use crate::card_metadata::{
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum CardCost {
+    PerFamilyMember {
+        goods: Inventory,
+    },
     Resources {
         goods: Inventory,
     },
@@ -37,14 +40,26 @@ pub enum CardCost {
 impl CardCost {
     pub(crate) fn contains_printed_resource(&self, good: Good) -> bool {
         match self {
-            Self::Resources { goods } | Self::ResourcesOrReturn { goods, .. } => {
-                goods.get(&good).is_some_and(|amount| *amount > 0)
-            }
+            Self::Resources { goods }
+            | Self::ResourcesOrReturn { goods, .. }
+            | Self::PerFamilyMember { goods } => goods.get(&good).is_some_and(|amount| *amount > 0),
             Self::ResourceAlternatives { options } => options
                 .iter()
                 .any(|goods| goods.get(&good).is_some_and(|amount| *amount > 0)),
             Self::OccupationActionFee => false,
         }
+    }
+    fn for_family_size(self, family: u32) -> Result<Self, CardError> {
+        let Self::PerFamilyMember { mut goods } = self else {
+            return Ok(self);
+        };
+        for amount in goods.values_mut() {
+            *amount = amount
+                .checked_mul(family)
+                .ok_or(CardError::QuantityOverflow)?;
+        }
+        goods.retain(|_, amount| *amount > 0);
+        Ok(Self::Resources { goods })
     }
 }
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -4119,6 +4134,7 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
         CardId::Heiress => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::Chef => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::WoodenGable => (CardKind::MinorImprovement, goods(&[(Wood, 2)]), 0, 0),
+        CardId::Bottles => (CardKind::MinorImprovement, Inventory::new(), 0, 4),
         CardId::LumberMill => (CardKind::MinorImprovement, goods(&[(Stone, 2)]), 0, 2),
         CardId::TavernKeeper => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::LivestockKeeper => (CardKind::Occupation, Inventory::new(), 0, 0),
@@ -6854,6 +6870,11 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
         CardId::WoodenGable => d.modifiers.push(Modifier::EndScore {
             rule: EndScoreRule::OneFamilyMemberPerRoom { points: 3 },
         }),
+        CardId::Bottles => {
+            d.cost = CardCost::PerFamilyMember {
+                goods: goods(&[(Clay, 1), (Food, 1)]),
+            }
+        }
         CardId::LumberMill => d.modifiers.push(Modifier::CostReduction {
             rule: CostReduction {
                 scope: CostReductionScope::AnyImprovement,
@@ -10282,7 +10303,8 @@ pub fn play_cost_choices(
     owned_cards: &[CardId],
     farm: FarmFacts,
 ) -> Result<Vec<CostChoice>, CardError> {
-    let d = card(id)?;
+    let mut d = card(id)?;
+    d.cost = d.cost.for_family_size(farm.family_members)?;
     if d.kind == CardKind::Occupation || is_free_improvement(id, owned_cards)? {
         return cost_choices_for_definition(d, owned_cards, farm);
     }
@@ -10684,6 +10706,7 @@ pub fn plan_play(
         return Err(CardError::AlreadyOwned);
     }
     let mut d = card(id)?;
+    d.cost = d.cost.for_family_size(ctx.farm.family_members)?;
     if d.modifiers.iter().any(|modifier| matches!(modifier, Modifier::IncompatibleCard { card } if ctx.owned_cards.contains(card)))
         || ctx.owned_cards.iter().any(|&owned| card(owned).is_ok_and(|definition| definition.modifiers.contains(&Modifier::IncompatibleCard { card: id }))) {
         return Err(CardError::PrerequisiteNotMet);
@@ -14496,15 +14519,7 @@ fn indexed_ability(id: CardId, index: usize) -> Result<Ability, CardError> {
 }
 
 fn printed_cost_includes(id: CardId, good: Good) -> Result<bool, CardError> {
-    Ok(match card(id)?.cost {
-        CardCost::Resources { goods } | CardCost::ResourcesOrReturn { goods, .. } => {
-            goods.get(&good).copied().unwrap_or(0) > 0
-        }
-        CardCost::ResourceAlternatives { options } => options
-            .iter()
-            .any(|goods| goods.get(&good).copied().unwrap_or(0) > 0),
-        CardCost::OccupationActionFee => false,
-    })
+    Ok(card(id)?.cost.contains_printed_resource(good))
 }
 pub(crate) fn family_growth_space(space: &str, round: u8) -> bool {
     matches!(

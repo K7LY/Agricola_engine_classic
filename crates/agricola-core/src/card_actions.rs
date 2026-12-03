@@ -3509,6 +3509,37 @@ mod tests {
     }
 
     #[test]
+    fn bottles_prices_the_current_family_through_the_normal_improvement_cost() {
+        let mut game = fixture();
+        let card = CardId::Bottles;
+        game.state.card_table = crate::card_table::CardTable::new([
+            vec![card, CardId::Bricklayer],
+            vec![],
+            vec![],
+            vec![],
+            vec![],
+        ])
+        .unwrap();
+        direct_play(&mut game, 0, CardId::Bricklayer, CostChoice::Resources);
+        game.state.players[0].workers.push(None);
+        game.state.players[0].guest_workers.push(GuestWorker {
+            timing: worker_availability::GuestPlacementTiming::Ordinary,
+            use_decision: worker_availability::GuestUseDecision::Accepted,
+            round: game.state.round,
+            space: None,
+        });
+        game.state.players[0].inventory = goods(&[(Good::Food, 2), (Good::Clay, 2)]);
+        assert!(
+            game.card_choices_for_card_at(0, "major_or_minor", card)
+                .is_empty()
+        );
+        game.state.players[0].inventory.insert(Good::Food, 3);
+        acquire_at(&mut game, "major_or_minor", card, CostChoice::Resources);
+        assert!(game.state.players[0].inventory.is_empty());
+        assert_eq!(game.calculate_outcome().scores[0].cards, 4);
+    }
+
+    #[test]
     fn z_earned_portrait_counts_newborn_family_but_excludes_guests_and_independent_hut_resident() {
         for destination in [
             FamilyGrowthDestination::Supply,
