@@ -1401,6 +1401,9 @@ impl Farm {
                 && !pastures.iter().any(|pasture| pasture.cells.contains(cell))
         })
     }
+    pub(crate) fn fully_used(&self) -> bool {
+        self.unused_cell_iter().next().is_none()
+    }
     pub fn empty_cells(&self) -> Vec<CellId> {
         self.unused_cell_iter().collect()
     }

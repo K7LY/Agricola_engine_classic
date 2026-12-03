@@ -4518,6 +4518,7 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
         CardId::GoldenHelmet => (CardKind::MinorImprovement, goods(&[(Wood, 2)]), 0, 2),
         CardId::WoodenGable => (CardKind::MinorImprovement, goods(&[(Wood, 2)]), 0, 0),
         CardId::GoldenEarring => (CardKind::MinorImprovement, goods(&[(Grain, 1)]), 0, 0),
+        CardId::EbonyShoe => (CardKind::MinorImprovement, goods(&[(Wood, 1)]), 0, 0),
         CardId::Cart => (CardKind::MinorImprovement, goods(&[(Wood, 3)]), 0, 0),
         CardId::OxCart => (CardKind::MinorImprovement, goods(&[(Wood, 2)]), 0, 0),
         CardId::TulipField | CardId::CarriageTrip | CardId::PoppyField => {
@@ -5122,6 +5123,7 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
         | CardId::WildBreeding
         | CardId::Raspberries
         | CardId::GoldMedal
+        | CardId::EbonyShoe
         | CardId::Cart
         | CardId::ResourceCollector
         | CardId::Auctioneer
@@ -15620,14 +15622,15 @@ pub fn on_play_with_facts(
     }
     if matches!(
         id,
-        CardId::HumbleFarmboy
+        CardId::EbonyShoe
+            | CardId::HumbleFarmboy
             | CardId::AnimalHolder
             | CardId::TileMaker
             | CardId::VillageFarmer
             | CardId::Grump
     ) {
         let amount = goods_for_remaining_rounds(round);
-        let good = if id == CardId::TileMaker {
+        let good = if matches!(id, CardId::TileMaker | CardId::EbonyShoe) {
             Good::Clay
         } else {
             Good::Wood

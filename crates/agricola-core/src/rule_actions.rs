@@ -26956,6 +26956,94 @@ mod tests {
     }
 
     #[test]
+    fn fl_ebony_shoe_rewards_only_the_next_farm_completed_by_plowing_or_a_card_site() {
+        use crate::farm::{CellId, FarmPlan};
+        let shoe = CardId::EbonyShoe;
+        let pond = CardId::FishPond;
+        let mut game = fixture(0, [vec![shoe], vec![pond], vec![], vec![], vec![]]);
+        let last = CellId::new(4, 2).unwrap();
+        for player in [1, 2, 3] {
+            let farm = &game.state.players[player].farm;
+            let cells = farm
+                .empty_cells()
+                .into_iter()
+                .filter(|&cell| player == 2 || cell != last)
+                .collect();
+            game.state.players[player].farm = farm
+                .plan(FarmPlan::Plow {
+                    source: PlowSource::Ordinary,
+                    cells,
+                })
+                .unwrap()
+                .0;
+        }
+        apply(
+            &mut game,
+            Command::Place {
+                player: 0,
+                worker: 0,
+                space: "starting_player".into(),
+            },
+        );
+        extra_card_play_select(&mut game, shoe);
+        finish_retention_take(&mut game);
+        assert_eq!(game.state.players[0].inventory[&Good::Clay], 24);
+        let score = |g: &Game, player| {
+            crate::earned_points::earned_card_points(
+                &g.state.trace,
+                &g.state.lifecycle_trace,
+                player,
+            )
+        };
+        assert_eq!(score(&game, 2), 0);
+        game.state.round = 2;
+        game.state.players[0].workers[0] = None;
+        apply(
+            &mut game,
+            Command::Place {
+                player: 1,
+                worker: 0,
+                space: "starting_player".into(),
+            },
+        );
+        extra_card_play_select(&mut game, pond);
+        until(&mut game, |g| {
+            g.immediate_card_choice_observation().is_some()
+        });
+        let mark = Command::ChooseImmediateCardEffect {
+            player: 1,
+            source_card: pond,
+            option: ImmediateCardOption::FishPondSite { cell: last },
+        };
+        let first = game.apply("last-site", mark.clone()).unwrap();
+        assert_eq!(game.apply("last-site", mark).unwrap(), first);
+        finish_retention_take(&mut game);
+        assert_eq!(
+            (score(&game, 0), score(&game, 1), score(&game, 2)),
+            (0, 3, 0)
+        );
+        game.state.current_player = Some(3);
+        apply(
+            &mut game,
+            Command::Place {
+                player: 3,
+                worker: 0,
+                space: "plow_field".into(),
+            },
+        );
+        until(&mut game, |g| {
+            g.legal_actions()
+                .iter()
+                .any(|command| matches!(command, Command::ChooseFarm { .. }))
+        });
+        let command=game.legal_actions().into_iter().find(|cmd|matches!(cmd,Command::ChooseFarm{plan:FarmPlan::Plow{cells,..},..} if cells==&[last])).unwrap();
+        apply(&mut game, command);
+        finish_retention_take(&mut game);
+        assert!(game.state.players[3].farm.fully_used());
+        assert_eq!(score(&game, 3), 0);
+    }
+
+    #[test]
     fn fl_cart_reserves_large_piles_only_for_opponents_first_placement() {
         let mut game = fixture(1, [vec![CardId::Cart], vec![], vec![], vec![], vec![]]);
         activate(&mut game, 0, CardId::Cart);
