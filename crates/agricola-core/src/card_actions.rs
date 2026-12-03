@@ -629,6 +629,7 @@ impl Game {
                 | ImmediateCardOption::SpittoonNeighbor { .. }
                 | ImmediateCardOption::MarkNeighborCell { .. }
                 | ImmediateCardOption::FishPondSite { .. }
+                | ImmediateCardOption::Cosmography { .. }
                 | ImmediateCardOption::ReturnEmptyField { .. }
                 | ImmediateCardOption::BackDoorFamily { .. }
                 | ImmediateCardOption::CarriageBoardPlacement { .. }
@@ -842,6 +843,22 @@ impl Game {
                         action_cause,
                     )?;
                 }
+            }
+            ImmediateCardOption::Cosmography { markers } => {
+                if source_card != CardId::Cosmographer
+                    || self
+                        .stored_good_source(player, source_card)
+                        .is_none_or(|source| source.event_id != activation_event_id)
+                    || !self.state.card_table.effect_is_active(source_card)
+                {
+                    return Err(RuleError::InvalidDecision(
+                        "Cosmographer placement source changed".into(),
+                    ));
+                }
+                let farm = &mut self.state.players[player].farm;
+                *farm = farm
+                    .place_cosmography(markers)
+                    .map_err(|err| RuleError::InvalidFarmPlan(err.to_string()))?;
             }
             ImmediateCardOption::ParlorRoom { cell } => {
                 if source_card != CardId::Parlor {
@@ -3210,6 +3227,27 @@ impl Game {
                                 (owner + 1) % PLAYER_COUNT, source, source_activation_event_id,
                                 options, pending.action_event_id, pending.action_cause(),
                             );
+                        }
+                        cards::Effect::PlaceCosmography => {
+                            let cells = self.state.players[pending.player].farm.empty_cells();
+                            let choices = match cells.as_slice() {
+                                [] => vec![],
+                                &[only] => [
+                                    farm::CosmographyMarkers { reed: Some(only), stone: None },
+                                    farm::CosmographyMarkers { reed: None, stone: Some(only) },
+                                ].to_vec(),
+                                _ => cells.iter().flat_map(|&reed| {
+                                    cells.iter().copied().filter(move |&stone| reed != stone)
+                                        .map(move |stone| farm::CosmographyMarkers { reed: Some(reed), stone: Some(stone) })
+                                }).collect(),
+                            };
+                            if !choices.is_empty() {
+                                self.queue_immediate_card_choice(
+                                    pending.player, CardId::Cosmographer, source_activation_event_id,
+                                    choices.into_iter().map(|markers| ImmediateCardOption::Cosmography { markers }).collect(),
+                                    pending.action_event_id, pending.action_cause(),
+                                );
+                            }
                         }
                         cards::Effect::PlaceFishPond => {
                             let options=self.state.players[pending.player].farm.construction_empty_cells().into_iter().map(|cell|ImmediateCardOption::FishPondSite{cell}).collect();

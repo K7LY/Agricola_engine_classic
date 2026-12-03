@@ -3182,16 +3182,17 @@ impl Game {
                             | cards::AbilityEffect::WithdrawStoredCrop
                     )
                 });
-                let finite_stock_source = definition.abilities.iter().any(|ability| {
-                    matches!(
-                        ability.effect,
-                        cards::AbilityEffect::BuyCardStock { .. }
-                            | cards::AbilityEffect::BuyPriceMarkerStock
-                            | cards::AbilityEffect::StorehouseStock {
-                                operation: cards::StorehouseOperation::Withdraw
-                            }
-                    )
-                });
+                let finite_stock_source = card == CardId::Cosmographer
+                    || definition.abilities.iter().any(|ability| {
+                        matches!(
+                            ability.effect,
+                            cards::AbilityEffect::BuyCardStock { .. }
+                                | cards::AbilityEffect::BuyPriceMarkerStock
+                                | cards::AbilityEffect::StorehouseStock {
+                                    operation: cards::StorehouseOperation::Withdraw
+                                }
+                        )
+                    });
                 let begging_repayment_source = card == CardId::Borrower;
                 let farm_movement_during = farm_movement_during
                     || (matches!(card, CardId::BackyardWell | CardId::Bonfire)
@@ -29176,6 +29177,80 @@ mod tests {
                 (4, ReservationStatus::Cancelled),
             ]
         );
+    }
+
+    #[test]
+    fn fl_cosmographer_markers_keep_cells_usable_and_score_only_while_retained() {
+        let card = CardId::Cosmographer;
+        let mut game = fixture(0, [vec![card], vec![], vec![], vec![], vec![]]);
+        let reed_cell = farm::CellId::new(4, 1).unwrap();
+        let stone_cell = farm::CellId::new(4, 2).unwrap();
+        let initial_unused = game.state.players[0].farm.unused_cells();
+        begin_retention_take(&mut game, "occupation");
+        extra_card_play_select(&mut game, card);
+        until(&mut game, |game| {
+            game.immediate_card_choice_observation().is_some()
+        });
+        apply(
+            &mut game,
+            Command::ChooseImmediateCardEffect {
+                player: 0,
+                source_card: card,
+                option: ImmediateCardOption::Cosmography {
+                    markers: farm::CosmographyMarkers {
+                        reed: Some(reed_cell),
+                        stone: Some(stone_cell),
+                    },
+                },
+            },
+        );
+        finish_retention_take(&mut game);
+        assert_eq!(game.state.players[0].farm.unused_cells(), initial_unused);
+        let player = &mut game.state.players[0];
+        player.farm = player
+            .farm
+            .plan(farm::FarmPlan::Build {
+                rooms: vec![],
+                stables: vec![reed_cell, stone_cell],
+            })
+            .unwrap()
+            .0;
+        player.inventory.insert(Good::Sheep, 1);
+        player.inventory.insert(Good::Boar, 1);
+        player.housing = vec![
+            farm::AnimalPlacement {
+                animal: farm::Animal::Sheep,
+                count: 1,
+                pen: farm::AnimalPen::UnfencedStable { cell: reed_cell },
+            },
+            farm::AnimalPlacement {
+                animal: farm::Animal::Boar,
+                count: 1,
+                pen: farm::AnimalPen::UnfencedStable { cell: stone_cell },
+            },
+        ];
+        let both = game.calculate_outcome().scores[0].total;
+        game.state.current_player = Some(0);
+        let before_stone = game.state.players[0].inventory[&Good::Stone];
+        let withdrawal = game
+            .during_ability_choices()
+            .into_iter()
+            .find(|command| {
+                matches!(command, Command::ChooseEffect { player: 0, key }
+                if key.ability_index() == Some(1))
+            })
+            .expect("Stone remains withdrawable from its developed space");
+        apply(&mut game, withdrawal);
+        finish_retention_take(&mut game);
+        assert_eq!(
+            game.state.players[0].inventory[&Good::Stone],
+            before_stone + 1
+        );
+        assert_eq!(
+            game.state.players[0].farm.cosmography().unwrap().stone,
+            None
+        );
+        assert_eq!(game.calculate_outcome().scores[0].total, both - 2);
     }
 
     #[test]

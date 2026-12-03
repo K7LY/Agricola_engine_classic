@@ -253,6 +253,7 @@ pub enum ImmediateCardOption {
     ParlorRoom { cell: Option<farm::CellId> },
     MarkNeighborCell { owner: usize, cell: farm::CellId },
     FishPondSite { cell: farm::CellId },
+    Cosmography { markers: farm::CosmographyMarkers },
     ReturnEmptyField { cell: farm::CellId },
     BackDoorFamily { worker: WorkerRef },
     CarriageBoardPlacement { worker: WorkerRef, space: String },

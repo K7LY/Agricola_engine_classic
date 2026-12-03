@@ -277,6 +277,13 @@ pub(crate) fn room_marker_material(card: crate::cards::CardId) -> Option<Good> {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CosmographyMarkers {
+    pub reed: Option<CellId>,
+    pub stone: Option<CellId>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct FarmState {
@@ -291,6 +298,8 @@ struct FarmState {
     purpose_markers: BTreeMap<CellId, FarmPurposeMarker>,
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     poppy_fields: BTreeSet<CellId>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    cosmography: Option<CosmographyMarkers>,
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     room_markers: BTreeSet<RoomMarker>,
     fences: BTreeSet<EdgeId>,
@@ -734,6 +743,7 @@ impl Farm {
             stable_family_room: None,
             purpose_markers: BTreeMap::new(),
             poppy_fields: BTreeSet::new(),
+            cosmography: None,
             room_markers: BTreeSet::new(),
             fences: BTreeSet::new(),
             shared_wall_source: None,
@@ -758,6 +768,51 @@ impl Farm {
             (marker == FarmPurposeMarker::CardSite { card }).then_some(cell)
         })
     }
+    pub fn cosmography(&self) -> Option<CosmographyMarkers> {
+        self.0.cosmography
+    }
+
+    pub(crate) fn place_cosmography(&self, markers: CosmographyMarkers) -> Result<Self, FarmError> {
+        let cells = self.unused_cells();
+        if self.0.cosmography.is_some()
+            || markers
+                .reed
+                .is_some_and(|cell| !cells.contains(&cell) || Some(cell) == markers.stone)
+            || markers.stone.is_some_and(|cell| !cells.contains(&cell))
+            || usize::from(markers.reed.is_some()) + usize::from(markers.stone.is_some())
+                != cells.len().min(2)
+            || cells.is_empty()
+        {
+            return Err(invalid(
+                "Cosmographer requires distinct unused farmyard spaces",
+            ));
+        }
+        let mut next = self.clone();
+        next.0.cosmography = Some(markers);
+        Ok(next)
+    }
+
+    pub(crate) fn take_cosmography_good(&self, good: Good) -> Result<Self, FarmError> {
+        let mut next = self.clone();
+        let markers = next
+            .0
+            .cosmography
+            .as_mut()
+            .ok_or_else(|| invalid("no Cosmographer markers"))?;
+        let cell = match good {
+            Good::Reed => markers.reed.take(),
+            Good::Stone => markers.stone.take(),
+            _ => None,
+        };
+        if cell.is_none() {
+            return Err(invalid("no Cosmographer good on the farm"));
+        }
+        if markers.reed.is_none() && markers.stone.is_none() {
+            next.0.cosmography = None;
+        }
+        Ok(next)
+    }
+
     pub fn poppy_fields(&self) -> &BTreeSet<CellId> {
         &self.0.poppy_fields
     }
@@ -2413,6 +2468,13 @@ impl Farm {
         }
     }
     pub fn validate(&self) -> Result<(), FarmError> {
+        if self
+            .0
+            .cosmography
+            .is_some_and(|markers| markers.reed == markers.stone)
+        {
+            return Err(invalid("invalid Cosmographer marker sites"));
+        }
         if !self.0.poppy_fields.is_empty() && !self.0.poppy_fields.is_subset(&self.unused_cells()) {
             return Err(FarmError::InvalidState(
                 "Poppy Field markers require unused cells".into(),

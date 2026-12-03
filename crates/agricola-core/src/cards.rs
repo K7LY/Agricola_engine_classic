@@ -1845,6 +1845,7 @@ pub enum EndScoreRule {
         points: u32,
     },
     ScribblerStoredFood,
+    CosmographyHousing,
     StoredFoodByPlayerCount {
         four: std::num::NonZeroU32,
         five: std::num::NonZeroU32,
@@ -3942,7 +3943,8 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
         | CardId::Scribbler
         | CardId::FranciscanMonk
         | CardId::Elder
-        | CardId::VegetableSeller => (CardKind::Occupation, Inventory::new(), 0, 0),
+        | CardId::VegetableSeller
+        | CardId::Cosmographer => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::FlemishPatriot => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::TrappistBeer => (CardKind::MinorImprovement, Inventory::new(), 0, 0),
         CardId::GoldWeigher => (CardKind::Occupation, Inventory::new(), 0, 0),
@@ -7747,6 +7749,22 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
             let mut reward = ability(Target::ActionUse, Selector::Owner, vec![]);
             reward.effect = AbilityEffect::ExtraAccumulationOnPlacement { ordinal: 2 };
             d.abilities.push(reward);
+        }
+        CardId::Cosmographer => {
+            for good in [Reed, Stone] {
+                let mut take = ability(Target::Game, Selector::Owner, vec![]);
+                take.trigger.boundary = Boundary::During;
+                take.execution = Execution::Optional;
+                take.effect = AbilityEffect::RemoveFromCardStock {
+                    good,
+                    destination: crate::stored_goods::CardStockDestination::Owner,
+                    maximum: None,
+                };
+                d.abilities.push(take);
+            }
+            d.modifiers.push(Modifier::EndScore {
+                rule: EndScoreRule::CosmographyHousing,
+            });
         }
         CardId::VegetableSeller => d.conversions.push(recipe(Vegetable, 2, Target::Game, None)),
         CardId::Elder => {
@@ -13563,6 +13581,33 @@ fn end_score_points(
                 .count() as u32
                 * points_per_field
         }
+        EndScoreRule::CosmographyHousing => {
+            let Some(markers) = owner.farm.cosmography() else {
+                return Ok(0);
+            };
+            let pastures = owner.farm.pastures();
+            [(markers.reed, Animal::Sheep), (markers.stone, Animal::Boar)]
+                .into_iter()
+                .filter(|&(marker, animal)| {
+                    let Some(cell) = marker else { return false };
+                    owner.housing.iter().any(|placement| {
+                        placement.animal == animal
+                            && placement.count > 0
+                            && match placement.pen {
+                                AnimalPen::House {} => owner.farm.room_material(cell).is_some(),
+                                AnimalPen::UnfencedStable { cell: at }
+                                | AnimalPen::FarmCell { cell: at }
+                                | AnimalPen::CowboyCell { cell: at } => at == cell,
+                                AnimalPen::Pasture { anchor } => pastures.iter().any(|pasture| {
+                                    pasture.anchor() == anchor && pasture.cells.contains(&cell)
+                                }),
+                                AnimalPen::Card { .. } => false,
+                            }
+                    })
+                })
+                .count() as u32
+                * 2
+        }
         EndScoreRule::ScribblerStoredFood => {
             let food = state
                 .and_then(|state| match &state.holding {
@@ -14866,6 +14911,7 @@ pub enum Effect {
     },
     ChooseParlorRoom,
     PlaceFishPond,
+    PlaceCosmography,
     ReturnEmptyField,
     DiscountNextFamilyFeeding,
     PlaceBackDoorFamily,
@@ -15217,6 +15263,9 @@ pub fn on_play_with_facts(
     }
     if id == CardId::ParkBench {
         return Ok(vec![Effect::ChooseUnusedCellByLeftNeighbor { source: id }]);
+    }
+    if id == CardId::Cosmographer {
+        return Ok(vec![Effect::PlaceCosmography]);
     }
     if id == CardId::FishPond {
         return Ok(vec![Effect::PlaceFishPond]);

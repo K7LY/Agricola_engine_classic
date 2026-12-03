@@ -101,7 +101,7 @@ impl Game {
         })
     }
     fn require_active_stored_good_source(&self, source: CardPlayHistory) -> Result<(), RuleError> {
-        if ledger_card_stock_good(source.card).is_none()
+        if (ledger_card_stock_good(source.card).is_none() && source.card != CardId::Cosmographer)
             || self.stored_good_source(source.owner, source.card) != Some(source)
             || !self.state.card_table.effect_is_active(source.card)
         {
@@ -112,6 +112,18 @@ impl Game {
         Ok(())
     }
     pub(crate) fn stored_good_remaining(&self, source: CardPlayHistory, good: Good) -> u32 {
+        if source.card == CardId::Cosmographer {
+            return u32::from(
+                self.state.players[source.owner]
+                    .farm
+                    .cosmography()
+                    .is_some_and(|markers| match good {
+                        Good::Reed => markers.reed.is_some(),
+                        Good::Stone => markers.stone.is_some(),
+                        _ => false,
+                    }),
+            );
+        }
         let mut balance = match (source.card, good) {
             (CardId::Golem, Good::Clay) => self.golem_paid_clay(source),
             (CardId::BeanBasket, Good::Vegetable)
@@ -854,6 +866,12 @@ impl Game {
         let next = current
             .checked_add(amount)
             .ok_or_else(|| RuleError::InvalidDecision("stored receipt overflow".into()))?;
+        if source.card == CardId::Cosmographer {
+            let farm = &mut self.state.players[source.owner].farm;
+            *farm = farm
+                .take_cosmography_good(good)
+                .map_err(|e| RuleError::InvalidFarmPlan(e.to_string()))?;
+        }
         self.state.players[source.owner]
             .inventory
             .insert(good, next);
