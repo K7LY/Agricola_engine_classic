@@ -1429,7 +1429,7 @@ impl Game {
                     wood_carver: self.wood_carver_available(player).is_some(),
                     stable_stone_payment: self.construction_payment_source(player).is_some(),
                     stable_wood_costs: Some(&stable_wood_costs),
-                    maximum_rooms: farm.empty_cells().len(),
+                    maximum_rooms: farm.construction_empty_cells().len(),
                     compact_designer: owned.contains(&CardId::AlternativeDesigner),
                     stored_reed: Some(crate::farm::StoredReedBudget {
                         room_amounts: &room_reed,
@@ -1574,7 +1574,7 @@ impl Game {
                         .collect()
                     })
                     .collect(),
-                farm.empty_cells().len(),
+                farm.construction_empty_cells().len(),
             ),
         };
         Farm::payment_enumeration_may_be_large(stock, &costs, &stable_costs, maximum_rooms)

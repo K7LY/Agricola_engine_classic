@@ -4398,7 +4398,7 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
         CardId::WoodenGable => (CardKind::MinorImprovement, goods(&[(Wood, 2)]), 0, 0),
         CardId::GoldenEarring => (CardKind::MinorImprovement, goods(&[(Grain, 1)]), 0, 0),
         CardId::OxCart => (CardKind::MinorImprovement, goods(&[(Wood, 2)]), 0, 0),
-        CardId::TulipField | CardId::CarriageTrip => {
+        CardId::TulipField | CardId::CarriageTrip | CardId::PoppyField => {
             (CardKind::MinorImprovement, Inventory::new(), 0, 0)
         }
         CardId::SingleSidedPlow => (CardKind::MinorImprovement, goods(&[(Wood, 2)]), 2, 0),
@@ -4733,7 +4733,9 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
         prerequisite: match id {
             CardId::GrasshopperBundles => Prerequisite::Pastures { minimum: 2 },
             CardId::ParkBench => Prerequisite::MinimumUnusedFarmCells { minimum: 8 },
-            CardId::FishPond => Prerequisite::MinimumUnusedFarmCells { minimum: 1 },
+            CardId::FishPond | CardId::PoppyField => {
+                Prerequisite::MinimumUnusedFarmCells { minimum: 1 }
+            }
             CardId::PigWallow => Prerequisite::ReturnableFieldAndSinglePasture,
             CardId::BackDoor => Prerequisite::RevealedFamilyGrowthAndAvailablePerson,
             CardId::Remodeling => Prerequisite::WoodenHouseAndRemovableStable,
@@ -4913,6 +4915,7 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
                 | CardId::EarlyGrain
                 | CardId::TulipField
                 | CardId::CarriageTrip
+                | CardId::PoppyField
         ) {
             PlayDisposition::PassLeft
         } else {
@@ -5164,7 +5167,7 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
             extra.effect = AbilityEffect::ExtraOffspringFromPlantedGrain;
             d.abilities.push(extra);
         }
-        CardId::Parlor | CardId::ParkBench => {}
+        CardId::Parlor | CardId::ParkBench | CardId::PoppyField => {}
         CardId::CheeseMarket => {
             let mut award = ability(Target::Round, Selector::Owner, vec![]);
             award.trigger.boundary = Boundary::End;
@@ -14285,6 +14288,15 @@ pub fn on_play_with_facts(
     }
     if id == CardId::Spittoon {
         return Ok(vec![Effect::ChooseSpittoonNeighbor]);
+    }
+    if id == CardId::PoppyField {
+        return Ok(vec![
+            Effect::Receive {
+                source: id,
+                goods: goods(&[(Good::Grain, 1), (Good::Vegetable, 1)]),
+            },
+            Effect::ChooseUnusedCellByLeftNeighbor { source: id },
+        ]);
     }
     if id == CardId::ParkBench {
         return Ok(vec![Effect::ChooseUnusedCellByLeftNeighbor { source: id }]);

@@ -290,6 +290,8 @@ struct FarmState {
     #[serde(deserialize_with = "deserialize_purpose_markers")]
     purpose_markers: BTreeMap<CellId, FarmPurposeMarker>,
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    poppy_fields: BTreeSet<CellId>,
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     room_markers: BTreeSet<RoomMarker>,
     fences: BTreeSet<EdgeId>,
     shared_wall_source: Option<crate::occupation_sources::RuleSource>,
@@ -694,6 +696,7 @@ impl Farm {
             stables: BTreeSet::new(),
             stable_family_room: None,
             purpose_markers: BTreeMap::new(),
+            poppy_fields: BTreeSet::new(),
             room_markers: BTreeSet::new(),
             fences: BTreeSet::new(),
             shared_wall_source: None,
@@ -718,6 +721,30 @@ impl Farm {
             (marker == FarmPurposeMarker::CardSite { card }).then_some(cell)
         })
     }
+    pub fn poppy_fields(&self) -> &BTreeSet<CellId> {
+        &self.0.poppy_fields
+    }
+    pub(crate) fn mark_poppy_field(&self, cell: CellId) -> Result<Self, FarmError> {
+        if !self.empty_cells().contains(&cell) {
+            return Err(invalid("Poppy Field requires one unused cell"));
+        }
+        let mut next = self.clone();
+        next.0.poppy_fields.insert(cell);
+        Ok(next)
+    }
+    fn validate_poppy_transition(&self, next: &mut Self) -> Result<(), FarmError> {
+        if !self.0.poppy_fields.is_empty() {
+            let unused = next.unused_cells();
+            let mut consumed = self.0.poppy_fields.difference(&unused);
+            if let Some(&cell) = consumed.next() {
+                if consumed.next().is_some() || self.empty_cells().as_slice() != [cell] {
+                    return Err(invalid("Poppy Field must be the last unused cell"));
+                }
+                next.0.poppy_fields.remove(&cell);
+            }
+        }
+        next.validate()
+    }
     pub fn place_card_site(&self, card: FarmSiteCard, cell: CellId) -> Result<Self, FarmError> {
         if self.card_site(card).is_some() || !self.empty_cells().contains(&cell) {
             return Err(invalid("card site requires one unused cell"));
@@ -726,7 +753,7 @@ impl Farm {
         next.0
             .purpose_markers
             .insert(cell, FarmPurposeMarker::CardSite { card });
-        next.validate()?;
+        self.validate_poppy_transition(&mut next)?;
         Ok(next)
     }
     pub fn remove_card_site(&self, card: FarmSiteCard) -> Result<Self, FarmError> {
@@ -735,7 +762,7 @@ impl Farm {
             .ok_or_else(|| invalid("missing card site"))?;
         let mut next = self.clone();
         next.0.purpose_markers.remove(&cell);
-        next.validate()?;
+        self.validate_poppy_transition(&mut next)?;
         Ok(next)
     }
     pub fn place_wagon_fort(&self, cells: &[CellId]) -> Result<Self, FarmError> {
@@ -749,7 +776,7 @@ impl Farm {
                 .purpose_markers
                 .insert(cell, FarmPurposeMarker::WagonFort {});
         }
-        next.validate()?;
+        self.validate_poppy_transition(&mut next)?;
         Ok(next)
     }
     pub fn return_wagon_fort(&self, cells: &[CellId]) -> Result<Self, FarmError> {
@@ -768,7 +795,7 @@ impl Farm {
         for cell in cells {
             next.0.purpose_markers.remove(cell);
         }
-        next.validate()?;
+        self.validate_poppy_transition(&mut next)?;
         Ok(next)
     }
     pub fn place_hops_field(&self, cell: CellId, fences: u8) -> Result<Self, FarmError> {
@@ -788,7 +815,7 @@ impl Farm {
         next.0
             .purpose_markers
             .insert(cell, FarmPurposeMarker::HopsField { fences });
-        next.validate()?;
+        self.validate_poppy_transition(&mut next)?;
         Ok(next)
     }
     pub fn hops_fence_count(&self) -> u32 {
@@ -824,7 +851,7 @@ impl Farm {
         next.0
             .purpose_markers
             .insert(cell, FarmPurposeMarker::ClaimedField {});
-        next.validate()?;
+        self.validate_poppy_transition(&mut next)?;
         Ok(next)
     }
     pub(crate) fn place_tulip_food(&mut self, cell: CellId) -> Result<(), FarmError> {
@@ -919,7 +946,7 @@ impl Farm {
         next.0
             .purpose_markers
             .insert(cell, FarmPurposeMarker::WineCellar {});
-        next.validate()?;
+        self.validate_poppy_transition(&mut next)?;
         Ok(next)
     }
     pub fn place_maypole(&self, cell: CellId) -> Result<Self, FarmError> {
@@ -933,7 +960,7 @@ impl Farm {
         }
         let mut next = self.clone();
         next.0.cells[cell.index()] = Cell::Maypole { standing: true };
-        next.validate()?;
+        self.validate_poppy_transition(&mut next)?;
         Ok(next)
     }
     pub fn tip_maypole(&self) -> Result<Self, FarmError> {
@@ -957,7 +984,7 @@ impl Farm {
         }
         let mut next = self.clone();
         next.0.fences = fences;
-        next.validate()?;
+        self.validate_poppy_transition(&mut next)?;
         Ok(next)
     }
     pub(crate) fn fence_rearrangements(&self) -> Vec<Vec<EdgeId>> {
@@ -1006,7 +1033,7 @@ impl Farm {
             next.0.material = HouseMaterial::Stone;
             next.0.stone_rooms.clear();
         }
-        next.validate()?;
+        self.validate_poppy_transition(&mut next)?;
         Ok(next)
     }
 
@@ -1053,7 +1080,7 @@ impl Farm {
         }
         let mut next = self.clone();
         next.0.stable_family_room = Some(cell);
-        next.validate()?;
+        self.validate_poppy_transition(&mut next)?;
         Ok(next)
     }
     pub(crate) fn without_returned_stables(&self, stables: &[CellId]) -> Result<Self, FarmError> {
@@ -1127,7 +1154,7 @@ impl Farm {
         }
         let mut next = self.clone();
         next.0.cells[field.index()] = Cell::Empty;
-        next.validate()?;
+        self.validate_poppy_transition(&mut next)?;
         Ok(next)
     }
     pub(crate) fn single_cell_fence_plans(
@@ -1234,7 +1261,7 @@ impl Farm {
         next.0
             .incomplete_fences
             .retain(|edge| !bound.contains(edge));
-        next.validate()?;
+        self.validate_poppy_transition(&mut next)?;
         *self = next;
         Ok(())
     }
@@ -1303,8 +1330,15 @@ impl Farm {
             })
             .collect()
     }
+    pub(crate) fn construction_empty_cells(&self) -> Vec<CellId> {
+        let mut cells = self.empty_cells();
+        if cells.len() > 1 && !self.0.poppy_fields.is_empty() {
+            cells.retain(|cell| !self.0.poppy_fields.contains(cell));
+        }
+        cells
+    }
     pub fn legal_room_cells(&self) -> Vec<CellId> {
-        self.empty_cells()
+        self.construction_empty_cells()
             .into_iter()
             .filter(|c| {
                 c.neighbors()
@@ -1315,7 +1349,7 @@ impl Farm {
     }
     pub fn legal_field_cells(&self) -> Vec<CellId> {
         let fields = self.fields();
-        self.empty_cells()
+        self.construction_empty_cells()
             .into_iter()
             .filter(|c| fields.is_empty() || c.neighbors().iter().any(|n| fields.contains(n)))
             .collect()
@@ -1324,7 +1358,9 @@ impl Farm {
         if self.0.stables.len() == STABLE_PIECE_LIMIT {
             return vec![];
         }
+        let locked = !self.0.poppy_fields.is_empty() && self.empty_cells().len() > 1;
         CellId::all()
+            .filter(|cell| !locked || !self.0.poppy_fields.contains(cell))
             .filter(|c| {
                 matches!(self.cell(*c), Cell::Empty)
                     && !self.0.stables.contains(c)
@@ -1992,7 +2028,7 @@ impl Farm {
         next.0
             .room_markers
             .retain(|marker| matches!(next.0.cells[marker.room.index()], Cell::Room));
-        next.validate()?;
+        self.validate_poppy_transition(&mut next)?;
         Ok((next, cost))
     }
     pub(crate) fn plan_sow(
@@ -2102,7 +2138,7 @@ impl Farm {
             add(&mut cost, Good::Grain, 1);
             add(&mut cost, Good::Wood, 1);
         }
-        next.validate()?;
+        self.validate_poppy_transition(&mut next)?;
         Ok((next, cost))
     }
     /// Removes one crop from each occupied field; the resolver owns the receive
@@ -2334,6 +2370,11 @@ impl Farm {
         }
     }
     pub fn validate(&self) -> Result<(), FarmError> {
+        if !self.0.poppy_fields.is_empty() && !self.0.poppy_fields.is_subset(&self.unused_cells()) {
+            return Err(FarmError::InvalidState(
+                "Poppy Field markers require unused cells".into(),
+            ));
+        }
         if !self.0.stone_rooms.is_empty()
             && (self.material() == HouseMaterial::Stone
                 || self.0.stone_rooms.len() >= self.room_count()
