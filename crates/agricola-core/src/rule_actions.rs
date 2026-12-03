@@ -23932,6 +23932,65 @@ mod tests {
     }
 
     #[test]
+    fn birdcage_stores_one_personal_food_per_harvest_and_keeps_the_house_empty() {
+        let card = CardId::Birdcage;
+        let mut game = fixture(
+            0,
+            [
+                vec![card, CardId::AnimalTamer],
+                vec![],
+                vec![],
+                vec![],
+                vec![],
+            ],
+        );
+        activate(&mut game, 0, CardId::AnimalTamer);
+        activate(&mut game, 0, card);
+        let house = game
+            .effective_animal_capacities(0)
+            .into_iter()
+            .find(|capacity| matches!(capacity.pen, farm::AnimalPen::House {}))
+            .unwrap();
+        assert_eq!(house.capacities, [0; 3]);
+        game.state.players[0].inventory = goods(&[(Good::Food, 2)]);
+        game.state.round = 14;
+        game.state.phase = Phase::Harvest;
+        let harvest = game.operation("harvest", None).unwrap();
+        game.state.round_context.harvest_id = Some(harvest.event_id);
+        let feeding = game
+            .operation("harvest-feeding", Some(harvest.event_id))
+            .unwrap();
+        for (operation, boundary) in [
+            (&harvest, Boundary::Start),
+            (&feeding, Boundary::Before),
+            (&harvest, Boundary::End),
+        ] {
+            game.state.lifecycle.push_back(LifecycleStep::new(
+                Phase::Harvest,
+                14,
+                operation,
+                Some(boundary),
+                None,
+                LifecycleEffect::None,
+            ));
+        }
+        until(&mut game, |game| game.timing_observation().is_some());
+        let timing = game.timing_observation().unwrap();
+        assert_eq!(timing.operation.target, "harvest-feeding");
+        apply(
+            &mut game,
+            Command::ChooseEffectOption {
+                player: 0,
+                key: timing.choices[0].key,
+                option: EffectOption::StoreConversionGoods { amount: 1 },
+            },
+        );
+        until(&mut game, |game| game.state.lifecycle.is_empty());
+        assert_eq!(game.state.players[0].inventory, goods(&[(Good::Food, 1)]));
+        assert_eq!(game.calculate_outcome().scores[0].cards, 1);
+    }
+
+    #[test]
     fn boundary_stones_scores_physical_fields_with_one_orthogonal_neighbor() {
         let card = CardId::BoundaryStones;
         let mut game = fixture(0, [vec![card], vec![], vec![], vec![], vec![]]);

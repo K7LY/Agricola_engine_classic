@@ -1000,12 +1000,13 @@ pub enum StorehouseOperation {
 pub enum ConversionStoreRule {
     BasinWood,
     PeltFood,
+    BirdcageFood,
 }
 impl ConversionStoreRule {
     pub fn good(self) -> Good {
         match self {
             Self::BasinWood => Good::Wood,
-            Self::PeltFood => Good::Food,
+            Self::PeltFood | Self::BirdcageFood => Good::Food,
         }
     }
 }
@@ -4142,6 +4143,7 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
         CardId::Chef => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::TavernKeeper => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::BoundaryStones => (CardKind::MinorImprovement, goods(&[(Stone, 1)]), 0, 0),
+        CardId::Birdcage => (CardKind::MinorImprovement, goods(&[(Wood, 2)]), 0, 0),
         CardId::LivestockKeeper => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::Remodeler => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::PloughDriver => (CardKind::Occupation, Inventory::new(), 0, 0),
@@ -5558,6 +5560,29 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
         CardId::BoundaryStones => d.modifiers.push(Modifier::EndScore {
             rule: EndScoreRule::FieldsWithOneNeighbor,
         }),
+        CardId::Birdcage => {
+            d.modifiers.push(Modifier::HouseAnimalPen {
+                rule: HouseAnimalPenRule::NoAnimals,
+            });
+            d.modifiers.push(Modifier::EndScore {
+                rule: EndScoreRule::StoredConversionGoods {
+                    rule: ConversionStoreRule::BirdcageFood,
+                },
+            });
+            for (target, boundary) in [
+                (Target::HarvestFeeding, Boundary::Before),
+                (Target::Harvest, Boundary::End),
+            ] {
+                let mut store = ability(target, Selector::Owner, vec![]);
+                store.trigger.boundary = boundary;
+                store.execution = Execution::Optional;
+                store.limit = Limit::OncePerFullHarvest;
+                store.effect = AbilityEffect::StoreConversionGoods {
+                    rule: ConversionStoreRule::BirdcageFood,
+                };
+                d.abilities.push(store);
+            }
+        }
         CardId::Digger => {
             let mut a = ability(
                 Target::HarvestField,
@@ -11793,7 +11818,7 @@ fn end_score_points(
                 .copied()
                 .unwrap_or(0);
             match rule {
-                ConversionStoreRule::PeltFood => count,
+                ConversionStoreRule::PeltFood | ConversionStoreRule::BirdcageFood => count,
                 ConversionStoreRule::BasinWood => {
                     count - [1, 4, 7, 10].into_iter().filter(|n| *n <= count).count() as u32
                 }
@@ -16527,6 +16552,7 @@ pub fn trigger_effect(
         AbilityEffect::StoreConversionGoods { rule } => {
             let good = rule.good();
             let credit = match rule {
+                ConversionStoreRule::BirdcageFood => 1,
                 ConversionStoreRule::BasinWood => ctx
                     .unallocated_converted_animals(id, Good::Boar)
                     .saturating_mul(2),
