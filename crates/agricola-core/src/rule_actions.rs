@@ -36,6 +36,9 @@ pub enum PhaseGuestDestination {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum EffectOption {
+    JoyHouseLodging {
+        worker: usize,
+    },
     MonasticGuest {
         destination: Option<PhaseGuestDestination>,
     },
@@ -324,6 +327,12 @@ pub enum TimingEffect {
         guests_remaining: u32,
     },
     UndertakeMonasticVow,
+    JoyHouseLodging {
+        workers: Vec<usize>,
+    },
+    JoyHouseLowerSpace {
+        spaces: Vec<String>,
+    },
     HarvestWinterRoom,
     ExtraFieldHarvest,
     HarvestOtherGrainField {
@@ -5237,6 +5246,12 @@ impl Game {
                             || self.state.round_context.harvest_id == Some(operation_event_id))
                             && !self.storehouse_options(owner, *operation).is_empty()
                     }
+                    Effect::JoyHouseLodging => !self.joy_house_lodging_choices(owner).is_empty(),
+                    Effect::JoyHouseLowerSpace => source.is_some_and(|source| {
+                        !self
+                            .joy_house_lower_spaces(source, operation_event_id)
+                            .is_empty()
+                    }),
                     Effect::ClaimFishingFood { source } => {
                         (*source != CardId::FishHook
                             || self.fish_hook_action_valid(owner, operation_event_id))
@@ -6694,6 +6709,20 @@ impl Game {
                             .expect("applicable Fishing claim"),
                     },
                     Effect::UndertakeMonasticVow => TimingEffect::UndertakeMonasticVow,
+                    Effect::JoyHouseLodging => TimingEffect::JoyHouseLodging {
+                        workers: self.joy_house_lodging_choices(candidate.owner),
+                    },
+                    Effect::JoyHouseLowerSpace => TimingEffect::JoyHouseLowerSpace {
+                        spaces: self.joy_house_lower_spaces(
+                            frame
+                                .bindings
+                                .iter()
+                                .find(|binding| binding.key == candidate.key)
+                                .expect("bound Joy House")
+                                .source,
+                            frame.context.operation.event_id,
+                        ),
+                    },
                     Effect::HouseBoatFishing => TimingEffect::HouseBoatFishing {
                         guests_remaining: self.house_boat_guests(
                             frame
@@ -8761,6 +8790,133 @@ impl Game {
         }
     }
 
+    fn choose_joy_house_effect(
+        &mut self,
+        player: usize,
+        key: BoundaryKey,
+        effect: Effect,
+        option: Option<&EffectOption>,
+        live: &BTreeSet<BoundaryKey>,
+        applicable: &BTreeSet<BoundaryKey>,
+    ) -> Result<(), RuleError> {
+        let frame = self.active_timing_frame().expect("bound Joy House");
+        let frame_id = frame.id;
+        let trigger = frame.context.operation.clone();
+        let turn_event = frame.context.work_turn_event_id;
+        let source = AbilityReceiptSource {
+            key,
+            trigger_event_id: trigger.event_id,
+            source: frame
+                .bindings
+                .iter()
+                .find(|binding| binding.key == key)
+                .expect("bound Joy House")
+                .source,
+        };
+        let body = match (effect, option) {
+            (Effect::JoyHouseLodging, Some(EffectOption::JoyHouseLodging { worker }))
+                if self.joy_house_lodging_choices(player).contains(worker) =>
+            {
+                LifecycleEffect::LodgeInJoyHouse {
+                    lodging: crate::joy_house::JoyHouseLodging {
+                        source: source.clone(),
+                        worker: *worker,
+                    },
+                }
+            }
+            (Effect::JoyHouseLowerSpace, Some(EffectOption::ActionSpace { space }))
+                if self
+                    .joy_house_lower_spaces(source.source, trigger.event_id)
+                    .contains(space) =>
+            {
+                let parent = self.state.pending.as_ref().expect("qualified upper action");
+                let WorkerRef::Family { index } = parent.worker else {
+                    unreachable!("qualified Joy House family member")
+                };
+                LifecycleEffect::UseJoyHouseLowerSpace {
+                    pair: crate::joy_house::JoyHousePair {
+                        source: source.clone(),
+                        worker: index,
+                        upper: parent.space.clone(),
+                        lower: space.clone(),
+                    },
+                }
+            }
+            _ => return Err(invalid("unavailable Joy House decision")),
+        };
+        self.close_foreign_timing_checkpoint(player);
+        if matches!(body, LifecycleEffect::LodgeInJoyHouse { .. }) {
+            self.begin_attempt(player);
+        }
+        self.state
+            .timing_frames
+            .last_mut()
+            .expect("Joy House window")
+            .window
+            .choose(key, live, |candidate| applicable.contains(&candidate.key))
+            .map_err(invalid)?;
+        self.record_source_use(source.use_key(), turn_event)?;
+        let mut queue = VecDeque::new();
+        self.queue_joy_house_payment(&source, &mut queue)?;
+        let operation = self.operation("joy-house", Some(trigger.event_id))?;
+        queue.push_back(LifecycleStep::new(
+            self.state.phase,
+            self.state.round,
+            &operation,
+            None,
+            Some(player),
+            body.clone(),
+        ));
+        if let LifecycleEffect::UseJoyHouseLowerSpace { pair } = body {
+            self.state.lifecycle.pop_front();
+            self.state
+                .timing_frames
+                .last_mut()
+                .expect("Joy House frame")
+                .suspended_lifecycle = std::mem::take(&mut self.state.lifecycle);
+            let mut parent = self.state.pending.take().expect("qualified upper action");
+            // A prior same-space repeat has finished before the person leaves for the lower space.
+            parent.golem_repeat = None;
+            let lower = self
+                .state
+                .spaces
+                .iter()
+                .find(|space| space.id == pair.lower)
+                .cloned()
+                .expect("quoted lower space");
+            let permission = self.placement_permission(player, parent.worker, &pair.lower)?;
+            let fee = self.action_space_fee(player, &pair.lower)?;
+            self.begin_action_resolution(
+                WorkerPlacement {
+                    player,
+                    worker: parent.worker,
+                },
+                lower,
+                permission,
+                fee,
+                PendingCompletion::RepeatedAction { frame_id, key },
+                None,
+                Some((parent.work_turn_event_id, parent.worker_event_id)),
+            )?;
+            let lower = self.state.pending.as_mut().expect("started lower action");
+            lower.action_use.placement = parent.action_use.placement;
+            lower.suspended_pending = Some(Box::new(parent));
+        } else {
+            queue.push_back(LifecycleStep::new(
+                self.state.phase,
+                self.state.round,
+                &trigger,
+                None,
+                Some(player),
+                LifecycleEffect::CompleteTimingEffect { frame_id, key },
+            ));
+            queue.append(&mut self.state.lifecycle);
+        }
+        self.state.lifecycle = queue;
+        self.refresh_lifecycle_state();
+        Ok(())
+    }
+
     fn choose_effect_with_option(
         &mut self,
         player: usize,
@@ -8788,6 +8944,9 @@ impl Game {
         let effect = self
             .timing_effect(frame, key)?
             .ok_or_else(|| invalid("effect is not currently applicable"))?;
+        if matches!(effect, Effect::JoyHouseLodging | Effect::JoyHouseLowerSpace) {
+            return self.choose_joy_house_effect(player, key, effect, option, &live, &applicable);
+        }
         if matches!(
             effect,
             Effect::HouseBoatFishing | Effect::UndertakeMonasticVow
@@ -11860,6 +12019,22 @@ impl Game {
         let mut actions = vec![];
         for choice in &timing.choices {
             match &choice.effect {
+                TimingEffect::JoyHouseLodging { workers } => {
+                    actions.extend(workers.iter().map(|&worker| Command::ChooseEffectOption {
+                        player: timing.player,
+                        key: choice.key,
+                        option: EffectOption::JoyHouseLodging { worker },
+                    }))
+                }
+                TimingEffect::JoyHouseLowerSpace { spaces } => {
+                    actions.extend(spaces.iter().map(|space| Command::ChooseEffectOption {
+                        player: timing.player,
+                        key: choice.key,
+                        option: EffectOption::ActionSpace {
+                            space: space.clone(),
+                        },
+                    }))
+                }
                 TimingEffect::Irrigate { choices } => {
                     actions.extend(choices.iter().map(|option| Command::ChooseEffectOption {
                         player: timing.player,
@@ -23612,6 +23787,109 @@ mod tests {
                 .iter()
                 .all(|event| !matches!(event.result, Some(LifecycleResult::FamilyGrowth { .. })))
         );
+    }
+
+    #[test]
+    fn joy_house_uses_a_lodged_family_on_two_ordered_spaces_with_one_placement() {
+        let card = CardId::JoyHouse;
+        let mut game = fixture(0, [vec![card], vec![], vec![], vec![], vec![]]);
+        game.state.players[0].inventory.insert(Good::Grain, 1);
+        apply(
+            &mut game,
+            Command::Place {
+                player: 0,
+                worker: 0,
+                space: "starting_player".into(),
+            },
+        );
+        extra_card_play_select(&mut game, card);
+        finish_retention_take(&mut game);
+        let work = game
+            .operation("work-phase", Some(game.state.round_context.round_id))
+            .unwrap();
+        game.state.phase = Phase::WorkPhaseComplete;
+        let mut work_end = TimingContext::round_start(work, 1);
+        work_end.boundary = Boundary::End;
+        game.enter_timing(work_end).unwrap();
+        let timing = game.timing_observation().unwrap();
+        assert_eq!(timing.choices[0].source_card, card);
+        apply(
+            &mut game,
+            Command::ChooseEffectOption {
+                player: 0,
+                key: timing.choices[0].key,
+                option: EffectOption::JoyHouseLodging { worker: 1 },
+            },
+        );
+        finish_retention_take(&mut game);
+        assert_eq!(game.state.players[0].inventory[&Good::Food], 19);
+        assert_eq!(game.state.players[0].room_occupant_count(), 2);
+
+        game.state.phase = Phase::Work;
+        game.state.round = 2;
+        game.state.current_player = Some(0);
+        game.state.round_context.round_id = game.allocate_id().unwrap();
+        game.state.round_context.work_trace_start = game.state.trace.len();
+        game.state.players[0].workers.fill(None);
+        let upper = "forest";
+        let lower = "clay_pit";
+        let wood = game.state.players[0].inventory[&Good::Wood];
+        let clay = game.state.players[0].inventory[&Good::Clay];
+        let place = |worker| Command::Place {
+            player: 0,
+            worker,
+            space: upper.into(),
+        };
+        let mut different_worker = game.clone();
+        apply(&mut different_worker, place(0));
+        until(&mut different_worker, |game| game.state.pending.is_none());
+        assert_eq!(different_worker.state.players[0].inventory[&Good::Food], 19);
+        let mut occupied = game.clone();
+        occupied.state.players[1].workers[1] = Some(lower.into());
+        apply(&mut occupied, place(1));
+        until(&mut occupied, |game| game.state.pending.is_none());
+        assert_eq!(occupied.state.players[0].inventory[&Good::Food], 19);
+
+        apply(&mut game, place(1));
+        let key = extra_card_play_offer(&mut game, card);
+        let timing = game.timing_observation().unwrap();
+        assert_eq!(
+            timing.choices[0].effect,
+            TimingEffect::JoyHouseLowerSpace {
+                spaces: vec![lower.into()]
+            }
+        );
+        assert_eq!(game.state.players[0].inventory[&Good::Wood], wood + 3);
+        apply(
+            &mut game,
+            Command::ChooseEffectOption {
+                player: 0,
+                key,
+                option: EffectOption::ActionSpace {
+                    space: lower.into(),
+                },
+            },
+        );
+        finish_retention_take(&mut game);
+        assert_eq!(game.state.current_player, Some(1));
+        assert_eq!(game.state.players[0].inventory[&Good::Clay], clay + 1);
+        assert_eq!(game.state.players[0].inventory[&Good::Food], 18);
+        assert_eq!(game.current_round_placements(0).count(), 1);
+        let person = [WorkerPlacement {
+            player: 0,
+            worker: WorkerRef::Family { index: 1 },
+        }];
+        assert_eq!(game.space_occupants(upper), person);
+        assert_eq!(game.space_occupants(lower), person);
+        let visited: Vec<_> = game.state.trace[game.state.round_context.work_trace_start..]
+            .iter()
+            .filter(|event| event.stage == Stage::ActionUseEnd)
+            .map(|event| event.space.as_str())
+            .collect();
+        assert_eq!(visited, [upper, lower]);
+        game.state.players[0].workers[1] = None;
+        assert!(game.space_occupants(upper).is_empty());
+        assert!(game.space_occupants(lower).is_empty());
     }
 
     #[test]

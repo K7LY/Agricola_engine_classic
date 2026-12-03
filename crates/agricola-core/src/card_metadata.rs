@@ -839,7 +839,9 @@ impl CardId {
     pub const MonasticVows: Self = Self(111017);
     pub const SheepHerder: Self = Self(111064);
     pub const Cypress: Self = Self(111058);
-    pub const IMPLEMENTED: [Self; 680] = [
+    pub const JoyHouse: Self = Self(111057);
+    pub const IMPLEMENTED: [Self; 681] = [
+        Self::JoyHouse,
         Self::Cypress,
         Self::SheepHerder,
         Self::MonasticVows,

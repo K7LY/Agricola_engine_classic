@@ -104,6 +104,7 @@ mod cypress;
 mod farm_actions;
 mod final_housing_search;
 pub mod immediate_animal_purchase;
+mod joy_house;
 pub mod major_food_markers;
 mod passing_fences;
 pub mod ploughs;
