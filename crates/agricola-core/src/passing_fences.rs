@@ -21,12 +21,14 @@ impl Game {
         stock: &Inventory,
         card_cost: &Inventory,
         village_school: bool,
+        willow: u32,
     ) -> bool {
         if card != CardId::Hammer {
             return true;
         }
         let mut remaining = stock.clone();
-        let fees = goods(&[(Good::Wood, self.fenced_opponents(player).len() as u32)]);
+        let recipients = self.fenced_opponents(player).len() as u32;
+        let fees = goods(&[(Good::Wood, recipients.saturating_sub(willow))]);
         farm_actions::pay_inventory(&mut remaining, card_cost).is_ok()
             && (farm_actions::affordable(&remaining, &fees)
                 || village_school
@@ -71,6 +73,7 @@ impl Game {
             &Inventory::new(),
             self.village_school_source(source.owner, Some(pending), None)
                 .is_some(),
+            self.willow_stock(source.owner, Some(pending)),
         ) {
             return Err(RuleError::InsufficientGoods);
         }

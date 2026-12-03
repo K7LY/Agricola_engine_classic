@@ -756,8 +756,34 @@ impl Game {
         else {
             return false;
         };
-        affordable(stock, &cost)
-            || self.village_school_projected_farm_cost(player, &choice.plan, stock, &cost)
+        if affordable(stock, &cost) {
+            return true;
+        }
+        let willow = self.willow_stock(player, self.state.pending.as_ref());
+        let mut cost = cost;
+        if willow > 1
+            && let FarmPlan::Build { rooms, stables } = &choice.plan
+            && rooms.len() + usize::from(!stables.is_empty()) > 1
+        {
+            let mut wood_paid_in_rooms = 0;
+            let mut wood_payments = 0;
+            for &room in &choice.room_costs {
+                let Ok(room_cost) = self.room_build_cost(player, farm, room, grant) else {
+                    return false;
+                };
+                let wood = room_cost.get(&Good::Wood).copied().unwrap_or(0);
+                wood_paid_in_rooms += wood;
+                wood_payments += u32::from(wood > 0);
+            }
+            wood_payments += u32::from(
+                !stables.is_empty()
+                    && cost.get(&Good::Wood).copied().unwrap_or(0) > wood_paid_in_rooms,
+            );
+            for _ in 1..willow.min(wood_payments) {
+                crate::village_school::reduce(&mut cost, Good::Wood);
+            }
+        }
+        self.village_school_projected_farm_cost(player, &choice.plan, stock, &cost)
     }
 
     pub(crate) fn granted_farm_choices_for_stock(
@@ -1359,7 +1385,14 @@ impl Game {
     )> {
         let plan =
             |stock: &Inventory| farm.legal_build_plans(stock, room_costs, stable_costs, options);
-        let mut plans = plan(stock);
+        let mut funded = stock.clone();
+        let willow = self.willow_stock(player, self.state.pending.as_ref());
+        if willow > 0 {
+            let maximum_payments = options.maximum_rooms + usize::from(stable_costs.len() > 1);
+            let wood = funded.entry(Good::Wood).or_default();
+            *wood = wood.saturating_add(willow.min(maximum_payments as u32));
+        }
+        let mut plans = plan(&funded);
         if self
             .village_school_source(player, self.state.pending.as_ref(), None)
             .is_none()
@@ -1367,7 +1400,7 @@ impl Game {
             return plans;
         }
         for material in crate::village_school::MATERIALS {
-            let mut funded = stock.clone();
+            let mut funded = funded.clone();
             let quantity = funded.entry(material).or_default();
             *quantity = quantity.saturating_add(1);
             plans.extend(plan(&funded));
@@ -1808,6 +1841,9 @@ impl Game {
             } else {
                 0
             });
+        let wood = wood.saturating_add(u32::from(
+            self.willow_stock(player, self.state.pending.as_ref()) > 0,
+        ));
         let wood = wood.saturating_add(
             if self
                 .village_school_source(player, self.state.pending.as_ref(), None)
@@ -3024,6 +3060,7 @@ impl Game {
         }
         let mut farm = self.state.players[player].farm.clone();
         let mut stock = self.state.players[player].inventory.clone();
+        let mut willow = self.willow_stock(player, Some(&pending));
         let mut village_school_available = self
             .village_school_source(player, Some(&pending), None)
             .is_some();
@@ -3064,13 +3101,16 @@ impl Game {
             let stored_reed =
                 game.stored_reed_payment(player, &room_costs, renovation_cost, &cost)?;
             let mut personal = pelt_roof::personal_cost(cost.clone(), stored_reed)?;
-            if !affordable(&stock, &personal)
-                && village_school_available
-                && crate::village_school::eligible_farm_payment(&plan)
-                && let Some(resource) = crate::village_school::fund_one_shortage(&stock, &personal)
-            {
-                crate::village_school::reduce(&mut personal, resource);
-                village_school_available = false;
+            let school_eligible = crate::village_school::eligible_farm_payment(&plan);
+            let mut school = village_school_available && school_eligible;
+            crate::cut_willows::project_material_payment(
+                &stock,
+                &mut personal,
+                &mut willow,
+                &mut school,
+            );
+            if school_eligible {
+                village_school_available = school;
             }
             pay_inventory(&mut stock, &personal)?;
             let operation = OperationRef {
@@ -3459,6 +3499,8 @@ impl Game {
                         ));
                     }
                     let personal = pelt_roof::personal_cost(cost.clone(), stored_reed)?;
+                    let personal =
+                        self.personal_wood_payment(pending.player, payment_id, personal)?;
                     pay_inventory(&mut self.state.players[pending.player].inventory, &personal)?;
                     if let Some(payment) = stored_reed {
                         self.pay_stored_reed(pending.player, payment)?;

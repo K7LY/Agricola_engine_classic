@@ -393,6 +393,8 @@ pub enum Condition {
     ActorRoundPosition {
         position: u8,
     },
+    FromAccumulationSpace,
+    CanPayWillowWood,
     SuccessfulFamilyGrowth,
     FamilyFedNormallyInRound {
         round: u8,
@@ -4064,6 +4066,7 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
         CardId::DutchClaypipe => (CardKind::MinorImprovement, goods(&[(Clay, 1)]), 0, 0),
         CardId::Spittoon => (CardKind::MinorImprovement, goods(&[(Wood, 1)]), 0, 0),
         CardId::MinimumWage => (CardKind::MinorImprovement, Inventory::new(), 0, 0),
+        CardId::CutWillows => (CardKind::MinorImprovement, goods(&[(Wood, 1)]), 0, 0),
         CardId::RowBoat => (CardKind::MinorImprovement, goods(&[(Wood, 1)]), 1, 1),
         CardId::WoodenShoes => (CardKind::MinorImprovement, goods(&[(Wood, 1)]), 0, 0),
         CardId::StoneBank => (CardKind::MinorImprovement, Inventory::new(), 1, 0),
@@ -6373,6 +6376,40 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
             rowing.execution = Execution::Optional;
             rowing.effect = AbilityEffect::RowToFishing;
             d.abilities.push(rowing);
+        }
+        CardId::CutWillows => {
+            for (target, selector, condition, amount) in [
+                (
+                    Target::CardPlay,
+                    Selector::OwnerSourcePlay,
+                    Condition::Always,
+                    2,
+                ),
+                (
+                    Target::GoodsTake,
+                    Selector::OwnerTakeFromActionSpace { good: Wood },
+                    Condition::FromAccumulationSpace,
+                    1,
+                ),
+            ] {
+                let mut a = ability(target, selector, vec![]);
+                a.condition = condition;
+                a.effect = AbilityEffect::DepositSupplyToCardStock {
+                    good: Wood,
+                    amount: std::num::NonZeroU32::new(amount).unwrap(),
+                };
+                d.abilities.push(a);
+            }
+            let mut payment = ability(Target::GoodsPay, Selector::Owner, vec![]);
+            payment.trigger.boundary = Boundary::Before;
+            payment.execution = Execution::Optional;
+            payment.condition = Condition::CanPayWillowWood;
+            payment.effect = AbilityEffect::RemoveFromCardStock {
+                good: Wood,
+                destination: crate::stored_goods::CardStockDestination::GeneralSupply,
+                maximum: Some(std::num::NonZeroU32::MIN),
+            };
+            d.abilities.push(payment);
         }
         CardId::StoneBank => {
             let mut take = ability(
@@ -15978,6 +16015,8 @@ pub struct TriggerFacts<'a> {
     pub card_worker_source: Option<crate::occupation_sources::RuleSource>,
     pub village_school_offer: Option<(Vec<usize>, Vec<Good>, bool)>,
     pub village_school_funds_ability: bool,
+    pub from_accumulation_space: bool,
+    pub can_pay_willow_wood: bool,
     pub owner_renovated_this_round: bool,
     pub actual_card_payment: Option<&'a Inventory>,
     pub family_took_one_accumulated_building_resource: bool,
@@ -17267,6 +17306,10 @@ pub fn trigger_effect(
         {
             return Ok(None);
         }
+        Condition::FromAccumulationSpace if !ctx.card_facts.from_accumulation_space => {
+            return Ok(None);
+        }
+        Condition::CanPayWillowWood if !ctx.card_facts.can_pay_willow_wood => return Ok(None),
         Condition::FamilyTookOneAccumulatedBuildingResource
             if !ctx.card_facts.family_took_one_accumulated_building_resource =>
         {
@@ -17487,6 +17530,8 @@ pub fn trigger_effect(
         | Condition::OwnerGoodExactly { .. }
         | Condition::OwnerGoodCountEqualsRound { .. }
         | Condition::CardStockCount { .. }
+        | Condition::FromAccumulationSpace
+        | Condition::CanPayWillowWood
         | Condition::FamilyTookOneAccumulatedBuildingResource
         | Condition::OwnerFamilyExactly { .. }
         | Condition::WorkFamilySameBoardCount { .. }

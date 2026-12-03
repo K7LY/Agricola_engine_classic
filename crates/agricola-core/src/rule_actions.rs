@@ -5761,6 +5761,18 @@ impl Game {
                         None
                     },
                     village_school_funds_ability,
+                    from_accumulation_space: card == CardId::CutWillows
+                        && context.action_space.as_ref().is_some_and(|id| {
+                            self.state
+                                .spaces
+                                .iter()
+                                .any(|space| space.id == *id && !space.refill.is_empty())
+                        }),
+                    can_pay_willow_wood: card == CardId::CutWillows
+                        && context.target() == Some(Target::GoodsPay)
+                        && self
+                            .willow_offer(owner, context.operation.event_id)
+                            .is_some(),
                     family_took_one_accumulated_building_resource: card
                         == CardId::WheelbarrowPusher
                         && self.family_took_one_accumulated_building_resource(owner, context),
@@ -6831,6 +6843,9 @@ impl Game {
                 || context.actor.is_none_or(|owner| {
                     self.village_school_offer(owner, context.operation.event_id)
                         .is_none()
+                        && self
+                            .willow_offer(owner, context.operation.event_id)
+                            .is_none()
                 }))
         {
             return Ok(());
@@ -7240,15 +7255,7 @@ impl Game {
                         eligible.push(Candidate {
                             key,
                             owner: decision_player,
-                            execution: if card == CardId::VillageSchool
-                                && self
-                                    .village_school_offer(owner, context.operation.event_id)
-                                    .is_some_and(|(_, _, required)| required)
-                            {
-                                Execution::Mandatory
-                            } else {
-                                execution
-                            },
+                            execution,
                         });
                         bindings.push(Binding {
                             key,
@@ -8010,7 +8017,22 @@ impl Game {
                         && self.thresher_purchase_required(&frame.context, candidate.owner))
                         || (source_card == CardId::CrownPrince
                             && self.crown_prince_continues(candidate.owner, frame.id))
-                    {
+                        || frame.context.target() == Some(Target::GoodsPay)
+                            && match source_card {
+                                CardId::CutWillows => {
+                                    self.willow_offer(
+                                        candidate.owner,
+                                        frame.context.operation.event_id,
+                                    ) == Some(true)
+                                }
+                                CardId::VillageSchool => self
+                                    .village_school_offer(
+                                        candidate.owner,
+                                        frame.context.operation.event_id,
+                                    )
+                                    .is_some_and(|(_, _, required)| required),
+                                _ => false,
+                            } {
                         Execution::Mandatory
                     } else {
                         candidate.execution
@@ -8359,6 +8381,8 @@ impl Game {
                                         family_took_one_accumulated_building_resource: false,
                                         village_school_offer: None,
                                         village_school_funds_ability: false,
+                                        from_accumulation_space: false,
+                                        can_pay_willow_wood: false,
                                         divertible_pile: self.divertible_pile(binding.owner(), binding.card()),
                                         disaster_dues_due: self.disaster_dues_due(binding.owner(), binding.card(), &frame.context),
                                         grain_matched_birth: self.grain_matched_birth(binding.owner(), binding.card(), &frame.context),
@@ -13467,6 +13491,16 @@ impl Game {
             return Err(invalid(
                 "Crown Prince must continue using available round spaces",
             ));
+        }
+        if frame.context.target() == Some(Target::GoodsPay)
+            && self.timing_observation().is_some_and(|timing| {
+                timing
+                    .choices
+                    .iter()
+                    .any(|choice| choice.execution == Execution::Mandatory)
+            })
+        {
+            return Err(invalid("payment needs a funding choice"));
         }
         let live = self.live_timing_keys(frame);
         let applicable = self.applicable_timing_keys(frame)?;
@@ -22014,6 +22048,218 @@ mod tests {
                 food_before + bonus
             );
             assert!(game.work_resource_stock_before(&Command::Advance).is_none());
+        }
+    }
+
+    #[test]
+    fn cut_willows_keeps_accumulated_wood_and_pays_a_real_card_price() {
+        let willow = CardId::CutWillows;
+        let rod = CardId::FishingRod;
+        let mut game = fixture(0, [vec![willow, rod], vec![], vec![], vec![], vec![]]);
+        game.state.players[0].inventory = goods(&[(Good::Wood, 1)]);
+        begin_retention_take(&mut game, "starting_player");
+        let play = |card| Command::ChooseCard {
+            player: 0,
+            card,
+            cost: CostChoice::Resources,
+        };
+        until(&mut game, |g| g.legal_actions().contains(&play(willow)));
+        apply(&mut game, play(willow));
+        finish_retention_take(&mut game);
+        let source = game.stored_good_source(0, willow).unwrap();
+        let balance = |g: &Game| g.stored_good_remaining(source, Good::Wood);
+        assert_eq!(balance(&game), 2);
+        assert!(game.state.players[0].inventory.is_empty());
+        for (space, expected) in [("forest", 3), ("p5_reed_stone_wood", 2), ("clay_pit", 3)] {
+            let mut collected = game.clone();
+            if space == "clay_pit" {
+                collected
+                    .state
+                    .spaces
+                    .iter_mut()
+                    .find(|s| s.id == space)
+                    .unwrap()
+                    .accumulation
+                    .insert(Good::Wood, 1);
+            }
+            collected.state.current_player = Some(0);
+            apply(
+                &mut collected,
+                Command::Place {
+                    player: 0,
+                    worker: 1,
+                    space: space.into(),
+                },
+            );
+            finish_retention_take(&mut collected);
+            assert_eq!(balance(&collected), expected, "{space}");
+        }
+        game.state.current_player = Some(0);
+        crate::set_current_round_space_for_test(&mut game, "major_or_minor");
+        apply(
+            &mut game,
+            Command::Place {
+                player: 0,
+                worker: 1,
+                space: "major_or_minor".into(),
+            },
+        );
+        until(&mut game, |g| g.legal_actions().contains(&play(rod)));
+        apply(&mut game, play(rod));
+        until(&mut game, |g| {
+            g.timing_observation()
+                .is_some_and(|t| t.operation.target == "goods-pay")
+        });
+        let timing = game.timing_observation().unwrap();
+        assert_eq!(timing.choices[0].source_card, willow);
+        assert!(
+            !game
+                .legal_actions()
+                .contains(&Command::FinishTiming { player: 0 })
+        );
+        let mut pocket = game.clone();
+        pocket.state.players[0].inventory = goods(&[(Good::Wood, 1)]);
+        assert!(
+            pocket
+                .legal_actions()
+                .contains(&Command::FinishTiming { player: 0 })
+        );
+        apply(&mut pocket, Command::FinishTiming { player: 0 });
+        finish_retention_take(&mut pocket);
+        assert_eq!(balance(&pocket), 2);
+        apply(
+            &mut game,
+            Command::ChooseEffect {
+                player: 0,
+                key: timing.choices[0].key,
+            },
+        );
+        finish_retention_take(&mut game);
+        assert_eq!(balance(&game), 1);
+        assert!(game.state.card_table.owned(0).unwrap().contains(&rod));
+        assert!(game.state.players[0].inventory.is_empty());
+        assert!(game.state.trace.iter().any(|e| {
+            e.stage == Stage::CardPaymentBody
+                && e.card
+                    .as_ref()
+                    .is_some_and(|f| f.card == rod && f.payment == goods(&[(Good::Wood, 1)]))
+        }));
+    }
+
+    #[test]
+    fn cut_willows_reserves_one_wood_per_room_and_can_share_a_payment_with_school() {
+        use crate::farm::{CellId, FarmPlan};
+        let willow = CardId::CutWillows;
+        let school = CardId::VillageSchool;
+        let mut game = fixture(
+            0,
+            [
+                vec![willow, school, CardId::Woodcutter, CardId::Spices],
+                vec![],
+                vec![],
+                vec![],
+                vec![],
+            ],
+        );
+        activate(&mut game, 0, CardId::Woodcutter);
+        activate(&mut game, 0, school);
+        begin_retention_take(&mut game, "starting_player");
+        let play = Command::ChooseCard {
+            player: 0,
+            card: willow,
+            cost: CostChoice::Resources,
+        };
+        until(&mut game, |g| g.legal_actions().contains(&play));
+        apply(&mut game, play);
+        finish_retention_take(&mut game);
+        let source = game.stored_good_source(0, willow).unwrap();
+        game.state.players[0].farm = Farm::new()
+            .plan(FarmPlan::Plow {
+                cells: CellId::all().skip(4).collect(),
+                source: crate::ploughs::PlowSource::Ordinary,
+            })
+            .unwrap()
+            .0;
+        game.state.players[0].inventory = goods(&[(Good::Wood, 8), (Good::Reed, 3)]);
+        game.state.current_player = Some(0);
+        apply(
+            &mut game,
+            Command::Place {
+                player: 0,
+                worker: 1,
+                space: "build_rooms_or_stables".into(),
+            },
+        );
+        let two_rooms = |g: &Game| {
+            g.legal_actions().into_iter().find(|c| matches!(c, Command::ChooseFarm { plan:FarmPlan::Build {rooms,stables},..} if rooms.len()==2 && stables.is_empty()))
+        };
+        until(&mut game, |g| two_rooms(g).is_some());
+        let command = two_rooms(&game).unwrap();
+        apply(&mut game, command);
+        // Each room is a distinct payment. Either ordering of the two sources is legal.
+        until(&mut game, |g| {
+            g.timing_observation()
+                .is_some_and(|t| t.operation.target == "goods-pay")
+        });
+        let pick_willow = |g: &Game| {
+            g.timing_observation()?
+                .choices
+                .into_iter()
+                .find(|c| c.source_card == willow)
+                .map(|c| Command::ChooseEffect {
+                    player: 0,
+                    key: c.key,
+                })
+        };
+        for school_first in [false, true] {
+            let mut built = game.clone();
+            if school_first {
+                let command = built
+                    .legal_actions()
+                    .into_iter()
+                    .find(|c| {
+                        matches!(
+                            c,
+                            Command::ChooseEffectOption {
+                                option: EffectOption::VillageSchoolDiscount {
+                                    resource: Good::Reed,
+                                    ..
+                                },
+                                ..
+                            }
+                        )
+                    })
+                    .unwrap();
+                apply(&mut built, command);
+                until(&mut built, |g| pick_willow(g).is_some());
+            }
+            for _ in 0..380 {
+                if built.state.pending.is_none() && built.state.lifecycle.is_empty() {
+                    break;
+                }
+                let cmd = pick_willow(&built)
+                    .or_else(|| {
+                        built.legal_actions().into_iter().find(|c| {
+                            matches!(
+                                c,
+                                Command::ChooseEffectOption {
+                                    option: EffectOption::VillageSchoolDiscount {
+                                        resource: Good::Reed,
+                                        ..
+                                    },
+                                    ..
+                                }
+                            )
+                        })
+                    })
+                    .or_else(|| built.recommend())
+                    .unwrap();
+                apply(&mut built, cmd);
+            }
+            assert_eq!(built.state.players[0].farm.room_count(), 4);
+            assert_eq!(built.stored_good_remaining(source, Good::Wood), 0);
+            assert!(built.state.players[0].inventory.is_empty());
+            assert!(built.state.card_table.hand(0).unwrap().is_empty());
         }
     }
 

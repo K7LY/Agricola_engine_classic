@@ -1769,7 +1769,10 @@ impl Game {
         let player = plan.player();
         let mut error = RuleError::InsufficientGoods;
         for plan in self.village_school_card_quotes(plan, pending) {
-            let payment = &plan.quote().pay;
+            let willow = self.willow_stock(player, pending);
+            let personal = crate::cut_willows::personal_card_quote(&plan, willow > 0);
+            let willow_spent = u32::from(personal.quote().pay != plan.quote().pay);
+            let payment = &personal.quote().pay;
             let village_school = plan.card() == CardId::Hammer
                 && !plan.uses_village_school()
                 && self
@@ -1778,7 +1781,7 @@ impl Game {
             match self
                 .state
                 .card_table
-                .validate_prepared_play_stock(&plan, stock, farm)
+                .validate_prepared_play_stock(&personal, stock, farm)
                 .map_err(card_error)
             {
                 Ok(())
@@ -1788,6 +1791,7 @@ impl Game {
                         stock,
                         payment,
                         village_school,
+                        willow.saturating_sub(willow_spent),
                     ) =>
                 {
                     return Ok(());
@@ -2462,6 +2466,7 @@ impl Game {
                 };
                 let discount =
                     self.village_school_discount(pending.player, pending.card_payment_event_id);
+                let willow = self.paid_willow_wood(pending.player, pending.card_payment_event_id);
                 // Recompute after before-effects. The receipt discounts the
                 // finalized quote, before stock prerequisites are checked.
                 let conditions = self.card_play_conditions_for(
@@ -2485,7 +2490,7 @@ impl Game {
                             prepared.apply_village_school_discount(resource)?;
                         }
                         self.state.card_table.validate_prepared_play_stock(
-                            &prepared,
+                            &crate::cut_willows::personal_card_quote(&prepared, willow),
                             &self.state.players[pending.player].inventory,
                             conditions.farm,
                         )?;
@@ -2493,7 +2498,7 @@ impl Game {
                     });
                 let prepared = match prepared {
                     Ok(prepared) => prepared,
-                    Err(error) if discount.is_some() => {
+                    Err(error) if discount.is_some() || willow => {
                         return Err(card_error(error));
                     }
                     Err(_) => {
@@ -2504,9 +2509,14 @@ impl Game {
                 if let Some(payment) = prepared.quote().card_food {
                     self.pay_card_food(pending.player, payment)?;
                 }
+                let personal = self.personal_wood_payment(
+                    pending.player,
+                    pending.card_payment_event_id,
+                    prepared.quote().pay.clone(),
+                )?;
                 farm_actions::pay_inventory(
                     &mut self.state.players[pending.player].inventory,
-                    &prepared.quote().pay,
+                    &personal,
                 )?;
                 if animal_actions::has_animals(&prepared.quote().pay) {
                     self.invalidate_housing(pending.player);
