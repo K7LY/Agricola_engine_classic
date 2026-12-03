@@ -3615,6 +3615,12 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
             0,
             1,
         ),
+        CardId::Studio => (
+            CardKind::MinorImprovement,
+            goods(&[(Clay, 1), (Reed, 1)]),
+            0,
+            1,
+        ),
         CardId::ClutchDrive => (CardKind::MinorImprovement, goods(&[(Clay, 1)]), 1, 0),
         CardId::CarrotMuseum => (
             CardKind::MinorImprovement,
@@ -5452,6 +5458,13 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
                 rounds: vec![5, 8, 10, 12, 14],
             };
             d.abilities.push(a);
+        }
+        CardId::Studio => {
+            for (good, food) in [(Wood, 2), (Clay, 2), (Stone, 3)] {
+                let mut conversion = recipe(good, food, Target::HarvestFeeding, None);
+                conversion.limit = Limit::InputPerCardOpportunity { maximum: 1 };
+                d.conversions.push(conversion);
+            }
         }
         CardId::ClutchDrive => {
             let mut a = ability(
