@@ -59,19 +59,22 @@ impl Game {
             .iter()
             .filter_map(board_destination)
             .flat_map(|(worker, first)| {
-                self.round_order.iter().take(7).filter_map(move |second| {
-                    (self.mother_space_pair_available(first, second)
-                        && self.placement_permission(player, worker, second).is_ok()
-                        && self.action_space_fee(player, second).is_ok()
-                        && (self.printed_space_action_available(player, worker, second)
-                            || self.marked_space_bake_available(player, second)))
-                    .then(|| Command::PlaceBetweenRounds {
+                self.round_order
+                    .iter()
+                    .take(7)
+                    .filter(move |second| {
+                        self.mother_space_pair_available(first, second)
+                            && self.placement_permission(player, worker, second).is_ok()
+                            && self.action_space_fee(player, second).is_ok()
+                            && (self.printed_space_action_available(player, worker, second)
+                                || self.marked_space_bake_available(player, second))
+                    })
+                    .map(move |second| Command::PlaceBetweenRounds {
                         player,
                         worker,
                         first: first.to_owned(),
                         second: second.clone(),
                     })
-                })
             })
             .collect()
     }
@@ -115,14 +118,14 @@ impl Game {
             .round_context
             .mother_pair_placements
             .iter()
-            .filter_map(move |pair| {
-                (pair.second == space
+            .filter(move |pair| {
+                pair.second == space
                     && self.state.players[pair.person.player]
                         .person_location(pair.person.worker)
                         .and_then(|location| location.as_deref())
-                        == Some(pair.first.as_str()))
-                .then(|| pair.person.clone())
+                        == Some(pair.first.as_str())
             })
+            .map(|pair| pair.person.clone())
     }
 
     pub(crate) fn mother_second_destination(&self, pending: &Pending) -> Option<&str> {

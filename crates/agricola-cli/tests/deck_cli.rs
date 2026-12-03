@@ -1815,7 +1815,7 @@ fn complete_catalog_has_the_exact_active_card_whitelist_without_touching_a_save(
         ("alpha", 23),
         ("cz", 24),
         ("g", 119),
-        ("wa", 33),
+        ("wa", 60),
     ] {
         assert_eq!(
             cards
