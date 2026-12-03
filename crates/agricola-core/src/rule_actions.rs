@@ -23013,6 +23013,55 @@ mod tests {
     }
 
     #[test]
+    fn employer_guests_are_available_only_on_the_reserved_round_and_do_not_join_the_household() {
+        let card = CardId::Employer;
+        let mut game = fixture(0, [vec![card], vec![], vec![], vec![], vec![]]);
+        apply(
+            &mut game,
+            Command::Place {
+                player: 0,
+                worker: 0,
+                space: "occupation".into(),
+            },
+        );
+        extra_card_play_select(&mut game, card);
+        finish_retention_take(&mut game);
+        assert_eq!(
+            game.state.players[0]
+                .guest_workers
+                .iter()
+                .map(|guest| guest.round)
+                .collect::<Vec<_>>(),
+            [5, 8, 11]
+        );
+        assert_eq!(
+            cards::on_play(card, 9).unwrap(),
+            vec![Effect::ReserveGuests {
+                source: card,
+                rounds: vec![13]
+            }],
+        );
+        game.state.current_player = Some(0);
+        let place = Command::PlaceGuest {
+            player: 0,
+            guest: 0,
+            space: "day_laborer".into(),
+        };
+        assert!(!game.legal_actions().contains(&place));
+        game.state.round = 5;
+        assert!(game.legal_actions().contains(&place));
+        assert_eq!(game.state.players[0].workers.len(), 2);
+        apply(&mut game, place.clone());
+        finish_retention_take(&mut game);
+        game.state.current_player = Some(0);
+        assert!(!game.legal_actions().contains(&place));
+        assert_eq!(
+            game.state.players[0].guest_workers[0].space.as_deref(),
+            Some("day_laborer")
+        );
+    }
+
+    #[test]
     fn canal_selects_at_most_one_of_each_missing_building_resource_on_fishing() {
         let card = CardId::Canal;
         let mut game = fixture(

@@ -2625,6 +2625,23 @@ impl Game {
                                 space: None,
                             });
                         }
+                        cards::Effect::ReserveGuests { source, ref rounds } => {
+                            let source = crate::occupation_sources::RuleSource::Physical {
+                                source: crate::occupation_sources::PhysicalRuleSource {
+                                    card: source,
+                                    owner: pending.player,
+                                    activation_event_id: source_activation_event_id,
+                                },
+                            };
+                            self.state.players[pending.player].guest_workers.extend(
+                                rounds.iter().copied().map(|round| GuestWorker {
+                                    timing: worker_availability::GuestPlacementTiming::CardGranted { source },
+                                    use_decision: worker_availability::GuestUseDecision::Accepted,
+                                    round,
+                                    space: None,
+                                }),
+                            );
+                        }
                         cards::Effect::CreateGuest { round, timing, .. } => self.state.players
                             [pending.player]
                             .guest_workers

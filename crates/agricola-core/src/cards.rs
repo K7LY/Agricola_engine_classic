@@ -4135,6 +4135,7 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
         CardId::Heiress => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::Chef => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::WoodenGable => (CardKind::MinorImprovement, goods(&[(Wood, 2)]), 0, 0),
+        CardId::Employer => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::Canal => (CardKind::MinorImprovement, Inventory::new(), 2, 0),
         CardId::Bottles => (CardKind::MinorImprovement, Inventory::new(), 0, 4),
         CardId::LumberMill => (CardKind::MinorImprovement, goods(&[(Stone, 2)]), 0, 2),
@@ -9930,7 +9931,8 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
         | CardId::Bagpiper
         | CardId::ParForceHunting
         | CardId::Schoolhouse
-        | CardId::Businesswoman => {}
+        | CardId::Businesswoman
+        | CardId::Employer => {}
         CardId::ClayStarter => {}
         _ => unreachable!("definition match above rejects unsupported identities"),
     }
@@ -12681,6 +12683,10 @@ pub enum Effect {
         source: CardId,
         round: u8,
     },
+    ReserveGuests {
+        source: CardId,
+        rounds: Vec<u8>,
+    },
     CreateGuest {
         source: CardId,
         round: u8,
@@ -13242,6 +13248,16 @@ pub fn on_play_with_facts(
         return Ok(vec![Effect::CreateRoomResidentGuest {
             source: id,
             round: round + 1,
+        }]);
+    }
+    if id == CardId::Employer {
+        return Ok(vec![Effect::ReserveGuests {
+            source: id,
+            rounds: [4, 7, 10]
+                .into_iter()
+                .map(|offset| round + offset)
+                .filter(|&round| round <= 14)
+                .collect(),
         }]);
     }
     if matches!(id, CardId::Guest | CardId::Keg) {
