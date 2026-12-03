@@ -2,7 +2,7 @@
 //!
 //! This is deliberately not a complete Agricola engine. Unsupported action
 //! branches remain visible and reject execution. The trace exposes extension
-//! points. Ten majors and 811 handcards execute through explicit effects;
+//! points. Ten majors and 812 handcards execute through explicit effects;
 //! the remaining physical cards are dealt but reject unsupported play.
 
 use serde::{Deserialize, Serialize};
@@ -19,6 +19,7 @@ pub use raspberries::{IslandsFood, RaspberryPatch};
 mod animal_actions;
 mod animal_purchases;
 pub mod auctions;
+mod badger;
 mod baking;
 mod begging;
 mod begging_letter;
@@ -264,6 +265,7 @@ pub enum ImmediateCardOption {
     FinishFrankiStones,
     FishPondSite { cell: farm::CellId },
     ReturnEmptyField { cell: farm::CellId },
+    MarkActionSpace { space: String },
     BackDoorFamily { worker: WorkerRef },
     CarriageBoardPlacement { worker: WorkerRef, space: String },
     CarriageCardPlacement { worker: WorkerRef, card: CardId },
@@ -3424,6 +3426,7 @@ impl Game {
             Stage::ActionUseBefore => {
                 pending.action_use.round_stock_matches =
                     self.action_round_stock_matches(pending.player, &pending.space);
+                self.queue_badger_food(&pending)?;
                 self.queue_next_visitor_food(&pending)?;
                 self.queue_action_space_fee(&mut pending)?;
                 self.queue_marked_action_choice(&pending)?;

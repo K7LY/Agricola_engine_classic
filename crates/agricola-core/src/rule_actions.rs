@@ -378,6 +378,9 @@ pub enum TimingEffect {
     ClaimActionSpace {
         spaces: Vec<String>,
     },
+    MoveBadgerMarker {
+        spaces: Vec<String>,
+    },
     BuyReceivedAnimal {
         seller: usize,
         animals: Vec<Good>,
@@ -1353,6 +1356,9 @@ impl HandBinding {
 }
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum TimingChildEffect {
+    MoveBadgerMarker {
+        space: String,
+    },
     HarvestOneField {
         crop: CropStackRef,
     },
@@ -6128,6 +6134,7 @@ impl Game {
                     }),
                     Effect::Irrigate { .. } => self.has_irrigation_choice(owner, &timing_operation),
                     Effect::HarvestOneField => self.garden_harvest_crops(owner).next().is_some(),
+                    Effect::MoveBadgerMarker => !self.badger_move_spaces(owner).is_empty(),
                     Effect::HarvestWinterRoom { .. } => self.winter_room_source(owner).is_some(),
                     Effect::ClaimMinerStone { .. } => {
                         source.is_some_and(|source| !self.miner_stone_spaces(source).is_empty())
@@ -7906,6 +7913,9 @@ impl Game {
                     }
                     Effect::HarvestOneField => TimingEffect::HarvestOneField {
                         crops: self.garden_harvest_crops(candidate.owner).collect(),
+                    },
+                    Effect::MoveBadgerMarker => TimingEffect::MoveBadgerMarker {
+                        spaces: self.badger_move_spaces(candidate.owner),
                     },
                     Effect::HarvestWinterRoom { .. } => TimingEffect::HarvestWinterRoom,
                     Effect::CollectTravelingFood => TimingEffect::CollectTravelingFood {
@@ -11231,6 +11241,19 @@ impl Game {
                     None,
                 )
             }
+            (Effect::MoveBadgerMarker, Some(EffectOption::ActionSpace { space }))
+                if self.badger_move_spaces(player).contains(space) =>
+            {
+                (
+                    vec![],
+                    None,
+                    None,
+                    Some(TimingChildEffect::MoveBadgerMarker {
+                        space: space.clone(),
+                    }),
+                    None,
+                )
+            }
             (Effect::ClaimActionSpace { .. }, Some(EffectOption::ActionSpace { space })) => {
                 if !self.claimable_action_space_ids().contains(space) {
                     return Err(invalid("action space cannot be claimed"));
@@ -13193,6 +13216,7 @@ impl Game {
                     | TimingChildEffect::CollectGrowthFood { .. } => "goods-receive",
                     TimingChildEffect::TakeFirstWorkTurn { .. } => "goods-transfer",
                     TimingChildEffect::HarvestOneField { .. } => "harvest-one-field",
+                    TimingChildEffect::MoveBadgerMarker { .. } => "action-space-marker-move",
                     TimingChildEffect::RevealNextRoundForOwner => "round-card-reveal",
                     TimingChildEffect::RevealFutureRounds => "round-cards-request",
                     TimingChildEffect::PlaceCrops { .. } => "crop-place",
@@ -13572,6 +13596,16 @@ impl Game {
                     },
                     crop: *crop,
                 },
+                TimingChildEffect::MoveBadgerMarker { space } => {
+                    LifecycleEffect::MoveBadgerMarker {
+                        source: AbilityReceiptSource {
+                            key,
+                            source: binding.source,
+                            trigger_event_id: trigger.event_id,
+                        },
+                        space: space.clone(),
+                    }
+                }
                 TimingChildEffect::RevealNextRoundForOwner => {
                     LifecycleEffect::RevealNextRoundForOwner {
                         source: AbilityReceiptSource {
@@ -14211,6 +14245,12 @@ impl Game {
                     },
                     TimingChildEffect::HarvestOneField { crop } => {
                         LifecycleSubject::CropStack { source: *crop }
+                    }
+                    TimingChildEffect::MoveBadgerMarker { space } => {
+                        LifecycleSubject::MarkedActionSpace {
+                            source: binding.source.physical(),
+                            space: space.clone(),
+                        }
                     }
                     TimingChildEffect::PawnImprovement { card } => {
                         LifecycleSubject::PawnImprovement {
@@ -15147,6 +15187,7 @@ impl Game {
                 TimingEffect::MarkGrandPensionarySpaces { spaces, .. }
                 | TimingEffect::ClaimMinerStone { spaces }
                 | TimingEffect::ClaimActionSpace { spaces }
+                | TimingEffect::MoveBadgerMarker { spaces }
                 | TimingEffect::PlaceGoodsOnActionSpace { spaces, .. } => {
                     actions.extend(spaces.iter().cloned().map(|space| {
                         Command::ChooseEffectOption {

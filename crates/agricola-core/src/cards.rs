@@ -1229,6 +1229,7 @@ pub enum AbilityEffect {
     CollectGrowthFood,
     CollectTravelingFood,
     ClaimActionSpace,
+    MoveBadgerMarker,
     AwardEqualSizeLinePoints,
     PlaceRoomMarker {
         material: Good,
@@ -4516,6 +4517,7 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
         CardId::Absinthe | CardId::ArtistsGarden => {
             (CardKind::MinorImprovement, Inventory::new(), 3, 1)
         }
+        CardId::Badger => (CardKind::MinorImprovement, goods(&[(Clay, 1)]), 0, 0),
         CardId::FishPond => (CardKind::MinorImprovement, goods(&[(Clay, 1)]), 0, 0),
         CardId::AbandonedWillow | CardId::PigWallow => {
             (CardKind::MinorImprovement, Inventory::new(), 0, 0)
@@ -7753,6 +7755,12 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
             harvest.execution = Execution::Optional;
             harvest.effect = AbilityEffect::HarvestOneField;
             d.abilities.push(harvest);
+        }
+        CardId::Badger => {
+            let mut movement = ability(Target::RoundStartPhase, Selector::Owner, vec![]);
+            movement.trigger.boundary = Boundary::End;
+            movement.effect = AbilityEffect::MoveBadgerMarker;
+            d.abilities.push(movement);
         }
         CardId::WinterGarden => {
             d.modifiers.push(Modifier::RoomCropCultivation);
@@ -15239,6 +15247,8 @@ pub enum Effect {
     ClaimActionSpace {
         source: CardId,
     },
+    PlaceBadgerMarker,
+    MoveBadgerMarker,
     OfferTableConversion {
         source: CardId,
         input: Inventory,
@@ -15882,6 +15892,9 @@ pub fn on_play_with_facts(
                 resolution: ReservationResolution::PlaceNextVisitorFood,
             })
             .collect());
+    }
+    if id == CardId::Badger {
+        return Ok(vec![Effect::PlaceBadgerMarker]);
     }
     if id == CardId::AbandonedWillow {
         return Ok(vec![Effect::ReturnEmptyField]);
@@ -18888,6 +18901,7 @@ pub fn trigger_effect(
         AbilityEffect::RowToFishing => Effect::RowToFishing,
         AbilityEffect::Irrigate => Effect::Irrigate { source: id },
         AbilityEffect::HarvestOneField => Effect::HarvestOneField,
+        AbilityEffect::MoveBadgerMarker => Effect::MoveBadgerMarker,
         AbilityEffect::HarvestWinterRoom => Effect::HarvestWinterRoom { source: id },
         AbilityEffect::ExtraFieldHarvest => Effect::ExtraFieldHarvest { source: id },
         AbilityEffect::HarvestOtherGrainField => Effect::HarvestOtherGrainField { source: id },

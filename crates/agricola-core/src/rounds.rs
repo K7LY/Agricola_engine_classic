@@ -78,6 +78,10 @@ impl FamilyGrowthFact {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum LifecycleResult {
+    MoveBadgerMarker {
+        source: occupation_sources::PhysicalRuleSource,
+        space: String,
+    },
     RowedToFishing {
         source: AbilityReceiptSource,
         worker: WorkerRef,
@@ -662,6 +666,10 @@ pub enum LifecycleResult {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum LifecycleSubject {
+    MarkedActionSpace {
+        source: occupation_sources::PhysicalRuleSource,
+        space: String,
+    },
     FarmFieldStock {
         cell: crate::farm::CellId,
     },
@@ -1123,6 +1131,10 @@ pub(crate) enum LifecycleEffect {
         player: usize,
         space: String,
         food: u32,
+    },
+    MoveBadgerMarker {
+        source: AbilityReceiptSource,
+        space: String,
     },
     PlaceReservedVisitorFood {
         source: AbilityReceiptSource,
@@ -5571,6 +5583,21 @@ impl Game {
                 self.take_next_visitor_food(player, &space, food, step.event.action_cause)?;
                 step.event.result = Some(LifecycleResult::WoodWorkerFood { space, food });
             }
+            LifecycleEffect::MoveBadgerMarker { source, space } => {
+                let owner = source.source.user();
+                if source.card() != CardId::Badger
+                    || !self.ability_payment_active(owner, &source)
+                    || !self.badger_move_spaces(owner).contains(&space)
+                {
+                    return Err(RuleError::InvalidDecision(
+                        "Badger marker cannot move to the chosen space".into(),
+                    ));
+                }
+                step.event.result = Some(LifecycleResult::MoveBadgerMarker {
+                    source: source.source.physical(),
+                    space,
+                });
+            }
             LifecycleEffect::PlaceReservedVisitorFood { source, space } => {
                 self.place_reserved_visitor_food(&source, &space)?;
                 step.event.result = Some(LifecycleResult::ActionSpaceGoodsPlacement {
@@ -9245,7 +9272,10 @@ mod tests {
         run_until(&mut game, "garden-receipt", |g| {
             g.state.players[0].inventory.contains_key(&Good::Vegetable)
         });
-        assert_eq!(game.state.players[0].farm.field_stacks(cells[1])[0].count, 1);
+        assert_eq!(
+            game.state.players[0].farm.field_stacks(cells[1])[0].count,
+            1
+        );
         assert_eq!(
             game.state.players[0].farm.field_stacks(cells[0])[0].count,
             3

@@ -706,6 +706,7 @@ impl Game {
                 | ImmediateCardOption::MarkNeighborCell { .. }
                 | ImmediateCardOption::FishPondSite { .. }
                 | ImmediateCardOption::ReturnEmptyField { .. }
+                | ImmediateCardOption::MarkActionSpace { .. }
                 | ImmediateCardOption::BackDoorFamily { .. }
                 | ImmediateCardOption::CarriageBoardPlacement { .. }
                 | ImmediateCardOption::CarriageCardPlacement { .. }
@@ -1025,6 +1026,15 @@ impl Game {
                     .farm
                     .place_card_site(farm::FarmSiteCard::FishPond, cell)
                     .map_err(|e| RuleError::InvalidFarmPlan(e.to_string()))?;
+            }
+            ImmediateCardOption::MarkActionSpace { space } => {
+                if source_card != CardId::Badger
+                    || !self.badger_initial_spaces().any(|id| id == space)
+                {
+                    return Err(RuleError::InvalidDecision(
+                        "invalid Badger marker placement".into(),
+                    ));
+                }
             }
             ImmediateCardOption::ReturnEmptyField { cell } => {
                 if !self
@@ -3408,6 +3418,12 @@ impl Game {
                         cards::Effect::PlaceFishPond => {
                             let options=self.state.players[pending.player].farm.construction_empty_cells().into_iter().map(|cell|ImmediateCardOption::FishPondSite{cell}).collect();
                             self.queue_immediate_card_choice(pending.player,CardId::FishPond,source_activation_event_id,options,pending.action_event_id,pending.action_cause());
+                        }
+                        cards::Effect::PlaceBadgerMarker => {
+                            let options = self.badger_initial_spaces()
+                                .map(|space| ImmediateCardOption::MarkActionSpace { space: space.into() }).collect();
+                            self.queue_immediate_card_choice(pending.player, CardId::Badger,
+                                source_activation_event_id, options, pending.action_event_id, pending.action_cause());
                         }
                         cards::Effect::ReturnEmptyField => {
                             let source = outcome.quote.card;
@@ -7874,6 +7890,84 @@ mod tests {
             game.state.players[0].workers[0].as_deref(),
             Some("starting_player")
         );
+    }
+
+    #[test]
+    fn fr_badger_moves_on_reveal_and_feeds_the_foreign_visitor() {
+        let card = CardId::Badger;
+        let mut game = fixture();
+        game.state.card_table =
+            CardTable::new([vec![card], vec![], vec![], vec![], vec![]]).unwrap();
+        game.state.players[0].inventory.insert(Good::Clay, 1);
+        apply(
+            &mut game,
+            Command::Place {
+                player: 0,
+                worker: 0,
+                space: "starting_player".into(),
+            },
+        );
+        let play = Command::ChooseCard {
+            player: 0,
+            card,
+            cost: CostChoice::Resources,
+        };
+        run_until(&mut game, |g| g.legal_actions().contains(&play));
+        apply(&mut game, play);
+        run_until(&mut game, |g| {
+            g.immediate_card_choice_observation().is_some()
+        });
+        apply(
+            &mut game,
+            Command::ChooseImmediateCardEffect {
+                player: 0,
+                source_card: card,
+                option: ImmediateCardOption::MarkActionSpace {
+                    space: "forest".into(),
+                },
+            },
+        );
+        run_until(&mut game, |g| {
+            g.state.pending.is_none() && g.state.lifecycle.is_empty()
+        });
+        game.state.phase = Phase::WorkPhaseComplete;
+        game.state.current_player = None;
+        run_until(&mut game, |g| g.timing_observation().is_some());
+        let timing = game.timing_observation().unwrap();
+        assert_eq!(timing.operation.target, "round-start-phase");
+        let choice = timing
+            .choices
+            .iter()
+            .find(|choice| choice.source_card == card)
+            .unwrap();
+        assert_eq!(choice.execution, crate::abilities::Execution::Mandatory);
+        let move_to = |space: &str| Command::ChooseEffectOption {
+            player: 0,
+            key: choice.key,
+            option: crate::rule_actions::EffectOption::ActionSpace {
+                space: space.into(),
+            },
+        };
+        assert!(!game.legal_actions().contains(&move_to("fishing")));
+        assert!(game.legal_actions().contains(&move_to("clay_pit")));
+        apply(&mut game, move_to("clay_pit"));
+        run_until(&mut game, |g| g.state.lifecycle.is_empty());
+        game.state.current_player = Some(1);
+        let before = game.state.players[1]
+            .inventory
+            .get(&Good::Food)
+            .copied()
+            .unwrap_or(0);
+        apply(
+            &mut game,
+            Command::Place {
+                player: 1,
+                worker: 0,
+                space: "clay_pit".into(),
+            },
+        );
+        run_until(&mut game, |g| g.state.pending.is_none());
+        assert_eq!(game.state.players[1].inventory[&Good::Food], before + 1);
     }
 
     #[test]
