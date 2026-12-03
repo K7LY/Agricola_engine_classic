@@ -120,6 +120,9 @@ pub enum Prerequisite {
     FamilyMembers {
         minimum: u32,
     },
+    ExactFamilyMembersUsingFamily {
+        count: u32,
+    },
     None,
     BuiltStables {
         minimum: u32,
@@ -4224,6 +4227,7 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
         CardId::NightWatch => (CardKind::MinorImprovement, Inventory::new(), 0, 2),
         CardId::HouseBoat => (CardKind::MinorImprovement, goods(&[(Wood, 2)]), 0, 1),
         CardId::MonasticVows => (CardKind::MinorImprovement, Inventory::new(), 0, 0),
+        CardId::Cypress => (CardKind::MinorImprovement, Inventory::new(), 0, 5),
         CardId::TavernKeeper => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::LivestockKeeper => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::Remodeler => (CardKind::Occupation, Inventory::new(), 0, 0),
@@ -6813,6 +6817,9 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
             claim.execution = Execution::Optional;
             claim.effect = AbilityEffect::ClaimFishingFood;
             d.abilities.push(claim);
+        }
+        CardId::Cypress => {
+            d.prerequisite = Prerequisite::ExactFamilyMembersUsingFamily { count: 3 }
         }
         CardId::MonasticVows => {
             let mut vow = ability(Target::WorkPhase, Selector::Owner, vec![]);
@@ -10722,6 +10729,8 @@ pub struct FarmFacts {
     pub has_bee_stable: bool,
     pub unfenced_stables: u32,
     pub family_members: u32,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub eligible_family_action: bool,
     pub vacant_family_rooms: u32,
     pub unused_cells: u32,
     /// Physical planted vegetable fields, retained for existing unruled effects.
@@ -10758,6 +10767,7 @@ impl Default for FarmFacts {
             has_bee_stable: false,
             unfenced_stables: 0,
             family_members: 0,
+            eligible_family_action: false,
             vacant_family_rooms: 0,
             unused_cells: 15,
             vegetable_fields: 0,
@@ -10979,6 +10989,12 @@ pub fn plan_play(
             return Err(CardError::PrerequisiteNotMet);
         }
         Prerequisite::FamilyMembers { .. } => None,
+        Prerequisite::ExactFamilyMembersUsingFamily { count }
+            if ctx.farm.family_members != count || !ctx.farm.eligible_family_action =>
+        {
+            return Err(CardError::PrerequisiteNotMet);
+        }
+        Prerequisite::ExactFamilyMembersUsingFamily { .. } => None,
         Prerequisite::RevealedFamilyGrowthAndAvailablePerson => {
             if !ctx.farm.back_door_possible {
                 return Err(CardError::PrerequisiteNotMet);
@@ -12824,6 +12840,7 @@ pub enum Effect {
     ReturnPlayingFamily {
         source: CardId,
     },
+    RemovePlayingFamily,
     DrawGovernorOccupations,
     ReturnPriceMarker {
         source: CardId,
@@ -13325,6 +13342,9 @@ pub fn on_play_with_facts(
             source: id,
             maximum: 3,
         }]);
+    }
+    if id == CardId::Cypress {
+        return Ok(vec![Effect::RemovePlayingFamily]);
     }
     if id == CardId::Bagpiper {
         return Ok(vec![

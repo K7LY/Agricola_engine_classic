@@ -145,8 +145,14 @@ pub struct ReedHutResident {
 }
 
 impl Player {
+    pub fn family_count(&self) -> usize {
+        self.workers.len().saturating_sub(self.retired_family.len())
+    }
+    pub(crate) fn family_worker_indexes(&self) -> impl Iterator<Item = usize> + '_ {
+        (0..self.workers.len()).filter(|index| !self.retired_family.contains(index))
+    }
     pub(crate) fn room_occupant_count(&self) -> usize {
-        self.workers.len()
+        self.family_count()
             + self
                 .guest_workers
                 .iter()
@@ -154,7 +160,7 @@ impl Player {
                 .count()
     }
     pub(crate) fn people(&self) -> Vec<WorkerRef> {
-        (0..self.workers.len())
+        self.family_worker_indexes()
             .map(|index| WorkerRef::Family { index })
             .chain((0..self.guest_workers.len()).map(|index| WorkerRef::Guest { index }))
             .chain(self.reed_hut_resident.iter().map(|_| WorkerRef::ReedHut))
@@ -162,7 +168,10 @@ impl Player {
     }
     pub(crate) fn person_location(&self, worker: WorkerRef) -> Option<&Option<String>> {
         match worker {
-            WorkerRef::Family { index } => self.workers.get(index),
+            WorkerRef::Family { index } => self
+                .workers
+                .get(index)
+                .filter(|_| !self.retired_family.contains(&index)),
             WorkerRef::ReedHut => self
                 .reed_hut_resident
                 .as_ref()
@@ -172,6 +181,7 @@ impl Player {
     }
     pub(crate) fn person_location_mut(&mut self, worker: WorkerRef) -> Option<&mut Option<String>> {
         match worker {
+            WorkerRef::Family { index } if self.retired_family.contains(&index) => None,
             WorkerRef::Family { index } => self.workers.get_mut(index),
             WorkerRef::ReedHut => self
                 .reed_hut_resident
@@ -207,6 +217,7 @@ pub enum WorkerAvailability {
         source: crate::card_table::CardPlayHistory,
     },
     Available,
+    Retired,
     OutsideRound {
         round: u8,
     },
@@ -236,8 +247,7 @@ impl Game {
         let actor = self.state.players.get(player)?;
         match worker {
             WorkerRef::Family { index } => actor
-                .workers
-                .get(index)
+                .person_location(worker)
                 .map(|_| WorkerIdentity::Family { index }),
             WorkerRef::Guest { index } => {
                 actor
@@ -326,6 +336,11 @@ impl Game {
                 .ok_or_else(|| RuleError::InvalidDecision("unknown guest reference".into()))?
                 .validate()
                 .map_err(|error| RuleError::InvalidDecision(error.into()))?;
+        }
+        if let WorkerRef::Family { index } = worker
+            && actor.retired_family.contains(&index)
+        {
+            return Ok(WorkerAvailability::Retired);
         }
         let location = actor.person_location(worker).ok_or_else(|| match worker {
             WorkerRef::Family { index } => RuleError::InvalidWorker(index),
@@ -449,6 +464,7 @@ impl Game {
         family_worker: usize,
     ) -> Result<WorkerAvailability, RuleError> {
         let actor = &self.state.players[player];
+        let ordinal = family_worker - actor.retired_family.range(..family_worker).count();
         for owner in 0..self.state.players.len() {
             if player == owner {
                 continue;
@@ -460,7 +476,7 @@ impl Game {
                 .expect("known player")
             {
                 if card == CardId::Ratcatcher
-                    && actor.workers.len() == 3
+                    && actor.family_count() == 3
                     && self.hired_guest_debt(player).is_some()
                 {
                     continue;
@@ -470,7 +486,7 @@ impl Game {
                 if definition.modifiers.iter().any(|modifier| {
                     matches!(modifier,
                     crate::cards::Modifier::OtherPlayerWorkerRestriction { rule }
-                        if rule.worker == family_worker && rule.rounds.contains(&self.state.round))
+                        if rule.worker == ordinal && rule.rounds.contains(&self.state.round))
                 }) {
                     let activation = self.state.card_table.activation(card).ok_or_else(|| {
                         RuleError::InvalidDecision("worker restriction has no activation".into())

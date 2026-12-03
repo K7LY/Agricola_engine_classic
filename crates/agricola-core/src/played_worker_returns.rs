@@ -273,6 +273,13 @@ impl Game {
                 {
                     self.worker_identity(player, returned.worker)
                 }
+                Some(LifecycleResult::FamilyMemberRemoved { removed })
+                    if removed.source.owner == player =>
+                {
+                    Some(WorkerIdentity::Family {
+                        index: removed.worker,
+                    })
+                }
                 Some(LifecycleResult::CardWorkerPlacement { source, person, .. })
                     if source.user() == player && source.card() != CardId::Chef =>
                 {

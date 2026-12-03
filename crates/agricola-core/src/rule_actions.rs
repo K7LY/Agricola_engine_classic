@@ -2796,7 +2796,7 @@ impl Game {
                             owner,
                             &self.state.players[owner].inventory,
                             self.card_farm_facts(owner),
-                            self.state.players[owner].workers.len() as u32,
+                            self.state.players[owner].family_count() as u32,
                             cards::TriggerFacts {
                                 owner_card_supply_food: 0,
                                 bountiful_harvest: None,
@@ -4033,7 +4033,7 @@ impl Game {
                 owner,
                 &self.state.players[owner].inventory,
                 self.card_farm_facts(owner),
-                u32::try_from(self.state.players[owner].workers.len())
+                u32::try_from(self.state.players[owner].family_count())
                     .expect("family count fits in u32"),
                 cards::TriggerFacts {
                     owner,
@@ -4937,7 +4937,7 @@ impl Game {
                 owner,
                 inventory,
                 self.card_farm_facts(owner),
-                u32::try_from(self.state.players[owner].workers.len())
+                u32::try_from(self.state.players[owner].family_count())
                     .expect("a player cannot have more family members than u32"),
                 cards::TriggerFacts {
                     remaining_full_harvests: if card == CardId::OxCart {
@@ -6255,7 +6255,7 @@ impl Game {
                 owner,
                 &self.state.players[owner].inventory,
                 self.card_farm_facts(owner),
-                u32::try_from(self.state.players[owner].workers.len())
+                u32::try_from(self.state.players[owner].family_count())
                     .expect("a player cannot have more family members than u32"),
                 cards::TriggerFacts {
                     owner_card_supply_food: 0,
@@ -7426,7 +7426,7 @@ impl Game {
                                     &self.state.players[binding.owner()].inventory,
                                     self.card_farm_facts(binding.owner()),
                                     u32::try_from(
-                                        self.state.players[binding.owner()].workers.len(),
+                                        self.state.players[binding.owner()].family_count(),
                                     )
                                     .expect("a player cannot have more family members than u32"),
                                     cards::TriggerFacts {
@@ -23612,6 +23612,134 @@ mod tests {
                 .iter()
                 .all(|event| !matches!(event.result, Some(LifecycleResult::FamilyGrowth { .. })))
         );
+    }
+
+    #[test]
+    fn cypress_removes_the_acting_family_member_and_keeps_other_family_indexes() {
+        let card = CardId::Cypress;
+        let mut game = fixture(0, [vec![card], vec![], vec![], vec![], vec![]]);
+        assert!(
+            game.card_choices_for_card_at(0, "starting_player", card)
+                .is_empty()
+        );
+        game.state.players[0].workers.push(None);
+        game.state.players[0].guest_workers.push(GuestWorker {
+            timing: worker_availability::GuestPlacementTiming::Ordinary,
+            use_decision: worker_availability::GuestUseDecision::Accepted,
+            round: 1,
+            space: None,
+        });
+        let mut guest = game.clone();
+        apply(
+            &mut guest,
+            Command::PlaceGuest {
+                player: 0,
+                guest: 0,
+                space: "starting_player".into(),
+            },
+        );
+        until(&mut guest, |game| {
+            game.state
+                .pending
+                .as_ref()
+                .is_some_and(|pending| pending.stage == Stage::ActionChoice)
+        });
+        assert!(
+            guest
+                .card_choices_for_card_at(0, "starting_player", card)
+                .is_empty()
+        );
+        apply(
+            &mut game,
+            Command::Place {
+                player: 0,
+                worker: 1,
+                space: "starting_player".into(),
+            },
+        );
+        extra_card_play_select(&mut game, card);
+        finish_retention_take(&mut game);
+        assert!(game.space_occupants("starting_player").is_empty());
+        assert_eq!(game.state.starting_player, 0);
+        assert_eq!(
+            game.worker_availability(0, 1).unwrap(),
+            worker_availability::WorkerAvailability::Retired
+        );
+        assert_eq!(
+            game.worker_availability(0, 2).unwrap(),
+            worker_availability::WorkerAvailability::Available
+        );
+        assert_eq!(game.state.players[0].room_occupant_count(), 2);
+        assert_eq!(game.free_family_pieces(0), 2);
+        let score = &game.calculate_outcome().scores[0];
+        assert_eq!((score.family, score.cards), (6, 5));
+        let restored: Game = serde_json::from_str(&serde_json::to_string(&game).unwrap()).unwrap();
+        assert_eq!(
+            restored.worker_availability(0, 1).unwrap(),
+            worker_availability::WorkerAvailability::Retired
+        );
+        assert!(restored.legal_actions().contains(&Command::Place {
+            player: 1,
+            worker: 0,
+            space: "starting_player".into()
+        }));
+    }
+
+    #[test]
+    fn cypress_preserves_the_newborn_and_works_in_a_worker_granted_card_sequence() {
+        let card = CardId::Cypress;
+        let businesswoman = CardId::Businesswoman;
+        let mut growth = fixture(0, [vec![card], vec![], vec![], vec![], vec![]]);
+        growth.state.round = 6;
+        crate::set_current_round_space_for_test(&mut growth, "family_growth_then_minor");
+        growth.state.players[0].farm = growth.state.players[0]
+            .farm
+            .plan(farm::FarmPlan::Build {
+                rooms: vec![farm::CellId::new(2, 0).unwrap()],
+                stables: vec![],
+            })
+            .unwrap()
+            .0;
+        apply(
+            &mut growth,
+            Command::Place {
+                player: 0,
+                worker: 0,
+                space: "family_growth_then_minor".into(),
+            },
+        );
+        extra_card_play_select(&mut growth, card);
+        finish_retention_take(&mut growth);
+        assert_eq!(growth.state.players[0].newborns, [2].into_iter().collect());
+        assert_eq!(
+            growth.space_occupants("family_growth_then_minor"),
+            [crate::WorkerPlacement {
+                player: 0,
+                worker: WorkerRef::Family { index: 2 }
+            }]
+        );
+        assert_eq!(growth.state.players[0].family_count(), 2);
+
+        let mut nested = fixture(
+            0,
+            [vec![card, businesswoman], vec![], vec![], vec![], vec![]],
+        );
+        nested.state.players[0].workers.push(None);
+        apply(
+            &mut nested,
+            Command::Place {
+                player: 0,
+                worker: 2,
+                space: "occupation".into(),
+            },
+        );
+        extra_card_play_select(&mut nested, businesswoman);
+        extra_card_play_select(&mut nested, card);
+        until(&mut nested, |game| {
+            game.state.players[0].retired_family.contains(&2)
+        });
+        assert!(nested.space_occupants("occupation").is_empty());
+        assert_eq!(nested.state.players[0].family_count(), 2);
     }
 
     #[test]

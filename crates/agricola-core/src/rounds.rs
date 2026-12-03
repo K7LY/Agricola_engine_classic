@@ -198,6 +198,9 @@ pub enum LifecycleResult {
     PlayingWorkerReturn {
         returned: crate::played_worker_returns::PlayedWorkerReturn,
     },
+    FamilyMemberRemoved {
+        removed: crate::cypress::FamilyMemberRemoved,
+    },
     GovernorDraw {
         count: usize,
     },
@@ -621,6 +624,9 @@ pub enum LifecycleSubject {
     },
     PlayingWorkerReturn {
         returned: crate::played_worker_returns::PlayedWorkerReturn,
+    },
+    FamilyMemberRemoved {
+        removed: crate::cypress::FamilyMemberRemoved,
     },
     Governor {
         source: crate::card_table::CardPlayHistory,
@@ -1104,6 +1110,9 @@ pub(crate) enum LifecycleEffect {
     },
     ReturnPlayingWorker {
         returned: crate::played_worker_returns::PlayedWorkerReturn,
+    },
+    RemovePlayingWorker {
+        removed: crate::cypress::FamilyMemberRemoved,
     },
     DrawGovernorOccupations {
         player: usize,
@@ -1934,7 +1943,11 @@ impl Game {
                 + self.reserved_family_pieces(player),
         ) as u32
     }
-    fn growth_actor_for_pending(&self, player: usize, pending: &Pending) -> Option<WorkerRef> {
+    pub(crate) fn acting_worker_for_pending(
+        &self,
+        player: usize,
+        pending: &Pending,
+    ) -> Option<WorkerRef> {
         let cause = pending
             .action_cause()
             .filter(|cause| cause.player == player)?;
@@ -1961,7 +1974,7 @@ impl Game {
             .pending
             .as_ref()
             .filter(|pending| pending.action_cause() == Some(action_cause))
-            .and_then(|pending| self.growth_actor_for_pending(player, pending))
+            .and_then(|pending| self.acting_worker_for_pending(player, pending))
     }
     pub(crate) fn family_growth_destinations(
         &self,
@@ -2005,7 +2018,7 @@ impl Game {
             destinations.push(FamilyGrowthDestination::Supply);
         }
         if matches!(person, Some(WorkerRef::Family { index })
-            if index < actor.workers.len() && !actor.newborns.contains(&index))
+            if actor.person_location(WorkerRef::Family { index }).is_some() && !actor.newborns.contains(&index))
             && self.reed_hut_resident_active(player)
             && count - 1 <= unused
         {
@@ -2075,7 +2088,7 @@ impl Game {
         &self,
         pending: &Pending,
     ) -> Vec<FamilyGrowthDestination> {
-        let person = self.growth_actor_for_pending(pending.player, pending);
+        let person = self.acting_worker_for_pending(pending.player, pending);
         let (room_rule, count) = match pending
             .granted_action
             .as_ref()
@@ -2144,7 +2157,7 @@ impl Game {
         {
             return false;
         }
-        let person = self.growth_actor_for_pending(player, pending);
+        let person = self.acting_worker_for_pending(player, pending);
         pending.growth_destination.is_some_and(|destination| {
             self.pending_growth_destinations(pending)
                 .contains(&destination)
@@ -2268,7 +2281,7 @@ impl Game {
             self.record_source_use(source.use_key(), Some(pending.work_turn_event_id))?;
         }
         let location = self
-            .growth_actor_for_pending(pending.player, pending)
+            .acting_worker_for_pending(pending.player, pending)
             .and_then(|worker| self.state.players[pending.player].person_location(worker))
             .cloned()
             .flatten();
@@ -2277,6 +2290,7 @@ impl Game {
                 .person_on_card(pending.player, WorkerRef::ReedHut)
                 .is_some();
         let actor = &mut self.state.players[pending.player];
+        let before_count = actor.family_count();
         let newborn_worker = actor.workers.len();
         let newborn_workers: Vec<_> = (newborn_worker..newborn_worker + count as usize).collect();
         let admission = if destination == FamilyGrowthDestination::ReedHutResident {
@@ -2305,8 +2319,8 @@ impl Game {
         }
         pending.family_result = Some(FamilyGrowthFact {
             reed_hut_admission: admission,
-            before_count: newborn_worker,
-            after_count: newborn_worker + count as usize,
+            before_count,
+            after_count: before_count + count as usize,
             newborn_workers,
             origin,
             requires_room: room_rule.requires_room() && room_quota > u32::from(source.is_some()),
@@ -3158,7 +3172,7 @@ impl Game {
                 Some(source.owner),
                 LifecycleEffect::AwardCardPoints {
                     source,
-                    bonus_points: self.state.players[source.owner].workers.len() as u32,
+                    bonus_points: self.state.players[source.owner].family_count() as u32,
                 },
             ));
         }
@@ -5395,6 +5409,10 @@ impl Game {
                 )?);
             }
             LifecycleEffect::None => {}
+            LifecycleEffect::RemovePlayingWorker { removed } => {
+                self.remove_cypress_family(&removed, &step.event)?;
+                step.event.result = Some(LifecycleResult::FamilyMemberRemoved { removed });
+            }
             LifecycleEffect::ReturnPlayingWorker { returned } => {
                 if step.event.operation.target != "worker-return"
                     || step.event.operation.parent_event_id != Some(returned.source.event_id)
@@ -7584,7 +7602,7 @@ impl Game {
             .iter()
             .enumerate()
             .map(|(player, state)| cards::ScorePlayerContext {
-                family_members: state.workers.len() as u32,
+                family_members: state.family_count() as u32,
                 external_crops: {
                     let mut goods = state.card_crops.goods();
                     add_goods(&mut goods, &self.stored_crop_goods(player));
@@ -7619,7 +7637,7 @@ impl Game {
                 farm.unused_cells +=
                     self.paid_unused_cells(player_index)
                         .min(farm.unused_cells.unsigned_abs()) as i32;
-                let family = player.workers.len() as i32 * 3;
+                let family = player.family_count() as i32 * 3;
                 let begging = -(player.begging as i32) * 3;
                 let animals =
                     crate::animal_actions::score_animals(&counted_inventories[player_index]);

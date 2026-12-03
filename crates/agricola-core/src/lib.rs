@@ -100,6 +100,7 @@ pub use crop_fields::{
 };
 pub use worker_availability::{GuestWorker, ReedHutResident, WorkerIdentity, WorkerRef};
 pub mod crop_withdrawals;
+mod cypress;
 mod farm_actions;
 mod final_housing_search;
 pub mod immediate_animal_purchase;
@@ -1362,6 +1363,9 @@ pub struct Player {
     /// Board locations; successful card-placement bodies separately qualify placed families.
     /// Newborn indexes cannot act until next round.
     pub workers: Vec<Option<String>>,
+    /// Retired slots retain the historical indexes of the family's other people.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub retired_family: BTreeSet<usize>,
     pub newborns: BTreeSet<usize>,
     pub guest_workers: Vec<GuestWorker>,
     pub reed_hut_resident: Option<ReedHutResident>,
@@ -2121,6 +2125,7 @@ impl Game {
                 id,
                 inventory: goods(&[(Good::Food, if id == starting_player { 2 } else { 3 })]),
                 workers: vec![None; WORKERS_PER_PLAYER],
+                retired_family: BTreeSet::new(),
                 farm: Farm::new(),
                 raspberries: None,
                 card_crops: CardCropState::default(),
@@ -3772,10 +3777,12 @@ impl Game {
     }
 
     pub(crate) fn has_available_family(&self, player: usize) -> bool {
-        (0..self.state.players[player].workers.len()).any(|index| {
-            self.person_availability(player, WorkerRef::Family { index })
-                .is_ok_and(|a| a.is_available())
-        })
+        self.state.players[player]
+            .family_worker_indexes()
+            .any(|index| {
+                self.person_availability(player, WorkerRef::Family { index })
+                    .is_ok_and(|a| a.is_available())
+            })
     }
 
     fn placement_actions(&self, player: usize) -> Vec<Command> {
@@ -4080,6 +4087,7 @@ impl Game {
     pub fn validate(&self) -> Result<(), RuleError> {
         let legacy = rules_revision::is_legacy_revision(self.rules_revision.as_deref())?;
         for (player, actor) in self.state.players.iter().enumerate() {
+            self.validate_family_retirement(player, actor)?;
             if let Some(patch) = &actor.raspberries {
                 patch.validate(self, player)?;
             }
