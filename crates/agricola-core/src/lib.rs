@@ -241,7 +241,7 @@ pub use action_spaces::CardActionSpaceChoice;
 use board_layout::ActionIntersection;
 pub use card_actions::{
     CardObservation, CardPlayFact, CardPlayResult, CardStockObservation, CardStockSelection,
-    ConversionUsage, ConversionUsageScope, SelfBeforePaymentSource,
+    ConversionUsage, ConversionUsageScope, ScheduledOccupationObservation, SelfBeforePaymentSource,
 };
 use card_table::{CardTable, PreparedPlay};
 pub use cards::Deck;
@@ -307,6 +307,8 @@ pub enum ImmediateCardOption {
     DiscardBegging { amount: u32 },
     ScheduleGoods { order: [Good; 4] },
     StrollerMaterial { good: Good },
+    DebtCollectorRound { round: u8 },
+    WritingManiacSlot { round: u8, position: usize },
     PlaceMail { good: Good, space: String },
     ReserveStableDeliveries { rounds: Vec<u8> },
     HarvestCropRotatorField { source: CropStackRef },

@@ -1417,6 +1417,8 @@ pub enum AbilityEffect {
     },
     ClaimFishingFood,
     HouseBoatFishing,
+    DebtCollectorGuest,
+    WritingManiacOccupation,
     UndertakeMonasticVow,
     TakeBuildingResourceFromOtherSpace,
     TradeAtMarketSquare,
@@ -5763,7 +5765,9 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
         | CardId::Mastermind
         | CardId::Prefect
         | CardId::SculptorsSon
-        | CardId::Prosecutor => (CardKind::Occupation, Inventory::new(), 0, 0),
+        | CardId::Prosecutor
+        | CardId::DebtCollector
+        | CardId::WritingManiac => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::DoveHunter
         | CardId::HeadOfTheRevolution
         | CardId::ParquetSetter
@@ -10050,6 +10054,13 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
             vow.effect = AbilityEffect::UndertakeMonasticVow;
             d.abilities.push(vow);
         }
+        CardId::DebtCollector => {
+            let mut guest = ability(Target::WorkPhase, Selector::AnyPlayer, vec![]);
+            guest.trigger.boundary = Boundary::Before;
+            guest.limit = Limit::OncePerSource;
+            guest.effect = AbilityEffect::DebtCollectorGuest;
+            d.abilities.push(guest);
+        }
         CardId::HouseBoat => {
             let mut fishing = ability(Target::ReturnHome, Selector::Owner, vec![]);
             fishing.trigger.boundary = Boundary::End;
@@ -11320,6 +11331,12 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
                 cost: goods(&[(Wood, 1)]),
             },
         )),
+        CardId::WritingManiac => {
+            let mut occupation = ability(Target::Round, Selector::Owner, vec![]);
+            occupation.trigger.boundary = Boundary::Start;
+            occupation.effect = AbilityEffect::WritingManiacOccupation;
+            d.abilities.push(occupation);
+        }
         CardId::Scholar => d.abilities.push(granted_action_ability(
             Target::Round,
             Boundary::Start,
@@ -18350,6 +18367,8 @@ pub enum Effect {
         source: CardId,
     },
     HouseBoatFishing,
+    DebtCollectorGuest,
+    WritingManiacOccupation,
     UndertakeMonasticVow,
     RetainOneGood {
         options: Vec<Good>,
@@ -18539,6 +18558,8 @@ pub enum Effect {
     PlaceFishPond,
     PlaceCosmography,
     PrepareStrollerStock,
+    ChooseDebtCollectorRound,
+    SetAsideWritingManiacOccupations,
     ChooseTenantAnimalReceiptOrder,
     ReturnEmptyField,
     PlaceParkCemeteryStones,
@@ -18962,6 +18983,12 @@ pub fn on_play_with_facts(
     }
     if id == CardId::ParkBench {
         return Ok(vec![Effect::ChooseUnusedCellByLeftNeighbor { source: id }]);
+    }
+    if id == CardId::WritingManiac && round < 11 {
+        return Ok(vec![Effect::SetAsideWritingManiacOccupations]);
+    }
+    if id == CardId::DebtCollector && round <= 11 {
+        return Ok(vec![Effect::ChooseDebtCollectorRound]);
     }
     if id == CardId::Stroller {
         return Ok(vec![Effect::PrepareStrollerStock]);
@@ -22887,6 +22914,8 @@ pub fn trigger_effect(
         }
         AbilityEffect::ClaimFishingFood => Effect::ClaimFishingFood { source: id },
         AbilityEffect::HouseBoatFishing => Effect::HouseBoatFishing,
+        AbilityEffect::DebtCollectorGuest => Effect::DebtCollectorGuest,
+        AbilityEffect::WritingManiacOccupation => Effect::WritingManiacOccupation,
         AbilityEffect::UndertakeMonasticVow => Effect::UndertakeMonasticVow,
         AbilityEffect::ReturnRoundFence => {
             let Some(space) = ctx.action_space else {
