@@ -277,6 +277,8 @@ struct FarmState {
     detached_pastures: Vec<DetachedPasture>,
     material: HouseMaterial,
     cells: [Cell; 15],
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    stone_rooms: BTreeSet<CellId>,
     stables: BTreeSet<CellId>,
     stable_family_room: Option<CellId>,
     #[serde(deserialize_with = "deserialize_purpose_markers")]
@@ -682,6 +684,7 @@ impl Farm {
         Self(FarmState {
             material: HouseMaterial::Wood,
             cells,
+            stone_rooms: BTreeSet::new(),
             stables: BTreeSet::new(),
             stable_family_room: None,
             purpose_markers: BTreeMap::new(),
@@ -942,6 +945,32 @@ impl Farm {
     pub fn cell(&self, cell: CellId) -> &Cell {
         &self.0.cells[cell.index()]
     }
+    pub fn room_material(&self, cell: CellId) -> Option<HouseMaterial> {
+        matches!(self.cell(cell), Cell::Room).then(|| {
+            if self.0.stone_rooms.contains(&cell) {
+                HouseMaterial::Stone
+            } else {
+                self.material()
+            }
+        })
+    }
+    pub(crate) fn convert_room_to_stone(&self, cell: CellId) -> Result<Self, FarmError> {
+        if !matches!(
+            self.room_material(cell),
+            Some(HouseMaterial::Wood | HouseMaterial::Clay)
+        ) {
+            return Err(invalid("Parlor requires a wooden or clay room"));
+        }
+        let mut next = self.clone();
+        next.0.stone_rooms.insert(cell);
+        if next.0.stone_rooms.len() == next.room_count() {
+            next.0.material = HouseMaterial::Stone;
+            next.0.stone_rooms.clear();
+        }
+        next.validate()?;
+        Ok(next)
+    }
+
     pub fn room_markers(&self) -> &BTreeSet<RoomMarker> {
         &self.0.room_markers
     }
@@ -1776,7 +1805,8 @@ impl Farm {
     }
     pub fn renovation_cost(&self, route: RenovationRoute) -> Result<Inventory, FarmError> {
         let good = route.destination(self.material())?.good();
-        Ok([(good, self.room_count() as u32), (Good::Reed, 1)].into())
+        let rooms = self.room_count() - self.0.stone_rooms.len();
+        Ok([(good, rooms as u32), (Good::Reed, 1)].into())
     }
     pub fn cost(&self, plan: FarmPlan) -> Result<Inventory, FarmError> {
         self.plan(plan).map(|(_, cost)| cost)
@@ -1826,6 +1856,9 @@ impl Farm {
             FarmPlan::Renovate { route } => {
                 cost = self.renovation_cost(route)?;
                 next.0.material = route.destination(self.material())?;
+                if next.material() == HouseMaterial::Stone {
+                    next.0.stone_rooms.clear();
+                }
             }
             FarmPlan::Plow { cells, source } => {
                 if matches!(
@@ -2249,17 +2282,32 @@ impl Farm {
                 _ => 4,
             },
             vegetables: count_score(vegetables),
-            rooms: self.room_count() as i32
-                * match self.material() {
+            rooms: CellId::all()
+                .filter_map(|cell| self.room_material(cell))
+                .map(|material| match material {
                     HouseMaterial::Wood => 0,
                     HouseMaterial::Clay => 1,
                     HouseMaterial::Stone => 2,
-                },
+                })
+                .sum(),
             unused_cells: -(self.unused_cells().len() as i32),
             fenced_stables: pastures.iter().map(|p| p.stables as i32).sum(),
         }
     }
     pub fn validate(&self) -> Result<(), FarmError> {
+        if !self.0.stone_rooms.is_empty()
+            && (self.material() == HouseMaterial::Stone
+                || self.0.stone_rooms.len() >= self.room_count()
+                || self
+                    .0
+                    .stone_rooms
+                    .iter()
+                    .any(|&cell| !matches!(self.cell(cell), Cell::Room)))
+        {
+            return Err(invalid(
+                "individual stone rooms must belong to a mixed-material home",
+            ));
+        }
         let mut marks = BTreeSet::new();
         if self.0.room_markers.iter().any(|marker| {
             marker.source.validate().is_err()

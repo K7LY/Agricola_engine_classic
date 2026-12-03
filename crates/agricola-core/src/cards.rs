@@ -4325,6 +4325,7 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
         CardId::DwellingMound => (CardKind::MinorImprovement, Inventory::new(), 0, 4),
         CardId::ParkBench => (CardKind::MinorImprovement, goods(&[(Wood, 1)]), 0, 2),
         CardId::GrasshopperBundles => (CardKind::MinorImprovement, Inventory::new(), 0, 0),
+        CardId::Parlor => (CardKind::MinorImprovement, goods(&[(Food, 1)]), 2, 0),
         CardId::LoveLetter => (CardKind::MinorImprovement, Inventory::new(), 0, 0),
         CardId::GardenWood => (CardKind::MinorImprovement, goods(&[(Food, 1)]), 0, 0),
         CardId::PlentifulFields => (CardKind::MinorImprovement, Inventory::new(), 0, 0),
@@ -4915,7 +4916,7 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
             extra.effect = AbilityEffect::ExtraOffspringFromPlantedGrain;
             d.abilities.push(extra);
         }
-        CardId::ParkBench => {}
+        CardId::Parlor | CardId::ParkBench => {}
         CardId::CheeseMarket => {
             let mut award = ability(Target::Round, Selector::Owner, vec![]);
             award.trigger.boundary = Boundary::End;
@@ -13176,6 +13177,7 @@ pub enum Effect {
         cost: Inventory,
         options: Vec<Inventory>,
     },
+    ChooseParlorRoom,
     PlaceFishPond,
     ReturnEmptyField,
     DiscountNextFamilyFeeding,
@@ -13452,6 +13454,9 @@ pub fn on_play_with_facts(
     }
     if id == CardId::Nicholas {
         return Ok(vec![Effect::OffspringGifts { source: id }]);
+    }
+    if id == CardId::Parlor {
+        return Ok(vec![Effect::ChooseParlorRoom]);
     }
     if id == CardId::ParkBench {
         return Ok(vec![Effect::ChooseUnusedCellByLeftNeighbor { source: id }]);

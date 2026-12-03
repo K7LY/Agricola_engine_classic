@@ -592,7 +592,8 @@ impl Game {
         let options: Vec<_> = options
             .into_iter()
             .filter(|option| match option {
-                ImmediateCardOption::MarkNeighborCell { .. }
+                ImmediateCardOption::ParlorRoom { .. }
+                | ImmediateCardOption::MarkNeighborCell { .. }
                 | ImmediateCardOption::FishPondSite { .. }
                 | ImmediateCardOption::ReturnEmptyField { .. }
                 | ImmediateCardOption::BackDoorFamily { .. }
@@ -781,6 +782,19 @@ impl Game {
                     parent_event_id.expect("immediate choice parent"),
                     action_cause,
                 );
+            }
+            ImmediateCardOption::ParlorRoom { cell } => {
+                if source_card != CardId::Parlor {
+                    return Err(RuleError::InvalidDecision(
+                        "room conversion requires Parlor".into(),
+                    ));
+                }
+                if let Some(cell) = cell {
+                    let farm = &mut self.state.players[player].farm;
+                    *farm = farm
+                        .convert_room_to_stone(cell)
+                        .map_err(|err| RuleError::InvalidFarmPlan(err.to_string()))?;
+                }
             }
             ImmediateCardOption::MarkNeighborCell { owner, cell } => {
                 if owner >= PLAYER_COUNT
@@ -2887,6 +2901,16 @@ impl Game {
                             pending.action_event_id,
                             pending.action_cause(),
                         ),
+                        cards::Effect::ChooseParlorRoom => {
+                            let farm = &self.state.players[pending.player].farm;
+                            let mut options: Vec<_> = farm::CellId::all()
+                                .filter(|&cell| matches!(farm.room_material(cell), Some(farm::HouseMaterial::Wood | farm::HouseMaterial::Clay)))
+                                .map(|cell| ImmediateCardOption::ParlorRoom {cell: Some(cell)}).collect();
+                            if !options.is_empty() {
+                                options.push(ImmediateCardOption::ParlorRoom {cell: None});
+                                self.queue_immediate_card_choice(pending.player, CardId::Parlor, source_activation_event_id, options, pending.action_event_id, pending.action_cause());
+                            }
+                        }
                         cards::Effect::ChooseUnusedCellByLeftNeighbor { source } => {
                             let owner = pending.player;
                             let options = self.state.players[owner].farm.empty_cells().into_iter()
@@ -5385,6 +5409,99 @@ mod tests {
                 .find(|p| p.pen == pasture(a).pen)
                 .unwrap()
                 .fits([1, 1, 1])
+        );
+    }
+
+    #[test]
+    fn parlor_preserves_house_type_and_excludes_its_room_from_both_renovations() {
+        use farm::{HouseMaterial, RenovationRoute};
+        let mut game = fixture();
+        let card = CardId::Parlor;
+        game.state.card_table = CardTable::new([
+            vec![card, CardId::Tutor, CardId::Potter],
+            vec![],
+            vec![],
+            vec![],
+            vec![],
+        ])
+        .unwrap();
+        for occupation in [CardId::Tutor, CardId::Potter] {
+            activate_from_hand(&mut game, occupation);
+        }
+        game.state.players[0].inventory.insert(Good::Food, 1);
+        apply(
+            &mut game,
+            Command::Place {
+                player: 0,
+                worker: 0,
+                space: "starting_player".into(),
+            },
+        );
+        let play = Command::ChooseCard {
+            player: 0,
+            card,
+            cost: CostChoice::Resources,
+        };
+        run_until(&mut game, |g| g.legal_actions().contains(&play));
+        apply(&mut game, play);
+        run_until(&mut game, |g| {
+            g.immediate_card_choice_observation().is_some()
+        });
+        let choose = |cell| Command::ChooseImmediateCardEffect {
+            player: 0,
+            source_card: card,
+            option: ImmediateCardOption::ParlorRoom { cell },
+        };
+        let mut decline = game.clone();
+        apply(&mut decline, choose(None));
+        assert_eq!(
+            decline.state.players[0].farm.score(&Inventory::new()).rooms,
+            0
+        );
+        let cell = c(0, 0);
+        apply(&mut game, choose(Some(cell)));
+        run_until(&mut game, |g| {
+            g.state.pending.is_none() && g.state.lifecycle.is_empty()
+        });
+        let restored: Game = serde_json::from_value(serde_json::to_value(&game).unwrap()).unwrap();
+        let farm = &restored.state.players[0].farm;
+        assert_eq!(farm.room_material(cell), Some(HouseMaterial::Stone));
+        assert_eq!(
+            (farm.material(), farm.score(&Inventory::new()).rooms),
+            (HouseMaterial::Wood, 2)
+        );
+        assert_eq!(
+            farm.renovation_cost(RenovationRoute::DirectToStone)
+                .unwrap(),
+            goods(&[(Good::Stone, 1), (Good::Reed, 1)])
+        );
+        let (clay, first) = farm
+            .plan(FarmPlan::Renovate {
+                route: RenovationRoute::NextMaterial,
+            })
+            .unwrap();
+        assert_eq!(first, goods(&[(Good::Clay, 1), (Good::Reed, 1)]));
+        assert_eq!(
+            (clay.material(), clay.score(&Inventory::new()).rooms),
+            (HouseMaterial::Clay, 3)
+        );
+        let extended = clay
+            .plan(FarmPlan::Build {
+                rooms: vec![c(2, 0)],
+                stables: vec![],
+            })
+            .unwrap()
+            .0;
+        assert_eq!(extended.room_material(c(2, 0)), Some(HouseMaterial::Clay));
+        let (stone, second) = extended
+            .plan(FarmPlan::Renovate {
+                route: RenovationRoute::NextMaterial,
+            })
+            .unwrap();
+        assert_eq!(second, goods(&[(Good::Stone, 2), (Good::Reed, 1)]));
+        assert_eq!(
+            (stone.material(), stone.score(&Inventory::new()).rooms),
+            (HouseMaterial::Stone, 6)
         );
     }
 
