@@ -2457,12 +2457,10 @@ impl Game {
     fn owner_grain_harvested_in_phase(&self, owner: usize, context: &TimingContext) -> u32 {
         if context.target() != Some(Target::HarvestField)
             || context.boundary != Boundary::End
-            || context.actor != Some(owner)
-            || self
-                .state
-                .card_table
-                .rule_source(owner, CardId::GrainMarket)
-                .is_none()
+            || context.actor.is_some_and(|actor| actor != owner)
+            || ![CardId::GrainMarket, CardId::SeedScatterer]
+                .into_iter()
+                .any(|card| self.state.card_table.rule_source(owner, card).is_some())
         {
             return 0;
         }

@@ -504,6 +504,9 @@ pub enum Condition {
     OwnerUnusedPeopleAtHome {
         minimum: usize,
     },
+    OwnerHarvestedGrainExactly {
+        amount: u32,
+    },
     OwnerFamilyExactly {
         count: u32,
     },
@@ -4323,7 +4326,9 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
         | CardId::Songwriter
         | CardId::MasterDetective
         | CardId::PatternMaker => (CardKind::Occupation, Inventory::new(), 0, 0),
-        CardId::Caregiver | CardId::TravelAgent => (CardKind::Occupation, Inventory::new(), 0, 0),
+        CardId::Caregiver | CardId::TravelAgent | CardId::SeedScatterer => {
+            (CardKind::Occupation, Inventory::new(), 0, 0)
+        }
         CardId::SixthSenseAcademy => (CardKind::MinorImprovement, goods(&[(Food, 2)]), 1, 0),
         CardId::Archway => (CardKind::MinorImprovement, goods(&[(Clay, 2)]), 0, 4),
         CardId::RiverPort => (CardKind::MinorImprovement, goods(&[(Food, 1)]), 0, 1),
@@ -6859,6 +6864,22 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
             d.abilities.push(reward);
         }
         CardId::CashCrop => d.modifiers.push(Modifier::GrainOrVegetableCardField),
+        CardId::SeedScatterer => {
+            d.modifiers.push(Modifier::CardCropField {
+                crop: crate::farm::Crop::Grain,
+                slots: 1,
+            });
+            d.abilities.push(granted_action_ability(
+                Target::HarvestField,
+                Boundary::End,
+                Selector::Owner,
+                Condition::OwnerHarvestedGrainExactly { amount: 1 },
+                GrantedAction::Sow {
+                    maximum_plantings: Some(1),
+                    crop: Some(crate::farm::Crop::Grain),
+                },
+            ));
+        }
         CardId::BakingField => d.modifiers.push(Modifier::CardCropField {
             crop: crate::farm::Crop::Grain,
             slots: 1,
@@ -16154,6 +16175,11 @@ pub fn trigger_effect(
         {
             return Ok(None);
         }
+        Condition::OwnerHarvestedGrainExactly { amount }
+            if ctx.card_facts.owner_grain_harvested_in_phase != *amount =>
+        {
+            return Ok(None);
+        }
         Condition::OwnerFamilyExactly { count } if ctx.family_counts.owner_current != *count => {
             return Ok(None);
         }
@@ -16363,6 +16389,7 @@ pub fn trigger_effect(
         | Condition::CardStockCount { .. }
         | Condition::FamilyTookOneAccumulatedBuildingResource
         | Condition::OwnerUnusedPeopleAtHome { .. }
+        | Condition::OwnerHarvestedGrainExactly { .. }
         | Condition::OwnerFamilyExactly { .. }
         | Condition::WorkFamilySameBoardCount { .. }
         | Condition::WorkFamilyOnAllBoards

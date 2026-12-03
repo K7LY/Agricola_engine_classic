@@ -7861,6 +7861,77 @@ mod tests {
     }
 
     #[test]
+    fn seed_scatterer_reuses_the_single_harvested_grain_on_its_card_field() {
+        let card = CardId::SeedScatterer;
+        for grain_fields in [1, 2] {
+            let mut game = harvest_card_fixture(card);
+            let cells = [CellId::try_from(2).unwrap(), CellId::try_from(3).unwrap()];
+            let cells = &cells[..grain_fields];
+            let (farm, _) = game.state.players[0]
+                .farm
+                .plan(FarmPlan::Plow {
+                    source: PlowSource::Ordinary,
+                    cells: cells.to_vec(),
+                })
+                .unwrap();
+            game.state.players[0].farm = farm
+                .plan(FarmPlan::Sow {
+                    plantings: cells
+                        .iter()
+                        .map(|&cell| Planting {
+                            site: cell.into(),
+                            crop: Crop::Grain,
+                        })
+                        .collect(),
+                })
+                .unwrap()
+                .0;
+            let old_fields = game.calculate_outcome().scores[0].farm.fields;
+            game.plan_round_finish().unwrap();
+            run_until(&mut game, "seed-scatterer-harvest", |g| {
+                g.timing_observation().is_some() || g.feeding_observation().is_some()
+            });
+            if grain_fields == 2 {
+                assert!(game.feeding_observation().is_some());
+                continue;
+            }
+            assert_eq!(game.state.players[0].inventory[&Good::Grain], 1);
+            let timing = game.timing_observation().unwrap();
+            let choice = timing
+                .choices
+                .iter()
+                .find(|choice| choice.source_card == card)
+                .unwrap();
+            game.apply(
+                "seed-scatterer-grant",
+                Command::ChooseEffect {
+                    player: 0,
+                    key: choice.key,
+                },
+            )
+            .unwrap();
+            let site = crate::SowSite::Card { card, slot: 0 };
+            let candidate = |game: &Game| {
+                game.legal_actions().into_iter().find(|command| {
+                    matches!(command,
+                        Command::ChooseFarm { plan: FarmPlan::Sow { plantings }, .. }
+                            if plantings == &[Planting { site, crop: Crop::Grain }]
+                    )
+                })
+            };
+            run_until(&mut game, "seed-scatterer-plan", |g| candidate(g).is_some());
+            let sow = candidate(&game).unwrap();
+            game.apply("seed-scatterer-sow", sow).unwrap();
+            run_until(&mut game, "seed-scatterer-complete", |g| {
+                g.feeding_observation().is_some()
+            });
+            assert_eq!(game.state.players[0].card_crops.goods()[&Good::Grain], 3);
+            assert!(!game.state.players[0].inventory.contains_key(&Good::Grain));
+            assert_eq!(game.calculate_outcome().scores[0].farm.fields, old_fields);
+        }
+    }
+
+    #[test]
     fn crop_rotator_resows_cash_crop_after_its_final_points_harvest() {
         let cash = CardId::CashCrop;
         let rotator = CardId::CropRotator;
