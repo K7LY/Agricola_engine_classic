@@ -2503,7 +2503,10 @@ pub fn animal_capacities(
             }
         }
     }
-    if owned_cards.contains(&CardId::SheepHerder) && !owned_cards.contains(&CardId::Sheepdog) {
+    let sheep_herder = owned_cards.contains(&CardId::SheepHerder);
+    let shepherd = owned_cards.contains(&CardId::BelgianShepherd);
+    if (sheep_herder || shepherd) && !owned_cards.contains(&CardId::Sheepdog) {
+        let second_cell = sheep_herder && shepherd;
         for cell in farm.empty_cells() {
             let pen = AnimalPen::FarmCell { cell };
             if let Some(existing) = capacities.iter_mut().find(|capacity| capacity.pen == pen) {
@@ -2512,13 +2515,19 @@ pub fn animal_capacities(
                 existing.sharing = AnimalSharing::Mixed {
                     shared_capacity: existing.capacities.iter().sum(),
                 };
-                existing.constraint = Some(AnimalCapacityConstraint::OneSheepHerderCell { shared });
+                existing.constraint = Some(AnimalCapacityConstraint::DesignatedSheepCells {
+                    shared,
+                    second_cell,
+                });
             } else {
                 capacities.push(AnimalCapacity {
                     pen,
                     capacities: [2, 0, 0],
                     sharing: AnimalSharing::SingleSpecies,
-                    constraint: Some(AnimalCapacityConstraint::OneSheepHerderCell { shared: None }),
+                    constraint: Some(AnimalCapacityConstraint::DesignatedSheepCells {
+                        shared: None,
+                        second_cell,
+                    }),
                 });
             }
         }
@@ -4726,6 +4735,7 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
             0,
         ),
         CardId::CowBell => (CardKind::MinorImprovement, goods(&[(Clay, 1)]), 0, 0),
+        CardId::BelgianShepherd => (CardKind::MinorImprovement, Inventory::new(), 0, 1),
         CardId::Sheepdog => (CardKind::MinorImprovement, Inventory::new(), 0, 0),
         CardId::MeatPie | CardId::PumpkinPie => (
             CardKind::MinorImprovement,
@@ -4954,7 +4964,7 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
             CardId::Honeymoon | CardId::HolidayHouse => Prerequisite::RoundAtMost { maximum: 13 },
             CardId::Ratcatcher => Prerequisite::RoundAtMost { maximum: 9 },
             CardId::GoldMedal | CardId::CarrotMuseum => Prerequisite::RoundAtMost { maximum: 7 },
-            CardId::PrizeWinningSheep => Prerequisite::InventoryGood {
+            CardId::BelgianShepherd | CardId::PrizeWinningSheep => Prerequisite::InventoryGood {
                 good: Sheep,
                 minimum: 1,
             },
@@ -7614,6 +7624,9 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
                 cost: Inventory::new(),
             },
         )),
+        CardId::BelgianShepherd => d.modifiers.push(Modifier::HouseAnimalPen {
+            rule: HouseAnimalPenRule::NoAnimals,
+        }),
         CardId::Sheepdog => d.modifiers.extend([
             Modifier::FarmCellAnimalPen {
                 rule: FarmCellAnimalPenRule::UnusedCells {

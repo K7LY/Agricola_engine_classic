@@ -538,8 +538,11 @@ pub enum AnimalCapacityConstraint {
         animal: Animal,
         maximum: u32,
     },
-    OneSheepHerderCell {
+    #[serde(rename = "one_sheep_herder_cell")]
+    DesignatedSheepCells {
         shared: Option<SharedAnimalCapacity>,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        second_cell: bool,
     },
 }
 impl AnimalCapacityConstraint {
@@ -554,7 +557,7 @@ impl AnimalCapacityConstraint {
                 animal,
                 maximum,
             }),
-            Self::OneSheepHerderCell { shared } => shared,
+            Self::DesignatedSheepCells { shared, .. } => shared,
             Self::OneUnfencedStable { .. } | Self::AtMostTwoSpecies => None,
         }
     }
@@ -593,11 +596,11 @@ impl AnimalCapacity {
         self.constraint
             .and_then(AnimalCapacityConstraint::shared_species_capacity)
     }
-    pub(crate) fn sheep_herder_cell(&self) -> Option<CellId> {
+    pub(crate) fn designated_sheep_cell(&self) -> Option<CellId> {
         match (self.pen, self.constraint) {
             (
                 AnimalPen::FarmCell { cell },
-                Some(AnimalCapacityConstraint::OneSheepHerderCell { .. }),
+                Some(AnimalCapacityConstraint::DesignatedSheepCells { .. }),
             ) => Some(cell),
             _ => None,
         }

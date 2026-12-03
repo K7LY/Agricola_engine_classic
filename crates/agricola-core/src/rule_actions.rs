@@ -26952,6 +26952,80 @@ mod tests {
     }
 
     #[test]
+    fn fl_belgian_shepherd_limits_its_cell_and_overrides_other_house_capacity() {
+        use crate::farm::{Animal, AnimalPen, AnimalPlacement};
+        let shepherd = CardId::BelgianShepherd;
+        let mut game = fixture(
+            0,
+            [
+                vec![shepherd, CardId::AnimalTamer],
+                vec![],
+                vec![],
+                vec![],
+                vec![],
+            ],
+        );
+        activate(&mut game, 0, CardId::AnimalTamer);
+        let quote = |game: &Game| {
+            game.state.card_table.prepare_play_with_conditions(
+                0,
+                shepherd,
+                &game.state.players[0].inventory,
+                CostChoice::Resources,
+                game.card_play_conditions(0, None),
+                game.state.round,
+            )
+        };
+        assert!(quote(&game).is_err());
+        game.state.players[0].inventory.insert(Good::Sheep, 1);
+        assert!(quote(&game).is_ok());
+        apply(
+            &mut game,
+            Command::Place {
+                player: 0,
+                worker: 0,
+                space: "starting_player".into(),
+            },
+        );
+        extra_card_play_select(&mut game, shepherd);
+        until(&mut game, |game| {
+            game.state.card_table.rule_source(0, shepherd).is_some()
+        });
+        let farm = &game.state.players[0].farm;
+        let cells = farm.empty_cells();
+        let place = |i: usize, n| AnimalPlacement {
+            pen: AnimalPen::FarmCell { cell: cells[i] },
+            animal: Animal::Sheep,
+            count: n,
+        };
+        let capacities = game.effective_animal_capacities(0);
+        let house = capacities
+            .iter()
+            .find(|p| p.pen == AnimalPen::House {})
+            .unwrap();
+        assert_eq!(house.capacities, [0; 3]);
+        assert!(crate::livestock::validate_animal_layout(&capacities, &[place(0, 2)]).is_ok());
+        assert!(
+            crate::livestock::validate_animal_layout(&capacities, &[place(0, 1), place(1, 1)])
+                .is_err()
+        );
+        let stock = goods(&[(Good::Sheep, 4)]);
+        let with_herder = cards::animal_capacities(farm, &[shepherd, CardId::SheepHerder]).unwrap();
+        let layout = crate::livestock::recommend_housing(&with_herder, &stock).unwrap();
+        assert!(layout.released.is_empty());
+        assert_eq!(layout.placements.len(), 2);
+        assert!(crate::livestock::validate_housing(&with_herder, &stock, &layout).is_ok());
+        assert!(
+            crate::livestock::validate_animal_layout(
+                &with_herder,
+                &[place(0, 1), place(1, 1), place(2, 1)]
+            )
+            .is_err()
+        );
+        assert_eq!(cells.len(), 13);
+    }
+
+    #[test]
     fn sheep_herder_builds_one_free_stable_and_preserves_cow_bell_housing() {
         use crate::farm::{Animal, AnimalPen, AnimalPlacement};
         let card = CardId::SheepHerder;
