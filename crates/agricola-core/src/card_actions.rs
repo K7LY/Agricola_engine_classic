@@ -7985,6 +7985,42 @@ mod tests {
     }
 
     #[test]
+    fn fr_grain_mill_oven_discards_for_an_actual_oven_without_becoming_a_baking_source() {
+        let card = CardId::GrainMillOven;
+        let mut game = fixture();
+        game.state.card_table =
+            CardTable::new([vec![card], vec![], vec![], vec![], vec![]]).unwrap();
+        game.state.players[0].inventory =
+            goods(&[(Good::Grain, 1), (Good::Clay, 1), (Good::Stone, 1)]);
+        acquire_at(&mut game, "starting_player", card, CostChoice::Resources);
+        assert!(cards::ImprovementGroup::Oven.contains(card));
+        assert!(!cards::has_bread_icon(card));
+        assert_eq!(game.state.players[0].inventory, goods(&[(Good::Grain, 1)]));
+        game.state.phase = Phase::WorkPhaseComplete;
+        game.state.current_player = None;
+        run_until(&mut game, |g| {
+            g.state.round == 2 && g.state.phase == Phase::Work && g.state.lifecycle.is_empty()
+        });
+        acquire_at(
+            &mut game,
+            "starting_player",
+            CardId::ClayOven,
+            CostChoice::ReturnImprovement { card },
+        );
+        let owned = game.state.card_table.owned(0).unwrap();
+        assert!(owned.contains(&CardId::ClayOven));
+        assert!(!owned.contains(&card));
+        assert!(
+            game.state.trace.iter().any(|event| event
+                .card
+                .as_ref()
+                .is_some_and(|play| play.card == CardId::ClayOven
+                    && play.return_cards == vec![card]
+                    && play.payment.is_empty()))
+        );
+    }
+
+    #[test]
     fn fr_golden_rose_reduces_actual_minor_and_occupation_food_prices() {
         let mut game = fixture();
         let (rose, occupation, minor) = (CardId::GoldenRose, CardId::Woodcutter, CardId::Guest);

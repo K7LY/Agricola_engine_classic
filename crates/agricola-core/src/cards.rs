@@ -71,6 +71,7 @@ impl CardCost {
 pub enum ImprovementGroup {
     Fireplace,
     Oven,
+    GrainMillOven,
     Well,
     Pottery,
     Joinery,
@@ -96,7 +97,9 @@ impl ImprovementGroup {
                     | CardId::BeehiveOven
                     | CardId::ErrantOven
                     | CardId::CastIronOven
+                    | CardId::GrainMillOven
             ),
+            Self::GrainMillOven => card == CardId::GrainMillOven,
             Self::Well => matches!(card, CardId::Well | CardId::BackyardWell),
             Self::Pottery => card == CardId::Pottery,
             Self::Joinery => card == CardId::Joinery,
@@ -4567,6 +4570,12 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
         CardId::FullBottomedWig => (CardKind::MinorImprovement, Inventory::new(), 0, 1),
         CardId::Goblet => (CardKind::MinorImprovement, goods(&[(Wood, 1)]), 0, 0),
         CardId::GoldenRose => (CardKind::MinorImprovement, Inventory::new(), 0, 1),
+        CardId::GrainMillOven => (
+            CardKind::MinorImprovement,
+            goods(&[(Clay, 1), (Stone, 1)]),
+            0,
+            0,
+        ),
         CardId::CoffeeBreak => (CardKind::MinorImprovement, goods(&[(Clay, 1)]), 0, 1),
         CardId::EncirclingWall => (CardKind::MinorImprovement, goods(&[(Stone, 4)]), 0, 2),
         CardId::Chocolade | CardId::EveningPrayer => {
@@ -8081,6 +8090,10 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
                 },
             });
         }
+        CardId::GrainMillOven => d.modifiers.push(Modifier::MinorImprovementPermission {
+            cards: &[CardId::ClayOven, CardId::StoneOven],
+            house_materials: None,
+        }),
         CardId::BakingTray => {
             d.modifiers.push(Modifier::MinorImprovementPermission {
                 cards: &[CardId::ClayOven, CardId::StoneOven],
@@ -12578,10 +12591,32 @@ pub fn play_cost_choices(
 ) -> Result<Vec<CostChoice>, CardError> {
     let mut d = card(id)?;
     d.cost = d.cost.for_family_size(farm.family_members)?;
+    offer_grain_mill_oven_return(&mut d, owned_cards);
     if d.kind == CardKind::Occupation || is_free_improvement(id, owned_cards)? {
         return cost_choices_for_definition(d, owned_cards, farm);
     }
     substitution_cost_choices(d, owned_cards, farm, &mut std::collections::BTreeSet::new())
+}
+
+fn offer_grain_mill_oven_return(definition: &mut CardDefinition, owned: &[CardId]) {
+    // The substitute replaces a resource payment without satisfying an
+    // independent requirement to return another Oven.
+    if definition.id != CardId::GrainMillOven
+        && ImprovementGroup::Oven.contains(definition.id)
+        && owned.contains(&CardId::GrainMillOven)
+        && !matches!(
+            definition.prerequisite,
+            Prerequisite::ReturnOwnedImprovement { .. }
+                | Prerequisite::ReturnOwnedImprovements { .. }
+        )
+        && let CardCost::Resources { goods } = &definition.cost
+        && !goods.is_empty()
+    {
+        definition.cost = CardCost::ResourcesOrReturn {
+            goods: goods.clone(),
+            one_of: ImprovementGroup::GrainMillOven,
+        };
+    }
 }
 
 fn substitution_cost_choices(
@@ -13099,6 +13134,7 @@ pub fn plan_play(
     }
     let mut d = card(id)?;
     d.cost = d.cost.for_family_size(ctx.farm.family_members)?;
+    offer_grain_mill_oven_return(&mut d, ctx.owned_cards);
     if d.modifiers.iter().any(|modifier| matches!(modifier, Modifier::IncompatibleCard { card } if ctx.owned_cards.contains(card)))
         || ctx.owned_cards.iter().any(|&owned| card(owned).is_ok_and(|definition| definition.modifiers.contains(&Modifier::IncompatibleCard { card: id }))) {
         return Err(CardError::PrerequisiteNotMet);
@@ -16956,7 +16992,10 @@ pub fn on_play_with_facts(
             options,
         }]);
     }
-    if matches!(id, CardId::ErrantOven | CardId::BeerFestival) {
+    if matches!(
+        id,
+        CardId::ErrantOven | CardId::BeerFestival | CardId::GrainMillOven
+    ) {
         return Ok(vec![Effect::BakeOpportunity { source: id }]);
     }
     if matches!(
