@@ -1699,18 +1699,14 @@ fn cz_golem_lasso_pair_waits_for_both_first_person_uses_then_places_the_second_p
     assert_eq!(game.state.current_player, Some(1));
 }
 
-fn unsupported_governor_occupations() -> Vec<CardId> {
-    let unsupported: Vec<_> = cards::all_metadata()
-        .iter()
-        .filter(|metadata| {
-            metadata.kind == cards::CardKind::Occupation && cards::card(metadata.id).is_err()
-        })
-        .take(4)
-        .map(|metadata| metadata.id)
-        .collect();
-    assert_eq!(unsupported.len(), 4);
-    unsupported
-}
+// After Governor, the first three require more food than the player holds.
+// Farm School Graduate can only be played as the first occupation.
+const UNPLAYABLE_AFTER_GOVERNOR: [CardId; 4] = [
+    CardId::Chief,
+    CardId::FreedomFighter,
+    CardId::Lover,
+    CardId::FarmSchoolGraduate,
+];
 
 // The pile and opening stock are local fixtures. Golem's card body and the
 // following round's fuel body still establish the entitlement through commands.
@@ -1739,11 +1735,10 @@ fn governor_repeat_fixture(pile: Vec<CardId>, known_woodcutter: bool) -> Game {
 
 #[test]
 fn cz_golem_governor_unrevealed_occupation_order_cannot_decide_placement_legality() {
-    let unsupported = unsupported_governor_occupations();
     let first = std::iter::once(CardId::Woodcutter)
-        .chain(unsupported.iter().copied())
+        .chain(UNPLAYABLE_AFTER_GOVERNOR)
         .collect();
-    let last = unsupported
+    let last = UNPLAYABLE_AFTER_GOVERNOR
         .into_iter()
         .chain(std::iter::once(CardId::Woodcutter))
         .collect();
@@ -1797,9 +1792,12 @@ fn cz_golem_governor_unrevealed_occupation_order_cannot_decide_placement_legalit
 
 #[test]
 fn cz_golem_governor_known_second_occupation_remains_legal_when_optional_free_play_is_declined() {
-    let mut pile = unsupported_governor_occupations();
-    pile[0] = CardId::Cook;
-    pile[1] = CardId::WellBuilder;
+    let pile = vec![
+        CardId::Cook,
+        CardId::WellBuilder,
+        CardId::Lover,
+        CardId::FarmSchoolGraduate,
+    ];
     let mut game = governor_repeat_fixture(pile, true);
     let worker = WorkerRef::Family { index: 0 };
     assert!(game.golem_placement_is_legal(0, worker, "occupation"));
@@ -1884,8 +1882,12 @@ fn cz_golem_resource_rich_first_placement_observation_keeps_fences_and_finishes_
 
 #[test]
 fn cz_golem_governor_actually_revealed_kept_occupation_can_replace_the_known_second_choice() {
-    let mut pile = unsupported_governor_occupations();
-    pile[0] = CardId::Cook;
+    let pile = vec![
+        CardId::Cook,
+        CardId::FreedomFighter,
+        CardId::Lover,
+        CardId::FarmSchoolGraduate,
+    ];
     let mut game = governor_repeat_fixture(pile, true);
     assert!(
         !game

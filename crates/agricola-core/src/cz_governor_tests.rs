@@ -698,9 +698,9 @@ fn cz_governor_therapist_can_replace_only_with_the_other_kept_card() {
     );
 }
 #[test]
-fn cz_governor_setup_pile_is_ordered_undealt_and_includes_unsupported_physical_cards() {
-    let dealt =
-        setup::deal_cards_from_pool(50, &[Deck::E, Deck::Cz, Deck::G, Deck::Wa], None).unwrap();
+fn cz_governor_setup_pile_keeps_the_order_and_all_undealt_physical_occupations() {
+    let decks = [Deck::E, Deck::Cz, Deck::G, Deck::Wa, Deck::Fr];
+    let dealt = setup::deal_cards_from_pool(50, &decks, None).unwrap();
     let hands = dealt.hands.clone();
     let pile = dealt.remaining_occupations.clone();
     let table = CardTable::from_deal(dealt).unwrap();
@@ -721,17 +721,12 @@ fn cz_governor_setup_pile_is_ordered_undealt_and_includes_unsupported_physical_c
         .iter()
         .filter(|m| {
             m.kind == cards::CardKind::Occupation
-                && m.deck
-                    .is_some_and(|d| [Deck::E, Deck::Cz, Deck::G, Deck::Wa].contains(&d))
+                && m.deck.is_some_and(|deck| decks.contains(&deck))
                 && m.min_players.is_none_or(|n| n <= 5)
         })
         .map(|m| m.id)
         .collect();
     assert_eq!(physical, expected);
-    assert!(
-        pile.iter().any(|&card| cards::card(card).is_err()),
-        "unsupported physical occupations remain in the deck"
-    );
     let mut wire = serde_json::to_value(&table).unwrap();
     wire["occupation_pile"]
         .as_array_mut()
