@@ -1820,6 +1820,9 @@ pub struct ScheduledReceipt {
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum EndScoreRule {
     FieldsWithOneNeighbor,
+    EmptyFieldsAdjacentToSite {
+        site: crate::farm::FarmSiteCard,
+    },
     GovernorGeneral,
     UnusedRectangle,
     EmptyHomeRooms,
@@ -3783,6 +3786,12 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
         CardId::Conspiracy => (CardKind::MinorImprovement, Inventory::new(), 0, 0),
         CardId::Custard => (CardKind::MinorImprovement, Inventory::new(), 0, 0),
         CardId::Alm => (CardKind::MinorImprovement, goods(&[(Sheep, 1)]), 0, 1),
+        CardId::The52ndLatitude => (
+            CardKind::MinorImprovement,
+            goods(&[(Wood, 1), (Stone, 1)]),
+            0,
+            0,
+        ),
         CardId::RavensbergerSpinningMill => (CardKind::MinorImprovement, Inventory::new(), 0, 0),
         CardId::HomeZoo => (
             CardKind::MinorImprovement,
@@ -11351,6 +11360,19 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
             };
             d.abilities.push(exchange);
         }
+        CardId::The52ndLatitude => {
+            d.prerequisite = Prerequisite::MinimumUnusedFarmCells { minimum: 1 };
+            let mut place = ability(Target::CardPlay, Selector::OwnerSourcePlay, vec![]);
+            place.effect = AbilityEffect::FarmCardAction {
+                action: crate::z_animal_fences::FarmCardAction::PlaceLatitudeStone,
+            };
+            d.abilities.push(place);
+            d.modifiers.push(Modifier::EndScore {
+                rule: EndScoreRule::EmptyFieldsAdjacentToSite {
+                    site: crate::farm::FarmSiteCard::LatitudeStone,
+                },
+            });
+        }
         CardId::Custard => {
             d.prerequisite = Prerequisite::OwnedImprovement {
                 one_of: ImprovementGroup::CookingImprovement,
@@ -13785,6 +13807,17 @@ fn end_score_points(
             HouseMaterial::Clay => *clay,
             HouseMaterial::Stone => *stone,
         },
+        EndScoreRule::EmptyFieldsAdjacentToSite { site } => {
+            owner.farm.card_site(*site).map_or(0, |cell| {
+                let neighbors = cell.neighbors();
+                owner
+                    .farm
+                    .empty_fields()
+                    .into_iter()
+                    .filter(|field| neighbors.contains(field))
+                    .count() as u32
+            })
+        }
         EndScoreRule::FieldsWithOneNeighbor => {
             let fields = owner.farm.fields();
             let endpoints = fields

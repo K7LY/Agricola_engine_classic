@@ -11,6 +11,7 @@ pub enum FarmCardAction {
     BurnBonfire,
     ConvertStableToWineCellar,
     ReturnAlmStable,
+    PlaceLatitudeStone,
     PlaceWagonFort,
     ReturnWagonFort,
     PlaceHopsField,
@@ -36,6 +37,9 @@ pub enum FarmCardMovement {
         cell: CellId,
     },
     ReturnAlmStable {
+        cell: CellId,
+    },
+    PlaceLatitudeStone {
         cell: CellId,
     },
     PlaceWagonFort {
@@ -84,6 +88,7 @@ impl FarmCardMovement {
             Self::ClaimField { .. } => FarmCardAction::ClaimField,
             Self::ConvertStableToWineCellar { .. } => FarmCardAction::ConvertStableToWineCellar,
             Self::ReturnAlmStable { .. } => FarmCardAction::ReturnAlmStable,
+            Self::PlaceLatitudeStone { .. } => FarmCardAction::PlaceLatitudeStone,
             Self::PlaceWagonFort { .. } => FarmCardAction::PlaceWagonFort,
             Self::ReturnWagonFort { .. } => FarmCardAction::ReturnWagonFort,
             Self::PlaceHopsField { .. } => FarmCardAction::PlaceHopsField,
@@ -101,6 +106,7 @@ impl FarmCardMovement {
             Self::ClaimField { .. } => "field-claim",
             Self::ConvertStableToWineCellar { .. } => "wine-cellar-convert",
             Self::ReturnAlmStable { .. } => "alm-stable-return",
+            Self::PlaceLatitudeStone { .. } => "latitude-stone-place",
             Self::PlaceWagonFort { .. } => "wagon-fort-place",
             Self::ReturnWagonFort { .. } => "wagon-fort-return",
             Self::PlaceHopsField { .. } => "hops-field-place",
@@ -176,6 +182,19 @@ impl Game {
                 .filter(|&cell| actor.farm.without_returned_stables(&[cell]).is_ok())
                 .map(|cell| FarmCardMovement::ReturnAlmStable { cell })
                 .collect(),
+            FarmCardAction::PlaceLatitudeStone
+                if actor
+                    .farm
+                    .card_site(farm::FarmSiteCard::LatitudeStone)
+                    .is_none() =>
+            {
+                actor
+                    .farm
+                    .construction_empty_cells()
+                    .into_iter()
+                    .map(|cell| FarmCardMovement::PlaceLatitudeStone { cell })
+                    .collect()
+            }
             FarmCardAction::ConvertStableToWineCellar => actor
                 .farm
                 .stables()
@@ -329,6 +348,9 @@ impl Game {
             FarmCardMovement::ReturnAlmStable { cell } => before
                 .without_returned_stables(&[*cell])
                 .map_err(|_| invalid())?,
+            FarmCardMovement::PlaceLatitudeStone { cell } => before
+                .place_card_site(farm::FarmSiteCard::LatitudeStone, *cell)
+                .map_err(|_| invalid())?,
             FarmCardMovement::ConvertStableToWineCellar { cell } => before
                 .convert_stable_to_wine_cellar(*cell)
                 .map_err(|_| invalid())?,
@@ -406,6 +428,7 @@ impl Game {
             FarmCardMovement::ClaimField { .. } => CardId::FiveYearPlan,
             FarmCardMovement::ConvertStableToWineCellar { .. } => CardId::WineCellar,
             FarmCardMovement::ReturnAlmStable { .. } => CardId::Alm,
+            FarmCardMovement::PlaceLatitudeStone { .. } => CardId::The52ndLatitude,
             FarmCardMovement::PlaceWagonFort { .. } | FarmCardMovement::ReturnWagonFort { .. } => {
                 CardId::WagonFort
             }

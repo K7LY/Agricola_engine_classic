@@ -961,7 +961,9 @@ impl CardId {
     pub const RavensbergerSpinningMill: Self = Self(114007);
     pub const Custard: Self = Self(114008);
     pub const Alm: Self = Self(114009);
-    pub const IMPLEMENTED: [Self; 802] = [
+    pub const The52ndLatitude: Self = Self(114010);
+    pub const IMPLEMENTED: [Self; 803] = [
+        Self::The52ndLatitude,
         Self::Alm,
         Self::Custard,
         Self::RavensbergerSpinningMill,
@@ -1862,7 +1864,7 @@ mod tests {
         assert_eq!(counts, [(53, 73), (43, 48), (43, 48)]);
         assert_eq!(Deck::ALL_ACTIVE.len(), 18);
         assert_eq!(all_metadata().len(), 1033);
-        assert_eq!(CardId::IMPLEMENTED.len(), 802);
+        assert_eq!(CardId::IMPLEMENTED.len(), 803);
         assert_eq!(CardId::MAJORS.len(), 10);
         assert_eq!(
             CardId::IMPLEMENTED
@@ -1939,9 +1941,9 @@ mod tests {
                 .iter()
                 .filter(|&&id| metadata(id).kind == CardKind::MinorImprovement)
                 .count(),
-            393
+            394
         );
-        assert_eq!(CardId::IMPLEMENTED.len() - CardId::MAJORS.len(), 792);
+        assert_eq!(CardId::IMPLEMENTED.len() - CardId::MAJORS.len(), 793);
         for id in CardId::MAJORS {
             assert_eq!(metadata(id).kind, CardKind::MajorImprovement);
         }

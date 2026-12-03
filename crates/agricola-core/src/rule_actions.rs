@@ -28838,6 +28838,70 @@ mod tests {
     }
 
     #[test]
+    fn bi_latitude_marks_a_used_space_and_scores_only_adjacent_empty_fields() {
+        use crate::farm::{CellId, FarmPlan, FarmSiteCard};
+        use crate::z_animal_fences::FarmCardMovement;
+
+        let card = CardId::The52ndLatitude;
+        let mut game = fixture(0, [vec![card], vec![], vec![], vec![], vec![]]);
+        let stone = CellId::new(3, 1).unwrap();
+        let empty = CellId::new(2, 1).unwrap();
+        let planted = CellId::new(3, 2).unwrap();
+        let diagonal = CellId::new(2, 2).unwrap();
+        let actor = &mut game.state.players[0];
+        for field in [empty, diagonal, planted] {
+            actor.farm = actor
+                .farm
+                .plan(FarmPlan::Plow {
+                    cells: vec![field],
+                    source: crate::ploughs::PlowSource::Ordinary,
+                })
+                .unwrap()
+                .0;
+        }
+        actor.farm = actor
+            .farm
+            .plan(FarmPlan::Sow {
+                plantings: vec![farm::Planting {
+                    site: planted.into(),
+                    crop: farm::Crop::Grain,
+                }],
+            })
+            .unwrap()
+            .0;
+        let unused = actor.farm.unused_cells().len();
+        apply(
+            &mut game,
+            Command::Place {
+                player: 0,
+                worker: 0,
+                space: "starting_player".into(),
+            },
+        );
+        extra_card_play_select(&mut game, card);
+        let place_marker = |game: &Game| {
+            game.legal_actions().into_iter().find(|command| {
+                matches!(
+                    command,
+                    Command::ChooseEffectOption {
+                        option: EffectOption::FarmCardMovement {
+                            movement: FarmCardMovement::PlaceLatitudeStone { cell },
+                        }, ..
+                    } if *cell == stone
+                )
+            })
+        };
+        extra_card_play_until(&mut game, |game| place_marker(game).is_some());
+        let place = place_marker(&game).unwrap();
+        apply(&mut game, place);
+        finish_retention_take(&mut game);
+        let farm = &game.state.players[0].farm;
+        assert_eq!(farm.card_site(FarmSiteCard::LatitudeStone), Some(stone));
+        assert_eq!(farm.unused_cells().len(), unused - 1);
+        assert_eq!(game.calculate_outcome().scores[0].cards, 1);
+    }
+
+    #[test]
     fn bi_alm_can_be_played_without_a_stable_and_exchanges_one_for_housed_cattle() {
         use crate::farm::{Animal, AnimalPen, AnimalPlacement, CellId, FarmPlan};
         use crate::z_animal_fences::FarmCardMovement;
