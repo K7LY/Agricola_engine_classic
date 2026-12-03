@@ -2747,6 +2747,9 @@ impl Game {
                 }
                 self.invalidate_housing(pending.player);
                 let source_activation_event_id = pending.card_event_id.expect("card activation ID");
+                if outcome.quote.card == CardId::PestExterminator {
+                    self.place_round_card_fences(pending.player);
+                }
                 if outcome.quote.card == CardId::EastIndiaCompany {
                     self.initialize_east_india_company(
                         self.state

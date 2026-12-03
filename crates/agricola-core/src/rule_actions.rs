@@ -199,6 +199,9 @@ pub enum EffectOption {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum TimingEffect {
+    ReturnRoundFence {
+        space: String,
+    },
     HireRoundGuest {
         cost: Inventory,
     },
@@ -5991,9 +5994,12 @@ impl Game {
                     Effect::DraisineRoute => {
                         !self.draisine_routes(owner, operation_event_id).is_empty()
                     }
-                    Effect::TakeBuildingResourceFromOtherSpace => !self
-                        .board_resource_choices(context.action_space)
-                        .is_empty(),
+                    Effect::ReturnRoundFence { space } => source
+                        .and_then(|source| self.round_card_fences(source))
+                        .is_some_and(|remaining| remaining.contains(space)),
+                    Effect::TakeBuildingResourceFromOtherSpace => {
+                        !self.board_resource_choices(context.action_space).is_empty()
+                    }
                     Effect::JoyHouseLodging => !self.joy_house_lodging_choices(owner).is_empty(),
                     Effect::JoyHouseLowerSpace => source.is_some_and(|source| {
                         !self
@@ -7595,6 +7601,7 @@ impl Game {
                         routes: self
                             .draisine_routes(candidate.owner, frame.context.operation.event_id),
                     },
+                    Effect::ReturnRoundFence { space } => TimingEffect::ReturnRoundFence { space },
                     Effect::TakeBuildingResourceFromOtherSpace => TimingEffect::TakeBoardResource {
                         choices: self.board_resource_choices(frame.context.action_space.as_deref()),
                     },
@@ -11144,6 +11151,15 @@ impl Game {
                 }),
                 None,
             ),
+            (Effect::ReturnRoundFence { space }, None) => (
+                vec![],
+                None,
+                None,
+                Some(TimingChildEffect::CardAnimals {
+                    movement: CardAnimalMovement::ReturnRoundFence { space },
+                }),
+                None,
+            ),
             (Effect::StoreDistinctMarker { good, .. }, None) => (
                 vec![],
                 None,
@@ -12793,6 +12809,9 @@ impl Game {
                         movement: CardAnimalMovement::StoreDistinctMarker { .. },
                     } => "card-marker-store",
                     TimingChildEffect::CardAnimals {
+                        movement: CardAnimalMovement::ReturnRoundFence { .. },
+                    } => "round-card-fence-return",
+                    TimingChildEffect::CardAnimals {
                         movement: CardAnimalMovement::ReturnLoan { .. },
                     } => "animal-loan-return",
                     TimingChildEffect::CardAnimals {
@@ -14436,6 +14455,7 @@ impl Game {
                 | TimingEffect::PayThenReceive { .. }
                 | TimingEffect::ReturnPriceMarker { .. }
                 | TimingEffect::StoreSupplyConversionGoods { .. }
+                | TimingEffect::ReturnRoundFence { .. }
                 | TimingEffect::StoreDistinctMarker { .. }
                 | TimingEffect::AwardPoints { .. }
                 | TimingEffect::ReceiveAndAwardPoints { .. }
@@ -27717,6 +27737,79 @@ mod tests {
         }
     }
 
+    #[test]
+    fn pi_pest_exterminator_returns_physical_fences_once_per_round_card() {
+        let card = CardId::PestExterminator;
+        let play = |game: &mut Game| {
+            apply(
+                game,
+                Command::Place {
+                    player: 0,
+                    worker: 0,
+                    space: "occupation".into(),
+                },
+            );
+            extra_card_play_select(game, card);
+            finish_retention_take(game);
+        };
+        let mut game = fixture(0, [vec![card], vec![], vec![], vec![], vec![]]);
+        let mut short = game.clone();
+        short.state.players[0].farm = short.state.players[0]
+            .farm
+            .place_wagon_fort(&[
+                farm::CellId::try_from(2).unwrap(),
+                farm::CellId::try_from(3).unwrap(),
+            ])
+            .unwrap();
+        play(&mut short);
+        assert_eq!(short.available_fence_pieces(0, None), 13);
+        assert!(short.state.card_animal_states.is_empty());
+        play(&mut game);
+        assert_eq!(game.available_fence_pieces(0, None), 1);
+        assert_eq!(game.available_fence_pieces(1, None), 15);
+        let spaces = game.round_order.clone();
+        let mut foreign = game.clone();
+        enter_action_timing(&mut foreign, 1, &spaces[0], 1);
+        assert!(foreign.timing_observation().is_none());
+        enter_action_timing(&mut game, 0, &spaces[0], 1);
+        apply(&mut game, Command::FinishTiming { player: 0 });
+        assert_eq!(game.available_fence_pieces(0, None), 1);
+        game.round_order.swap(0, 1);
+        for (i, space) in spaces.iter().enumerate() {
+            enter_action_timing(&mut game, 0, space, i as u8 + 1);
+            let choice = game
+                .timing_observation()
+                .unwrap()
+                .choices
+                .into_iter()
+                .find(|c| c.source_card == card)
+                .unwrap();
+            assert_eq!(
+                choice.effect,
+                TimingEffect::ReturnRoundFence {
+                    space: space.clone()
+                }
+            );
+            apply(
+                &mut game,
+                Command::ChooseEffect {
+                    player: 0,
+                    key: choice.key,
+                },
+            );
+            finish_selected(&mut game);
+            assert_eq!(game.available_fence_pieces(0, None), i as u32 + 2);
+            assert_eq!(
+                game.calculate_outcome().scores[0].cards,
+                (i as i64 - 5).max(0)
+            );
+            enter_action_timing(&mut game, 0, space, i as u8 + 1);
+            assert!(game.timing_observation().is_none());
+        }
+        let restored: Game = serde_json::from_slice(&serde_json::to_vec(&game).unwrap()).unwrap();
+        assert_eq!(restored.available_fence_pieces(0, None), 15);
+        assert_eq!(restored.calculate_outcome().scores[0].cards, 8);
+    }
     #[test]
     fn pi_marriage_counselor_compares_families_and_buys_one_guest_for_this_round() {
         let card = CardId::MarriageCounselor;

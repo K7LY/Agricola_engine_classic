@@ -1118,6 +1118,7 @@ pub struct FoodPointTrade {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum AbilityEffect {
+    ReturnRoundFence,
     RetainOneAnimalOrResource,
     BankOneStone,
     RowToFishing,
@@ -1804,6 +1805,7 @@ pub struct ScheduledReceipt {
 pub enum EndScoreRule {
     FieldsWithOneNeighbor,
     IsolatedFields,
+    ReturnedRoundFences,
     GovernorGeneral,
     UnusedRectangle,
     EmptyHomeRooms,
@@ -3740,7 +3742,7 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
             0,
         ),
         CardId::LandscapeDesign => (CardKind::MinorImprovement, Inventory::new(), 0, 0),
-        CardId::MarriageCounselor | CardId::WoundedVeteran => {
+        CardId::PestExterminator | CardId::MarriageCounselor | CardId::WoundedVeteran => {
             (CardKind::Occupation, Inventory::new(), 0, 0)
         }
         CardId::FishingPier => (CardKind::MinorImprovement, goods(&[(Wood, 2)]), 1, 1),
@@ -7697,6 +7699,15 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
         CardId::LandscapeDesign => d.modifiers.push(Modifier::EndScore {
             rule: EndScoreRule::IsolatedFields,
         }),
+        CardId::PestExterminator => {
+            let mut collect = ability(Target::ActionUse, Selector::Owner, vec![]);
+            collect.execution = Execution::Optional;
+            collect.effect = AbilityEffect::ReturnRoundFence;
+            d.abilities.push(collect);
+            d.modifiers.push(Modifier::EndScore {
+                rule: EndScoreRule::ReturnedRoundFences,
+            });
+        }
         CardId::MarriageCounselor => {
             let mut hire = ability(Target::Round, Selector::Owner, vec![]);
             hire.trigger.boundary = Boundary::Start;
@@ -13625,6 +13636,14 @@ fn end_score_points(
             HouseMaterial::Clay => *clay,
             HouseMaterial::Stone => *stone,
         },
+        EndScoreRule::ReturnedRoundFences => state
+            .and_then(|state| match &state.holding {
+                crate::card_animals::CardAnimalHolding::RoundCardFences { remaining } => {
+                    Some(8u32.saturating_sub(remaining.len() as u32))
+                }
+                _ => None,
+            })
+            .unwrap_or(0),
         EndScoreRule::IsolatedFields => {
             let fields = owner.farm.fields();
             let isolated = fields
@@ -14309,6 +14328,9 @@ pub fn evaluate_end_score(
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Effect {
+    ReturnRoundFence {
+        space: String,
+    },
     ScheduleTowheadGrowth,
     RowToFishing,
     CollectDisasterDues,
@@ -18398,6 +18420,14 @@ pub fn trigger_effect(
         AbilityEffect::ClaimFishingFood => Effect::ClaimFishingFood { source: id },
         AbilityEffect::HouseBoatFishing => Effect::HouseBoatFishing,
         AbilityEffect::UndertakeMonasticVow => Effect::UndertakeMonasticVow,
+        AbilityEffect::ReturnRoundFence => {
+            let Some(space) = ctx.action_space else {
+                return Ok(None);
+            };
+            Effect::ReturnRoundFence {
+                space: space.to_string(),
+            }
+        }
         AbilityEffect::TakeBuildingResourceFromOtherSpace => {
             Effect::TakeBuildingResourceFromOtherSpace
         }

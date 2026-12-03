@@ -1759,6 +1759,13 @@ impl Game {
         15_u32
             .saturating_sub(self.state.players[player].farm.used_fence_pieces() as u32)
             .saturating_sub(held)
+            .saturating_sub(
+                self.state
+                    .card_table
+                    .rule_source(player, CardId::PestExterminator)
+                    .and_then(|source| self.round_card_fences(source))
+                    .map_or(0, |spaces| spaces.len() as u32),
+            )
             .saturating_sub(u32::from(
                 self.state.card_table.fence_marker(player).is_some(),
             ))
