@@ -179,7 +179,14 @@ impl Game {
             .enumerate()
             .filter_map(|(position, &card)| (Some(card) != selected_card).then_some(position))
             .collect();
-        let held = &self.state.players[player].inventory;
+        let funded = self.pitchfork_stock(
+            player,
+            &self.state.players[player].inventory,
+            pending
+                .farm_fact()
+                .is_some_and(|fact| crate::pitchfork::supports(&fact.plan)),
+        );
+        let held = funded.as_ref();
         let validate_card_stock = |plan: &crate::card_table::PreparedPlay, willow| {
             self.state
                 .card_table

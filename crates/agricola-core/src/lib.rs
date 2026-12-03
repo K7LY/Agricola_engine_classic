@@ -2,7 +2,7 @@
 //!
 //! This is deliberately not a complete Agricola engine. Unsupported action
 //! branches remain visible and reject execution. The trace exposes extension
-//! points. Ten majors and 795 handcards execute through explicit effects;
+//! points. Ten majors and 796 handcards execute through explicit effects;
 //! the remaining physical cards are dealt but reject unsupported play.
 
 use serde::{Deserialize, Serialize};
@@ -101,6 +101,7 @@ pub mod matched_accumulation;
 mod minimum_wage;
 mod neutrality;
 mod pelt_roof;
+mod pitchfork;
 mod resource_lender;
 mod spittoon;
 mod stone_bank;
@@ -391,6 +392,10 @@ pub enum Command {
     DeclineCoffeePriority {
         player: usize,
     },
+    PayPitchforkReed {
+        player: usize,
+        piles: std::collections::BTreeMap<String, u32>,
+    },
     ChooseFamilyGrowthDestination {
         player: usize,
         destination: FamilyGrowthDestination,
@@ -677,6 +682,10 @@ impl<'de> Deserialize<'de> for Command {
             },
             DeclineCoffeePriority {
                 player: usize,
+            },
+            PayPitchforkReed {
+                player: usize,
+                piles: std::collections::BTreeMap<String, u32>,
             },
             ChooseFamilyGrowthDestination {
                 player: usize,
@@ -983,6 +992,7 @@ impl<'de> Deserialize<'de> for Command {
             },
             Input::FinishWorkMovements { player } => Self::FinishWorkMovements { player },
             Input::DeclineCoffeePriority { player } => Self::DeclineCoffeePriority { player },
+            Input::PayPitchforkReed { player, piles } => Self::PayPitchforkReed { player, piles },
             Input::ChooseFamilyGrowthDestination {
                 player,
                 destination,
@@ -2572,6 +2582,9 @@ impl Game {
                 self.decline_coffee_priority(*player)?;
                 Vec::new()
             }
+            Command::PayPitchforkReed { player, piles } => {
+                vec![self.pay_with_pitchfork(*player, piles)?]
+            }
             Command::ChooseFamilyGrowthDestination {
                 player,
                 destination,
@@ -3886,6 +3899,11 @@ impl Game {
             return actions;
         }
         if let Some(pending) = &self.state.pending {
+            if pending.stage == Stage::PaymentBody
+                && let Some(choices) = self.pitchfork_payment_choices(pending)
+            {
+                return choices;
+            }
             if pending.stage == Stage::FamilyGrowthChoice {
                 let destinations = self.pending_growth_destinations(pending);
                 return if destinations.len() == 1 {

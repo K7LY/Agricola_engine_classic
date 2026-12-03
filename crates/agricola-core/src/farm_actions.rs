@@ -8,6 +8,8 @@ pub struct FarmFact {
     pub plan: FarmPlan,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rooms_before_remodeler: Option<u32>,
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub pitchfork_reed: std::collections::BTreeMap<String, u32>,
     pub borrowed_modifier_source: Option<crate::occupation_sources::BorrowedRuleSource>,
     pub sow_sources: Vec<crate::crop_fields::SowSourceRef>,
     pub plow_source: Option<crate::ploughs::PlowUseRef>,
@@ -155,6 +157,7 @@ impl Pending {
         let mut rooms = Vec::new();
         let mut cost = Inventory::new();
         let mut room_costs = Vec::new();
+        let mut pitchfork_reed = BTreeMap::new();
         let mut stored_reed: Option<cards::StoredReedPayment> = None;
         for step in &self.farm_steps {
             if let FarmStep::Operation {
@@ -165,6 +168,9 @@ impl Pending {
                 && fact.result.is_some()
             {
                 add_goods(&mut cost, &fact.cost);
+                for (space, amount) in &fact.pitchfork_reed {
+                    *pitchfork_reed.entry(space.clone()).or_default() += amount;
+                }
                 if let Some(payment) = fact.stored_reed {
                     stored_reed = Some(match stored_reed {
                         None => payment,
@@ -186,6 +192,7 @@ impl Pending {
         if let Some(FarmStep::Boundary { fact, .. }) = self.farm_steps.get_mut(self.farm_step_index)
         {
             *fact = Some(FarmFact {
+                pitchfork_reed,
                 rooms_before_remodeler: None,
                 decline_hedge_keeper: false,
                 stored_reed,
@@ -756,6 +763,8 @@ impl Game {
         else {
             return false;
         };
+        let funded = self.pitchfork_stock(player, stock, crate::pitchfork::supports(&choice.plan));
+        let stock = funded.as_ref();
         if affordable(stock, &cost) {
             return true;
         }
@@ -1388,7 +1397,9 @@ impl Game {
     )> {
         let plan =
             |stock: &Inventory| farm.legal_build_plans(stock, room_costs, stable_costs, options);
-        let mut funded = stock.clone();
+        let mut funded = self
+            .pitchfork_stock(player, stock, options.maximum_rooms > 0)
+            .into_owned();
         let willow = self.willow_stock(player, self.state.pending.as_ref());
         if willow > 0 {
             let maximum_payments = options.maximum_rooms + usize::from(stable_costs.len() > 1);
@@ -3105,6 +3116,11 @@ impl Game {
         }
         let mut farm = self.state.players[player].farm.clone();
         let mut stock = self.state.players[player].inventory.clone();
+        let mut board_reed = if crate::pitchfork::supports(&plan) {
+            self.pitchfork_available(player)
+        } else {
+            0
+        };
         let mut willow = self.willow_stock(player, Some(&pending));
         let mut village_school_available = self
             .village_school_source(player, Some(&pending), None)
@@ -3146,6 +3162,9 @@ impl Game {
             let stored_reed =
                 game.stored_reed_payment(player, &room_costs, renovation_cost, &cost)?;
             let mut personal = pelt_roof::personal_cost(cost.clone(), stored_reed)?;
+            if crate::pitchfork::supports(&plan) {
+                crate::pitchfork::project(&stock, &mut personal, &mut board_reed);
+            }
             let school_eligible = crate::village_school::eligible_farm_payment(&plan);
             let mut school = village_school_available && school_eligible;
             crate::cut_willows::project_material_payment(
@@ -3182,6 +3201,7 @@ impl Game {
                 operation,
                 payment,
                 fact: FarmFact {
+                    pitchfork_reed: BTreeMap::new(),
                     rooms_before_remodeler: None,
                     borrowed_modifier_source: game.borrowed_farm_modifier_source(
                         player,
@@ -3368,13 +3388,9 @@ impl Game {
             .stored_reed_payment(player, &fact.room_costs, fact.renovation_cost, &cost)
             .ok()?;
         let personal = pelt_roof::personal_cost(cost.clone(), stored_reed).ok()?;
-        if !affordable(&actor.inventory, &personal)
-            && !self.village_school_projected_farm_cost(
-                player,
-                &fact.plan,
-                &actor.inventory,
-                &personal,
-            )
+        let funded = self.pitchfork_stock(player, &actor.inventory, true);
+        if !affordable(&funded, &personal)
+            && !self.village_school_projected_farm_cost(player, &fact.plan, &funded, &personal)
         {
             return None;
         }
@@ -3546,6 +3562,7 @@ impl Game {
                     let personal = pelt_roof::personal_cost(cost.clone(), stored_reed)?;
                     let personal =
                         self.personal_wood_payment(pending.player, payment_id, personal)?;
+                    self.collect_pitchfork_reed(pending.player, &fact, &personal)?;
                     pay_inventory(&mut self.state.players[pending.player].inventory, &personal)?;
                     if let Some(payment) = stored_reed {
                         self.pay_stored_reed(pending.player, payment)?;
@@ -4399,6 +4416,120 @@ mod tests {
                 .iter()
                 .any(|c| c.plan == direct)
         );
+    }
+
+    #[test]
+    fn pi_pitchfork_pays_room_and_renovation_reed_without_an_action_receipt() {
+        for renovate in [false, true] {
+            let card = CardId::Pitchfork;
+            let mut game =
+                cost_reduction_fixture(goods(&[(Good::Wood, 5), (Good::Stone, 1)]), &[card]);
+            game.state.players[0].inventory = if renovate {
+                goods(&[(Good::Clay, 2), (Good::Reed, 1)])
+            } else {
+                goods(&[(Good::Wood, 5)])
+            };
+            let space = if renovate {
+                "renovate_then_improvement"
+            } else {
+                "build_rooms_or_stables"
+            };
+            if renovate {
+                crate::set_current_round_space_for_test(&mut game, space);
+            }
+            for space in &mut game.state.spaces {
+                space.accumulation.remove(&Good::Reed);
+                if ["reed_bank", "forest", "grain_seeds"].contains(&space.id.as_str()) {
+                    space.accumulation.insert(Good::Reed, 1);
+                }
+            }
+            start(&mut game, space);
+            let choose = game.legal_actions().into_iter().find(|command| matches!(command, Command::ChooseFarm {plan, ..} if
+                if renovate { matches!(plan, FarmPlan::Renovate { .. }) } else { matches!(plan, FarmPlan::Build { rooms, stables } if rooms.len()==1 && stables.is_empty()) })).expect("board reed makes this project affordable");
+            game.apply("farm", choose).unwrap();
+            while game.state.pending.as_ref().unwrap().stage != Stage::PaymentBody
+                || !game.state.lifecycle.is_empty()
+            {
+                let step = game.recommend().unwrap();
+                game.apply(&format!("open-{}", game.ledger.len()), step)
+                    .unwrap();
+            }
+            let choices = game.legal_actions();
+            assert_eq!(choices.contains(&Command::Advance), renovate);
+            assert!(!choices.iter().any(|c|matches!(c,Command::PayPitchforkReed{piles,..} if piles.contains_key("grain_seeds"))));
+            let draw = if renovate {
+                BTreeMap::from([("forest".into(), 1)])
+            } else {
+                BTreeMap::from([("forest".into(), 1), ("reed_bank".into(), 1)])
+            };
+            let chosen = Command::PayPitchforkReed {
+                player: 0,
+                piles: draw.clone(),
+            };
+            assert!(choices.contains(&chosen));
+            let mut resumed: Game =
+                serde_json::from_slice(&serde_json::to_vec(&game).unwrap()).unwrap();
+            let before = resumed.clone();
+            assert!(
+                resumed
+                    .apply(
+                        "invalid",
+                        Command::PayPitchforkReed {
+                            player: 0,
+                            piles: BTreeMap::from([("grain_seeds".into(), 1)])
+                        }
+                    )
+                    .is_err()
+            );
+            assert_eq!(resumed, before);
+            let paid = resumed.apply("pay", chosen.clone()).unwrap();
+            assert_eq!(resumed.apply("pay", chosen).unwrap(), paid);
+            let body = paid
+                .events
+                .iter()
+                .find(|e| e.stage == Stage::PaymentBody)
+                .unwrap();
+            let fact = body.farm.as_ref().unwrap();
+            assert_eq!(fact.pitchfork_reed, draw);
+            assert_eq!(
+                fact.cost.get(&Good::Reed).copied(),
+                Some(if renovate { 1 } else { 2 })
+            );
+            assert_eq!(
+                resumed.state.players[0]
+                    .inventory
+                    .get(&Good::Reed)
+                    .copied()
+                    .unwrap_or(0),
+                u32::from(renovate)
+            );
+            assert!(draw.keys().all(|id| {
+                !resumed
+                    .state
+                    .spaces
+                    .iter()
+                    .find(|space| space.id == *id)
+                    .unwrap()
+                    .accumulation
+                    .contains_key(&Good::Reed)
+            }));
+            finish(&mut resumed);
+            if renovate {
+                assert_eq!(
+                    resumed.state.players[0].farm.material(),
+                    HouseMaterial::Clay
+                );
+            } else {
+                assert_eq!(resumed.state.players[0].farm.room_count(), 3);
+            }
+            assert!(
+                !resumed
+                    .state
+                    .trace
+                    .iter()
+                    .any(|e| matches!(e.stage, Stage::GoodsTakeBody | Stage::GoodsReceiveBody))
+            );
+        }
     }
 
     #[test]

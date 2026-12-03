@@ -239,6 +239,10 @@ pub enum RecordDecision {
         worker: usize,
         space: String,
     },
+    PayPitchforkReed {
+        player: usize,
+        piles: std::collections::BTreeMap<String, u32>,
+    },
     ChooseFamilyGrowthDestination {
         player: usize,
         destination: crate::FamilyGrowthDestination,
@@ -554,6 +558,10 @@ impl<'de> Deserialize<'de> for RecordDecision {
                 player: usize,
                 worker: usize,
                 space: String,
+            },
+            PayPitchforkReed {
+                player: usize,
+                piles: std::collections::BTreeMap<String, u32>,
             },
             ChooseFamilyGrowthDestination {
                 player: usize,
@@ -909,6 +917,7 @@ impl<'de> Deserialize<'de> for RecordDecision {
                 buyer,
             },
             Input::Continue { player } => Self::Continue { player },
+            Input::PayPitchforkReed { player, piles } => Self::PayPitchforkReed { player, piles },
             Input::ChooseFamilyGrowthDestination {
                 player,
                 destination,
@@ -1619,6 +1628,10 @@ impl Game {
                 worker: *worker,
                 card: *card,
             },
+            Command::PayPitchforkReed { player, piles } => RecordDecision::PayPitchforkReed {
+                player: *player,
+                piles: piles.clone(),
+            },
             Command::ChooseFamilyGrowthDestination {
                 player,
                 destination,
@@ -2191,6 +2204,10 @@ impl RecordDecision {
                 }
                 Command::Advance
             }
+            Self::PayPitchforkReed { player, piles } => Command::PayPitchforkReed {
+                player: *player,
+                piles: piles.clone(),
+            },
             Self::ChooseFamilyGrowthDestination {
                 player,
                 destination,

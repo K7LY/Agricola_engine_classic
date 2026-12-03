@@ -3813,6 +3813,12 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
             1,
         ),
         CardId::FertilityShrine => (CardKind::MinorImprovement, goods(&[(Stone, 2)]), 0, -1),
+        CardId::Pitchfork => (
+            CardKind::MinorImprovement,
+            goods(&[(Wood, 1), (Stone, 1)]),
+            0,
+            0,
+        ),
         CardId::Spars => (CardKind::MinorImprovement, Inventory::new(), 0, 0),
         CardId::Retirement => (CardKind::MinorImprovement, Inventory::new(), 1, 1),
         CardId::AngryDuck | CardId::LandscapeDesign => {
@@ -7833,7 +7839,7 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
             a.effect = AbilityEffect::GrowFromHousedOffspring;
             d.abilities.push(a);
         }
-        CardId::Professor | CardId::Spars => {}
+        CardId::Professor | CardId::Spars | CardId::Pitchfork => {}
         CardId::Retirement => {
             let mut food = ability(Target::Round, Selector::Owner, vec![gain(Food, 1)]);
             food.trigger.boundary = Boundary::Start;
