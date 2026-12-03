@@ -30336,6 +30336,185 @@ mod tests {
     }
 
     #[test]
+    fn backyard_room_tracks_resident_and_keeps_them_only_when_they_can_move_home() {
+        let mut game = fixture(0, [vec![CardId::Backyard], vec![], vec![], vec![], vec![]]);
+        activate(&mut game, 0, CardId::Backyard);
+        assert_eq!(game.vacant_family_rooms(0), 1);
+        let plow_and_room_corner = game
+            .backyard_growth_corners(0)
+            .into_iter()
+            .find(|corner| {
+                game.state.players[0]
+                    .farm
+                    .legal_room_cells()
+                    .contains(corner)
+            })
+            .unwrap();
+        let native_room_count = game.state.players[0].farm.room_count();
+        let unused_before = game.state.players[0].farm.unused_cells();
+        game.state.round = 5;
+        crate::set_current_round_space_for_test(&mut game, "family_growth_then_minor");
+        apply(
+            &mut game,
+            Command::Place {
+                player: 0,
+                worker: 0,
+                space: "family_growth_then_minor".into(),
+            },
+        );
+        let admission = Command::ChooseFamilyGrowthDestination {
+            player: 0,
+            destination: FamilyGrowthDestination::Backyard {
+                corner: plow_and_room_corner,
+                reed_hut: false,
+            },
+        };
+        until(&mut game, |g| g.legal_actions().contains(&admission));
+        apply(&mut game, admission);
+        until(&mut game, |g| {
+            g.state.lifecycle.is_empty()
+                && g.legal_actions()
+                    .contains(&Command::FinishAction { player: 0 })
+        });
+        apply(&mut game, Command::FinishAction { player: 0 });
+        until(&mut game, |g| g.state.pending.is_none());
+        let actor = &game.state.players[0];
+        assert_eq!(actor.family_count(), 3);
+        assert_eq!(actor.backyard_residence.unwrap().worker, 2);
+        assert_eq!(actor.farm.room_count(), native_room_count);
+        assert_eq!(actor.farm.unused_cells(), unused_before);
+        assert_eq!(game.free_family_pieces(0), 2);
+        assert_eq!(game.vacant_family_rooms(0), 0);
+        game.state.current_player = Some(0);
+
+        for build_room in [false, true] {
+            let mut branch = game.clone();
+            apply(
+                &mut branch,
+                Command::Place {
+                    player: 0,
+                    worker: 1,
+                    space: if build_room {
+                        "build_rooms_or_stables"
+                    } else {
+                        "plow_field"
+                    }
+                    .into(),
+                },
+            );
+            let plan = if build_room {
+                farm::FarmPlan::Build {
+                    rooms: vec![plow_and_room_corner],
+                    stables: vec![],
+                }
+            } else {
+                farm::FarmPlan::Plow {
+                    cells: vec![plow_and_room_corner],
+                    source: PlowSource::Ordinary,
+                }
+            };
+            until(&mut branch, |g| {
+                g.state.lifecycle.is_empty()
+                    && g.state
+                        .pending
+                        .as_ref()
+                        .is_some_and(|p| p.stage == Stage::ActionChoice)
+            });
+            apply(
+                &mut branch,
+                Command::ChooseFarm {
+                    player: 0,
+                    plan,
+                    room_costs: if build_room {
+                        vec![cards::RoomCostChoice::Ordinary]
+                    } else {
+                        vec![]
+                    },
+                    wood_substitution: None,
+                    wood_carver: None,
+                    decline_hedge_keeper: false,
+                    renovation_cost: None,
+                    construction_payment: None,
+                },
+            );
+            until(&mut branch, |g| {
+                g.state.players[0].backyard_residence.is_none()
+            });
+            let actor = &branch.state.players[0];
+            assert!(!actor.farm.unused_cells().contains(&plow_and_room_corner));
+            assert_eq!(actor.family_count(), if build_room { 3 } else { 2 });
+            assert_eq!(actor.family_present(2), build_room);
+            assert_eq!(branch.free_family_pieces(0), if build_room { 2 } else { 3 });
+            assert_eq!(
+                branch.space_occupants("family_growth_then_minor").len(),
+                if build_room { 2 } else { 1 }
+            );
+            assert!(branch.state.lifecycle_trace.iter().any(|event| matches!(
+                event.result,
+                Some(LifecycleResult::BackyardResidenceLost { worker: 2, returned_to_supply, .. })
+                    if returned_to_supply != build_room
+            )));
+            if !build_room {
+                until(&mut branch, |g| g.state.pending.is_none());
+                branch.state.players[0].workers.fill(None);
+                branch.state.round = 12;
+                branch.state.current_player = Some(0);
+                crate::set_current_round_space_for_test(&mut branch, "family_growth_without_room");
+                apply(
+                    &mut branch,
+                    Command::Place {
+                        player: 0,
+                        worker: 0,
+                        space: "family_growth_without_room".into(),
+                    },
+                );
+                until(&mut branch, |g| g.state.players[0].family_count() == 3);
+                let actor = &branch.state.players[0];
+                assert!(!actor.family_present(2));
+                assert!(actor.newborns.contains(&3));
+                assert_eq!(branch.free_family_pieces(0), 2);
+            }
+        }
+    }
+
+    #[test]
+    fn backyard_room_can_be_selected_for_an_immediate_adult_growth() {
+        let mut game = fixture(
+            0,
+            [
+                vec![CardId::Backyard, CardId::LateBloomer],
+                vec![],
+                vec![],
+                vec![],
+                vec![],
+            ],
+        );
+        activate(&mut game, 0, CardId::Backyard);
+        activate(&mut game, 0, CardId::LateBloomer);
+        for player in 1..PLAYER_COUNT {
+            game.state.players[player].workers.push(None);
+        }
+        let corners = game.backyard_growth_corners(0);
+        assert!(corners.len() > 1);
+        let corner = *corners.last().unwrap();
+        let command = game.adult_family_growth_choices(0).into_iter()
+            .find(|command| matches!(command, Command::GrowAdultFamily { backyard_corner: Some(chosen), .. } if *chosen == corner))
+            .expect("can select a different area");
+        let decision = game.record_decision(&command).unwrap().unwrap();
+        let decision: RecordDecision =
+            serde_json::from_value(serde_json::to_value(decision).unwrap()).unwrap();
+        assert_eq!(decision.resolve(&game).unwrap(), command);
+        apply(&mut game, command);
+        until(&mut game, |g| g.state.lifecycle.is_empty());
+        assert_eq!(
+            game.state.players[0].backyard_residence.unwrap().corner,
+            corner
+        );
+        assert_eq!(game.state.players[0].family_count(), 3);
+        assert!(game.state.players[0].newborns.is_empty());
+    }
+
+    #[test]
     fn dancer_and_spy_moves_one_person_and_optionally_uses_the_space() {
         let card = CardId::DancerAndSpy;
         let mut game = fixture(4, [vec![card], vec![], vec![], vec![], vec![]]);

@@ -9,14 +9,32 @@ use std::collections::VecDeque;
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum FamilyGrowthOrigin {
     ActionSpace,
-    CardEffect { source: CardId },
-    ImmediateAdult { source: RuleSource },
+    CardEffect {
+        source: CardId,
+    },
+    ImmediateAdult {
+        source: RuleSource,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        worker: Option<usize>,
+    },
 }
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum FamilyGrowthDestination {
     Supply,
     ReedHutResident,
+    Backyard {
+        corner: farm::CellId,
+        reed_hut: bool,
+    },
+}
+impl FamilyGrowthDestination {
+    pub(crate) fn uses_reed_hut(self) -> bool {
+        matches!(
+            self,
+            Self::ReedHutResident | Self::Backyard { reed_hut: true, .. }
+        )
+    }
 }
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -36,12 +54,22 @@ pub struct FamilyGrowthFact {
 }
 impl FamilyGrowthFact {
     pub fn offspring_workers(&self) -> impl Iterator<Item = usize> + '_ {
-        (self.before_count..self.after_count).filter(|worker| {
-            !self
-                .reed_hut_admission
-                .as_ref()
-                .is_some_and(|admission| admission.family_worker == *worker)
-        })
+        let immediate_adult = match self.origin {
+            FamilyGrowthOrigin::ImmediateAdult { worker, .. } => {
+                Some(worker.unwrap_or(self.before_count))
+            }
+            _ => None,
+        };
+        self.newborn_workers
+            .iter()
+            .copied()
+            .chain(immediate_adult)
+            .filter(|worker| {
+                !self
+                    .reed_hut_admission
+                    .as_ref()
+                    .is_some_and(|admission| admission.family_worker == *worker)
+            })
     }
     pub fn offspring_count(&self) -> u32 {
         self.offspring_workers().count() as u32
@@ -85,6 +113,11 @@ pub enum LifecycleResult {
     },
     WoodWorkerTrade {
         space: String,
+    },
+    BackyardResidenceLost {
+        source: crate::card_table::CardPlayHistory,
+        worker: usize,
+        returned_to_supply: bool,
     },
     MovedToTravelingPlayers {
         source: RuleSource,
@@ -1067,6 +1100,8 @@ pub(crate) enum LifecycleEffect {
     GrowAdultFamily {
         player: usize,
         source: RuleSource,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        backyard_corner: Option<farm::CellId>,
     },
     TransferIrrigationSeeds {
         quote: crate::irrigation::IrrigationQuote,
@@ -2073,8 +2108,9 @@ impl Game {
     }
     pub(crate) fn family_growth_capacity(&self, player: usize, requires_room: bool) -> u32 {
         let actor = &self.state.players[player];
-        let supply =
-            5usize.saturating_sub(actor.workers.len() + self.reserved_family_pieces(player)) as u32;
+        let supply = 5usize
+            .saturating_sub(actor.used_family_pieces() + self.reserved_family_pieces(player))
+            as u32;
         if !requires_room {
             return supply;
         }
@@ -2095,7 +2131,7 @@ impl Game {
     pub(crate) fn free_family_pieces(&self, player: usize) -> u32 {
         let actor = &self.state.players[player];
         5usize.saturating_sub(
-            actor.workers.len()
+            actor.used_family_pieces()
                 + usize::from(actor.reed_hut_resident.is_some())
                 + self.reserved_family_pieces(player),
         ) as u32
@@ -2156,8 +2192,9 @@ impl Game {
         count: u32,
     ) -> Vec<FamilyGrowthDestination> {
         let actor = &self.state.players[player];
-        let supply =
-            5usize.saturating_sub(actor.workers.len() + self.reserved_family_pieces(player)) as u32;
+        let supply = 5usize
+            .saturating_sub(actor.used_family_pieces() + self.reserved_family_pieces(player))
+            as u32;
         let rooms = self.vacant_family_rooms(player);
         let room_capacity = match room_rule {
             cards::FamilyGrowthRoomRule::WithoutRoom => supply,
@@ -2170,15 +2207,37 @@ impl Game {
             return vec![];
         }
         let unused = self.free_family_pieces(player);
-        let mut destinations = Vec::new();
-        if count <= unused {
-            destinations.push(FamilyGrowthDestination::Supply);
-        }
-        if matches!(person, Some(WorkerRef::Family { index })
+        let supply_available = count <= unused;
+        let reed_hut_available = matches!(person, Some(WorkerRef::Family { index })
             if actor.family_present(index) && !actor.newborns.contains(&index))
             && self.reed_hut_resident_active(player)
-            && count - 1 <= unused
+            && count - 1 <= unused;
+        let rooms_without_new_backyard = self.family_rooms_without_new_backyard(player);
+        let extra_room_exception = u32::from(
+            room_rule == cards::FamilyGrowthRoomRule::Ordinary
+                && self.next_growth_without_room_source(player).is_some(),
+        );
+        if room_rule.requires_room()
+            && room_quota > rooms_without_new_backyard + extra_room_exception
         {
+            return self
+                .backyard_growth_corners(player)
+                .into_iter()
+                .flat_map(|corner| {
+                    [(false, supply_available), (true, reed_hut_available)]
+                        .into_iter()
+                        .filter_map(move |(reed_hut, available)| {
+                            available
+                                .then_some(FamilyGrowthDestination::Backyard { corner, reed_hut })
+                        })
+                })
+                .collect();
+        }
+        let mut destinations = Vec::new();
+        if supply_available {
+            destinations.push(FamilyGrowthDestination::Supply);
+        }
+        if reed_hut_available {
             destinations.push(FamilyGrowthDestination::ReedHutResident);
         }
         destinations
@@ -2529,7 +2588,7 @@ impl Game {
             .and_then(|worker| self.state.players[pending.player].person_location(worker))
             .cloned()
             .flatten();
-        let admitted_on_card = destination == FamilyGrowthDestination::ReedHutResident
+        let admitted_on_card = destination.uses_reed_hut()
             && self
                 .person_on_card(pending.player, WorkerRef::ReedHut)
                 .is_some();
@@ -2537,7 +2596,7 @@ impl Game {
         let before_family = actor.family_count();
         let newborn_worker = actor.workers.len();
         let newborn_workers: Vec<_> = (newborn_worker..newborn_worker + count as usize).collect();
-        let admission = if destination == FamilyGrowthDestination::ReedHutResident {
+        let admission = if destination.uses_reed_hut() {
             let resident = actor.reed_hut_resident.take().expect("qualified resident");
             Some(ReedHutAdmissionFact {
                 activation_event_id: resident.activation_event_id,
@@ -2560,6 +2619,10 @@ impl Game {
             };
             actor.workers.push(newborn_location);
             actor.newborns.insert(worker);
+        }
+        if let FamilyGrowthDestination::Backyard { corner, .. } = destination {
+            let resident = newborn_workers[room_quota as usize - 1];
+            self.admit_backyard_resident(pending.player, resident, corner)?;
         }
         pending.family_result = Some(FamilyGrowthFact {
             reed_hut_admission: admission,
@@ -3845,8 +3908,12 @@ impl Game {
                     self.select_mooch_player(source, other_player, &step.event.operation)?;
                 step.event.result = Some(LifecycleResult::MoochSelection { access });
             }
-            LifecycleEffect::GrowAdultFamily { player, source } => {
-                let fact = self.grow_adult_family_body(player, source)?;
+            LifecycleEffect::GrowAdultFamily {
+                player,
+                source,
+                backyard_corner,
+            } => {
+                let fact = self.grow_adult_family_body(player, source, backyard_corner)?;
                 step.event.result = Some(LifecycleResult::FamilyGrowth {
                     fact,
                     prior_work_trace_len: self.state.trace.len(),
@@ -7176,6 +7243,20 @@ impl Game {
     }
     pub(crate) fn vacant_family_rooms(&self, player: usize) -> u32 {
         let actor = &self.state.players[player];
+        (self.family_room_capacity_in_home(player)
+            + u32::from(
+                actor.backyard_residence.is_some()
+                    || !self.backyard_growth_corners(player).is_empty(),
+            ))
+        .saturating_sub(actor.room_occupant_count() as u32)
+    }
+    pub(crate) fn family_rooms_without_new_backyard(&self, player: usize) -> u32 {
+        let actor = &self.state.players[player];
+        (self.family_room_capacity_in_home(player) + u32::from(actor.backyard_residence.is_some()))
+            .saturating_sub(actor.room_occupant_count() as u32)
+    }
+    pub(crate) fn family_room_capacity_in_home(&self, player: usize) -> u32 {
+        let actor = &self.state.players[player];
         let extra: u32 = self
             .state
             .card_table
@@ -7191,8 +7272,7 @@ impl Game {
                 _ => None,
             })
             .sum();
-        (actor.farm.family_room_count() as u32 + extra)
-            .saturating_sub(actor.room_occupant_count() as u32)
+        actor.farm.family_room_count() as u32 + extra
     }
     pub(crate) fn feeding_modifiers(&self, player: usize) -> Vec<cards::Modifier> {
         self.state

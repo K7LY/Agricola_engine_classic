@@ -41,9 +41,18 @@ impl Game {
                 .filter(|other| other.id != player)
                 .all(|other| self.state.players[player].family_count() < other.family_count())
             && self.vacant_family_rooms(player) > 0
-            && self
-                .family_growth_destinations(player, None, true, 1)
-                .contains(&FamilyGrowthDestination::Supply)
+    }
+    fn adult_family_growth_rooms(&self, player: usize) -> Vec<Option<farm::CellId>> {
+        if self.free_family_pieces(player) == 0 {
+            return vec![];
+        }
+        if self.family_rooms_without_new_backyard(player) > 0 {
+            return vec![None];
+        }
+        self.backyard_growth_corners(player)
+            .into_iter()
+            .map(Some)
+            .collect()
     }
     fn adult_family_growth_window(&self, player: usize) -> bool {
         self.state.phase != Phase::GameComplete
@@ -81,16 +90,27 @@ impl Game {
         {
             return vec![];
         }
-        vec![Command::GrowAdultFamily { player, source }]
+        self.adult_family_growth_rooms(player)
+            .into_iter()
+            .map(|backyard_corner| Command::GrowAdultFamily {
+                player,
+                source,
+                backyard_corner,
+            })
+            .collect()
     }
     pub(crate) fn grow_adult_family(
         &mut self,
         player: usize,
         source: RuleSource,
+        backyard_corner: Option<farm::CellId>,
     ) -> Result<(), RuleError> {
         check_player(player)?;
         if !self.adult_family_growth_window(player)
             || !self.adult_family_growth_eligible(player, source)
+            || !self
+                .adult_family_growth_rooms(player)
+                .contains(&backyard_corner)
         {
             return Err(RuleError::InvalidDecision(
                 "immediate adult growth is unavailable".into(),
@@ -113,7 +133,11 @@ impl Game {
             self.state.round,
             &operation,
             Some(player),
-            LifecycleEffect::GrowAdultFamily { player, source },
+            LifecycleEffect::GrowAdultFamily {
+                player,
+                source,
+                backyard_corner,
+            },
         );
         if self.state.lifecycle.is_empty() && self.state.pending.is_none() {
             let resumes_work = self.state.phase == Phase::WorkPhaseComplete
@@ -146,8 +170,13 @@ impl Game {
         &mut self,
         player: usize,
         source: RuleSource,
+        backyard_corner: Option<farm::CellId>,
     ) -> Result<FamilyGrowthFact, RuleError> {
-        if !self.adult_family_growth_eligible(player, source) {
+        if !self.adult_family_growth_eligible(player, source)
+            || !self
+                .adult_family_growth_rooms(player)
+                .contains(&backyard_corner)
+        {
             return Err(RuleError::InvalidDecision(
                 "adult growth source, size or room changed".into(),
             ));
@@ -162,13 +191,20 @@ impl Game {
         }
         let actor = &mut self.state.players[player];
         let before_count = actor.family_count();
+        let worker = actor.workers.len();
         actor.workers.push(None);
+        if let Some(corner) = backyard_corner {
+            self.admit_backyard_resident(player, worker, corner)?;
+        }
         Ok(FamilyGrowthFact {
             before_count,
             after_count: before_count + 1,
             newborn_workers: vec![],
             reed_hut_admission: None,
-            origin: FamilyGrowthOrigin::ImmediateAdult { source },
+            origin: FamilyGrowthOrigin::ImmediateAdult {
+                source,
+                worker: (worker != before_count).then_some(worker),
+            },
             requires_room: true,
         })
     }

@@ -2,7 +2,7 @@
 //!
 //! This is deliberately not a complete Agricola engine. Unsupported action
 //! branches remain visible and reject execution. The trace exposes extension
-//! points. Ten majors and 757 handcards execute through explicit effects;
+//! points. Ten majors and 758 handcards execute through explicit effects;
 //! the remaining physical cards are dealt but reject unsupported play.
 
 use serde::{Deserialize, Serialize};
@@ -47,6 +47,7 @@ mod personal_returns;
 mod poorhouse;
 pub use personal_returns::PersonalReturnDomain;
 mod played_worker_returns;
+pub use backyard::BackyardResidence;
 pub use crown_prince::CrownPrinceChoice;
 pub use played_worker_returns::FamilyAbsence;
 pub use work_movements::TravelingPlayersMovement;
@@ -77,6 +78,7 @@ pub use compound_actions::{ActionBranch, ActionProgress, ActionUseFact, WorkerPl
 pub mod action_food;
 pub mod action_space_claims;
 pub mod action_spaces;
+mod backyard;
 pub mod board_layout;
 pub mod card_metadata;
 pub mod card_table;
@@ -299,6 +301,8 @@ pub enum Command {
     GrowAdultFamily {
         player: usize,
         source: crate::occupation_sources::RuleSource,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        backyard_corner: Option<farm::CellId>,
     },
     ReturnChoirBoyResource {
         player: usize,
@@ -584,6 +588,8 @@ impl<'de> Deserialize<'de> for Command {
             GrowAdultFamily {
                 player: usize,
                 source: crate::occupation_sources::RuleSource,
+                #[serde(default)]
+                backyard_corner: Option<farm::CellId>,
             },
             ReturnChoirBoyResource {
                 player: usize,
@@ -867,7 +873,15 @@ impl<'de> Deserialize<'de> for Command {
             Input::ChooseMarkedAction { player, choice } => {
                 Self::ChooseMarkedAction { player, choice }
             }
-            Input::GrowAdultFamily { player, source } => Self::GrowAdultFamily { player, source },
+            Input::GrowAdultFamily {
+                player,
+                source,
+                backyard_corner,
+            } => Self::GrowAdultFamily {
+                player,
+                source,
+                backyard_corner,
+            },
             Input::UseStoredGood {
                 player,
                 source,
@@ -1412,6 +1426,8 @@ pub struct Player {
     pub workers: Vec<Option<String>>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub family_absences: BTreeMap<usize, FamilyAbsence>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub backyard_residence: Option<BackyardResidence>,
     pub newborns: BTreeSet<usize>,
     pub guest_workers: Vec<GuestWorker>,
     pub reed_hut_resident: Option<ReedHutResident>,
@@ -2207,6 +2223,7 @@ impl Game {
                 inventory: goods(&[(Good::Food, if id == starting_player { 2 } else { 3 })]),
                 workers: vec![None; WORKERS_PER_PLAYER],
                 family_absences: BTreeMap::new(),
+                backyard_residence: None,
                 farm: Farm::new(),
                 raspberries: None,
                 fruitcake_harvest: None,
@@ -2425,8 +2442,12 @@ impl Game {
                 self.choose_marked_action(*player, *choice)?;
                 Vec::new()
             }
-            Command::GrowAdultFamily { player, source } => {
-                self.grow_adult_family(*player, *source)?;
+            Command::GrowAdultFamily {
+                player,
+                source,
+                backyard_corner,
+            } => {
+                self.grow_adult_family(*player, *source, *backyard_corner)?;
                 Vec::new()
             }
             Command::UseStoredGood {
@@ -2817,6 +2838,7 @@ impl Game {
         };
         if !matches!(command, Command::Undo { .. }) {
             self.collect_used_raspberries(&events, lifecycle_start)?;
+            self.reconcile_backyard_residences()?;
         }
         let current_round_action_space = self
             .state
@@ -4259,6 +4281,7 @@ impl Game {
             }
             self.validate_family_absences(player)?;
             self.validate_family_retirement(player, actor)?;
+            self.validate_backyard_residence(player)?;
             if let Some(patch) = &actor.raspberries {
                 patch.validate(self, player)?;
             }
