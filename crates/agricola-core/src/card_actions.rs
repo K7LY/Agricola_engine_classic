@@ -407,15 +407,7 @@ impl Game {
             remodeling_possible: None,
             built_stables: player.farm.stables().len() as u32,
             has_bee_stable: bee_keeper.is_some_and(|source| player.farm.has_bee_stable(source)),
-            unfenced_stables: player
-                .farm
-                .stables()
-                .iter()
-                .filter(|&&cell| {
-                    Some(cell) != player.farm.stable_family_room()
-                        && !player.farm.is_pasture_cell(cell)
-                })
-                .count() as u32,
+            unfenced_stables: player.farm.unfenced_stable_count(),
             family_members: player.family_count() as u32,
             eligible_family_action: false,
             vacant_family_rooms: player

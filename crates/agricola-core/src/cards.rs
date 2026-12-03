@@ -1875,6 +1875,7 @@ pub enum EndScoreRule {
     StableCountThresholds {
         thresholds: [(u32, u32); 2],
     },
+    UnfencedStablePoints,
     MissingAnimalTypeBonus {
         points: u32,
     },
@@ -3865,7 +3866,9 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
         CardId::PancakePan => (CardKind::MinorImprovement, goods(&[(Clay, 1)]), 0, 0),
         CardId::SmallFarmer => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::LandscapePainter => (CardKind::Occupation, Inventory::new(), 0, 0),
-        CardId::Freemason => (CardKind::Occupation, Inventory::new(), 0, 0),
+        CardId::Freemason | CardId::StableArchitect => {
+            (CardKind::Occupation, Inventory::new(), 0, 0)
+        }
         CardId::PicnicOnGrass => (CardKind::MinorImprovement, Inventory::new(), 0, 1),
         CardId::FarmersBall => (CardKind::MinorImprovement, Inventory::new(), 3, 1),
         CardId::PipeSmoker => (CardKind::Occupation, Inventory::new(), 0, 0),
@@ -6019,6 +6022,9 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
             a.condition = Condition::OwnerCenterThreeUnusedOnOddRound;
             d.abilities.push(a);
         }
+        CardId::StableArchitect => d.modifiers.push(Modifier::EndScore {
+            rule: EndScoreRule::UnfencedStablePoints,
+        }),
         CardId::Freemason => {
             for (material, good) in [(HouseMaterial::Clay, Clay), (HouseMaterial::Stone, Stone)] {
                 let mut a = ability(Target::WorkPhase, Selector::Owner, vec![gain(good, 2)]);
@@ -13390,6 +13396,7 @@ fn end_score_points(
         EndScoreRule::RoomCountThresholds { thresholds } => {
             threshold_points(owner.farm.room_count() as u32, thresholds)
         }
+        EndScoreRule::UnfencedStablePoints => owner.farm.unfenced_stable_count(),
         EndScoreRule::StableCountThresholds { thresholds } => {
             threshold_points(owner.farm.stables().len() as u32, thresholds)
         }

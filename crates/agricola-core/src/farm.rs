@@ -1229,6 +1229,12 @@ impl Farm {
             })
             .collect()
     }
+    pub(crate) fn unfenced_stable_count(&self) -> u32 {
+        self.stables()
+            .into_iter()
+            .filter(|&cell| Some(cell) != self.stable_family_room() && !self.is_pasture_cell(cell))
+            .count() as u32
+    }
     pub fn stables(&self) -> BTreeSet<CellId> {
         self.0
             .stables

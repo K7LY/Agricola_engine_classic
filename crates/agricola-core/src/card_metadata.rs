@@ -929,7 +929,9 @@ impl CardId {
     pub const Backyard: Self = Self(111006);
     pub const JoyHouse: Self = Self(111057);
     pub const PoppyField: Self = Self(111037);
-    pub const IMPLEMENTED: [Self; 770] = [
+    pub const StableArchitect: Self = Self(112146);
+    pub const IMPLEMENTED: [Self; 771] = [
+        Self::StableArchitect,
         Self::PoppyField,
         Self::JoyHouse,
         Self::Backyard,

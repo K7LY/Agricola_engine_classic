@@ -28605,6 +28605,42 @@ mod tests {
     }
 
     #[test]
+    fn fl_stable_architect_scores_the_unfenced_working_stables() {
+        let card = CardId::StableArchitect;
+        let mut game = fixture(0, [vec![card], vec![], vec![], vec![], vec![]]);
+        let [room, fenced, ordinary] = [2, 3, 4].map(|x| farm::CellId::new(x, 0).unwrap());
+        game.state.players[0].farm = game.state.players[0]
+            .farm
+            .plan(farm::FarmPlan::Build {
+                rooms: vec![],
+                stables: vec![room, fenced, ordinary],
+            })
+            .unwrap()
+            .0
+            .convert_stable_to_family_room(room)
+            .unwrap();
+        apply(
+            &mut game,
+            Command::Place {
+                player: 0,
+                worker: 0,
+                space: "occupation".into(),
+            },
+        );
+        extra_card_play_select(&mut game, card);
+        finish_retention_take(&mut game);
+        assert_eq!(game.calculate_outcome().scores[0].cards, 2);
+        game.state.players[0].farm = game.state.players[0]
+            .farm
+            .plan(farm::FarmPlan::Fence {
+                edges: fenced.edges().to_vec(),
+            })
+            .unwrap()
+            .0;
+        assert_eq!(game.calculate_outcome().scores[0].cards, 1);
+    }
+
+    #[test]
     fn wood_worker_food_persists_on_the_space_and_can_pay_for_the_next_visit() {
         let card = CardId::WoodWorker;
         let space = "major_or_minor";
