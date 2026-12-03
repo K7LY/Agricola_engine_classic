@@ -122,6 +122,11 @@ pub enum LifecycleResult {
         worker: WorkerRef,
         from: String,
     },
+    TurkeyBreederSettlement {
+        source: AbilityReceiptSource,
+        wood: u32,
+        begging: u32,
+    },
     DisasterDues {
         source: crate::occupation_sources::PhysicalRuleSource,
         outcome: crate::year_of_disaster::DisasterPayment,
@@ -1891,6 +1896,9 @@ pub(crate) enum LifecycleEffect {
         source: AbilityReceiptSource,
         cost: Inventory,
         goods: Inventory,
+    },
+    SettleTurkeyBreeder {
+        source: AbilityReceiptSource,
     },
     ResolveDisasterDues {
         source: crate::occupation_sources::PhysicalRuleSource,
@@ -6921,6 +6929,28 @@ impl Game {
                 step.event.result = Some(LifecycleResult::PriceMarkerReturn {
                     source,
                     remaining_before: remaining,
+                });
+            }
+            LifecycleEffect::SettleTurkeyBreeder { source } => {
+                let player = source.source.user();
+                if self.state.round != 14
+                    || self.state.round_context.harvest_id != Some(source.trigger_event_id)
+                    || source.card() != CardId::TurkeyBreeder
+                    || !self.ability_payment_active(player, &source)
+                {
+                    return Err(RuleError::InvalidDecision(
+                        "Turkey Breeder settlement requires the final harvest".into(),
+                    ));
+                }
+                let inventory = &mut self.state.players[player].inventory;
+                let wood = inventory.get(&Good::Wood).copied().unwrap_or(0).min(4);
+                farm_actions::pay_inventory(inventory, &goods(&[(Good::Wood, wood)]))?;
+                let begging = 4 - wood;
+                self.receive_begging(player, BeggingOrigin::Other, begging)?;
+                step.event.result = Some(LifecycleResult::TurkeyBreederSettlement {
+                    source,
+                    wood,
+                    begging,
                 });
             }
             LifecycleEffect::ResolveDisasterDues { source, payer } => {

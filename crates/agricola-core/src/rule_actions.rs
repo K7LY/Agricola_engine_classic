@@ -238,6 +238,7 @@ pub enum EffectOption {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum TimingEffect {
+    SettleTurkeyBreeder,
     ReserveFencePieces {
         maximum: u32,
     },
@@ -1491,6 +1492,7 @@ impl HandBinding {
 }
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum TimingChildEffect {
+    SettleTurkeyBreeder,
     Footman {
         resume: bool,
     },
@@ -8860,6 +8862,7 @@ impl Game {
                     Effect::StorePersonalBuildingResource { resources, .. } => {
                         TimingEffect::StorePersonalBuildingResource { resources }
                     }
+                    Effect::SettleTurkeyBreeder => TimingEffect::SettleTurkeyBreeder,
                     Effect::ReserveFencePieces => TimingEffect::ReserveFencePieces {
                         maximum: self.fencing_master_reserve_limit(candidate.owner),
                     },
@@ -12571,6 +12574,13 @@ impl Game {
                     None,
                 )
             }
+            (Effect::SettleTurkeyBreeder, None) => (
+                vec![],
+                None,
+                None,
+                Some(TimingChildEffect::SettleTurkeyBreeder),
+                None,
+            ),
             (Effect::ReserveFencePieces, Some(EffectOption::ReserveFencePieces { amount }))
                 if *amount > 0 && *amount <= self.fencing_master_reserve_limit(player) =>
             {
@@ -14417,6 +14427,7 @@ impl Game {
                     TimingChildEffect::Footman { resume: true } => "footman-replay",
                     TimingChildEffect::PlaceRoomMarker { .. } => "room-marker-place",
                     TimingChildEffect::PlaceStreetChansonnierPerson { .. } => "worker-place",
+                    TimingChildEffect::SettleTurkeyBreeder => "turkey-breeder-settlement",
                     TimingChildEffect::AwardPoints { .. } => "bonus-points",
                     TimingChildEffect::PayPlayerFoodForPoints { .. } => "goods-transfer",
                     TimingChildEffect::AidFoodlessPlayer { .. } => "goods-transfer",
@@ -15060,6 +15071,13 @@ impl Game {
                         space: space.clone(),
                     }
                 }
+                TimingChildEffect::SettleTurkeyBreeder => LifecycleEffect::SettleTurkeyBreeder {
+                    source: AbilityReceiptSource {
+                        key,
+                        source: binding.source,
+                        trigger_event_id: trigger.event_id,
+                    },
+                },
                 TimingChildEffect::AdoptNewborns { workers } => LifecycleEffect::AdoptNewborns {
                     player,
                     source: AbilityReceiptSource {
@@ -15276,6 +15294,14 @@ impl Game {
                     continue;
                 }
                 step.event.subject = Some(match &child_effect {
+                    TimingChildEffect::SettleTurkeyBreeder => LifecycleSubject::AbilityPayment {
+                        source: AbilityReceiptSource {
+                            key,
+                            source: binding.source,
+                            trigger_event_id: trigger.event_id,
+                        },
+                        goods: goods(&[(Good::Wood, 4)]),
+                    },
                     TimingChildEffect::MoveToBothy { worker } => LifecycleSubject::Worker {
                         worker: *worker,
                         from: self.state.players[player]
@@ -16395,6 +16421,7 @@ impl Game {
                 | TimingEffect::UndertakeMonasticVow
                 | TimingEffect::ExtraFieldHarvest
                 | TimingEffect::CollectDisasterDues
+                | TimingEffect::SettleTurkeyBreeder
                 | TimingEffect::ExtraBreeding { .. }
                 | TimingEffect::CollectTravelingFood { .. }
                 | TimingEffect::CollectGrowthFood { .. }
@@ -31866,6 +31893,91 @@ mod tests {
         assert!(game.timing_observation().is_none());
         assert_eq!(game.state.card_table.occupation_count(0).unwrap(), 3);
     }
+    #[test]
+    fn fr_turkey_breeder_builds_free_pieces_and_settles_wood_or_begging_at_final_harvest() {
+        let card = CardId::TurkeyBreeder;
+        let mut game = fixture(0, [vec![card], vec![], vec![], vec![], vec![]]);
+        game.state.players[0].inventory.remove(&Good::Wood);
+        begin_retention_take(&mut game, "occupation");
+        extra_card_play_select(&mut game, card);
+        extra_card_play_offer(&mut game, card);
+        let mut declined = game.clone();
+        finish_retention_take(&mut declined);
+        let cell = farm::CellId::new(2, 0).unwrap();
+        let mut edges = cell.edges().to_vec();
+        edges.sort_unstable();
+        for (is_fence, expected) in [
+            (true, farm::FarmPlan::Fence { edges }),
+            (
+                false,
+                farm::FarmPlan::Build {
+                    rooms: vec![],
+                    stables: vec![cell],
+                },
+            ),
+        ] {
+            let pick = |game: &Game| {
+                game.timing_observation()?.choices.into_iter().find(|choice| {
+                    choice.source_card == card
+                        && matches!(&choice.effect, TimingEffect::GrantAction { action }
+                            if if is_fence {
+                                matches!(action.base_action(), cards::GrantedAction::FenceWithDiscount { maximum: 4, .. })
+                            } else {
+                                matches!(action.base_action(), cards::GrantedAction::BuildStable { .. })
+                            }
+                        )
+                })
+            };
+            extra_card_play_until(&mut game, |game| pick(game).is_some());
+            let key = pick(&game).unwrap().key;
+            apply(&mut game, Command::ChooseEffect { player: 0, key });
+            let action = |game: &Game| {
+                game.legal_actions().into_iter().find(|command| {
+                matches!(command, Command::ChooseFarm { plan, .. } if plan == &expected)
+            })
+            };
+            until(&mut game, |game| action(game).is_some());
+            let command = action(&game).unwrap();
+            apply(&mut game, command);
+        }
+        finish_retention_take(&mut game);
+        assert_eq!(game.state.players[0].farm.fences().len(), 4);
+        assert!(game.state.players[0].farm.stables().contains(&cell));
+        assert!(!game.state.players[0].inventory.contains_key(&Good::Wood));
+
+        for (mut ending, wood, penalty) in [(game, 2, 2), (declined, 0, 4)] {
+            if wood > 0 {
+                ending.state.players[0].inventory.insert(Good::Wood, wood);
+            }
+            ending.state.round = 14;
+            ending.state.phase = Phase::WorkPhaseComplete;
+            ending.state.current_player = None;
+            for _ in 0..300 {
+                if ending.state.phase == Phase::GameComplete {
+                    break;
+                }
+                let command = ending.recommend().expect("final harvest continuation");
+                apply(&mut ending, command);
+            }
+            assert_eq!(ending.state.phase, Phase::GameComplete);
+            assert_eq!(ending.state.players[0].begging, penalty);
+            assert!(!ending.state.players[0].inventory.contains_key(&Good::Wood));
+            assert_eq!(
+                ending
+                    .state
+                    .lifecycle_trace
+                    .iter()
+                    .filter(|event| {
+                        event.boundary.is_none() && matches!(event.result, Some(LifecycleResult::TurkeyBreederSettlement {
+                    wood: returned, begging, ..
+                }) if returned == wood && begging == penalty)
+                    })
+                    .count(),
+                1
+            );
+        }
+    }
+
     #[test]
     fn fr_fencing_master_reserves_physical_pieces_and_spends_them_on_regular_fences() {
         let master = CardId::FencingMaster;
