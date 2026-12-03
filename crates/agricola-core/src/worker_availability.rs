@@ -544,6 +544,37 @@ impl Game {
         worker: WorkerRef,
     ) -> Result<WorkerAvailability, RuleError> {
         let basic = self.unrestricted_person_availability(player, worker)?;
+        if basic.is_available() && matches!(worker, WorkerRef::Family { .. }) {
+            let mut schools = self
+                .state
+                .card_table
+                .reservations()
+                .filter(|reservation| {
+                    reservation.source == CardId::SundaySchool
+                        && reservation.owner == player
+                        && reservation.round == self.state.round
+                        && reservation.status == crate::card_table::ReservationStatus::Pending
+                })
+                .peekable();
+            if let Some(first) = schools.peek() {
+                let source = WorkerRestrictionSource {
+                    card: first.source,
+                    owner: first.owner,
+                    activation_event_id: first.source_activation_event_id,
+                };
+                let lost = schools.count();
+                let available = self.state.players[player]
+                    .family_worker_indexes()
+                    .filter(|&index| {
+                        self.unrestricted_person_availability(player, WorkerRef::Family { index })
+                            .is_ok_and(|availability| availability.is_available())
+                    })
+                    .count();
+                if available <= lost {
+                    return Ok(WorkerAvailability::CardRestricted { source });
+                }
+            }
+        }
         if basic.is_available()
             && let Some(source) = self.hired_guest_debt(player)
             && self.state.players[player]

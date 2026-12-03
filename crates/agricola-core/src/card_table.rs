@@ -1711,13 +1711,20 @@ impl CardTable {
                     && cards::sunrise_admirer_rounds(played_round).any(|round| round == due)
             }
             (CardId::SunriseAdmirer, _) => false,
+            (CardId::SundaySchool, ReservationResolution::GrantAction { action }) => {
+                *action == cards::GrantedAction::SundaySchoolLessons { remaining: 2 }
+                    && due == played_round + 1
+            }
+            (CardId::SundaySchool, _) => false,
             (CardId::ImpossibleCrate, ReservationResolution::GrantAction { action }) => {
                 *action == cards::GrantedAction::FenceAfterCrate && played_round + 3 == due
             }
             (CardId::ImpossibleCrate, _) => false,
             (_, ReservationResolution::GrantAction { action }) => !matches!(
                 action.base_action(),
-                cards::GrantedAction::StableDelivery { .. } | cards::GrantedAction::FenceAfterCrate
+                cards::GrantedAction::StableDelivery { .. }
+                    | cards::GrantedAction::FenceAfterCrate
+                    | cards::GrantedAction::SundaySchoolLessons { .. }
             ),
             _ => true,
         }

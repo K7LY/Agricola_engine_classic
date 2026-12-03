@@ -2078,6 +2078,9 @@ impl Game {
                     }
                 }
             }
+            cards::GrantedAction::SundaySchoolLessons { remaining } => (*remaining > 0
+                && cards::metadata(card).kind == cards::CardKind::Occupation)
+                .then(|| (Some(0), Inventory::new())),
             cards::GrantedAction::HeatwaveCooking => matches!(
                 card,
                 CardId::Fireplace2
@@ -2540,7 +2543,7 @@ impl Game {
             cards::GrantedAction::PlayCard {
                 allow_occupation: true,
                 ..
-            }
+            } | cards::GrantedAction::SundaySchoolLessons { .. }
         ) && self.random_occupation_candidates(player).is_some()
         {
             choices.extend(
@@ -2551,7 +2554,8 @@ impl Game {
                             occupation_food_cost,
                             ..
                         } => *occupation_food_cost,
-                        _ => unreachable!("random occupation requires PlayCard"),
+                        cards::GrantedAction::SundaySchoolLessons { .. } => 0,
+                        _ => unreachable!("random occupation requires an occupation grant"),
                     },
                 )
                 .into_iter()
@@ -4116,7 +4120,7 @@ impl Game {
         if pending
             .granted_action
             .as_mut()
-            .is_some_and(cards::GrantedAction::advance_improvement_sequence)
+            .is_some_and(cards::GrantedAction::advance_granted_card_sequence)
         {
             Self::return_to_card_choice(pending);
             return Ok(Stage::ActionChoice);
@@ -4126,6 +4130,15 @@ impl Game {
         } else {
             Stage::Handoff
         })
+    }
+
+    pub(crate) fn sunday_lessons_may_finish(&self, pending: &Pending) -> bool {
+        match pending.granted_action.as_ref() {
+            Some(action @ cards::GrantedAction::SundaySchoolLessons { .. }) => {
+                self.granted_card_choices(pending.player, action).is_empty()
+            }
+            _ => false,
+        }
     }
 
     fn return_to_card_choice(pending: &mut Pending) {
@@ -8829,6 +8842,81 @@ mod tests {
         assert_eq!(game.state.players[0].farm.material(), HouseMaterial::Stone);
         assert_eq!(game.state.players[0].workers, workers);
         assert!(game.state.players[0].inventory.is_empty());
+    }
+
+    #[test]
+    fn fr_sunday_school_keeps_one_family_home_then_plays_two_free_occupations() {
+        let card = CardId::SundaySchool;
+        let jobs = [CardId::Fisherman, CardId::Woodcutter];
+        let mut game = fixture();
+        game.state.card_table = CardTable::new([
+            jobs.into_iter().chain([card]).collect(),
+            vec![],
+            vec![],
+            vec![],
+            vec![],
+        ])
+        .unwrap();
+        game.state.players[0].inventory = goods(&[(Good::Food, 2)]);
+        acquire_at(&mut game, "starting_player", card, CostChoice::Resources);
+        assert!(game.state.card_table.hand(1).unwrap().contains(&card));
+        game.state.phase = Phase::WorkPhaseComplete;
+        game.state.current_player = None;
+        run_until(&mut game, |g| {
+            g.state.round == 2 && g.state.phase == Phase::Work && g.state.lifecycle.is_empty()
+        });
+        let place = Command::Place {
+            player: 0,
+            worker: 0,
+            space: "forest".into(),
+        };
+        apply(&mut game, place);
+        run_until(&mut game, |g| {
+            g.state.pending.is_none() && g.state.lifecycle.is_empty()
+        });
+        assert!(matches!(game.worker_availability(0, 1).unwrap(),
+            worker_availability::WorkerAvailability::CardRestricted { source } if source.card == card));
+        assert_eq!(game.state.players[0].family_count(), 2);
+        game.state.phase = Phase::WorkPhaseComplete;
+        game.state.current_player = None;
+        let lessons = |g: &Game| {
+            g.timing_observation().and_then(|window| {
+                window
+                    .choices
+                    .into_iter()
+                    .find(|choice| choice.source_card == card)
+            })
+        };
+        run_until(&mut game, |g| lessons(g).is_some());
+        let start = lessons(&game).unwrap();
+        assert_eq!(start.execution, crate::abilities::Execution::Mandatory);
+        apply(
+            &mut game,
+            Command::ChooseEffect {
+                player: 0,
+                key: start.key,
+            },
+        );
+        for job in jobs {
+            let play = Command::ChooseCard {
+                player: 0,
+                card: job,
+                cost: CostChoice::Resources,
+            };
+            run_until(&mut game, |g| g.legal_actions().contains(&play));
+            assert!(
+                !game
+                    .legal_actions()
+                    .contains(&Command::FinishAction { player: 0 })
+            );
+            apply(&mut game, play);
+        }
+        run_until(&mut game, |g| {
+            g.state.round == 3 && g.state.phase == Phase::Work && g.state.lifecycle.is_empty()
+        });
+        assert_eq!(game.state.card_table.occupation_count(0).unwrap(), 2);
+        assert!(game.state.players[0].inventory.get(&Good::Food).is_none());
+        assert!(game.worker_availability(0, 1).unwrap().is_available());
     }
 
     #[test]

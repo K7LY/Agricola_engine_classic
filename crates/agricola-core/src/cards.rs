@@ -1653,6 +1653,9 @@ pub enum GrantedAction {
         major_food_cost: u32,
     },
     HeatwaveCooking,
+    SundaySchoolLessons {
+        remaining: u8,
+    },
     InvestorMajors {
         purchased: u8,
     },
@@ -1780,6 +1783,7 @@ impl GrantedAction {
             | Self::PlayImprovement { .. }
             | Self::PlayMajorImprovement { .. }
             | Self::HeatwaveCooking
+            | Self::SundaySchoolLessons { .. }
             | Self::InvestorMajors { .. }
             | Self::OriginalImprovementSequence { .. }
             | Self::AdditionalImprovementSequence { .. } => "card_grant",
@@ -1818,11 +1822,15 @@ impl GrantedAction {
             _ => RoomDiscount::default(),
         }
     }
-    pub(crate) fn advance_improvement_sequence(&mut self) -> bool {
+    pub(crate) fn advance_granted_card_sequence(&mut self) -> bool {
         match self {
             Self::AfterPayingSupply { action, .. }
             | Self::AfterPayingTriggerActor { action, .. }
-            | Self::AfterPayingSourceOwner { action, .. } => action.advance_improvement_sequence(),
+            | Self::AfterPayingSourceOwner { action, .. } => action.advance_granted_card_sequence(),
+            Self::SundaySchoolLessons { remaining } if *remaining > 1 => {
+                *remaining -= 1;
+                true
+            }
             Self::InvestorMajors { purchased } if *purchased == 0 => {
                 *purchased = 1;
                 true
@@ -4643,6 +4651,7 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
             (CardKind::MinorImprovement, goods(&[(Stone, 1)]), 0, 1)
         }
         CardId::Grotto => (CardKind::MinorImprovement, Inventory::new(), 2, 0),
+        CardId::SundaySchool => (CardKind::MinorImprovement, goods(&[(Food, 2)]), 0, 0),
         CardId::ParkCemetery => (CardKind::MinorImprovement, Inventory::new(), 0, 0),
         CardId::WinterDeadwood => (CardKind::MinorImprovement, Inventory::new(), 0, 0),
         CardId::TuileriesGarden => (
@@ -8261,7 +8270,9 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
                 vec![gain(Stone, 1)],
             ));
         }
-        CardId::WinterDeadwood => d.play_disposition = PlayDisposition::PassLeft,
+        CardId::WinterDeadwood | CardId::SundaySchool => {
+            d.play_disposition = PlayDisposition::PassLeft
+        }
         CardId::ParkCemetery => {
             let mut discard = ability(Target::Game, Selector::Owner, vec![]);
             discard.trigger.boundary = Boundary::During;
@@ -16521,6 +16532,19 @@ pub fn on_play_with_facts(
                 },
                 optional,
             })
+            .collect());
+    }
+    if id == CardId::SundaySchool {
+        return Ok((round < 14)
+            .then(|| Effect::ScheduleReceive {
+                source: id,
+                round: round + 1,
+                goods: Inventory::new(),
+                resolution: ReservationResolution::GrantAction {
+                    action: GrantedAction::SundaySchoolLessons { remaining: 2 },
+                },
+            })
+            .into_iter()
             .collect());
     }
     if id == CardId::Timetable {

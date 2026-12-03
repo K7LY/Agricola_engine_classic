@@ -7710,20 +7710,30 @@ impl Game {
             }
         }
         if source_pass == SourcePass::Physical
-            && matches!(context.operation.target.as_str(), "round" | "work-phase")
-            && context.boundary == Boundary::Start
+            && matches!(
+                (context.operation.target.as_str(), context.boundary),
+                ("round", Boundary::Start | Boundary::End) | ("work-phase", Boundary::Start)
+            )
         {
             for reservation in self.state.card_table.due(context.round).map_err(invalid)? {
-                let visitor_food =
-                    reservation.resolution == cards::ReservationResolution::PlaceNextVisitorFood;
-                if visitor_food != (context.operation.target == "work-phase") {
+                let (target, boundary, execution) =
+                    match (reservation.source, &reservation.resolution) {
+                        (CardId::SundaySchool, _) => ("round", Boundary::End, Execution::Mandatory),
+                        (_, cards::ReservationResolution::PlaceNextVisitorFood) => (
+                            "work-phase",
+                            Boundary::Start,
+                            reservation.resolution.execution(),
+                        ),
+                        _ => ("round", Boundary::Start, reservation.resolution.execution()),
+                    };
+                if target != context.operation.target || boundary != context.boundary {
                     continue;
                 }
                 let key = BoundaryKey::Reservation { id: reservation.id };
                 eligible.push(Candidate {
                     key,
                     owner: reservation.owner,
-                    execution: reservation.resolution.execution(),
+                    execution,
                 });
                 bindings.push(Binding {
                     decision_player: reservation.owner,
@@ -9288,6 +9298,7 @@ impl Game {
             | cards::GrantedAction::PlayImprovement { .. }
             | cards::GrantedAction::PlayMajorImprovement { .. }
             | cards::GrantedAction::HeatwaveCooking
+            | cards::GrantedAction::SundaySchoolLessons { .. }
             | cards::GrantedAction::InvestorMajors { .. }
             | cards::GrantedAction::OriginalImprovementSequence { .. }
             | cards::GrantedAction::AdditionalImprovementSequence { .. } => {
@@ -9339,6 +9350,7 @@ impl Game {
             | cards::GrantedAction::PlayImprovement { .. }
             | cards::GrantedAction::PlayMajorImprovement { .. }
             | cards::GrantedAction::HeatwaveCooking
+            | cards::GrantedAction::SundaySchoolLessons { .. }
             | cards::GrantedAction::InvestorMajors { .. }
             | cards::GrantedAction::OriginalImprovementSequence { .. }
             | cards::GrantedAction::AdditionalImprovementSequence { .. } => {
