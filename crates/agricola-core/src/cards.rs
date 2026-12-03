@@ -1327,6 +1327,9 @@ pub enum AbilityEffect {
     CollectPaidMajorResource {
         additional: bool,
     },
+    ExtraAccumulationOnPlacement {
+        ordinal: u32,
+    },
     ReceiveTriggerActor {
         gains: Vec<Gain>,
     },
@@ -3878,6 +3881,7 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
         CardId::LandscapePainter => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::RoughBaker => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::WildBoarHunt => (CardKind::MinorImprovement, Inventory::new(), 0, 1),
+        CardId::RubenesqueWoman => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::NorthSeaFisherman => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::Brakelhuhner => (CardKind::MinorImprovement, goods(&[(Food, 2)]), 0, 0),
         CardId::MeatSupplier => (CardKind::Occupation, Inventory::new(), 0, 0),
@@ -7554,6 +7558,13 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
                 deferred_take.trigger.boundary = Boundary::After;
                 d.abilities.push(deferred_take);
             }
+        }
+        CardId::RubenesqueWoman => {
+            d.modifiers
+                .push(Modifier::AdditionalFeedingFood { amount: 1 });
+            let mut reward = ability(Target::ActionUse, Selector::Owner, vec![]);
+            reward.effect = AbilityEffect::ExtraAccumulationOnPlacement { ordinal: 2 };
+            d.abilities.push(reward);
         }
         CardId::NorthSeaFisherman => {
             let mut claim = ability(
@@ -16227,6 +16238,7 @@ pub struct TriggerFacts<'a> {
     pub village_school_offer: Option<(Vec<usize>, Vec<Good>, bool)>,
     pub village_school_funds_ability: bool,
     pub from_accumulation_space: bool,
+    pub accumulating_good: Option<Good>,
     pub can_pay_willow_wood: bool,
     pub owner_renovated_this_round: bool,
     pub actual_card_payment: Option<&'a Inventory>,
@@ -18331,6 +18343,20 @@ pub fn trigger_effect(
             Effect::ChooseReceive {
                 source: id,
                 options,
+            }
+        }
+        AbilityEffect::ExtraAccumulationOnPlacement { ordinal } => {
+            let Some(good) = ctx.card_facts.accumulating_good.filter(|_| {
+                ctx.card_facts
+                    .completed_placement
+                    .and_then(|fact| fact.work_placement_ordinal)
+                    .is_some_and(|actual| actual.get() == ordinal)
+            }) else {
+                return Ok(None);
+            };
+            Effect::Receive {
+                source: id,
+                goods: goods(&[(good, 1)]),
             }
         }
         AbilityEffect::ReceiveTriggerActor { gains } => {
@@ -21468,6 +21494,7 @@ mod k_clapper_tests {
         let mut ctx = test_take_trigger(&empty, &empty, &empty, &empty, 4);
         ctx.target = Target::ActionUse;
         ctx.card_facts.completed_placement = Some(crate::WorkerPlacementFact {
+            work_placement_ordinal: None,
             worker: crate::WorkerRef::Family { index: 0 },
             last_person: false,
         });

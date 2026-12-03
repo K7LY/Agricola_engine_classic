@@ -939,7 +939,9 @@ impl CardId {
     pub const Brakelhuhner: Self = Self(112161);
     pub const NorthSeaFisherman: Self = Self(112151);
     pub const WildBoarHunt: Self = Self(112130);
-    pub const IMPLEMENTED: [Self; 780] = [
+    pub const RubenesqueWoman: Self = Self(112143);
+    pub const IMPLEMENTED: [Self; 781] = [
+        Self::RubenesqueWoman,
         Self::WildBoarHunt,
         Self::NorthSeaFisherman,
         Self::Brakelhuhner,

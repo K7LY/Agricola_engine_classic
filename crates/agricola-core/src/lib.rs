@@ -3266,8 +3266,17 @@ impl Game {
                     pending.completion,
                     PendingCompletion::PhaseGuestAction { .. }
                 );
+                let work_placement_ordinal = in_work.then(|| {
+                    std::num::NonZeroU32::new(
+                        u32::try_from(self.current_round_placements(pending.player).count())
+                            .expect("finite work placements")
+                            + 1,
+                    )
+                    .expect("a work placement has a positive ordinal")
+                });
                 pending.action_use.placement = Some(WorkerPlacementFact {
                     worker: pending.worker,
+                    work_placement_ordinal,
                     last_person: in_work && !self.has_remaining_placement_person(pending.player),
                 });
                 if in_work {

@@ -5803,6 +5803,15 @@ impl Game {
                                 .iter()
                                 .any(|space| space.id == *id && !space.refill.is_empty())
                         }),
+                    accumulating_good: if card == CardId::RubenesqueWoman {
+                        context.action_space.as_ref().and_then(|id| {
+                            self.state.spaces.iter().find(|space| space.id == *id)
+                                .filter(|space| space.refill.len() == 1)
+                                .and_then(|space| space.refill.keys().next().copied())
+                        })
+                    } else {
+                        None
+                    },
                     can_pay_willow_wood: card == CardId::CutWillows
                         && context.target() == Some(Target::GoodsPay)
                         && self
@@ -8441,6 +8450,7 @@ impl Game {
                                         village_school_offer: None,
                                         village_school_funds_ability: false,
                                         from_accumulation_space: false,
+                                        accumulating_good: None,
                                         can_pay_willow_wood: false,
                                         divertible_pile: self.divertible_pile(binding.owner(), binding.card()),
                                         disaster_dues_due: self.disaster_dues_due(binding.owner(), binding.card(), &frame.context),
@@ -28661,6 +28671,43 @@ mod tests {
     }
 
     #[test]
+    fn fl_rubenesque_woman_rewards_only_the_second_placement_and_adds_feeding() {
+        let card = CardId::RubenesqueWoman;
+        let mut game = fixture(0, [vec![card], vec![], vec![], vec![], vec![]]);
+        activate(&mut game, 0, card);
+        game.state.players[0].workers.push(None);
+        game.state.players[0].inventory.clear();
+        assert_eq!((game.feeding_required(0), game.feeding_required(1)), (7, 4));
+        for (worker, (space, good, quantity)) in [
+            ("forest", Good::Wood, 3),
+            ("clay_pit", Good::Clay, 2),
+            ("fishing", Good::Food, 1),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            game.state.current_player = Some(0);
+            apply(
+                &mut game,
+                Command::Place {
+                    player: 0,
+                    worker,
+                    space: space.into(),
+                },
+            );
+            if worker == 1 {
+                let key = extra_card_play_offer(&mut game, card);
+                apply(&mut game, Command::ChooseEffect { player: 0, key });
+            }
+            finish_retention_take(&mut game);
+            assert_eq!(game.state.players[0].inventory[&good], quantity);
+        }
+        assert_eq!(game.state.lifecycle_trace.iter().filter(|event| event.boundary.is_none()
+            && matches!(&event.result, Some(LifecycleResult::AbilityReceipt { source, goods: received, .. })
+                if source.card() == card && *received == goods(&[(Good::Clay, 1)]))).count(), 1);
+    }
+
+    #[test]
     fn fl_wild_boar_hunt_adds_even_boars_and_limits_only_other_players() {
         let card = CardId::WildBoarHunt;
         let mut game = fixture(
@@ -38352,6 +38399,7 @@ mod record_regression_tests {
                 .placement
                 .unwrap(),
             WorkerPlacementFact {
+                work_placement_ordinal: std::num::NonZeroU32::new(2),
                 worker: WorkerRef::Family { index: 1 },
                 last_person: true
             },

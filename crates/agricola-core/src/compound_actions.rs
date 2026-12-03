@@ -33,6 +33,8 @@ pub struct ActionUseFact {
 #[serde(deny_unknown_fields)]
 pub struct WorkerPlacementFact {
     pub worker: WorkerRef,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub work_placement_ordinal: Option<std::num::NonZeroU32>,
     pub last_person: bool,
 }
 
