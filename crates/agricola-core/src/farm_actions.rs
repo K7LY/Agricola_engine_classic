@@ -2056,6 +2056,7 @@ impl Game {
                     .map_or(0, |spaces| spaces.len() as u32),
             )
             .saturating_sub(self.held_virtuous_fences(player))
+            .saturating_sub(self.fencing_master_pieces(player))
             .saturating_sub(u32::from(
                 self.state.card_table.fence_marker(player).is_some(),
             ))
@@ -2067,12 +2068,30 @@ impl Game {
             .rule_source(player, CardId::FenceDealer)
             .is_some()
     }
+    fn full_fences_action(grant: Option<&cards::GrantedAction>) -> bool {
+        grant.is_none_or(|grant| {
+            matches!(
+                grant.base_action(),
+                cards::GrantedAction::Fence | cards::GrantedAction::FenceAfterAction
+            )
+        })
+    }
+
+    fn fencing_master_credit(&self, player: usize, grant: Option<&cards::GrantedAction>) -> u32 {
+        if Self::full_fences_action(grant) {
+            self.fencing_master_pieces(player)
+        } else {
+            0
+        }
+    }
+
     pub(crate) fn available_fence_builds(
         &self,
         player: usize,
         grant: Option<&cards::GrantedAction>,
     ) -> u32 {
-        let pieces = self.available_fence_pieces(player, grant);
+        let pieces =
+            self.available_fence_pieces(player, grant) + self.fencing_master_credit(player, grant);
         if self.fence_dealer_active(player) {
             let farm = &self.state.players[player].farm;
             let built = farm.fences().len() as u32 + farm.hops_fence_count();
@@ -2198,7 +2217,9 @@ impl Game {
         (minimum..=self.available_fence_builds(player, grant).min(maximum))
             .rev()
             .find(|&new| {
-                let base = delivery.unwrap_or(if mini { 4 } else { discount }).min(new);
+                let base = (delivery.unwrap_or(if mini { 4 } else { discount })
+                    + self.fencing_master_credit(player, grant))
+                .min(new);
                 let payment = cards::fence_payment(
                     new,
                     base,
@@ -2431,7 +2452,7 @@ impl Game {
         };
         let payment = cards::fence_payment(
             edges.len() as u32,
-            free_base,
+            free_base + self.fencing_master_credit(player, grant),
             bonus.map_or(0, |(_, amount)| amount),
             sawhorse_existing,
             self.fence_dealer_active(player),
@@ -4188,6 +4209,11 @@ impl Game {
                             )],
                             pending.action_cause(),
                         )?;
+                    }
+                    if Self::full_fences_action(pending.granted_action.as_ref())
+                        && let FarmPlan::Fence { edges } = &fact.plan
+                    {
+                        self.use_fencing_master_pieces(pending.player, edges.len() as u32);
                     }
                     self.state.players[pending.player].farm = after.clone();
                     if let FarmPlan::Build { rooms, .. } = &fact.plan {

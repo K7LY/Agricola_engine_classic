@@ -1397,6 +1397,7 @@ pub enum AbilityEffect {
     StoreDistinctMarker {
         good: Good,
     },
+    ReserveFencePieces,
     HoldStablePiece,
     StorePersonalBuildingResource,
     StorehouseStock {
@@ -4383,7 +4384,9 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
         | CardId::MarriageCounselor
         | CardId::WoundedVeteran => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::ShelterInTheField => (CardKind::MinorImprovement, Inventory::new(), 0, 1),
-        CardId::CatLover | CardId::Miser => (CardKind::Occupation, Inventory::new(), 0, 0),
+        CardId::CatLover | CardId::Miser | CardId::FencingMaster => {
+            (CardKind::Occupation, Inventory::new(), 0, 0)
+        }
         CardId::WitchesDanceGround => (CardKind::MinorImprovement, Inventory::new(), 0, 0),
         CardId::MasterCarpenter => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::MeetingPost => (CardKind::MinorImprovement, Inventory::new(), 0, 1),
@@ -11772,6 +11775,14 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
                 d.abilities.push(give_back);
             }
         }
+        CardId::FencingMaster => {
+            for selector in [Selector::OwnerSourcePlay, Selector::OwnerOccupationPlay] {
+                let mut hold = ability(Target::CardPlay, selector, vec![]);
+                hold.execution = Execution::Optional;
+                hold.effect = AbilityEffect::ReserveFencePieces;
+                d.abilities.push(hold);
+            }
+        }
         CardId::CatLover => d.modifiers.push(Modifier::CatLoverRoomDiscount),
         CardId::Miser => d.modifiers.push(Modifier::MiserRoomDiscount),
         CardId::WitchesDanceGround => {
@@ -16863,6 +16874,7 @@ pub enum Effect {
         source: CardId,
         good: Good,
     },
+    ReserveFencePieces,
     HoldStablePiece {
         source: CardId,
     },
@@ -22045,6 +22057,7 @@ pub fn trigger_effect(
                 resources,
             }
         }
+        AbilityEffect::ReserveFencePieces => Effect::ReserveFencePieces,
         AbilityEffect::HoldStablePiece => Effect::HoldStablePiece { source: id },
         AbilityEffect::StoreDistinctMarker { good } => {
             if ctx

@@ -23,6 +23,9 @@ pub enum CardAnimalHolding {
     StoredGoods {
         goods: Inventory,
     },
+    HeldFences {
+        count: std::num::NonZeroU8,
+    },
     HeldStables {
         count: std::num::NonZeroU8,
     },
@@ -41,6 +44,9 @@ pub struct CardAnimalState {
 pub enum CardAnimalMovement {
     ReturnRoundFence {
         space: String,
+    },
+    ReserveFencePieces {
+        amount: u32,
     },
     HoldStablePiece,
     StoreDistinctMarker {
@@ -110,6 +116,69 @@ pub(crate) fn free_converted_ranges(
     free
 }
 impl Game {
+    pub(crate) fn fencing_master_pieces(&self, player: usize) -> u32 {
+        let Some(source) = self
+            .state
+            .card_table
+            .rule_source(player, CardId::FencingMaster)
+        else {
+            return 0;
+        };
+        self.state
+            .card_animal_states
+            .iter()
+            .find_map(|state| match state.holding {
+                CardAnimalHolding::HeldFences { count } if state.source == source => {
+                    Some(u32::from(count.get()))
+                }
+                _ => None,
+            })
+            .unwrap_or(0)
+    }
+
+    pub(crate) fn fencing_master_reserve_limit(&self, player: usize) -> u32 {
+        let occupation_plays = self
+            .state
+            .card_table
+            .successful_plays()
+            .filter(|play| {
+                play.owner == player
+                    && cards::metadata(play.card).kind == cards::CardKind::Occupation
+            })
+            .take(4)
+            .count();
+        self.available_fence_pieces(player, None)
+            .min(if occupation_plays >= 4 { 1 } else { 2 })
+    }
+
+    pub(crate) fn use_fencing_master_pieces(&mut self, player: usize, built: u32) {
+        let Some(source) = self
+            .state
+            .card_table
+            .rule_source(player, CardId::FencingMaster)
+        else {
+            return;
+        };
+        let Some(index) = self
+            .state
+            .card_animal_states
+            .iter()
+            .position(|state| state.source == source)
+        else {
+            return;
+        };
+        let CardAnimalHolding::HeldFences { count } = self.state.card_animal_states[index].holding
+        else {
+            return;
+        };
+        let remaining = count.get().saturating_sub(built.min(15) as u8);
+        if let Some(count) = std::num::NonZeroU8::new(remaining) {
+            self.state.card_animal_states[index].holding = CardAnimalHolding::HeldFences { count };
+        } else {
+            self.state.card_animal_states.remove(index);
+        }
+    }
+
     pub(crate) fn converted_animal_redemption(&self, player: usize) -> Option<u32> {
         let source = self
             .state
@@ -356,6 +425,16 @@ impl Game {
             .get(usize::from(ability_index))
             .ok_or_else(invalid)?;
         let holding = match (movement, &ability.effect) {
+            (
+                CardAnimalMovement::ReserveFencePieces { amount },
+                cards::AbilityEffect::ReserveFencePieces,
+            ) if *amount > 0 && *amount <= self.fencing_master_reserve_limit(player) => {
+                let count = self.fencing_master_pieces(player) + amount;
+                CardAnimalHolding::HeldFences {
+                    count: std::num::NonZeroU8::new(u8::try_from(count).map_err(|_| invalid())?)
+                        .ok_or_else(invalid)?,
+                }
+            }
             (CardAnimalMovement::HoldStablePiece, cards::AbilityEffect::HoldStablePiece) => {
                 let frame = self.state.timing_frames.last().ok_or_else(invalid)?;
                 if !matches!(

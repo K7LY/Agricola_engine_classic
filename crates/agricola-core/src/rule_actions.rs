@@ -42,6 +42,9 @@ pub enum PhaseGuestDestination {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum EffectOption {
+    ReserveFencePieces {
+        amount: u32,
+    },
     HoldBackpacker {
         worker: WorkerRef,
     },
@@ -235,6 +238,9 @@ pub enum EffectOption {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum TimingEffect {
+    ReserveFencePieces {
+        maximum: u32,
+    },
     Footman {
         resume: bool,
     },
@@ -6411,6 +6417,7 @@ impl Game {
                             .next()
                             .is_some()
                     }),
+                    Effect::ReserveFencePieces => self.fencing_master_reserve_limit(owner) > 0,
                     Effect::HoldStablePiece { .. } => {
                         self.available_stable_pieces(owner, &self.state.players[owner].farm, None)
                             > 0
@@ -8853,6 +8860,9 @@ impl Game {
                     Effect::StorePersonalBuildingResource { resources, .. } => {
                         TimingEffect::StorePersonalBuildingResource { resources }
                     }
+                    Effect::ReserveFencePieces => TimingEffect::ReserveFencePieces {
+                        maximum: self.fencing_master_reserve_limit(candidate.owner),
+                    },
                     Effect::HoldStablePiece { .. } => TimingEffect::HoldStablePiece,
                     Effect::StoreDistinctMarker { good, .. } => {
                         TimingEffect::StoreDistinctMarker { good }
@@ -12561,6 +12571,19 @@ impl Game {
                     None,
                 )
             }
+            (Effect::ReserveFencePieces, Some(EffectOption::ReserveFencePieces { amount }))
+                if *amount > 0 && *amount <= self.fencing_master_reserve_limit(player) =>
+            {
+                (
+                    vec![],
+                    None,
+                    None,
+                    Some(TimingChildEffect::CardAnimals {
+                        movement: CardAnimalMovement::ReserveFencePieces { amount: *amount },
+                    }),
+                    None,
+                )
+            }
             (Effect::HoldStablePiece { .. }, None) => (
                 vec![],
                 None,
@@ -14465,6 +14488,9 @@ impl Game {
                         movement: CardAnimalMovement::StoreDistinctMarker { .. },
                     } => "card-marker-store",
                     TimingChildEffect::CardAnimals {
+                        movement: CardAnimalMovement::ReserveFencePieces { .. },
+                    } => "fence-piece-reserve",
+                    TimingChildEffect::CardAnimals {
                         movement: CardAnimalMovement::ReturnRoundFence { .. },
                     } => "round-card-fence-return",
                     TimingChildEffect::CardAnimals {
@@ -16327,6 +16353,13 @@ impl Game {
                             option: EffectOption::FarmCardMovement { movement },
                         }
                     }))
+                }
+                TimingEffect::ReserveFencePieces { maximum } => {
+                    actions.extend((1..=*maximum).map(|amount| Command::ChooseEffectOption {
+                        player: timing.player,
+                        key: choice.key,
+                        option: EffectOption::ReserveFencePieces { amount },
+                    }));
                 }
                 TimingEffect::StoreConvertedAnimals { maximum, .. } => {
                     actions.extend((1..=*maximum).map(|amount| Command::ChooseEffectOption {
@@ -31833,6 +31866,100 @@ mod tests {
         assert!(game.timing_observation().is_none());
         assert_eq!(game.state.card_table.occupation_count(0).unwrap(), 3);
     }
+    #[test]
+    fn fr_fencing_master_reserves_physical_pieces_and_spends_them_on_regular_fences() {
+        let master = CardId::FencingMaster;
+        let mut game = fixture(
+            0,
+            [
+                vec![
+                    master,
+                    CardId::Woodcutter,
+                    CardId::Stonecutter,
+                    CardId::Cook,
+                ],
+                vec![],
+                vec![],
+                vec![],
+                vec![],
+            ],
+        );
+        activate(&mut game, 0, CardId::Woodcutter);
+        activate(&mut game, 0, CardId::Stonecutter);
+        for (worker, space, card, amount) in [
+            (0, "occupation", master, 2),
+            (1, "p5_occupation_or_family_growth", CardId::Cook, 1),
+        ] {
+            game.state.current_player = Some(0);
+            apply(
+                &mut game,
+                Command::Place {
+                    player: 0,
+                    worker,
+                    space: space.into(),
+                },
+            );
+            extra_card_play_select(&mut game, card);
+            let key = extra_card_play_offer(&mut game, master);
+            assert!(
+                game.timing_observation()
+                    .unwrap()
+                    .choices
+                    .iter()
+                    .any(|choice| {
+                        choice.effect == (TimingEffect::ReserveFencePieces { maximum: amount })
+                    })
+            );
+            let choose = |amount| Command::ChooseEffectOption {
+                player: 0,
+                key,
+                option: EffectOption::ReserveFencePieces { amount },
+            };
+            assert!(game.legal_actions().contains(&choose(amount)));
+            assert!(!game.legal_actions().contains(&choose(amount + 1)));
+            apply(&mut game, choose(amount));
+            finish_retention_take(&mut game);
+        }
+        assert_eq!(game.fencing_master_pieces(0), 3);
+        assert_eq!(game.available_fence_pieces(0, None), 12);
+        assert_eq!(
+            game.available_fence_builds(0, Some(&cards::GrantedAction::FenceSingleSpaceOnly)),
+            12
+        );
+        assert_eq!(game.available_fence_builds(0, None), 15);
+
+        game.state.players[0].inventory = goods(&[(Good::Wood, 1)]);
+        crate::schedule_round_space_for_test(&mut game, "fences");
+        game.state.current_player = Some(0);
+        game.state.players[0].workers[0] = None;
+        begin_retention_take(&mut game, "fences");
+        let mut edges = farm::CellId::new(2, 0).unwrap().edges().to_vec();
+        edges.sort_unstable();
+        until(&mut game, |game| {
+            game.legal_actions().iter().any(|action| {
+                matches!(
+                    action, Command::ChooseFarm { plan: farm::FarmPlan::Fence { edges: actual }, .. }
+                        if actual == &edges
+                )
+            })
+        });
+        let fence = game
+            .legal_actions()
+            .into_iter()
+            .find(|action| {
+                matches!(
+                    action, Command::ChooseFarm { plan: farm::FarmPlan::Fence { edges: actual }, .. }
+                        if actual == &edges
+                )
+            })
+            .unwrap();
+        apply(&mut game, fence);
+        finish_retention_take(&mut game);
+        assert_eq!(game.state.players[0].farm.fences().len(), 4);
+        assert!(game.state.players[0].inventory.is_empty());
+        assert_eq!(game.fencing_master_pieces(0), 0);
+    }
+
     #[test]
     fn pi_pest_exterminator_returns_physical_fences_once_per_round_card() {
         let card = CardId::PestExterminator;
