@@ -23615,6 +23615,68 @@ mod tests {
     }
 
     #[test]
+    fn sheep_herder_builds_one_free_stable_and_preserves_cow_bell_housing() {
+        use crate::farm::{Animal, AnimalPen, AnimalPlacement};
+        let card = CardId::SheepHerder;
+        let bell = CardId::CowBell;
+        let mut game = fixture(0, [vec![card, bell], vec![], vec![], vec![], vec![]]);
+        activate(&mut game, 0, bell);
+        game.state.players[0].inventory.remove(&Good::Wood);
+        apply(
+            &mut game,
+            Command::Place {
+                player: 0,
+                worker: 0,
+                space: "occupation".into(),
+            },
+        );
+        extra_card_play_select(&mut game, card);
+        let key = extra_card_play_offer(&mut game, card);
+        apply(&mut game, Command::ChooseEffect { player: 0, key });
+        until(&mut game, |game| {
+            game.legal_actions()
+                .iter()
+                .any(|action| matches!(action, Command::ChooseFarm { .. }))
+        });
+        let stable = farm::CellId::new(2, 1).unwrap();
+        let build = game.legal_actions().into_iter().find(|action| matches!(action,
+            Command::ChooseFarm { plan: farm::FarmPlan::Build { rooms, stables }, .. } if rooms.is_empty() && *stables == [stable])).unwrap();
+        apply(&mut game, build);
+        finish_retention_take(&mut game);
+        let farm = &game.state.players[0].farm;
+        assert_eq!(farm.stables(), [stable].into_iter().collect());
+        assert!(!game.state.players[0].inventory.contains_key(&Good::Wood));
+        let cells = farm.empty_cells();
+        let space = |index: usize, animal, count| AnimalPlacement {
+            pen: AnimalPen::FarmCell { cell: cells[index] },
+            animal,
+            count,
+        };
+        let capacities = game.effective_animal_capacities(0);
+        let split = [space(0, Animal::Sheep, 1), space(1, Animal::Sheep, 1)];
+        assert!(crate::livestock::validate_animal_layout(&capacities, &split).is_err());
+        let mut grouped = [
+            space(0, Animal::Sheep, 2),
+            space(0, Animal::Cattle, 2),
+            space(1, Animal::Cattle, 2),
+            space(2, Animal::Cattle, 1),
+        ];
+        assert!(crate::livestock::validate_animal_layout(&capacities, &grouped).is_err());
+        assert!(crate::livestock::validate_animal_layout(&capacities, &grouped[..3]).is_ok());
+        grouped[0].count = 3;
+        assert!(crate::livestock::validate_animal_layout(&capacities, &grouped[..3]).is_err());
+        let stock = goods(&[(Good::Sheep, 3), (Good::Cattle, 5)]);
+        let housing = crate::livestock::recommend_housing(&capacities, &stock).unwrap();
+        assert!(housing.released.is_empty());
+        assert_eq!(
+            crate::livestock::validate_animal_layout(&capacities, &housing.placements).unwrap(),
+            stock
+        );
+        let both = cards::animal_capacities(farm, &[card, bell, CardId::Sheepdog]).unwrap();
+        assert!(crate::livestock::validate_animal_layout(&both, &split).is_ok());
+    }
+
+    #[test]
     fn monastic_vows_receives_food_and_begging_before_a_real_temporary_guest_action() {
         let vow = CardId::MonasticVows;
         let earring = CardId::GoldenEarring;

@@ -2305,6 +2305,26 @@ pub fn animal_capacities(
             }
         }
     }
+    if owned_cards.contains(&CardId::SheepHerder) && !owned_cards.contains(&CardId::Sheepdog) {
+        for cell in farm.empty_cells() {
+            let pen = AnimalPen::FarmCell { cell };
+            if let Some(existing) = capacities.iter_mut().find(|capacity| capacity.pen == pen) {
+                let shared = existing.shared_species_capacity();
+                existing.capacities[0] = existing.capacities[0].max(2);
+                existing.sharing = AnimalSharing::Mixed {
+                    shared_capacity: existing.capacities.iter().sum(),
+                };
+                existing.constraint = Some(AnimalCapacityConstraint::OneSheepHerderCell { shared });
+            } else {
+                capacities.push(AnimalCapacity {
+                    pen,
+                    capacities: [2, 0, 0],
+                    sharing: AnimalSharing::SingleSpecies,
+                    constraint: Some(AnimalCapacityConstraint::OneSheepHerderCell { shared: None }),
+                });
+            }
+        }
+    }
     if owned_cards.contains(&CardId::Cowboy) {
         capacities.extend(farm.empty_cells().into_iter().map(|cell| AnimalCapacity {
             pen: AnimalPen::CowboyCell { cell },
@@ -4196,7 +4216,7 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
         ),
         CardId::Stockpile => (CardKind::MinorImprovement, goods(&[(Wood, 5)]), 0, 1),
         CardId::EarlyGrain => (CardKind::MinorImprovement, Inventory::new(), 0, 0),
-        CardId::ConArtist => (CardKind::Occupation, Inventory::new(), 0, 0),
+        CardId::ConArtist | CardId::SheepHerder => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::Employer => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::Canal => (CardKind::MinorImprovement, Inventory::new(), 2, 0),
         CardId::Bottles => (CardKind::MinorImprovement, Inventory::new(), 0, 4),
@@ -6849,6 +6869,15 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
                 },
             });
         }
+        CardId::SheepHerder => d.abilities.push(granted_action_ability(
+            Target::CardPlay,
+            Boundary::After,
+            Selector::OwnerSourcePlay,
+            Condition::Always,
+            GrantedAction::BuildStable {
+                cost: Inventory::new(),
+            },
+        )),
         CardId::Sheepdog => d.modifiers.extend([
             Modifier::FarmCellAnimalPen {
                 rule: FarmCellAnimalPenRule::UnusedCells {

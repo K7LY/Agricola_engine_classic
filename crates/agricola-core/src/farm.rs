@@ -483,6 +483,14 @@ pub enum AnimalSharing {
     SingleSpecies,
     Mixed { shared_capacity: u32 },
 }
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SharedAnimalCapacity {
+    pub source: crate::cards::CardId,
+    pub animal: Animal,
+    pub maximum: u32,
+}
+
 /// A capacity increase whose use is shared across the complete layout.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
@@ -495,6 +503,26 @@ pub enum AnimalCapacityConstraint {
         animal: Animal,
         maximum: u32,
     },
+    OneSheepHerderCell {
+        shared: Option<SharedAnimalCapacity>,
+    },
+}
+impl AnimalCapacityConstraint {
+    pub(crate) fn shared_species_capacity(self) -> Option<SharedAnimalCapacity> {
+        match self {
+            Self::SharedSpeciesCapacity {
+                source,
+                animal,
+                maximum,
+            } => Some(SharedAnimalCapacity {
+                source,
+                animal,
+                maximum,
+            }),
+            Self::OneSheepHerderCell { shared } => shared,
+            Self::OneUnfencedStable { .. } => None,
+        }
+    }
 }
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AnimalCapacity {
@@ -513,7 +541,20 @@ impl AnimalCapacity {
                 .iter()
                 .zip(ordinary_capacities)
                 .any(|(&count, ordinary)| count > ordinary),
-            Some(AnimalCapacityConstraint::SharedSpeciesCapacity { .. }) | None => false,
+            _ => false,
+        }
+    }
+    pub(crate) fn shared_species_capacity(&self) -> Option<SharedAnimalCapacity> {
+        self.constraint
+            .and_then(AnimalCapacityConstraint::shared_species_capacity)
+    }
+    pub(crate) fn sheep_herder_cell(&self) -> Option<CellId> {
+        match (self.pen, self.constraint) {
+            (
+                AnimalPen::FarmCell { cell },
+                Some(AnimalCapacityConstraint::OneSheepHerderCell { .. }),
+            ) => Some(cell),
+            _ => None,
         }
     }
     pub fn capacity_for(&self, animal: Animal) -> u32 {
