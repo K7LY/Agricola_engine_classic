@@ -1972,7 +1972,7 @@ pub enum EndScoreRule {
     },
     FieldMinimum {
         ordinary_minimum: u32,
-        conflicting_cards: [CardId; 11],
+        conflicting_cards: [CardId; 12],
         conflicting_minimum: u32,
         points: u32,
     },
@@ -4607,6 +4607,7 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
             (CardKind::MinorImprovement, goods(&[(Stone, 1)]), 0, 1)
         }
         CardId::Grotto => (CardKind::MinorImprovement, Inventory::new(), 2, 0),
+        CardId::ThreshingMachinePlow => (CardKind::MinorImprovement, goods(&[(Wood, 1)]), 0, 0),
         CardId::March => (CardKind::MinorImprovement, Inventory::new(), 0, 0),
         CardId::Heatwave => (CardKind::MinorImprovement, goods(&[(Stone, 1)]), 0, 0),
         CardId::GroundPickaxePlow => (CardKind::MinorImprovement, goods(&[(Wood, 1)]), 0, 0),
@@ -7268,6 +7269,7 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
                     CardId::StumpJumpPlow,
                     CardId::SteelPlow,
                     CardId::GroundPickaxePlow,
+                    CardId::ThreshingMachinePlow,
                 ],
                 conflicting_minimum: 6,
                 points: 2,
@@ -7754,14 +7756,16 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
         | CardId::Harrow
         | CardId::SwingPlough
         | CardId::SteelPlow
-        | CardId::CrookedPlough => d.modifiers.push(Modifier::PlowUpgrade {
+        | CardId::CrookedPlough
+        | CardId::ThreshingMachinePlow => d.modifiers.push(Modifier::PlowUpgrade {
             rule: crate::ploughs::PlowUpgradeRule {
                 maximum_fields: match id {
                     CardId::SteelPlow => 4,
                     CardId::RidingPlough
                     | CardId::TurnwrestPlow
                     | CardId::SwingPlough
-                    | CardId::CrookedPlough => 3,
+                    | CardId::CrookedPlough
+                    | CardId::ThreshingMachinePlow => 3,
                     _ => 2,
                 },
                 maximum_uses: Some(
@@ -7776,7 +7780,10 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
                 ),
                 allowed_spaces: if matches!(
                     id,
-                    CardId::MoldboardPlough | CardId::SwingPlough | CardId::CrookedPlough
+                    CardId::MoldboardPlough
+                        | CardId::SwingPlough
+                        | CardId::CrookedPlough
+                        | CardId::ThreshingMachinePlow
                 ) {
                     crate::ploughs::PlowSpaces::PlowField
                 } else {

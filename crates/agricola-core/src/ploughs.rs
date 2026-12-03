@@ -54,6 +54,10 @@ fn upgrade(card: CardId) -> Option<PlowUpgradeRule> {
             _ => None,
         })
 }
+fn center_three() -> [CellId; 3] {
+    [1, 2, 3].map(|x| CellId::new(x, 1).expect("physical interior farm cell"))
+}
+
 fn invalid(message: &str) -> RuleError {
     RuleError::InvalidFarmPlan(message.into())
 }
@@ -172,11 +176,21 @@ impl Game {
             .into_iter()
             .filter(|(_, rule)| rule.allowed_spaces.allows(space))
             .flat_map(|(source, rule)| {
-                card_plow_plans(
-                    &self.state.players[player].farm,
-                    PlowSource::Card { card: source.card },
-                    rule.maximum_fields as usize,
-                )
+                let farm = &self.state.players[player].farm;
+                let plough = PlowSource::Card { card: source.card };
+                if source.card == CardId::ThreshingMachinePlow {
+                    let plan = FarmPlan::Plow {
+                        source: plough,
+                        cells: center_three().to_vec(),
+                    };
+                    return farm
+                        .plan(plan.clone())
+                        .is_ok()
+                        .then_some(plan)
+                        .into_iter()
+                        .collect();
+                }
+                card_plow_plans(farm, plough, rule.maximum_fields as usize)
             })
             .collect()
     }
@@ -204,6 +218,14 @@ impl Game {
                     .ok_or_else(|| invalid("plough is unowned or exhausted"))?;
                 if !rule.allowed_spaces.allows(space) {
                     return Err(invalid("plough does not allow this action space"));
+                }
+                if *card == CardId::ThreshingMachinePlow
+                    && (cells.len() != 3
+                        || !center_three().into_iter().all(|cell| cells.contains(&cell)))
+                {
+                    return Err(invalid(
+                        "Threshing Machine Plow requires the three interior cells",
+                    ));
                 }
                 if cells.is_empty() || cells.len() > rule.maximum_fields as usize {
                     return Err(invalid("plough field maximum exceeded"));

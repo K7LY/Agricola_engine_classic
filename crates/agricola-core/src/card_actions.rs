@@ -8646,6 +8646,52 @@ mod tests {
     }
 
     #[test]
+    fn fr_threshing_machine_plow_uses_exact_interior_geometry_once() {
+        let card = CardId::ThreshingMachinePlow;
+        let mut game = fixture();
+        game.state.card_table =
+            CardTable::new([vec![card], vec![], vec![], vec![], vec![]]).unwrap();
+        game.state.players[0].inventory = goods(&[(Good::Wood, 1)]);
+        setup_owned(&mut game, card);
+        let center = [1, 2, 3].map(|x| CellId::new(x, 1).unwrap());
+        let plan = FarmPlan::Plow {
+            source: crate::PlowSource::Card { card },
+            cells: center.to_vec(),
+        };
+        assert_eq!(game.upgraded_plow_plans(0, "plow_field"), [plan.clone()]);
+        assert!(game.upgraded_plow_plans(0, "plow_and_sow").is_empty());
+        apply(
+            &mut game,
+            Command::Place {
+                player: 0,
+                worker: 0,
+                space: "plow_field".into(),
+            },
+        );
+        let choice = Command::ChooseFarm {
+            player: 0,
+            plan,
+            room_costs: vec![],
+            renovation_cost: None,
+            decline_hedge_keeper: false,
+            wood_substitution: None,
+            wood_carver: None,
+            construction_payment: None,
+        };
+        run_until(&mut game, |g| g.legal_actions().contains(&choice));
+        apply(&mut game, choice);
+        run_until(&mut game, |g| {
+            g.state.pending.is_none() && g.state.lifecycle.is_empty()
+        });
+        assert!(
+            center
+                .into_iter()
+                .all(|cell| game.state.players[0].farm.fields().contains(&cell))
+        );
+        assert!(game.upgraded_plow_plans(0, "plow_field").is_empty());
+    }
+
+    #[test]
     fn fr_march_returns_two_different_animals_and_plows_exactly_two_fields() {
         let mut game = fixture();
         let card = CardId::March;
