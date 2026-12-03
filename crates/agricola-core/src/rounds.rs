@@ -1980,6 +1980,27 @@ impl LifecycleStep {
 }
 
 impl Game {
+    fn sailboat_purchase_terms(
+        &self,
+        player: usize,
+        source: &AbilityReceiptSource,
+    ) -> Option<(Inventory, Inventory)> {
+        if !self.harvest_field_purchase_active(player, source, Boundary::Start) {
+            return None;
+        }
+        let stock = self.stored_materials(source.source)?;
+        let index = usize::from(source.key.ability_index()?);
+        let cards::AbilityEffect::BuySailboatStack { stack } = cards::card(source.card())
+            .ok()?
+            .abilities
+            .get(index)?
+            .effect
+        else {
+            return None;
+        };
+        cards::sailboat_stack_terms(stock, stack)
+    }
+
     fn animal_breeder_purchase_terms(
         &self,
         player: usize,
@@ -2021,7 +2042,7 @@ impl Game {
         animals: &Inventory,
     ) -> Result<Inventory, RuleError> {
         if source.card() == CardId::AnimalBuyer {
-            if !self.harvest_animal_purchase_active(player, source) {
+            if !self.harvest_field_purchase_active(player, source, Boundary::End) {
                 return Err(RuleError::InvalidDecision(
                     "animal purchase requires the owner's field phase".into(),
                 ));
@@ -2085,7 +2106,7 @@ impl Game {
         Some(animals)
     }
 
-    fn animal_purchase_payment_unconsumed(
+    fn ability_purchase_payment_unconsumed(
         &self,
         player: usize,
         source: &AbilityReceiptSource,
@@ -5840,6 +5861,15 @@ impl Game {
                     CardId::Workaholic => Some(
                         self.workaholic_materials(player, source.source).as_ref() == Some(&goods),
                     ),
+                    CardId::SailboatConstructor => {
+                        Some(self.sailboat_purchase_terms(player, &source).is_some_and(
+                            |(cost, stack)| {
+                                stack == goods
+                                    && self
+                                        .ability_purchase_payment_unconsumed(player, &source, &cost)
+                            },
+                        ))
+                    }
                     CardId::GoodFriend => Some(
                         self.good_friend_materials(source.source, source.trigger_event_id)
                             .contains(&goods),
@@ -5902,7 +5932,7 @@ impl Game {
                                 && expected_source == &source
                                 && expected_goods == &goods
                         )
-                        || !self.animal_purchase_payment_unconsumed(player, &source, &cost)
+                        || !self.ability_purchase_payment_unconsumed(player, &source, &cost)
                     {
                         return Err(RuleError::InvalidDecision(
                             "animal purchase requires its unconsumed payment".into(),
@@ -6449,6 +6479,15 @@ impl Game {
                             "animal purchase payment differs from its selected price".into(),
                         ));
                     }
+                }
+                if source.card() == CardId::SailboatConstructor
+                    && self
+                        .sailboat_purchase_terms(player, &source)
+                        .is_none_or(|(price, _)| price != goods)
+                {
+                    return Err(RuleError::InvalidDecision(
+                        "sailboat stack payment changed".into(),
+                    ));
                 }
                 if source.card() == CardId::WetNurse
                     && !self.state.pending.as_ref().is_some_and(|pending| {

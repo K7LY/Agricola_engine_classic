@@ -1450,6 +1450,9 @@ pub enum AbilityEffect {
     ReceiveStrollerMaterial,
     ClaimWorkaholicMaterials,
     CollectGoodFriendMaterial,
+    BuySailboatStack {
+        stack: usize,
+    },
     TakeOrderedCardGoods {
         top_first: &'static [(Good, u32)],
         after_depleted: Option<(Good, u32)>,
@@ -3891,6 +3894,31 @@ pub(crate) const SIXTH_SENSE_GOODS: [Good; 6] = [
     Good::Stone,
 ];
 
+const SAILBOAT_STACKS: [&[(Good, u32)]; 4] = [
+    &[(Good::Wood, 3)],
+    &[(Good::Clay, 3)],
+    &[(Good::Stone, 2)],
+    &[(Good::Grain, 1), (Good::Vegetable, 1)],
+];
+
+pub(crate) fn sailboat_stack_terms(
+    stock: &Inventory,
+    index: usize,
+) -> Option<(Inventory, Inventory)> {
+    let fits = |stack: &[(Good, u32)]| {
+        stack
+            .iter()
+            .all(|(good, count)| stock.get(good) >= Some(count))
+    };
+    let stack = SAILBOAT_STACKS
+        .get(index)
+        .copied()
+        .filter(|stack| fits(stack))?;
+    let remaining = SAILBOAT_STACKS.iter().filter(|&&stack| fits(stack)).count();
+    let price = 2 + (SAILBOAT_STACKS.len() - remaining) as u32;
+    Some((goods(&[(Good::Food, price)]), goods(stack)))
+}
+
 fn goods(entries: &[(Good, u32)]) -> Inventory {
     entries.iter().copied().collect()
 }
@@ -5128,7 +5156,8 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
         | CardId::Stroller
         | CardId::Harvester
         | CardId::Workaholic
-        | CardId::GoodFriend => (CardKind::Occupation, Inventory::new(), 0, 0),
+        | CardId::GoodFriend
+        | CardId::SailboatConstructor => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::DoveHunter
         | CardId::HeadOfTheRevolution
         | CardId::ParquetSetter
@@ -6590,6 +6619,15 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
                 cost: Inventory::new(),
             },
         )),
+        CardId::SailboatConstructor => {
+            for stack in 0..SAILBOAT_STACKS.len() {
+                let mut purchase = ability(Target::HarvestField, Selector::Owner, vec![]);
+                purchase.trigger.boundary = Boundary::Start;
+                purchase.execution = Execution::Optional;
+                purchase.effect = AbilityEffect::BuySailboatStack { stack };
+                d.abilities.push(purchase);
+            }
+        }
         CardId::GoodFriend => {
             let mut claim = ability(Target::CardPlay, Selector::OtherPlayer, vec![]);
             claim.execution = Execution::Optional;
@@ -17141,6 +17179,15 @@ pub fn on_play_with_facts(
                 .collect(),
         }]);
     }
+    if id == CardId::SailboatConstructor {
+        return Ok(vec![Effect::ReserveConstructionMaterials {
+            source: id,
+            goods: SAILBOAT_STACKS
+                .iter()
+                .flat_map(|stack| stack.iter().copied())
+                .collect(),
+        }]);
+    }
     if id == CardId::GoodFriend {
         return Ok(vec![Effect::ReserveConstructionMaterials {
             source: id,
@@ -20841,6 +20888,32 @@ pub fn trigger_effect(
                     cost,
                     goods: withdrawal,
                 }
+            }
+        }
+        AbilityEffect::BuySailboatStack { stack } => {
+            let Some((cost, goods)) = ctx
+                .card_facts
+                .stored_card_goods
+                .and_then(|stock| sailboat_stack_terms(stock, stack))
+            else {
+                return Ok(None);
+            };
+            if affordable(ctx.owner_inventory, &cost).is_err()
+                || goods.iter().any(|(good, &count)| {
+                    ctx.owner_inventory
+                        .get(good)
+                        .copied()
+                        .unwrap_or(0)
+                        .checked_add(count)
+                        .is_none()
+                })
+            {
+                return Ok(None);
+            }
+            Effect::PayThenReceive {
+                source: id,
+                cost,
+                goods,
             }
         }
         AbilityEffect::CollectGoodFriendMaterial => {

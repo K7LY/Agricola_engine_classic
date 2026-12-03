@@ -3989,16 +3989,17 @@ impl Game {
             })
     }
 
-    pub(crate) fn harvest_animal_purchase_active(
+    pub(crate) fn harvest_field_purchase_active(
         &self,
         owner: usize,
         source: &AbilityReceiptSource,
+        boundary: Boundary,
     ) -> bool {
         self.ability_payment_active(owner, source)
             && self.state.timing_frames.last().is_some_and(|frame| {
                 let context = &frame.context;
                 context.target() == Some(Target::HarvestField)
-                    && context.boundary == Boundary::End
+                    && context.boundary == boundary
                     && context.actor.is_none_or(|actor| actor == owner)
                     && self.harvest_participates(owner, &context.operation)
             })
@@ -14048,7 +14049,8 @@ impl Game {
                             cards::AbilityEffect::BuyCardStock { .. }
                             | cards::AbilityEffect::ReceiveStrollerMaterial
                             | cards::AbilityEffect::ClaimWorkaholicMaterials
-                            | cards::AbilityEffect::CollectGoodFriendMaterial => true,
+                            | cards::AbilityEffect::CollectGoodFriendMaterial
+                            | cards::AbilityEffect::BuySailboatStack { .. } => true,
                             cards::AbilityEffect::TakeOrderedCardGoods { top_first, .. } => {
                                 self.source_uses(binding.source.use_key()) as usize
                                     <= top_first.len()
@@ -30882,6 +30884,92 @@ mod tests {
             before_stone + 1
         );
         assert_eq!(game.stored_materials(source).unwrap()[&Good::Stone], 1);
+    }
+
+    #[test]
+    fn fr_sailboat_constructor_buys_disjoint_stacks_at_escalating_prices_in_one_harvest() {
+        let card = CardId::SailboatConstructor;
+        let mut game = fixture(0, [vec![card], vec![], vec![], vec![], vec![]]);
+        game.state.round = 4;
+        game.state.players[0].inventory.insert(Good::Food, 10);
+        apply(
+            &mut game,
+            Command::Place {
+                player: 0,
+                worker: 0,
+                space: "occupation".into(),
+            },
+        );
+        extra_card_play_select(&mut game, card);
+        finish_retention_take(&mut game);
+        let source = game.state.card_table.rule_source(0, card).unwrap();
+        assert_eq!(game.stored_materials(source).unwrap().len(), 5);
+
+        game.state.phase = Phase::WorkPhaseComplete;
+        game.state.current_player = None;
+        let before = game.state.players[0].inventory.clone();
+        apply(&mut game, Command::Advance);
+        let crop_stack = goods(&[(Good::Grain, 1), (Good::Vegetable, 1)]);
+        let stone_stack = goods(&[(Good::Stone, 2)]);
+        let select = |game: &mut Game, price, stack| {
+            let expected = TimingEffect::PayThenReceive {
+                cost: goods(&[(Good::Food, price)]),
+                goods: stack,
+            };
+            until(game, |game| {
+                game.timing_observation().is_some_and(|timing| {
+                    timing
+                        .choices
+                        .iter()
+                        .any(|choice| choice.source_card == card && choice.effect == expected)
+                })
+            });
+            let key = game
+                .timing_observation()
+                .unwrap()
+                .choices
+                .iter()
+                .find(|choice| choice.source_card == card && choice.effect == expected)
+                .unwrap()
+                .key;
+            apply(game, Command::ChooseEffect { player: 0, key });
+        };
+        select(&mut game, 2, crop_stack);
+        select(&mut game, 3, stone_stack);
+        until(&mut game, |game| {
+            game.timing_observation().is_some_and(|timing| {
+                timing
+                    .choices
+                    .iter()
+                    .any(|choice| choice.source_card == card)
+            })
+        });
+        let inventory = &game.state.players[0].inventory;
+        assert_eq!(inventory[&Good::Food], before[&Good::Food] - 5);
+        assert_eq!(
+            inventory[&Good::Grain],
+            before.get(&Good::Grain).copied().unwrap_or(0) + 1
+        );
+        assert_eq!(
+            inventory[&Good::Vegetable],
+            before.get(&Good::Vegetable).copied().unwrap_or(0) + 1
+        );
+        assert_eq!(
+            inventory[&Good::Stone],
+            before.get(&Good::Stone).copied().unwrap_or(0) + 2
+        );
+        assert_eq!(
+            game.stored_materials(source),
+            Some(&goods(&[(Good::Wood, 3), (Good::Clay, 3)]))
+        );
+        let remaining = game
+            .timing_observation()
+            .unwrap()
+            .choices
+            .iter()
+            .filter(|choice| choice.source_card == card)
+            .count();
+        assert_eq!(remaining, 2);
     }
 
     #[test]
