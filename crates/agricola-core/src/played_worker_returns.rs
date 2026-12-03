@@ -12,25 +12,47 @@ pub struct PlayedWorkerReturn {
     pub work_turn_event_id: u64,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum FamilyAbsence {
+    Traveling {
+        source: CardPlayHistory,
+        return_round: u8,
+    },
+}
+
 impl Game {
     fn playing_family_return(
         &self,
         source: CardPlayHistory,
         pending: &Pending,
     ) -> Option<PlayedWorkerReturn> {
-        if source.card != CardId::Bagpiper
+        if !matches!(source.card, CardId::Bagpiper | CardId::Discoverer)
             || pending.player != source.owner
             || pending.card_event_id != Some(source.event_id)
             || pending.card_play.as_ref()?.card() != source.card
-            || pending.granted_action.is_some()
-            || !(matches!(
-                pending.space.as_str(),
-                "occupation" | "p5_occupation_or_family_growth"
-            ) && self.state.spaces.iter().any(|space| {
-                space.id == pending.space && space.source == action_spaces::ActionSpaceSource::Board
-            }) || self
-                .additional_space_occupation_fee(&pending.space)
-                .is_some())
+        {
+            return None;
+        }
+        let pending = if source.card == CardId::Discoverer {
+            pending.worker_action()?
+        } else {
+            if pending.granted_action.is_some()
+                || !(matches!(
+                    pending.space.as_str(),
+                    "occupation" | "p5_occupation_or_family_growth"
+                ) && self.state.spaces.iter().any(|space| {
+                    space.id == pending.space
+                        && space.source == action_spaces::ActionSpaceSource::Board
+                }) || self
+                    .additional_space_occupation_fee(&pending.space)
+                    .is_some())
+            {
+                return None;
+            }
+            pending
+        };
+        if pending.player != source.owner
             || pending.action_cause()
                 != Some(ActionUseCause {
                     player: source.owner,
@@ -112,7 +134,13 @@ impl Game {
         let Some(returned) = self.playing_family_return(source, pending) else {
             return Ok(());
         };
-        let operation = self.operation("worker-return", Some(source.event_id))?;
+        let traveling = source.card == CardId::Discoverer;
+        let target = if traveling {
+            "worker-travel"
+        } else {
+            "worker-return"
+        };
+        let operation = self.operation(target, Some(source.event_id))?;
         let mut steps = std::collections::VecDeque::new();
         Self::queue_operation(
             &mut steps,
@@ -120,15 +148,23 @@ impl Game {
             self.state.round,
             &operation,
             Some(source.owner),
-            LifecycleEffect::ReturnPlayingWorker {
-                returned: returned.clone(),
+            if traveling {
+                LifecycleEffect::SendDiscovererWorker {
+                    traveler: returned.clone(),
+                }
+            } else {
+                LifecycleEffect::ReturnPlayingWorker {
+                    returned: returned.clone(),
+                }
             },
         );
         for step in &mut steps {
             step.event.action_cause = pending.action_cause();
-            step.event.subject = Some(LifecycleSubject::PlayingWorkerReturn {
-                returned: returned.clone(),
-            });
+            if !traveling {
+                step.event.subject = Some(LifecycleSubject::PlayingWorkerReturn {
+                    returned: returned.clone(),
+                });
+            }
         }
         steps.append(&mut self.state.lifecycle);
         self.state.lifecycle = steps;
@@ -191,6 +227,147 @@ impl Game {
         *self.state.players[source.owner]
             .person_location_mut(returned.worker)
             .expect("validated acting family") = None;
+        Ok(())
+    }
+
+    pub(crate) fn send_discoverer_worker(
+        &mut self,
+        traveler: &PlayedWorkerReturn,
+    ) -> Result<u8, RuleError> {
+        let source = traveler.source;
+        let WorkerRef::Family { index } = traveler.worker else {
+            return Err(RuleError::InvalidDecision(
+                "only a family member can travel".into(),
+            ));
+        };
+        if source.card != CardId::Discoverer || source.round != self.state.round {
+            return Err(RuleError::InvalidDecision(
+                "family travel source changed".into(),
+            ));
+        }
+        self.return_playing_worker(traveler)?;
+        let return_round = source.round + 3;
+        self.state.players[source.owner].family_absences.insert(
+            index,
+            FamilyAbsence::Traveling {
+                source,
+                return_round,
+            },
+        );
+        Ok(return_round)
+    }
+
+    pub(crate) fn validate_family_absences(&self, player: usize) -> Result<(), RuleError> {
+        let actor = &self.state.players[player];
+        for (&index, absence) in &actor.family_absences {
+            let FamilyAbsence::Traveling {
+                source,
+                return_round,
+            } = *absence;
+            if !matches!(actor.workers.get(index), Some(None))
+                || actor.newborns.contains(&index)
+                || source.card != CardId::Discoverer
+                || source.owner != player
+                || source.round.checked_add(3) != Some(return_round)
+                || return_round < self.state.round
+                || !self
+                    .state
+                    .card_table
+                    .successful_plays()
+                    .any(|played| played == source)
+            {
+                return Err(RuleError::InvalidSnapshot(
+                    "family absence does not match a committed travel".into(),
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    pub(crate) fn queue_discoverer_returns(
+        &mut self,
+        queue: &mut std::collections::VecDeque<rounds::LifecycleStep>,
+        round: &OperationRef,
+    ) -> Result<(), RuleError> {
+        let mut returns = Vec::new();
+        for offset in 0..PLAYER_COUNT {
+            let player = (self.state.round_starting_player + offset) % PLAYER_COUNT;
+            for (
+                &worker,
+                &FamilyAbsence::Traveling {
+                    source,
+                    return_round,
+                },
+            ) in &self.state.players[player].family_absences
+            {
+                if return_round == self.state.round {
+                    returns.push((source, worker));
+                }
+            }
+        }
+        for (source, worker) in returns {
+            let arrival = self.operation("worker-return", Some(round.event_id))?;
+            Self::queue_operation(
+                queue,
+                Phase::RoundStart,
+                self.state.round,
+                &arrival,
+                Some(source.owner),
+                LifecycleEffect::ReturnDiscovererWorker { source, worker },
+            );
+        }
+        Ok(())
+    }
+
+    pub(crate) fn return_discoverer_worker(
+        &mut self,
+        source: CardPlayHistory,
+        worker: usize,
+        operation: &OperationRef,
+    ) -> Result<(), RuleError> {
+        let presence = self.state.players[source.owner]
+            .family_absences
+            .get(&worker);
+        if presence
+            != Some(&FamilyAbsence::Traveling {
+                source,
+                return_round: self.state.round,
+            })
+            || !self
+                .state
+                .card_table
+                .successful_plays()
+                .any(|played| played == source)
+        {
+            return Err(RuleError::InvalidDecision(
+                "family traveler is not due to return".into(),
+            ));
+        }
+        self.state.players[source.owner]
+            .family_absences
+            .remove(&worker);
+        self.queue_card_receipts(
+            source.card,
+            source.event_id,
+            operation.event_id,
+            vec![(
+                source.owner,
+                goods(&[(Good::Food, 2), (Good::Vegetable, 1)]),
+            )],
+            None,
+        )?;
+        let points = self.operation("card-points", Some(operation.event_id))?;
+        self.state.lifecycle.push_front(rounds::LifecycleStep::new(
+            Phase::RoundStart,
+            self.state.round,
+            &points,
+            None,
+            Some(source.owner),
+            LifecycleEffect::AwardCardPoints {
+                source,
+                bonus_points: 1,
+            },
+        ));
         Ok(())
     }
 
@@ -268,9 +445,12 @@ impl Game {
                 continue;
             }
             let identity = match &event.result {
-                Some(LifecycleResult::PlayingWorkerReturn { returned })
-                    if returned.source.owner == player =>
-                {
+                Some(
+                    LifecycleResult::PlayingWorkerReturn { returned }
+                    | LifecycleResult::DiscovererDeparture {
+                        traveler: returned, ..
+                    },
+                ) if returned.source.owner == player => {
                     self.worker_identity(player, returned.worker)
                 }
                 Some(LifecycleResult::CardWorkerPlacement { source, person, .. })

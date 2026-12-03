@@ -406,7 +406,7 @@ impl Game {
                         && !player.farm.is_pasture_cell(cell)
                 })
                 .count() as u32,
-            family_members: player.workers.len() as u32,
+            family_members: player.family_count() as u32,
             vacant_family_rooms: player
                 .farm
                 .family_room_count()
@@ -2587,7 +2587,8 @@ impl Game {
                                 pending.action_cause(),
                             )?;
                         }
-                        cards::Effect::ReturnPlayingFamily { source } => {
+                        cards::Effect::ReturnPlayingFamily { source }
+                        | cards::Effect::SendPlayingFamily { source } => {
                             let source = self.state.card_table.successful_plays()
                                 .find(|play| play.card == source && play.owner == pending.player
                                     && play.event_id == source_activation_event_id)

@@ -3564,7 +3564,8 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
         | CardId::FlyingHousewife
         | CardId::IceSkateSharpener
         | CardId::GlassesMaker
-        | CardId::HomoLudens => (CardKind::Occupation, Inventory::new(), 0, 0),
+        | CardId::HomoLudens
+        | CardId::Discoverer => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::ClearCutting => (CardKind::MinorImprovement, goods(&[(Wood, 1)]), 1, 0),
         CardId::DebrisDealer => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::HillFarmer
@@ -10065,6 +10066,7 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
         | CardId::MiniPasture
         | CardId::Lover
         | CardId::Bagpiper
+        | CardId::Discoverer
         | CardId::ParForceHunting
         | CardId::Schoolhouse
         | CardId::Businesswoman => {}
@@ -12750,6 +12752,9 @@ pub enum Effect {
     ReturnPlayingFamily {
         source: CardId,
     },
+    SendPlayingFamily {
+        source: CardId,
+    },
     DrawGovernorOccupations,
     ReturnPriceMarker {
         source: CardId,
@@ -13248,6 +13253,9 @@ pub fn on_play_with_facts(
             source: id,
             maximum: 3,
         }]);
+    }
+    if id == CardId::Discoverer {
+        return Ok(vec![Effect::SendPlayingFamily { source: id }]);
     }
     if id == CardId::Bagpiper {
         return Ok(vec![

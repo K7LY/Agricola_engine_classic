@@ -2821,7 +2821,7 @@ impl Game {
                             owner,
                             &self.state.players[owner].inventory,
                             self.card_farm_facts(owner),
-                            self.state.players[owner].workers.len() as u32,
+                            self.state.players[owner].family_count() as u32,
                             cards::TriggerFacts {
                                 owner_card_supply_food: 0,
                                 bountiful_harvest: None,
@@ -4035,7 +4035,7 @@ impl Game {
                 owner,
                 &self.state.players[owner].inventory,
                 self.card_farm_facts(owner),
-                u32::try_from(self.state.players[owner].workers.len())
+                u32::try_from(self.state.players[owner].family_count())
                     .expect("family count fits in u32"),
                 cards::TriggerFacts {
                     owner,
@@ -4939,7 +4939,7 @@ impl Game {
                 owner,
                 inventory,
                 self.card_farm_facts(owner),
-                u32::try_from(self.state.players[owner].workers.len())
+                u32::try_from(self.state.players[owner].family_count())
                     .expect("a player cannot have more family members than u32"),
                 cards::TriggerFacts {
                     card_worker_source: if matches!(card, CardId::CanalBoatman | CardId::Collector)
@@ -6180,7 +6180,7 @@ impl Game {
                 owner,
                 &self.state.players[owner].inventory,
                 self.card_farm_facts(owner),
-                u32::try_from(self.state.players[owner].workers.len())
+                u32::try_from(self.state.players[owner].family_count())
                     .expect("a player cannot have more family members than u32"),
                 cards::TriggerFacts {
                     round_card_players,
@@ -7346,7 +7346,7 @@ impl Game {
                                     &self.state.players[binding.owner()].inventory,
                                     self.card_farm_facts(binding.owner()),
                                     u32::try_from(
-                                        self.state.players[binding.owner()].workers.len(),
+                                        self.state.players[binding.owner()].family_count(),
                                     )
                                     .expect("a player cannot have more family members than u32"),
                                     cards::TriggerFacts {
@@ -24662,6 +24662,75 @@ mod tests {
                     .as_ref()
                     .is_some_and(|operation| operation.target == "crop-sow")
         }));
+    }
+
+    #[test]
+    fn discoverer_reserves_the_playing_person_and_returns_to_the_same_family_slot() {
+        let card = CardId::Discoverer;
+        let mut game = fixture(0, [vec![card], vec![], vec![], vec![], vec![]]);
+        apply(
+            &mut game,
+            Command::Place {
+                player: 0,
+                worker: 0,
+                space: "occupation".into(),
+            },
+        );
+        let play = Command::ChooseCard {
+            player: 0,
+            card,
+            cost: CostChoice::Resources,
+        };
+        until(&mut game, |game| game.legal_actions().contains(&play));
+        apply(&mut game, play);
+        finish_retention_take(&mut game);
+        assert!(matches!(
+            game.worker_availability(0, 0).unwrap(),
+            crate::worker_availability::WorkerAvailability::Traveling { return_round: 4 }
+        ));
+        assert!(game.space_occupants("occupation").is_empty());
+        assert_eq!(game.card_farm_facts(0).family_members, 1);
+        assert_eq!(game.free_family_pieces(0), 3);
+        assert_eq!(game.individual_feeding_requirements(0).len(), 1);
+        let before = game.state.players[0].inventory.clone();
+        let mut restored: Game =
+            serde_json::from_value(serde_json::to_value(&game).unwrap()).unwrap();
+        assert_eq!(
+            restored.state.players[0].family_absences,
+            game.state.players[0].family_absences
+        );
+        let game = &mut restored;
+        game.state.players[0].workers.push(None);
+        assert_eq!(game.card_farm_facts(0).vacant_family_rooms, 0);
+        assert_eq!(game.free_family_pieces(0), 2);
+
+        game.state.round = 3;
+        game.state.phase = Phase::WorkPhaseComplete;
+        game.state.current_player = None;
+        until(game, |game| {
+            game.state.round == 4
+                && game.state.phase == Phase::Work
+                && game.state.lifecycle.is_empty()
+        });
+        assert!(game.worker_availability(0, 0).unwrap().is_available());
+        assert_eq!(game.card_farm_facts(0).family_members, 3);
+        assert_eq!(game.free_family_pieces(0), 2);
+        assert_eq!(
+            game.state.players[0].inventory[&Good::Food],
+            before[&Good::Food] + 2
+        );
+        assert_eq!(
+            game.state.players[0].inventory.get(&Good::Vegetable),
+            Some(&1)
+        );
+        assert_eq!(
+            crate::earned_points::earned_card_points(
+                &game.state.trace,
+                &game.state.lifecycle_trace,
+                0
+            ),
+            1
+        );
     }
 
     #[test]

@@ -2,7 +2,7 @@
 //!
 //! This is deliberately not a complete Agricola engine. Unsupported action
 //! branches remain visible and reject execution. The trace exposes extension
-//! points. Ten majors and 663 handcards execute through explicit effects;
+//! points. Ten majors and 664 handcards execute through explicit effects;
 //! the remaining physical cards are dealt but reject unsupported play.
 
 use serde::{Deserialize, Serialize};
@@ -44,6 +44,7 @@ mod opportunist;
 mod personal_returns;
 pub use personal_returns::PersonalReturnDomain;
 mod played_worker_returns;
+pub use played_worker_returns::FamilyAbsence;
 mod random_occupation;
 pub mod veterinarian;
 #[cfg(test)]
@@ -1355,6 +1356,8 @@ pub struct Player {
     /// Board locations; successful card-placement bodies separately qualify placed families.
     /// Newborn indexes cannot act until next round.
     pub workers: Vec<Option<String>>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub family_absences: BTreeMap<usize, FamilyAbsence>,
     pub newborns: BTreeSet<usize>,
     pub guest_workers: Vec<GuestWorker>,
     pub reed_hut_resident: Option<ReedHutResident>,
@@ -2096,6 +2099,7 @@ impl Game {
                 id,
                 inventory: goods(&[(Good::Food, if id == starting_player { 2 } else { 3 })]),
                 workers: vec![None; WORKERS_PER_PLAYER],
+                family_absences: BTreeMap::new(),
                 farm: Farm::new(),
                 raspberries: None,
                 card_crops: CardCropState::default(),
@@ -4044,6 +4048,7 @@ impl Game {
     pub fn validate(&self) -> Result<(), RuleError> {
         let legacy = rules_revision::is_legacy_revision(self.rules_revision.as_deref())?;
         for (player, actor) in self.state.players.iter().enumerate() {
+            self.validate_family_absences(player)?;
             if let Some(patch) = &actor.raspberries {
                 patch.validate(self, player)?;
             }

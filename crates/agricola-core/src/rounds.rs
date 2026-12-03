@@ -189,6 +189,14 @@ pub enum LifecycleResult {
     PlayingWorkerReturn {
         returned: crate::played_worker_returns::PlayedWorkerReturn,
     },
+    DiscovererDeparture {
+        traveler: crate::played_worker_returns::PlayedWorkerReturn,
+        return_round: u8,
+    },
+    DiscovererArrival {
+        source: crate::card_table::CardPlayHistory,
+        worker: usize,
+    },
     GovernorDraw {
         count: usize,
     },
@@ -1064,6 +1072,13 @@ pub(crate) enum LifecycleEffect {
     },
     ReturnPlayingWorker {
         returned: crate::played_worker_returns::PlayedWorkerReturn,
+    },
+    SendDiscovererWorker {
+        traveler: crate::played_worker_returns::PlayedWorkerReturn,
+    },
+    ReturnDiscovererWorker {
+        source: crate::card_table::CardPlayHistory,
+        worker: usize,
     },
     DrawGovernorOccupations {
         player: usize,
@@ -1972,7 +1987,7 @@ impl Game {
             destinations.push(FamilyGrowthDestination::Supply);
         }
         if matches!(person, Some(WorkerRef::Family { index })
-            if index < actor.workers.len() && !actor.newborns.contains(&index))
+            if actor.family_present(index) && !actor.newborns.contains(&index))
             && self.reed_hut_resident_active(player)
             && count - 1 <= unused
         {
@@ -2280,6 +2295,7 @@ impl Game {
                 .person_on_card(pending.player, WorkerRef::ReedHut)
                 .is_some();
         let actor = &mut self.state.players[pending.player];
+        let before_family = actor.family_count();
         let newborn_worker = actor.workers.len();
         let newborn_workers: Vec<_> = (newborn_worker..newborn_worker + count as usize).collect();
         let admission = if destination == FamilyGrowthDestination::ReedHutResident {
@@ -2308,8 +2324,8 @@ impl Game {
         }
         pending.family_result = Some(FamilyGrowthFact {
             reed_hut_admission: admission,
-            before_count: newborn_worker,
-            after_count: newborn_worker + count as usize,
+            before_count: before_family,
+            after_count: before_family + count as usize,
             newborn_workers,
             origin,
             requires_room: room_rule.requires_room() && room_quota > u32::from(source.is_some()),
@@ -3094,6 +3110,7 @@ impl Game {
             LifecycleEffect::PlanLateSleepChoices,
         ));
         Self::queue_boundary(&mut queue, Phase::RoundStart, r, &round, Boundary::Start);
+        self.queue_discoverer_returns(&mut queue, &round)?;
         self.queue_golem_round_fuel(&mut queue, &round)?;
         if let Some(source) = self.neutrality_source(r) {
             let points = self.operation("bonus-points", Some(round.event_id))?;
@@ -3105,7 +3122,7 @@ impl Game {
                 Some(source.owner),
                 LifecycleEffect::AwardCardPoints {
                     source,
-                    bonus_points: self.state.players[source.owner].workers.len() as u32,
+                    bonus_points: self.state.players[source.owner].family_count() as u32,
                 },
             ));
         }
@@ -5297,6 +5314,24 @@ impl Game {
                 )?);
             }
             LifecycleEffect::None => {}
+            LifecycleEffect::SendDiscovererWorker { traveler } => {
+                if step.event.operation.parent_event_id != Some(traveler.source.event_id)
+                    || step.event.actor != Some(traveler.source.owner)
+                {
+                    return Err(RuleError::InvalidDecision(
+                        "family journey no longer matches its card play".into(),
+                    ));
+                }
+                let return_round = self.send_discoverer_worker(&traveler)?;
+                step.event.result = Some(LifecycleResult::DiscovererDeparture {
+                    traveler,
+                    return_round,
+                });
+            }
+            LifecycleEffect::ReturnDiscovererWorker { source, worker } => {
+                self.return_discoverer_worker(source, worker, &step.event.operation)?;
+                step.event.result = Some(LifecycleResult::DiscovererArrival { source, worker });
+            }
             LifecycleEffect::ReturnPlayingWorker { returned } => {
                 if step.event.operation.target != "worker-return"
                     || step.event.operation.parent_event_id != Some(returned.source.event_id)
@@ -7457,7 +7492,7 @@ impl Game {
             .iter()
             .enumerate()
             .map(|(player, state)| cards::ScorePlayerContext {
-                family_members: state.workers.len() as u32,
+                family_members: state.family_count() as u32,
                 external_crops: {
                     let mut goods = state.card_crops.goods();
                     add_goods(&mut goods, &self.stored_crop_goods(player));
@@ -7492,7 +7527,7 @@ impl Game {
                 farm.unused_cells +=
                     self.paid_unused_cells(player_index)
                         .min(farm.unused_cells.unsigned_abs()) as i32;
-                let family = player.workers.len() as i32 * 3;
+                let family = player.family_count() as i32 * 3;
                 let begging = -(player.begging as i32) * 3;
                 let animals =
                     crate::animal_actions::score_animals(&counted_inventories[player_index]);
