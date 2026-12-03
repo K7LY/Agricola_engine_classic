@@ -5274,6 +5274,15 @@ impl Game {
                     actual_card_payment: tax_window
                         .then(|| self.completed_card_payment(operation_event_id))
                         .flatten(),
+                    owner_unused_people_at_home: if card == CardId::NeedleworkTeacher
+                        && context.action_space.as_deref() == Some("starting_player")
+                        && context.target() == Some(Target::ActionUse)
+                        && context.boundary == Boundary::After
+                    {
+                        self.unused_people_at_home(owner)
+                    } else {
+                        0
+                    },
                     largest_action_space_goods: if card == CardId::RiverPort
                         && context.target() == Some(Target::WorkPhase)
                         && context.boundary == Boundary::Start
@@ -7733,6 +7742,7 @@ impl Game {
                                             .then(|| self.completed_card_payment(frame.context.operation.event_id))
                                             .flatten(),
                                         largest_action_space_goods: vec![],
+                                        owner_unused_people_at_home: 0,
                                         first_paid_resource_claim: (binding.card() == CardId::TaxCollector
                                             && frame.context.tax_collector_window(binding.owner()))
                                             .then(|| self.first_paid_resource_claim(binding.source, frame.context.operation.event_id))
@@ -21538,6 +21548,54 @@ mod tests {
         assert!(game.state.players[0].inventory.is_empty());
         assert_eq!(game.state.card_table.occupation_count(0).unwrap(), 0);
         assert!(game.state.card_table.hand(1).unwrap().contains(&card));
+    }
+
+    #[test]
+    fn needlework_teacher_counts_unused_people_after_taking_starting_player() {
+        let card = CardId::NeedleworkTeacher;
+        let mut initial = fixture(0, [vec![card], vec![], vec![], vec![], vec![]]);
+        activate(&mut initial, 0, card);
+        let initial_food = initial.state.players[0].inventory[&Good::Food];
+        for (actor, guest, earned) in [(0, false, 0), (0, true, 2), (1, false, 2)] {
+            let mut game = initial.clone();
+            game.state.current_player = Some(actor);
+            if guest {
+                game.state.players[0].guest_workers.push(GuestWorker {
+                    timing: worker_availability::GuestPlacementTiming::Ordinary,
+                    use_decision: worker_availability::GuestUseDecision::Accepted,
+                    round: game.state.round,
+                    space: None,
+                });
+            }
+            apply(
+                &mut game,
+                Command::Place {
+                    player: actor,
+                    worker: 0,
+                    space: "starting_player".into(),
+                },
+            );
+            until(&mut game, |g| {
+                g.state.lifecycle.is_empty()
+                    && g.state
+                        .pending
+                        .as_ref()
+                        .is_some_and(|p| p.stage == Stage::ActionChoice)
+            });
+            apply(&mut game, Command::FinishAction { player: actor });
+            for _ in 0..40 {
+                if game.state.pending.is_none() && game.state.lifecycle.is_empty() {
+                    break;
+                }
+                let command = game.recommend().expect("Starting Player continuation");
+                apply(&mut game, command);
+            }
+            assert!(game.state.pending.is_none());
+            assert_eq!(
+                game.state.players[0].inventory[&Good::Food],
+                initial_food + earned
+            );
+        }
     }
 
     #[test]

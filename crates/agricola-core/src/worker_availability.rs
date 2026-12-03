@@ -579,6 +579,39 @@ impl Game {
         matches!(worker, WorkerRef::Guest { index }
             if self.state.players[player].guest_workers[index].timing == GuestPlacementTiming::AfterOrdinaryPeople)
     }
+    pub(crate) fn unused_people_at_home(&self, player: usize) -> usize {
+        let actor = &self.state.players[player];
+        actor
+            .people()
+            .into_iter()
+            .filter(|&worker| {
+                let present = match worker {
+                    WorkerRef::Family { index } => !actor.newborns.contains(&index),
+                    WorkerRef::Guest { index } => {
+                        let guest = &actor.guest_workers[index];
+                        guest.is_active_in_round(self.state.round)
+                            && guest.use_decision != GuestUseDecision::Declined
+                    }
+                    WorkerRef::ReedHut => false,
+                };
+                present
+                    && actor.person_location(worker).is_some_and(Option::is_none)
+                    && self.person_on_card(player, worker).is_none()
+                    && !self.state.trace[self.state.round_context.work_trace_start..]
+                        .iter()
+                        .any(|event| {
+                            event.actor == player
+                                && event.stage == crate::Stage::WorkerPlaceBody
+                                && event
+                                    .action_use
+                                    .as_ref()
+                                    .and_then(|action| action.placement)
+                                    .is_some_and(|placement| placement.worker == worker)
+                        })
+            })
+            .count()
+    }
+
     pub(crate) fn has_remaining_placement_person(&self, player: usize) -> bool {
         self.has_committed_temporary_guest(player)
             || self.state.players[player]
