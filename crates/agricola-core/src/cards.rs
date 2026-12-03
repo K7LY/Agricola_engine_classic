@@ -4307,6 +4307,7 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
         CardId::GardeningTools => (CardKind::MinorImprovement, goods(&[(Wood, 2)]), 0, 0),
         CardId::FenceHelper => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::BuildingTycoon => (CardKind::Occupation, Inventory::new(), 0, 0),
+        CardId::GardenWood => (CardKind::MinorImprovement, goods(&[(Food, 1)]), 0, 0),
         CardId::PlentifulFields => (CardKind::MinorImprovement, Inventory::new(), 0, 0),
         CardId::Field => (CardKind::MinorImprovement, goods(&[(Food, 1)]), 0, 0),
         CardId::Basket => (CardKind::MinorImprovement, goods(&[(Reed, 1)]), 0, 0),
@@ -4648,6 +4649,7 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
                 | CardId::DutchMountain
                 | CardId::Game
                 | CardId::Alms
+                | CardId::GardenWood
                 | CardId::PlentifulFields
                 | CardId::ErrantOven
                 | CardId::Hammer
@@ -10124,6 +10126,7 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
         | CardId::Haystack
         | CardId::StarMeal
         | CardId::Priest
+        | CardId::GardenWood
         | CardId::PlentifulFields
         | CardId::ErrantOven
         | CardId::Hammer
@@ -10720,6 +10723,8 @@ pub struct FarmFacts {
     pub family_members: u32,
     pub vacant_family_rooms: u32,
     pub unused_cells: u32,
+    #[serde(default)]
+    pub unused_house_neighbors: u32,
     /// Physical planted vegetable fields, retained for existing unruled effects.
     pub vegetable_fields: u32,
     /// Card sites with vegetables; added only by source-confirmed prerequisites.
@@ -10756,6 +10761,7 @@ impl Default for FarmFacts {
             family_members: 0,
             vacant_family_rooms: 0,
             unused_cells: 15,
+            unused_house_neighbors: 0,
             vegetable_fields: 0,
             card_vegetable_fields: 0,
             fields: 0,
@@ -13790,6 +13796,9 @@ pub fn on_play_with_facts(
         CardId::Winterer => Some(goods(&[(Good::Grain, 1)])),
         CardId::PotatoHarvester => Some(goods(&[(Good::Food, 3)])),
         CardId::GrainHarvester => Some(goods(&[(Good::Grain, 1)])),
+        CardId::GardenWood if farm.unused_house_neighbors > 0 => {
+            Some(goods(&[(Good::Wood, farm.unused_house_neighbors)]))
+        }
         CardId::PlentifulFields if farm.planted_fields > 0 => {
             Some(goods(&[(Good::Food, farm.planted_fields)]))
         }

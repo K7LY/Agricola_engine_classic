@@ -416,6 +416,7 @@ impl Game {
                 .saturating_sub(player.room_occupant_count())
                 as u32,
             unused_cells: unused_cells.len() as u32,
+            unused_house_neighbors: 0,
             vegetable_fields: player.farm.planted_field_count(farm::Crop::Vegetable),
             card_vegetable_fields: planted_card_fields,
             fields: player.farm.fields().len() as u32,
@@ -487,6 +488,10 @@ impl Game {
     ) {
         if card == CardId::PigWallow {
             farm.pig_wallow_possible = self.pig_wallow_fields(player).next().is_some();
+        }
+        if card == CardId::GardenWood {
+            farm.unused_house_neighbors =
+                self.state.players[player].farm.legal_room_cells().len() as u32;
         }
         if card == CardId::BackDoor {
             farm.back_door_possible = !self.back_door_people(player).is_empty();
@@ -9629,6 +9634,12 @@ mod tests {
     #[test]
     fn passing_improvements_receive_before_moving_to_the_left_hand() {
         for (card, cost, payment, receipt) in [
+            (
+                CardId::GardenWood,
+                CostChoice::Resources,
+                goods(&[(Good::Food, 1)]),
+                goods(&[(Good::Wood, 3)]),
+            ),
             (
                 CardId::MarketStall,
                 CostChoice::Resources,
