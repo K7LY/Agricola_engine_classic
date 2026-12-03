@@ -227,7 +227,15 @@ pub fn legal_housing_plans(capacities: &[AnimalCapacity], owned: &Inventory) -> 
     pens.sort_by_key(|capacity| capacity.pen);
     let remaining = ANIMALS.map(|animal| amount(owned, animal.good()));
     let mut plans = Vec::new();
-    enumerate_housing(&pens, 0, remaining, false, &mut Vec::new(), &mut plans);
+    enumerate_housing(
+        &pens,
+        0,
+        remaining,
+        false,
+        has_single_cell_designations(&pens),
+        &mut Vec::new(),
+        &mut plans,
+    );
     debug_assert!(
         plans
             .iter()
@@ -241,6 +249,7 @@ fn enumerate_housing(
     index: usize,
     remaining: [u32; 3],
     exclusive_used: bool,
+    designated_cells: bool,
     placements: &mut Vec<AnimalPlacement>,
     plans: &mut Vec<HousingPlan>,
 ) {
@@ -264,7 +273,13 @@ fn enumerate_housing(
         }
         let length = placements.len();
         let next = place_assignment(&pens[index], counts, remaining, placements);
-        if !shared_species_capacities_fit(pens, placements) {
+        let allowed = counts == [0; 3]
+            || if designated_cells {
+                validate_animal_layout(pens, placements).is_ok()
+            } else {
+                shared_species_capacities_fit(pens, placements)
+            };
+        if !allowed {
             placements.truncate(length);
             continue;
         }
@@ -273,6 +288,7 @@ fn enumerate_housing(
             index + 1,
             next,
             exclusive_used || consumes,
+            designated_cells,
             placements,
             plans,
         );

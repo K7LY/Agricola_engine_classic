@@ -26944,6 +26944,14 @@ mod tests {
         let capacities = game.effective_animal_capacities(0);
         let split = [space(0, Animal::Sheep, 1), space(1, Animal::Sheep, 1)];
         assert!(crate::livestock::validate_animal_layout(&capacities, &split).is_err());
+        let sheep = goods(&[(Good::Sheep, 2)]);
+        let plans = crate::livestock::legal_housing_plans(&capacities, &sheep);
+        assert!(plans.iter().any(|plan| plan.released.is_empty()));
+        assert!(
+            plans
+                .iter()
+                .all(|plan| crate::livestock::validate_housing(&capacities, &sheep, plan).is_ok())
+        );
         let mut grouped = [
             space(0, Animal::Sheep, 2),
             space(0, Animal::Cattle, 2),
