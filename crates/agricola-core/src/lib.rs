@@ -2,7 +2,7 @@
 //!
 //! This is deliberately not a complete Agricola engine. Unsupported action
 //! branches remain visible and reject execution. The trace exposes extension
-//! points. Ten majors and 985 handcards execute through explicit effects;
+//! points. Ten majors and 987 handcards execute through explicit effects;
 //! the remaining physical cards are dealt but reject unsupported play.
 
 use serde::{Deserialize, Serialize};
@@ -238,6 +238,7 @@ mod virtuous_hero;
 mod wine_closet;
 mod work_turn_skips;
 pub use action_spaces::CardActionSpaceChoice;
+use board_layout::ActionIntersection;
 pub use card_actions::{
     CardObservation, CardPlayFact, CardPlayResult, CardStockObservation, CardStockSelection,
     ConversionUsage, ConversionUsageScope, SelfBeforePaymentSource,
@@ -292,6 +293,7 @@ pub enum ImmediateCardOption {
     StoreKitchenTableFood,
     WinterDeadwood { keep: bool },
     MarkActionSpace { space: String },
+    MarkIntersection { intersection: ActionIntersection },
     DistributeVisitorFood { space: String },
     BackDoorFamily { worker: WorkerRef },
     CarriageBoardPlacement { worker: WorkerRef, space: String },
@@ -1554,6 +1556,8 @@ pub struct Player {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub field_shelter_resident: Option<usize>,
     pub newborns: BTreeSet<usize>,
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    unicycle_roads: BTreeSet<board_layout::ActionRoad>,
     pub guest_workers: Vec<GuestWorker>,
     pub reed_hut_resident: Option<ReedHutResident>,
     pub begging: u32,
@@ -2230,6 +2234,8 @@ pub struct Observation {
     pub players: Vec<Player>,
     pub worker_availability: Vec<Vec<worker_availability::WorkerAvailability>>,
     pub spaces: Vec<ActionSpaceObservation>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub unicycle_roads: Vec<board_layout::UnicycleRoadObservation>,
     pub pending: Option<PendingObservation>,
     pub deferred_action_receipts: Vec<mail_coach::DeferredActionReceipt>,
     pub trace: Vec<TraceEntry>,
@@ -2394,6 +2400,7 @@ impl Game {
                 id,
                 inventory: goods(&[(Good::Food, if id == starting_player { 2 } else { 3 })]),
                 workers: vec![None; WORKERS_PER_PLAYER],
+                unicycle_roads: BTreeSet::new(),
                 family_absences: BTreeMap::new(),
                 backyard_residence: None,
                 field_shelter_resident: None,
@@ -4040,6 +4047,7 @@ impl Game {
             players: self.state.players.clone(),
             worker_availability: self.worker_availability_observations(),
             spaces: self.action_space_observations(),
+            unicycle_roads: self.unicycle_road_observations(),
             pending: self.state.pending.as_ref().map(Pending::observation),
             deferred_action_receipts: self.deferred_action_receipts(),
             trace: self.state.trace.clone(),

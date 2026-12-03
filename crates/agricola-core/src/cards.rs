@@ -655,6 +655,9 @@ pub enum Condition {
     },
     WorkVerticalColumn,
     WorkOrthogonallyAdjacent,
+    WorkMarkedIntersectionCount {
+        count: u8,
+    },
     WorkUsedStableAndFenceSpaces,
     WorkUnusedFarmSpacesDecreased {
         minimum: u32,
@@ -1340,6 +1343,7 @@ pub enum AbilityEffect {
     CollectTravelingFood,
     ClaimActionSpace,
     MoveBadgerMarker,
+    BuildUnicycleRoad,
     AwardEqualSizeLinePoints,
     PlaceRoomMarker {
         material: Good,
@@ -5707,6 +5711,9 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
         CardId::Priest => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::Recluse => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::Necklace => (CardKind::MinorImprovement, goods(&[(Stone, 1)]), 1, 0),
+        CardId::Musketeer | CardId::UnicycleDriver => {
+            (CardKind::Occupation, Inventory::new(), 0, 0)
+        }
         CardId::AnimalWelfarist
         | CardId::DrinkerOfAbsinthe
         | CardId::LemonTrader
@@ -8706,6 +8713,17 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
             a.execution = Execution::Optional;
             a.effect = AbilityEffect::TakeFirstWorkTurn { fee: 1 };
             d.abilities.push(a);
+        }
+        CardId::UnicycleDriver => {
+            let mut road = ability(Target::RoundStartPhase, Selector::Owner, vec![]);
+            road.trigger.boundary = Boundary::End;
+            road.execution = Execution::Optional;
+            road.limit = Limit::OncePerRound;
+            road.effect = AbilityEffect::BuildUnicycleRoad;
+            d.abilities.push(road);
+            d.modifiers.push(Modifier::EndWorkMovement {
+                rule: crate::work_movements::movement_rule(id).expect("movement card"),
+            });
         }
         CardId::Acrobat | CardId::Countryman | CardId::PondWatchman => {
             d.modifiers.push(Modifier::EndWorkMovement {
@@ -12179,6 +12197,14 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
             a.trigger.boundary = Boundary::End;
             a.condition = Condition::WorkOrthogonallyAdjacent;
             d.abilities.push(a);
+        }
+        CardId::Musketeer => {
+            for (count, animal) in [(2, Sheep), (3, Boar), (4, Cattle)] {
+                let mut reward = ability(Target::WorkPhase, Selector::Owner, vec![gain(animal, 1)]);
+                reward.trigger.boundary = Boundary::End;
+                reward.condition = Condition::WorkMarkedIntersectionCount { count };
+                d.abilities.push(reward);
+            }
         }
         CardId::AnimalWelfarist => {
             let mut a = ability(
@@ -17969,9 +17995,11 @@ pub enum Effect {
         source: CardId,
     },
     PlaceBadgerMarker,
+    PlaceMusketeerMarker,
     PlaceFiveRingsMarker,
     DistributeVisitorFood,
     MoveBadgerMarker,
+    BuildUnicycleRoad,
     OfferTableConversion {
         source: CardId,
         input: Inventory,
@@ -18781,6 +18809,9 @@ pub fn on_play_with_facts(
     }
     if id == CardId::Badger {
         return Ok(vec![Effect::PlaceBadgerMarker]);
+    }
+    if id == CardId::Musketeer {
+        return Ok(vec![Effect::PlaceMusketeerMarker]);
     }
     if id == CardId::AbandonedWillow {
         return Ok(vec![Effect::ReturnEmptyField]);
@@ -20529,6 +20560,8 @@ pub struct WorkPhasePlayerFacts {
     pub worked_people: u32,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub on_lowest_occupied_round_space: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub marked_intersection: Option<u8>,
     pub start_unused_farm_spaces: u32,
     pub end_unused_farm_spaces: u32,
     pub built_stable_on_action_space: bool,
@@ -21927,6 +21960,11 @@ pub fn trigger_effect(
         {
             return Ok(None);
         }
+        Condition::WorkMarkedIntersectionCount { count }
+            if !work_player(ctx).is_some_and(|facts| facts.marked_intersection == Some(*count)) =>
+        {
+            return Ok(None);
+        }
         Condition::WorkUsedStableAndFenceSpaces
             if !work_player(ctx).is_some_and(|facts| {
                 facts.built_stable_on_action_space && facts.built_fences_on_action_space
@@ -22063,6 +22101,7 @@ pub fn trigger_effect(
         | Condition::WorkBuildingResourcesGained { .. }
         | Condition::WorkVerticalColumn
         | Condition::WorkOrthogonallyAdjacent
+        | Condition::WorkMarkedIntersectionCount { .. }
         | Condition::WorkUsedStableAndFenceSpaces
         | Condition::WorkUnusedFarmSpacesDecreased { .. }
         | Condition::WorkAccumulationExactly { .. }
@@ -22165,6 +22204,7 @@ pub fn trigger_effect(
         }
         AbilityEffect::HarvestOneField => Effect::HarvestOneField,
         AbilityEffect::MoveBadgerMarker => Effect::MoveBadgerMarker,
+        AbilityEffect::BuildUnicycleRoad => Effect::BuildUnicycleRoad,
         AbilityEffect::HarvestWinterRoom => Effect::HarvestWinterRoom { source: id },
         AbilityEffect::ExtraFieldHarvest => Effect::ExtraFieldHarvest { source: id },
         AbilityEffect::HarvestOtherGrainField => Effect::HarvestOtherGrainField { source: id },
