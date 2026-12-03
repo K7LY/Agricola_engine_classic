@@ -5128,6 +5128,23 @@ impl Game {
             .sum::<u64>() == 1
     }
 
+    fn vegetable_reduction_for_ability(
+        &self,
+        player: usize,
+        card: CardId,
+        ability: Option<&cards::Ability>,
+    ) -> u32 {
+        if card == CardId::Vegetarian || ability.is_some_and(|ability| {
+            matches!(&ability.effect,
+                cards::AbilityEffect::Convert {input, ..} | cards::AbilityEffect::ChooseConversionOutput {input, ..}
+                    if input.contains_key(&Good::Vegetable))
+        }) {
+            self.vegetable_food_reduction(player)
+        } else {
+            0
+        }
+    }
+
     fn bound_card_effect(
         &self,
         card: CardId,
@@ -5267,6 +5284,8 @@ impl Game {
                 u32::try_from(self.state.players[owner].workers.len())
                     .expect("a player cannot have more family members than u32"),
                 cards::TriggerFacts {
+                    vegetable_food_reduction: self
+                        .vegetable_reduction_for_ability(owner, card, ability),
                     owner_card_supply_food: if card == CardId::Pilgrim
                         && context.target() == Some(Target::Round)
                         && context.boundary == Boundary::Start
@@ -6533,6 +6552,15 @@ impl Game {
                 u32::try_from(self.state.players[owner].workers.len())
                     .expect("a player cannot have more family members than u32"),
                 cards::TriggerFacts {
+                    vegetable_food_reduction: if context.actor == Some(owner)
+                        && context
+                            .actual_conversion_input
+                            .contains_key(&Good::Vegetable)
+                    {
+                        self.vegetable_food_reduction(owner)
+                    } else {
+                        0
+                    },
                     owner_card_supply_food: 0,
                     bountiful_harvest: None,
                     occupation_fee_discount_used: self
@@ -7708,6 +7736,7 @@ impl Game {
                                     )
                                     .expect("a player cannot have more family members than u32"),
                                     cards::TriggerFacts {
+                                        vegetable_food_reduction: self.vegetable_reduction_for_ability(binding.owner(), binding.card(), ability),
                                         owner_card_supply_food: 0,
                                         family_took_one_accumulated_building_resource: false,
                                         village_school_offer: None,

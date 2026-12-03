@@ -395,6 +395,7 @@ impl Game {
             unused_cells.contains(&farm::CellId::new(x, 1).expect("center farm coordinate"))
         });
         cards::FarmFacts {
+            begging_cards: 0,
             back_door_possible: false,
             pig_wallow_possible: false,
             remodeling_possible: None,
@@ -490,6 +491,9 @@ impl Game {
         }
         if card == CardId::BackDoor {
             farm.back_door_possible = !self.back_door_people(player).is_empty();
+        }
+        if card == CardId::NoPotato {
+            farm.begging_cards = self.state.players[player].begging;
         }
         if card == CardId::Remodeling {
             farm.remodeling_possible = Some(crate::remodeling::has_remodel_choice(
@@ -3132,9 +3136,22 @@ impl Game {
                         Some(pending.work_turn_event_id),
                     )?;
                 }
+                let bonus_points = cards::play_bonus_points(outcome.quote.card, self.state.round)
+                    .map_err(card_error)?;
+                let current_harvest_started = outcome.quote.card == CardId::NoPotato
+                    && rounds::is_harvest_round(self.state.round)
+                    && self
+                        .state
+                        .lifecycle_trace
+                        .iter()
+                        .rev()
+                        .take_while(|event| event.round == self.state.round)
+                        .any(|event| {
+                            event.operation.target == "harvest"
+                                && event.boundary == Some(Boundary::Start)
+                        });
                 pending.card_result = Some(CardPlayResult {
-                    bonus_points: cards::play_bonus_points(outcome.quote.card, self.state.round)
-                        .map_err(card_error)?,
+                    bonus_points: bonus_points - u32::from(current_harvest_started),
                     original_improvements: self.successful_improvement_fact(pending),
                     card: outcome.quote.card,
                     returned_cards: outcome.quote.return_cards,
@@ -3317,6 +3334,7 @@ impl Game {
             &ConversionContext {
                 inventory: &self.state.players[player].inventory,
                 forbid_animal_to_food: self.vegetarian_animal_food_forbidden(player),
+                vegetable_food_reduction: self.vegetable_food_reduction(player),
                 owner_cards: &owner_cards,
                 cards_in_play: &cards_in_play,
                 target,
@@ -3574,6 +3592,7 @@ impl Game {
             &ConversionContext {
                 inventory: &self.state.players[player].inventory,
                 forbid_animal_to_food: self.vegetarian_animal_food_forbidden(player),
+                vegetable_food_reduction: self.vegetable_food_reduction(player),
                 owner_cards: &owner_cards,
                 cards_in_play: &cards_in_play,
                 target,
@@ -5560,6 +5579,74 @@ mod tests {
                 .iter()
                 .any(|s| s.source.card == pond && s.goods == goods(&[(Good::Food, 3)]))
         );
+    }
+
+    #[test]
+    fn wa_no_potato_counts_begging_and_reduces_each_vegetable_for_the_rest_of_the_game() {
+        let mut game = fixture();
+        game.state.round = 4;
+        let source = CardId::NoPotato;
+        let vegetarian = CardId::Vegetarian;
+        let fireplace = CardId::Fireplace2;
+        game.state.card_table = CardTable::new([
+            vec![source, vegetarian, CardId::Woodcutter],
+            vec![],
+            vec![],
+            vec![],
+            vec![],
+        ])
+        .unwrap();
+        game.state.players[0].inventory = goods(&[(Good::Clay, 2), (Good::Vegetable, 3)]);
+        for card in [vegetarian, CardId::Woodcutter, fireplace] {
+            direct_play(&mut game, 0, card, CostChoice::Resources);
+        }
+        game.state.players[0].begging = 1;
+        assert!(
+            game.card_choices_for_card_at(0, "starting_player", source)
+                .is_empty()
+        );
+        game.state.players[0].begging = 2;
+        acquire_at(&mut game, "starting_player", source, CostChoice::Resources);
+        let baseline = i64::from(cards::card(fireplace).unwrap().printed_points);
+        assert_eq!(game.calculate_outcome().scores[0].cards, baseline + 6);
+        game.state.card_table.discard_owned_card(0, source);
+        assert_eq!(game.calculate_outcome().scores[0].cards, baseline + 6);
+
+        game.state.current_player = Some(0);
+        apply(
+            &mut game,
+            Command::ConvertRaw {
+                player: 0,
+                good: Good::Vegetable,
+                amount: 1,
+            },
+        );
+        run_until(&mut game, |game| game.state.lifecycle.is_empty());
+        assert_eq!(
+            game.state.players[0].inventory,
+            goods(&[(Good::Vegetable, 2), (Good::Food, 1)])
+        );
+        let recipe_index = cards::card(fireplace)
+            .unwrap()
+            .conversions
+            .iter()
+            .position(|recipe| recipe.input_per_unit.contains_key(&Good::Vegetable))
+            .unwrap();
+        let (quote, _, _) = game
+            .card_conversion_quote(0, fireplace, recipe_index, 2)
+            .unwrap();
+        assert_eq!(quote.output, goods(&[(Good::Food, 2)]));
+        apply(
+            &mut game,
+            Command::ConvertCard {
+                player: 0,
+                card: fireplace,
+                recipe_index,
+                units: 2,
+            },
+        );
+        run_until(&mut game, |game| game.state.lifecycle.is_empty());
+        assert_eq!(game.state.players[0].inventory, goods(&[(Good::Food, 5)]));
     }
 
     #[test]

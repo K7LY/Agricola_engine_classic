@@ -113,6 +113,9 @@ pub enum Prerequisite {
     UnusedFarmCells {
         maximum: u32,
     },
+    PlayedCardsIncludingBegging {
+        minimum: u32,
+    },
     MinimumUnusedFarmCells {
         minimum: u32,
     },
@@ -1835,6 +1838,7 @@ pub enum Modifier {
     AdultFamilyGrowthBelowAllOthers,
     ReturnPersonalResources,
     ForbidAnimalToFoodConversion,
+    VegetableFoodReductionUntilGameEnd,
     WoodConstructionSubstitution,
     BibleFeedingDiscount,
     StoredResourceEndBonus {
@@ -3769,6 +3773,7 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
         CardId::IdealLandscape => (CardKind::MinorImprovement, Inventory::new(), 0, -1),
         CardId::CatTongue => (CardKind::MinorImprovement, goods(&[(Food, 1)]), 0, 0),
         CardId::NoSonOfMan => (CardKind::MinorImprovement, Inventory::new(), 1, 0),
+        CardId::NoPotato => (CardKind::MinorImprovement, Inventory::new(), 0, 0),
         CardId::FrankiPile => (CardKind::MinorImprovement, Inventory::new(), 2, 0),
         CardId::BowlerHat => (CardKind::MinorImprovement, goods(&[(Reed, 1)]), 0, 0),
         CardId::SteamEngine => (CardKind::MinorImprovement, goods(&[(Wood, 2)]), 0, 1),
@@ -4649,6 +4654,7 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
             CardId::Hayrick => Prerequisite::Fields { minimum: 1 },
             CardId::IslandsOfPeace => Prerequisite::PhysicalFields { minimum: 2 },
             CardId::IdealLandscape => Prerequisite::MinimumUnusedFarmCells { minimum: 8 },
+            CardId::NoPotato => Prerequisite::PlayedCardsIncludingBegging { minimum: 5 },
             CardId::EdibleRoots => Prerequisite::Fields { minimum: 3 },
             CardId::Haystack => Prerequisite::TotalAnimals { minimum: 6 },
             CardId::StarMeal => Prerequisite::HouseMaterial {
@@ -6734,6 +6740,9 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
             Selector::OwnerVegetableReceiptFromActionOrMinor,
             vec![gain(Grain, 2)],
         )),
+        CardId::NoPotato => d
+            .modifiers
+            .push(Modifier::VegetableFoodReductionUntilGameEnd),
         CardId::NoSonOfMan => {
             let mut placement = ability(Target::CardPlay, Selector::OwnerSourcePlay, vec![]);
             placement.execution = Execution::Optional;
@@ -10889,6 +10898,8 @@ pub struct PlayPlanContext<'a> {
 #[serde(deny_unknown_fields)]
 pub struct FarmFacts {
     #[serde(default)]
+    pub begging_cards: u32,
+    #[serde(default)]
     pub back_door_possible: bool,
     #[serde(default)]
     pub pig_wallow_possible: bool,
@@ -10927,6 +10938,7 @@ pub struct FarmFacts {
 impl Default for FarmFacts {
     fn default() -> Self {
         Self {
+            begging_cards: 0,
             back_door_possible: false,
             pig_wallow_possible: false,
             remodeling_possible: None,
@@ -11295,6 +11307,15 @@ pub fn plan_play(
         Prerequisite::CultivatedFields { minimum } if ctx.farm.crop_plantings() < minimum => {
             return Err(CardError::PrerequisiteNotMet);
         }
+        Prerequisite::PlayedCardsIncludingBegging { minimum }
+            if ctx
+                .owned_cards
+                .len()
+                .saturating_add(ctx.farm.begging_cards as usize)
+                < minimum as usize =>
+        {
+            return Err(CardError::PrerequisiteNotMet);
+        }
         Prerequisite::MinimumUnusedFarmCells { minimum } if ctx.farm.unused_cells < minimum => {
             return Err(CardError::PrerequisiteNotMet);
         }
@@ -11368,6 +11389,7 @@ pub fn plan_play(
         | Prerequisite::RoundAtMost { .. }
         | Prerequisite::RoundRange { .. }
         | Prerequisite::UnusedFarmCells { .. }
+        | Prerequisite::PlayedCardsIncludingBegging { .. }
         | Prerequisite::MinimumUnusedFarmCells { .. }
         | Prerequisite::OwnerFamilyOnFishing => None,
     };
@@ -11701,6 +11723,7 @@ pub struct ConversionContext<'a> {
     /// Cards currently owned by the converting player.
     pub owner_cards: &'a [CardId],
     pub forbid_animal_to_food: bool,
+    pub vegetable_food_reduction: u32,
     /// Cards currently owned by any player, flattened because only membership
     /// matters to conversion conditions.
     pub cards_in_play: &'a [CardId],
@@ -11739,6 +11762,29 @@ pub fn conversion_is_permitted(
         || deferred_output.get(&Good::Food).copied().unwrap_or(0) > 0;
     !(consumes_animal && produces_food && forbid_animal_to_food)
 }
+fn reduce_vegetable_food(
+    reduction_per_vegetable: u32,
+    input: &Inventory,
+    output: &mut Inventory,
+    deferred: &mut Inventory,
+) {
+    let mut remaining =
+        reduction_per_vegetable.saturating_mul(input.get(&Good::Vegetable).copied().unwrap_or(0));
+    if remaining == 0 {
+        return;
+    }
+    for stock in [output, deferred] {
+        if let Some(food) = stock.get_mut(&Good::Food) {
+            let reduction = remaining.min(*food);
+            remaining -= reduction;
+            *food -= reduction;
+            if *food == 0 {
+                stock.remove(&Good::Food);
+            }
+        }
+    }
+}
+
 /// The quote is ONE convert. Its input/output must not become pay/receive events.
 pub fn quote_conversion(
     id: CardId,
@@ -11850,11 +11896,31 @@ pub(crate) fn quote_conversion_with_reserved_inputs(
         return Err(CardError::WrongTiming);
     }
     affordable(available, &input)?;
-    let output = scale(&r.output_per_unit)?;
-    let deferred_output = scale(&r.deferred_output_per_unit)?;
-    if !conversion_is_permitted(ctx.forbid_animal_to_food, &input, &output, &deferred_output) {
+    if !conversion_is_permitted(
+        ctx.forbid_animal_to_food,
+        &input,
+        &r.output_per_unit,
+        &r.deferred_output_per_unit,
+    ) {
         return Err(CardError::ForbiddenConversion);
     }
+    let (output, deferred_output) =
+        if ctx.vegetable_food_reduction > 0 && r.input_per_unit.contains_key(&Good::Vegetable) {
+            let mut output = r.output_per_unit.clone();
+            let mut deferred = r.deferred_output_per_unit.clone();
+            reduce_vegetable_food(
+                ctx.vegetable_food_reduction,
+                &r.input_per_unit,
+                &mut output,
+                &mut deferred,
+            );
+            (scale(&output)?, scale(&deferred)?)
+        } else {
+            (
+                scale(&r.output_per_unit)?,
+                scale(&r.deferred_output_per_unit)?,
+            )
+        };
     for (&good, &amount) in &output {
         let after_input = available
             .get(&good)
@@ -12885,6 +12951,7 @@ pub fn evaluate_end_score(
                 | Modifier::TemporaryGuest { .. }
                 | Modifier::ReturnPersonalResources
                 | Modifier::ForbidAnimalToFoodConversion
+                | Modifier::VegetableFoodReductionUntilGameEnd
                 | Modifier::FamilyRoomCapacity { .. } => Ok(sum),
             },
         )
@@ -13467,6 +13534,9 @@ pub(crate) fn play_bonus_points(id: CardId, round: u8) -> Result<u32, CardError>
     Ok(match id {
         CardId::Portrait => 4,
         CardId::Ranch => u32::from(14 - round),
+        CardId::NoPotato => (round..=14)
+            .filter(|&due| crate::rounds::is_harvest_round(due))
+            .count() as u32,
         _ => 0,
     })
 }
@@ -14759,6 +14829,8 @@ impl TriggerContext<'_> {
         self.food_conversion_input(animal, false)
     }
     fn food_conversion_input(&self, good: Good, include_deferred: bool) -> u32 {
+        let reduced_vegetables =
+            good == Good::Vegetable && self.card_facts.vegetable_food_reduction > 0;
         if !self.card_facts.conversion_contributions.is_empty() {
             return self
                 .card_facts
@@ -14773,6 +14845,19 @@ impl TriggerContext<'_> {
                                 .copied()
                                 .unwrap_or(0)
                                 > 0
+                        || reduced_vegetables
+                            && card(contribution.card).is_ok_and(|definition| {
+                                definition
+                                    .conversions
+                                    .get(contribution.recipe_index)
+                                    .is_some_and(|recipe| {
+                                        recipe.output_per_unit.contains_key(&Good::Food)
+                                            || include_deferred
+                                                && recipe
+                                                    .deferred_output_per_unit
+                                                    .contains_key(&Good::Food)
+                                    })
+                            })
                 })
                 .map(|contribution| contribution.input.get(&good).copied().unwrap_or(0))
                 .sum();
@@ -14788,7 +14873,7 @@ impl TriggerContext<'_> {
                     .card_facts
                     .deferred_conversion_output
                     .is_some_and(|output| output.get(&Good::Food).copied().unwrap_or(0) > 0);
-        if food {
+        if food || (reduced_vegetables && self.actual_conversion_output.is_empty()) {
             self.actual_conversion_input
                 .get(&good)
                 .copied()
@@ -14835,6 +14920,7 @@ pub enum WorkerActionRepeat {
 
 #[derive(Clone, Default)]
 pub struct TriggerFacts<'a> {
+    pub vegetable_food_reduction: u32,
     pub village_school_offer: Option<(Vec<usize>, Vec<Good>, bool)>,
     pub village_school_funds_ability: bool,
     pub owner_renovated_this_round: bool,
@@ -17348,7 +17434,7 @@ pub fn trigger_effect(
         AbilityEffect::Convert {
             bonus_points,
             input,
-            output,
+            mut output,
         } => {
             if affordable(ctx.owner_inventory, &input).is_err()
                 || !conversion_is_permitted(
@@ -17360,6 +17446,12 @@ pub fn trigger_effect(
             {
                 return Ok(None);
             }
+            reduce_vegetable_food(
+                ctx.card_facts.vegetable_food_reduction,
+                &input,
+                &mut output,
+                &mut Inventory::new(),
+            );
             Effect::Convert {
                 bonus_points,
                 source: id,
@@ -17546,6 +17638,15 @@ pub fn trigger_effect(
                 .into_iter()
                 .filter(|output| {
                     conversion_is_permitted(vegetarian, &input, output, &Inventory::new())
+                })
+                .map(|mut output| {
+                    reduce_vegetable_food(
+                        ctx.card_facts.vegetable_food_reduction,
+                        &input,
+                        &mut output,
+                        &mut Inventory::new(),
+                    );
+                    output
                 })
                 .collect();
             if outputs.is_empty() {

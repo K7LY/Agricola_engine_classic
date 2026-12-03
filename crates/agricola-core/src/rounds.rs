@@ -5744,21 +5744,18 @@ impl Game {
                 amount,
             } => {
                 let input = goods(&[(good, amount)]);
+                let output = goods(&[(Good::Food, self.raw_conversion_food(player, good, amount))]);
                 self.quote_pieceworker_conversion(player, &input)?;
-                self.record_pieceworker_conversion(
-                    player,
-                    &input,
-                    &goods(&[(Good::Food, amount)]),
-                )?;
+                self.record_pieceworker_conversion(player, &input, &output)?;
                 farm_actions::pay_inventory(&mut self.conversion_input_stock(player), &input)?;
-                farm_actions::pay_inventory(&mut self.state.players[player].inventory, &input)?;
-                let food = self.state.players[player]
-                    .inventory
-                    .entry(Good::Food)
-                    .or_default();
-                *food = food
-                    .checked_add(amount)
-                    .ok_or_else(|| RuleError::InvalidDecision("food count overflow".into()))?;
+                let inventory = &mut self.state.players[player].inventory;
+                farm_actions::pay_inventory(inventory, &input)?;
+                if let Some(&food) = output.get(&Good::Food) {
+                    let held = inventory.entry(Good::Food).or_default();
+                    *held = held
+                        .checked_add(food)
+                        .ok_or_else(|| RuleError::InvalidDecision("food count overflow".into()))?;
+                }
             }
             LifecycleEffect::ReceiveCardReservation { id, bundle_id } => {
                 let reservation = self
@@ -6855,6 +6852,24 @@ impl Game {
                     || self.feeding_observation().is_some()
                     || self.harvest_observation().is_some()))
     }
+    pub(crate) fn vegetable_food_reduction(&self, player: usize) -> u32 {
+        u32::from(
+            self.state
+                .card_table
+                .successful_plays()
+                .any(|play| play.owner == player && play.card == CardId::NoPotato),
+        )
+    }
+
+    fn raw_conversion_food(&self, player: usize, good: Good, amount: u32) -> u32 {
+        let rate = if good == Good::Vegetable {
+            1_u32.saturating_sub(self.vegetable_food_reduction(player))
+        } else {
+            1
+        };
+        rate * amount
+    }
+
     pub(crate) fn raw_conversion_candidates(&self, player: usize) -> Vec<Command> {
         if !self.raw_conversion_allowed(player) || self.forced_baking_remaining(player).is_some() {
             return vec![];
@@ -6864,11 +6879,12 @@ impl Game {
         [Good::Grain, Good::Vegetable]
             .into_iter()
             .flat_map(|good| {
-                let maximum = inventory
-                    .get(&good)
-                    .copied()
-                    .unwrap_or(0)
-                    .min(food_headroom);
+                let headroom = if self.raw_conversion_food(player, good, 1) == 0 {
+                    u32::MAX
+                } else {
+                    food_headroom
+                };
+                let maximum = inventory.get(&good).copied().unwrap_or(0).min(headroom);
                 (1..=maximum)
                     .filter(move |amount| {
                         self.quote_pieceworker_conversion(player, &goods(&[(good, *amount)]))
@@ -6914,12 +6930,13 @@ impl Game {
         {
             return Err(RuleError::InsufficientGoods);
         }
+        let food = self.raw_conversion_food(player, good, amount);
         self.state.players[player]
             .inventory
             .get(&Good::Food)
             .copied()
             .unwrap_or(0)
-            .checked_add(amount)
+            .checked_add(food)
             .ok_or_else(|| RuleError::InvalidDecision("food count overflow".into()))?;
         self.quote_pieceworker_conversion(player, &goods(&[(good, amount)]))?;
         let action_cause = self.active_action_conversion_cause(player);
@@ -6948,7 +6965,7 @@ impl Game {
             step.event.action_cause = action_cause;
             step.event.result = Some(LifecycleResult::Conversion {
                 input: goods(&[(good, amount)]),
-                output: goods(&[(Good::Food, amount)]),
+                output: goods(&[(Good::Food, food)]),
                 transfer_target: GoodsSource::GeneralStock,
             });
         }
