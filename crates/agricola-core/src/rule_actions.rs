@@ -13484,6 +13484,89 @@ mod tests {
     }
 
     #[test]
+    fn sixth_sense_academy_protects_single_food_inputs_and_replenishes_one_missing_good() {
+        let card = CardId::SixthSenseAcademy;
+        let mut game = fixture(
+            0,
+            [
+                vec![CardId::Conservator, card],
+                vec![],
+                vec![],
+                vec![],
+                vec![],
+            ],
+        );
+        activate(&mut game, 0, CardId::Conservator);
+        activate(&mut game, 0, card);
+        activate(&mut game, 0, CardId::Fireplace2);
+        game.state.players[0].inventory = goods(&[
+            (Good::Grain, 1),
+            (Good::Vegetable, 2),
+            (Good::Wood, 1),
+            (Good::Clay, 1),
+            (Good::Reed, 1),
+        ]);
+        let raw = |good| Command::ConvertRaw {
+            player: 0,
+            good,
+            amount: 1,
+        };
+        assert!(!game.legal_actions().contains(&raw(Good::Grain)));
+        assert!(game.apply("sole-grain", raw(Good::Grain)).is_err());
+        assert!(
+            game.card_conversion_quote(0, CardId::Fireplace2, 0, 1)
+                .is_ok()
+        );
+        apply(&mut game, raw(Good::Vegetable));
+        until(&mut game, |g| g.state.lifecycle.is_empty());
+        assert_eq!(game.state.players[0].inventory[&Good::Vegetable], 1);
+        assert!(
+            game.card_conversion_quote(0, CardId::Fireplace2, 0, 1)
+                .is_err()
+        );
+
+        for player in &mut game.state.players {
+            player.workers.fill(Some("forest".into()));
+        }
+        game.state.phase = Phase::WorkPhaseComplete;
+        game.state.current_player = None;
+        let mut two_missing = game.clone();
+        two_missing.state.players[0].inventory.remove(&Good::Reed);
+        until(&mut two_missing, |g| g.state.round == 2);
+        assert!(
+            !two_missing.state.players[0]
+                .inventory
+                .contains_key(&Good::Reed)
+        );
+        assert!(
+            !two_missing.state.players[0]
+                .inventory
+                .contains_key(&Good::Stone)
+        );
+
+        until(&mut game, |g| g.timing_observation().is_some());
+        let timing = game.timing_observation().unwrap();
+        assert_eq!(timing.operation.target, "return-home-phase");
+        let replenish = timing
+            .choices
+            .iter()
+            .find(|c| c.source_card == card)
+            .unwrap();
+        apply(
+            &mut game,
+            Command::ChooseEffect {
+                player: 0,
+                key: replenish.key,
+            },
+        );
+        until(&mut game, |g| {
+            g.state.players[0].inventory.contains_key(&Good::Stone)
+        });
+        assert_eq!(game.state.players[0].inventory[&Good::Stone], 1);
+        assert_eq!(game.state.players[0].inventory[&Good::Food], 1);
+    }
+
+    #[test]
     fn hovering_stone_uses_the_numbered_space_and_passes_only_after_its_reward() {
         let card = CardId::HoveringStone;
         let mut game = fixture(0, [vec![card], vec![], vec![], vec![], vec![]]);

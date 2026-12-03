@@ -469,6 +469,14 @@ impl Game {
                 check_headroom,
             )
             .map_err(|e| invalid(&format!("card: {e}")))?;
+            if self.forced_baking_remaining(player).is_none() {
+                self.require_academy_conversion(
+                    player,
+                    &quote.input,
+                    &quote.output,
+                    &quote.deferred_output,
+                )?;
+            }
             if crate::animal_actions::has_animals(&quote.input)
                 && self.early_newborn_budget(player).is_some()
                 && quote.output.get(&Good::Food).copied().unwrap_or(0) == 0

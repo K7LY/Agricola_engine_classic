@@ -190,7 +190,7 @@ impl Game {
         }
         self.conversion_source(player, card, recipe_index)?;
         let (owner_cards, cards_in_play) = self.conversion_owned_cards(player)?;
-        cards::quote_conversion(
+        let quote = cards::quote_conversion(
             card,
             recipe_index,
             units,
@@ -207,7 +207,7 @@ impl Game {
             },
         )
         .map_err(|e| RuleError::InvalidDecision(format!("card: {e}")))?;
-        Ok(())
+        self.require_academy_conversion(player, &quote.input, &quote.output, &quote.deferred_output)
     }
     pub(crate) fn begin_bake_candidates(&self, player: usize) -> Vec<Command> {
         self.conversion_cards(player)

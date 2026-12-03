@@ -5624,6 +5624,12 @@ impl Game {
                 amount,
             } => {
                 let input = goods(&[(good, amount)]);
+                self.require_academy_conversion(
+                    player,
+                    &input,
+                    &goods(&[(Good::Food, amount)]),
+                    &Inventory::new(),
+                )?;
                 self.quote_pieceworker_conversion(player, &input)?;
                 self.record_pieceworker_conversion(
                     player,
@@ -6742,6 +6748,7 @@ impl Game {
         let food_headroom = u32::MAX - inventory.get(&Good::Food).copied().unwrap_or(0);
         [Good::Grain, Good::Vegetable]
             .into_iter()
+            .filter(|&good| !self.sixth_sense_protects_good(player, good))
             .flat_map(|good| {
                 let maximum = inventory
                     .get(&good)
@@ -6800,7 +6807,14 @@ impl Game {
             .unwrap_or(0)
             .checked_add(amount)
             .ok_or_else(|| RuleError::InvalidDecision("food count overflow".into()))?;
-        self.quote_pieceworker_conversion(player, &goods(&[(good, amount)]))?;
+        let input = goods(&[(good, amount)]);
+        self.require_academy_conversion(
+            player,
+            &input,
+            &goods(&[(Good::Food, amount)]),
+            &Inventory::new(),
+        )?;
+        self.quote_pieceworker_conversion(player, &input)?;
         let action_cause = self.active_action_conversion_cause(player);
         self.begin_conversion_attempt(player);
         let parent = self

@@ -3259,6 +3259,14 @@ impl Game {
             self.validate_barbecue_quantity(player, opportunity_id, used_input, units)?;
         }
         self.validate_forced_baking_conversion(player, target, opportunity_id, &quote.input)?;
+        if self.forced_baking_remaining(player).is_none() {
+            self.require_academy_conversion(
+                player,
+                &quote.input,
+                &quote.output,
+                &quote.deferred_output,
+            )?;
+        }
         self.quote_pieceworker_conversion(player, &quote.input)?;
         self.quote_action_advance_conversion(player, &quote.input, &quote.output)?;
         Ok((quote, target, opportunity_id))
@@ -3508,6 +3516,14 @@ impl Game {
             ));
         }
         self.validate_forced_baking_conversion(player, target, opportunity_id, &quote.input)?;
+        if self.forced_baking_remaining(player).is_none() {
+            self.require_academy_conversion(
+                player,
+                &quote.input,
+                &quote.output,
+                &quote.deferred_output,
+            )?;
+        }
         self.quote_pieceworker_conversion(player, &quote.input)?;
         self.quote_action_advance_conversion(player, &quote.input, &quote.output)?;
         self.record_pieceworker_conversion(player, &quote.input, &quote.output)?;

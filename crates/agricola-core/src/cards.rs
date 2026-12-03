@@ -1092,6 +1092,7 @@ pub enum AbilityEffect {
         points: u32,
     },
     AwardPointsForRemainingRounds,
+    ReceiveMissingFarmGood,
     PlaceSaxophoneFamily,
     PayForPoints {
         good: Good,
@@ -1818,6 +1819,7 @@ pub enum Modifier {
     WoodConstructionSubstitution,
     NoRenovation,
     BibleFeedingDiscount,
+    ProtectSoleFoodInputs,
     StoredResourceEndBonus {
         good: Good,
         resources_per_point: u32,
@@ -3325,6 +3327,15 @@ pub struct CardDefinition {
     /// Source-specific cases this implementation deliberately refuses to decide.
     pub unresolved_clauses: Vec<&'static str>,
 }
+pub(crate) const SIXTH_SENSE_GOODS: [Good; 6] = [
+    Good::Grain,
+    Good::Vegetable,
+    Good::Wood,
+    Good::Clay,
+    Good::Reed,
+    Good::Stone,
+];
+
 fn goods(entries: &[(Good, u32)]) -> Inventory {
     entries.iter().copied().collect()
 }
@@ -4185,6 +4196,7 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
         CardId::MilkingHand => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::Greenhouse => (CardKind::MinorImprovement, goods(&[(Wood, 2)]), 1, 1),
         CardId::Maid => (CardKind::Occupation, Inventory::new(), 0, 0),
+        CardId::SixthSenseAcademy => (CardKind::MinorImprovement, goods(&[(Food, 2)]), 1, 0),
         CardId::HoveringStone => (CardKind::MinorImprovement, Inventory::new(), 0, 0),
         CardId::Saxophone => (CardKind::MinorImprovement, goods(&[(Food, 1)]), 0, 0),
         CardId::SmokingMantlepiece => (CardKind::MinorImprovement, goods(&[(Stone, 1)]), 0, -3),
@@ -6774,6 +6786,13 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
                 amount: 2,
                 house_materials,
             });
+        }
+        CardId::SixthSenseAcademy => {
+            d.modifiers.push(Modifier::ProtectSoleFoodInputs);
+            let mut replenish = ability(Target::ReturnHome, Selector::Owner, vec![]);
+            replenish.trigger.boundary = Boundary::End;
+            replenish.effect = AbilityEffect::ReceiveMissingFarmGood;
+            d.abilities.push(replenish);
         }
         CardId::HoveringStone => {
             d.play_disposition = PlayDisposition::PassLeftAfterUse;
@@ -12604,6 +12623,7 @@ pub fn evaluate_end_score(
                 | Modifier::WoodConstructionSubstitution
                 | Modifier::NoRenovation
                 | Modifier::BibleFeedingDiscount
+                | Modifier::ProtectSoleFoodInputs
                 | Modifier::StoredResourceEndBonus { .. }
                 | Modifier::StoredCropEndBonus { .. }
                 | Modifier::EndWorkMovement { .. }
@@ -16711,6 +16731,21 @@ pub fn trigger_effect(
             source: id,
             bonus_points: points,
         },
+        AbilityEffect::ReceiveMissingFarmGood => {
+            let mut missing = SIXTH_SENSE_GOODS
+                .into_iter()
+                .filter(|good| ctx.owner_inventory.get(good).copied().unwrap_or(0) == 0);
+            let Some(good) = missing.next() else {
+                return Ok(None);
+            };
+            if missing.next().is_some() {
+                return Ok(None);
+            }
+            Effect::Receive {
+                source: id,
+                goods: goods(&[(good, 1)]),
+            }
+        }
         AbilityEffect::PlaceSaxophoneFamily => Effect::PlaceSaxophoneFamily { source: id },
         AbilityEffect::AwardPointsForRemainingRounds => {
             let bonus_points = u32::from(14u8.saturating_sub(ctx.round));
