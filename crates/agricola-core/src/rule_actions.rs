@@ -4835,6 +4835,12 @@ impl Game {
         source: CardId,
         activation: Option<u64>,
     ) -> Option<u32> {
+        if source == CardId::NorthSeaFisherman {
+            let access = self.state.card_table.rule_source(owner, source)?;
+            return (activation == Some(access.activation_event_id()))
+                .then(|| self.fishing_stock())
+                .flatten();
+        }
         if !matches!(source, CardId::NetFisherman | CardId::FishHook) {
             return None;
         }
@@ -4849,15 +4855,7 @@ impl Game {
         {
             return None;
         }
-        let stock = self
-            .state
-            .spaces
-            .iter()
-            .find(|space| space.id == "fishing")?
-            .accumulation
-            .get(&Good::Food)
-            .copied()
-            .filter(|food| *food > 0)?;
+        let stock = self.fishing_stock()?;
         if source == CardId::FishHook {
             return Some(1);
         }
@@ -4894,6 +4892,17 @@ impl Game {
                 })
         });
         eligible.then_some(stock)
+    }
+
+    fn fishing_stock(&self) -> Option<u32> {
+        self.state
+            .spaces
+            .iter()
+            .find(|space| space.id == "fishing")?
+            .accumulation
+            .get(&Good::Food)
+            .copied()
+            .filter(|food| *food > 0)
     }
 
     fn renovation_rank(&self, context: &TimingContext) -> Option<u32> {
@@ -28648,6 +28657,86 @@ mod tests {
                 (3, ReservationStatus::Declined),
                 (4, ReservationStatus::Cancelled),
             ]
+        );
+    }
+
+    #[test]
+    fn fl_north_sea_fisherman_collects_stock_and_rewards_the_real_foreign_fisher() {
+        let card = CardId::NorthSeaFisherman;
+        let mut game = fixture(0, [vec![card], vec![], vec![], vec![], vec![]]);
+        activate(&mut game, 0, card);
+        let fishing = game
+            .state
+            .spaces
+            .iter()
+            .position(|space| space.id == "fishing")
+            .unwrap();
+        game.state.spaces[fishing].accumulation = goods(&[(Good::Food, 3)]);
+        crate::set_current_round_space_for_test(&mut game, "vegetable");
+        let owner_food = game.state.players[0].inventory[&Good::Food];
+        let mut foreign = game.clone();
+
+        begin_retention_take(&mut game, "vegetable");
+        let claim = extra_card_play_offer(&mut game, card);
+        assert_eq!(
+            game.timing_observation()
+                .unwrap()
+                .choices
+                .iter()
+                .find(|choice| choice.key == claim)
+                .unwrap()
+                .effect,
+            TimingEffect::ClaimFishingFood { food: 3 }
+        );
+        apply(
+            &mut game,
+            Command::ChooseEffect {
+                player: 0,
+                key: claim,
+            },
+        );
+        finish_selected(&mut game);
+        assert_eq!(game.state.players[0].inventory[&Good::Food], owner_food + 3);
+        assert_eq!(game.fishing_stock(), None);
+        assert!(game.space_occupants("fishing").is_empty());
+
+        foreign.state.current_player = Some(1);
+        let actor_food = foreign.state.players[1].inventory[&Good::Food];
+        apply(
+            &mut foreign,
+            Command::Place {
+                player: 1,
+                worker: 0,
+                space: "fishing".into(),
+            },
+        );
+        let receipt = extra_card_play_offer(&mut foreign, card);
+        assert_eq!(
+            foreign
+                .timing_observation()
+                .unwrap()
+                .choices
+                .iter()
+                .find(|choice| choice.key == receipt)
+                .unwrap()
+                .effect,
+            TimingEffect::ReceiveForPlayer {
+                player: 1,
+                goods: goods(&[(Good::Food, 1)])
+            }
+        );
+        apply(
+            &mut foreign,
+            Command::ChooseEffect {
+                player: 0,
+                key: receipt,
+            },
+        );
+        finish_selected(&mut foreign);
+        assert_eq!(foreign.state.players[0].inventory[&Good::Food], owner_food);
+        assert_eq!(
+            foreign.state.players[1].inventory[&Good::Food],
+            actor_food + 4
         );
     }
 

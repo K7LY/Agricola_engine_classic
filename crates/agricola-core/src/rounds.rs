@@ -5450,6 +5450,13 @@ impl Game {
                             "Fish Hook requires its adjacent family action".into(),
                         ));
                     }
+                    if source.card() == CardId::NorthSeaFisherman
+                        && !self.ability_payment_active(player, &source)
+                    {
+                        return Err(RuleError::InvalidDecision(
+                            "Fishing stock requires its active round-space use".into(),
+                        ));
+                    }
                     let food = self
                         .fishing_claim_food(
                             player,

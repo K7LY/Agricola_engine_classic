@@ -1327,6 +1327,9 @@ pub enum AbilityEffect {
     CollectPaidMajorResource {
         additional: bool,
     },
+    ReceiveTriggerActor {
+        gains: Vec<Gain>,
+    },
     ReceiveOwnerAndOthers {
         owner_gains: Vec<Gain>,
         other_gains: Vec<Gain>,
@@ -3874,6 +3877,7 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
         CardId::SmallFarmer => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::LandscapePainter => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::RoughBaker => (CardKind::Occupation, Inventory::new(), 0, 0),
+        CardId::NorthSeaFisherman => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::Brakelhuhner => (CardKind::MinorImprovement, goods(&[(Food, 2)]), 0, 0),
         CardId::MeatSupplier => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::Freemason | CardId::StableArchitect | CardId::FryCook | CardId::Rainmaker => {
@@ -7548,6 +7552,24 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
                 deferred_take.trigger.boundary = Boundary::After;
                 d.abilities.push(deferred_take);
             }
+        }
+        CardId::NorthSeaFisherman => {
+            let mut claim = ability(
+                Target::ActionUse,
+                Selector::OwnerCurrentRoundActionSpace,
+                vec![],
+            );
+            claim.execution = Execution::Optional;
+            claim.effect = AbilityEffect::ClaimFishingFood;
+            let mut reward = ability(
+                Target::ActionUse,
+                Selector::OtherPlayerActionSpace { space: "fishing" },
+                vec![],
+            );
+            reward.effect = AbilityEffect::ReceiveTriggerActor {
+                gains: vec![gain(Food, 1)],
+            };
+            d.abilities.extend([claim, reward]);
         }
         CardId::FishHook => {
             let mut claim = ability(Target::ActionUse, Selector::Owner, vec![]);
@@ -18307,6 +18329,16 @@ pub fn trigger_effect(
             Effect::ChooseReceive {
                 source: id,
                 options,
+            }
+        }
+        AbilityEffect::ReceiveTriggerActor { gains } => {
+            let Some(player) = ctx.card_facts.action_actor else {
+                return Ok(None);
+            };
+            Effect::ReceiveForPlayer {
+                source: id,
+                player,
+                goods: resolve_gains(gains),
             }
         }
         AbilityEffect::ReceiveOwnerAndOthers {
