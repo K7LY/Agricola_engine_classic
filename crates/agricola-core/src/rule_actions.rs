@@ -245,6 +245,7 @@ pub enum TimingEffect {
     StoreDistinctMarker {
         good: Good,
     },
+    HoldStablePiece,
     StorePersonalBuildingResource {
         resources: Vec<Good>,
     },
@@ -5507,6 +5508,18 @@ impl Game {
                             .is_some()
                         })
                     }
+                    Effect::HoldStablePiece { .. } => {
+                        self.available_stable_pieces(owner, &self.state.players[owner].farm, None)
+                            > 0
+                            && self.state.pending.as_ref().is_some_and(|pending| {
+                                pending.completion.is_work_turn()
+                                    && pending.action_event_id == operation_event_id
+                                    && self.state.players[pending.player]
+                                        .person_location(pending.worker)
+                                        .and_then(|location| location.as_deref())
+                                        == Some(pending.space.as_str())
+                            })
+                    }
                     Effect::Irrigate { .. } => self.has_irrigation_choice(owner, &timing_operation),
                     Effect::HarvestWinterRoom { .. } => self.winter_room_source(owner).is_some(),
                     Effect::ClaimMinerStone { .. } => {
@@ -7359,6 +7372,7 @@ impl Game {
                     Effect::StorePersonalBuildingResource { resources, .. } => {
                         TimingEffect::StorePersonalBuildingResource { resources }
                     }
+                    Effect::HoldStablePiece { .. } => TimingEffect::HoldStablePiece,
                     Effect::StoreDistinctMarker { good, .. } => {
                         TimingEffect::StoreDistinctMarker { good }
                     }
@@ -9468,6 +9482,15 @@ impl Game {
                 }),
                 None,
             ),
+            (Effect::HoldStablePiece { .. }, None) => (
+                vec![],
+                None,
+                None,
+                Some(TimingChildEffect::CardAnimals {
+                    movement: CardAnimalMovement::HoldStablePiece,
+                }),
+                None,
+            ),
             (Effect::StoreDistinctMarker { good, .. }, None) => (
                 vec![],
                 None,
@@ -10912,6 +10935,9 @@ impl Game {
                         movement: CardAnimalMovement::StoreDistinctMarker { .. },
                     } => "card-marker-store",
                     TimingChildEffect::CardAnimals {
+                        movement: CardAnimalMovement::HoldStablePiece,
+                    } => "card-stable-hold",
+                    TimingChildEffect::CardAnimals {
                         movement: CardAnimalMovement::ReturnLoan { .. },
                     } => "animal-loan-return",
                     TimingChildEffect::CardAnimals {
@@ -12321,6 +12347,7 @@ impl Game {
                 | TimingEffect::ReturnPriceMarker { .. }
                 | TimingEffect::StoreSupplyConversionGoods { .. }
                 | TimingEffect::StoreDistinctMarker { .. }
+                | TimingEffect::HoldStablePiece
                 | TimingEffect::AwardPoints { .. }
                 | TimingEffect::Convert { .. }
                 | TimingEffect::SharedConversion { .. }
@@ -21511,6 +21538,103 @@ mod tests {
         assert!(game.state.players[0].inventory.is_empty());
         assert_eq!(game.state.card_table.occupation_count(0).unwrap(), 0);
         assert!(game.state.card_table.hand(1).unwrap().contains(&card));
+    }
+
+    #[test]
+    fn founding_father_reserves_the_last_piece_and_builds_it_after_an_improvement() {
+        let card = CardId::FoundingFather;
+        let mut game = fixture(
+            1,
+            [
+                vec![card, CardId::RiverPort],
+                vec![],
+                vec![],
+                vec![],
+                vec![],
+            ],
+        );
+        activate(&mut game, 0, card);
+        game.state.players[0].farm = game.state.players[0]
+            .farm
+            .plan(crate::farm::FarmPlan::Build {
+                rooms: vec![],
+                stables: [2, 3, 4]
+                    .map(|cell| crate::farm::CellId::try_from(cell).unwrap())
+                    .to_vec(),
+            })
+            .unwrap()
+            .0;
+        game.state.players[0].inventory.remove(&Good::Wood);
+        let select = |game: &mut Game| {
+            until(game, |g| g.timing_observation().is_some());
+            let timing = game.timing_observation().unwrap();
+            let choice = timing
+                .choices
+                .iter()
+                .find(|choice| choice.source_card == card)
+                .unwrap();
+            apply(
+                game,
+                Command::ChooseEffect {
+                    player: 0,
+                    key: choice.key,
+                },
+            );
+            finish_selected(game);
+        };
+        apply(
+            &mut game,
+            Command::Place {
+                player: 1,
+                worker: 0,
+                space: "p5_build_room_or_traveling_players".into(),
+            },
+        );
+        until(&mut game, |g| {
+            g.state.lifecycle.is_empty()
+                && g.state
+                    .pending
+                    .as_ref()
+                    .is_some_and(|p| p.stage == Stage::ActionChoice)
+        });
+        apply(&mut game, Command::ChooseTravelingPlayers { player: 1 });
+        select(&mut game);
+        until(&mut game, |g| {
+            g.state.pending.is_none() && g.state.lifecycle.is_empty()
+        });
+        assert_eq!(game.held_founding_father_stables(0), 1);
+        assert_eq!(
+            game.available_stable_pieces(0, &game.state.players[0].farm, None),
+            0
+        );
+        game.state.current_player = Some(0);
+        apply(
+            &mut game,
+            Command::Place {
+                player: 0,
+                worker: 0,
+                space: "starting_player".into(),
+            },
+        );
+        let improvement = Command::ChooseCard {
+            player: 0,
+            card: CardId::RiverPort,
+            cost: CostChoice::Resources,
+        };
+        until(&mut game, |g| g.legal_actions().contains(&improvement));
+        apply(&mut game, improvement);
+        select(&mut game);
+        let command = game.legal_actions().into_iter().find(|command| matches!(command,
+            Command::ChooseFarm { plan: crate::farm::FarmPlan::Build { rooms, stables }, .. }
+                if rooms.is_empty() && stables.len() == 1
+        )).unwrap();
+        apply(&mut game, command);
+        until(&mut game, |g| {
+            g.state.pending.is_none() && g.state.lifecycle.is_empty()
+        });
+        assert_eq!(game.state.players[0].farm.stables().len(), 4);
+        assert_eq!(game.held_founding_father_stables(0), 0);
+        assert!(!game.state.players[0].inventory.contains_key(&Good::Wood));
     }
 
     #[test]

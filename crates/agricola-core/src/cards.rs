@@ -1160,6 +1160,7 @@ pub enum AbilityEffect {
     StoreDistinctMarker {
         good: Good,
     },
+    HoldStablePiece,
     StorePersonalBuildingResource,
     StorehouseStock {
         operation: StorehouseOperation,
@@ -1290,6 +1291,7 @@ pub enum GrantedAction {
     RepeatWorkerAction,
     ReclaimStableSites,
     BuildBeeStable,
+    BuildFoundingFatherStable,
     PlowThenSowGrain,
     PlowOneOf {
         cells: Vec<crate::farm::CellId>,
@@ -1538,7 +1540,7 @@ impl GrantedAction {
     pub(crate) fn fixed_cost(&self) -> Option<&Inventory> {
         static FREE: Inventory = Inventory::new();
         match self.base_action() {
-            Self::BuildBeeStable => Some(&FREE),
+            Self::BuildBeeStable | Self::BuildFoundingFatherStable => Some(&FREE),
             Self::Plow { cost, .. }
             | Self::PlowOneOf { cost, .. }
             | Self::BuildStable { cost }
@@ -4302,7 +4304,9 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
         CardId::JourneymanThatcher | CardId::Docker | CardId::ObedientBrother => {
             (CardKind::Occupation, Inventory::new(), 0, 0)
         }
-        CardId::FrescoPainter => (CardKind::Occupation, Inventory::new(), 0, 0),
+        CardId::FrescoPainter | CardId::FoundingFather => {
+            (CardKind::Occupation, Inventory::new(), 0, 0)
+        }
         CardId::SixthSenseAcademy => (CardKind::MinorImprovement, goods(&[(Food, 2)]), 1, 0),
         CardId::Archway => (CardKind::MinorImprovement, goods(&[(Clay, 2)]), 0, 4),
         CardId::RiverPort => (CardKind::MinorImprovement, goods(&[(Food, 1)]), 0, 1),
@@ -7800,6 +7804,29 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
                 }),
             },
         )),
+        CardId::FoundingFather => {
+            for selector in [
+                Selector::OtherPlayerActionBranch {
+                    space: "p5_build_room_or_traveling_players",
+                    branch: ActionBranch::TravelingPlayers,
+                },
+                Selector::OtherPlayerActionSpace {
+                    space: "traveling_players",
+                },
+            ] {
+                let mut a = ability(Target::ActionUse, selector, vec![]);
+                a.execution = Execution::Optional;
+                a.effect = AbilityEffect::HoldStablePiece;
+                d.abilities.push(a);
+            }
+            d.abilities.push(granted_action_ability(
+                Target::CardPlay,
+                Boundary::After,
+                Selector::OwnerImprovementPlay,
+                Condition::Always,
+                GrantedAction::BuildFoundingFatherStable,
+            ));
+        }
         CardId::Puppeteer => d.abilities.push(granted_action_ability(
             Target::ActionUse,
             Boundary::After,
@@ -12999,6 +13026,9 @@ pub enum Effect {
         source: CardId,
         good: Good,
     },
+    HoldStablePiece {
+        source: CardId,
+    },
     StorePersonalBuildingResource {
         source: CardId,
         resources: Vec<Good>,
@@ -17164,6 +17194,7 @@ pub fn trigger_effect(
                 resources,
             }
         }
+        AbilityEffect::HoldStablePiece => Effect::HoldStablePiece { source: id },
         AbilityEffect::StoreDistinctMarker { good } => {
             if ctx
                 .card_facts

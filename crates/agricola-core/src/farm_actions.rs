@@ -337,6 +337,7 @@ impl Game {
             (
                 cards::GrantedAction::BuildStable { .. }
                 | cards::GrantedAction::BuildBeeStable
+                | cards::GrantedAction::BuildFoundingFatherStable
                 | cards::GrantedAction::StableDelivery { .. },
                 FarmPlan::Build { rooms, stables },
             ) => {
@@ -1435,6 +1436,7 @@ impl Game {
                         | cards::GrantedAction::CopyRenovation { .. }
                         | cards::GrantedAction::BuildStable { .. }
                         | cards::GrantedAction::BuildBeeStable
+                        | cards::GrantedAction::BuildFoundingFatherStable
                         | cards::GrantedAction::StableDelivery { .. }
                         | cards::GrantedAction::BuildUpToTwoStables { .. }
                         | cards::GrantedAction::BuildRoom { .. }
@@ -1575,10 +1577,12 @@ impl Game {
         farm: &Farm,
         grant: Option<&cards::GrantedAction>,
     ) -> usize {
-        let use_delivery = matches!(
-            grant.map(cards::GrantedAction::base_action),
-            Some(cards::GrantedAction::StableDelivery { .. }),
-        );
+        let grant = grant.map(cards::GrantedAction::base_action);
+        let held_founding_father = self.held_founding_father_stables(player);
+        if matches!(grant, Some(cards::GrantedAction::BuildFoundingFatherStable)) {
+            return held_founding_father;
+        }
+        let use_delivery = matches!(grant, Some(cards::GrantedAction::StableDelivery { .. }));
         // The farm already counts this piece while its reservation awaits the grant's handoff.
         let placed_delivery = std::iter::successors(self.state.pending.as_ref(), |pending| {
             pending.suspended_pending.as_deref()
@@ -1620,7 +1624,8 @@ impl Game {
                     && !(use_delivery && reservation.round == self.state.round)
             })
             .count();
-        crate::farm::STABLE_PIECE_LIMIT.saturating_sub(farm.used_stable_pieces() + held)
+        crate::farm::STABLE_PIECE_LIMIT
+            .saturating_sub(farm.used_stable_pieces() + held + held_founding_father)
     }
 
     /// The reservation itself owns held pieces; no parallel stock ledger.
@@ -3508,6 +3513,15 @@ impl Game {
                             activation.use_key(),
                             Some(pending.work_turn_event_id),
                         )?;
+                    }
+                    if matches!(
+                        pending
+                            .granted_action
+                            .as_ref()
+                            .map(cards::GrantedAction::base_action),
+                        Some(cards::GrantedAction::BuildFoundingFatherStable)
+                    ) {
+                        self.use_founding_father_stable(pending.player)?;
                     }
                     let fresco_replacements = if pending
                         .granted_action
