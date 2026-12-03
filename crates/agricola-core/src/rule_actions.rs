@@ -4925,6 +4925,33 @@ impl Game {
                 u32::try_from(self.state.players[owner].workers.len())
                     .expect("a player cannot have more family members than u32"),
                 cards::TriggerFacts {
+                    just_plowed_cells: if card == CardId::SingleSidedPlow
+                        && context.target() == Some(Target::FieldPlow)
+                        && context.boundary == Boundary::After
+                    {
+                        self.state
+                            .trace
+                            .iter()
+                            .rev()
+                            .find_map(|event| {
+                                if event.actor != owner
+                                    || event.stage != Stage::FarmAfter
+                                    || event.operation.as_ref() != Some(&context.operation)
+                                {
+                                    return None;
+                                }
+                                match &event.farm.as_ref()?.plan {
+                                    farm::FarmPlan::Plow {
+                                        source: PlowSource::Card { card },
+                                        cells,
+                                    } if *card == CardId::SingleSidedPlow => Some(cells.as_slice()),
+                                    _ => None,
+                                }
+                            })
+                            .unwrap_or(&[])
+                    } else {
+                        &[]
+                    },
                     owner_card_supply_food: if card == CardId::Pilgrim
                         && context.target() == Some(Target::Round)
                         && context.boundary == Boundary::Start
@@ -7298,6 +7325,7 @@ impl Game {
                                     )
                                     .expect("a player cannot have more family members than u32"),
                                     cards::TriggerFacts {
+                                        just_plowed_cells: &[],
                                         owner_card_supply_food: 0,
                                         family_took_one_accumulated_building_resource: false,
                                         village_school_offer: None,
@@ -23187,6 +23215,90 @@ mod tests {
                 .iter()
                 .all(|event| !matches!(event.result, Some(LifecycleResult::FamilyGrowth { .. })))
         );
+    }
+
+    #[test]
+    fn single_sided_plow_sows_only_vegetables_in_the_fields_it_just_plowed() {
+        let card = CardId::SingleSidedPlow;
+        let old = farm::CellId::new(2, 1).unwrap();
+        let fresh = [3, 4].map(|x| farm::CellId::new(x, 1).unwrap());
+        let mut game = fixture(
+            0,
+            [
+                vec![card, CardId::Bricklayer, CardId::Fisherman],
+                vec![],
+                vec![],
+                vec![],
+                vec![],
+            ],
+        );
+        activate(&mut game, 0, CardId::Bricklayer);
+        activate(&mut game, 0, CardId::Fisherman);
+        activate(&mut game, 0, card);
+        let farm = &mut game.state.players[0].farm;
+        *farm = farm
+            .plan(farm::FarmPlan::Plow {
+                cells: vec![old],
+                source: PlowSource::Ordinary,
+            })
+            .unwrap()
+            .0;
+        game.state.players[0].inventory = goods(&[(Good::Vegetable, 2), (Good::Grain, 1)]);
+        assert!(game.upgraded_plow_plans(0, "plow_and_sow").is_empty());
+
+        apply(
+            &mut game,
+            Command::Place {
+                player: 0,
+                worker: 0,
+                space: "plow_field".into(),
+            },
+        );
+        until(&mut game, |game| {
+            game.state
+                .pending
+                .as_ref()
+                .is_some_and(|pending| pending.stage == Stage::ActionChoice)
+        });
+        let plow = game.legal_actions().into_iter().find(|command| matches!(command,
+            Command::ChooseFarm { plan: farm::FarmPlan::Plow { cells, source: PlowSource::Card { card: source } }, .. }
+                if *source == card && cells.as_slice() == fresh
+        )).unwrap();
+        apply(&mut game, plow);
+        let key = extra_card_play_offer(&mut game, card);
+        apply(&mut game, Command::ChooseEffect { player: 0, key });
+        until(&mut game, |game| {
+            game.state.pending.as_ref().is_some_and(|pending| {
+                pending.stage == Stage::ActionChoice && pending.space == "farm_grant"
+            })
+        });
+        let sow: Vec<_> = game
+            .legal_actions()
+            .into_iter()
+            .filter_map(|command| match command {
+                Command::ChooseFarm {
+                    plan: farm::FarmPlan::Sow { ref plantings },
+                    ..
+                } => Some((command.clone(), plantings.clone())),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(sow.len(), 3);
+        assert!(sow.iter().all(|(_, plantings)| {
+            plantings.iter().all(|planting| {
+                planting.crop == farm::Crop::Vegetable
+                    && fresh.iter().any(|&cell| planting.site == cell.into())
+            })
+        }));
+        let (both, _) = sow
+            .into_iter()
+            .find(|(_, plantings)| plantings.len() == 2)
+            .unwrap();
+        apply(&mut game, both);
+        finish_retention_take(&mut game);
+        assert!(game.state.players[0].farm.field_stacks(old).is_empty());
+        assert_eq!(game.state.players[0].inventory, goods(&[(Good::Grain, 1)]));
+        assert!(game.upgraded_plow_plans(0, "plow_field").is_empty());
     }
 
     #[test]

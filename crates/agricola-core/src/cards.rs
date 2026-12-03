@@ -1036,6 +1036,7 @@ pub enum CropBonusRule {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum AbilityEffect {
+    SowVegetablesInPlowedFields,
     ScheduleWine,
     BuyMail,
     VillageSchoolDiscount,
@@ -1292,6 +1293,10 @@ pub enum GrantedAction {
     ReclaimStableSites,
     BuildBeeStable,
     PlowThenSowGrain,
+    SowInFields {
+        cells: Vec<crate::farm::CellId>,
+        crop: crate::farm::Crop,
+    },
     SowGrainInNewField {
         cell: crate::farm::CellId,
     },
@@ -4149,6 +4154,7 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
         CardId::Heiress => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::Chef => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::WoodenGable => (CardKind::MinorImprovement, goods(&[(Wood, 2)]), 0, 0),
+        CardId::SingleSidedPlow => (CardKind::MinorImprovement, goods(&[(Wood, 2)]), 2, 0),
         CardId::ImpossibleCrate => (CardKind::MinorImprovement, goods(&[(Wood, 2)]), 0, 2),
         CardId::BeanBasket => (
             CardKind::MinorImprovement,
@@ -7240,7 +7246,7 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
             ScheduleRounds::AllFuture,
             ScheduleRepeat::PerTrigger,
         )),
-        CardId::IronPlow => {
+        CardId::IronPlow | CardId::SingleSidedPlow => {
             d.modifiers.push(Modifier::PlowUpgrade {
                 rule: crate::ploughs::PlowUpgradeRule {
                     allowed_spaces: crate::ploughs::PlowSpaces::PlowField,
@@ -7249,7 +7255,7 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
                     maximum_uses: 1,
                 },
             });
-            d.abilities.push(granted_action_ability(
+            let mut sow = granted_action_ability(
                 Target::FieldPlow,
                 Boundary::After,
                 Selector::Owner,
@@ -7258,7 +7264,11 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
                     maximum_plantings: None,
                     crop: None,
                 },
-            ));
+            );
+            if id == CardId::SingleSidedPlow {
+                sow.effect = AbilityEffect::SowVegetablesInPlowedFields;
+            }
+            d.abilities.push(sow);
         }
         CardId::Punner => d.abilities.push(granted_action_ability(
             Target::FieldPlow,
@@ -14401,6 +14411,7 @@ pub enum WorkerActionRepeat {
 
 #[derive(Clone, Default)]
 pub struct TriggerFacts<'a> {
+    pub just_plowed_cells: &'a [crate::farm::CellId],
     pub village_school_offer: Option<(Vec<usize>, Vec<Good>, bool)>,
     pub village_school_funds_ability: bool,
     pub owner_renovated_this_round: bool,
@@ -17023,6 +17034,19 @@ pub fn trigger_effect(
             Effect::ChooseReceive {
                 source: id,
                 options,
+            }
+        }
+        AbilityEffect::SowVegetablesInPlowedFields => {
+            let cells = ctx.card_facts.just_plowed_cells;
+            if cells.is_empty() {
+                return Ok(None);
+            }
+            Effect::GrantAction {
+                source: id,
+                action: GrantedAction::SowInFields {
+                    cells: cells.to_vec(),
+                    crop: crate::farm::Crop::Vegetable,
+                },
             }
         }
         AbilityEffect::PoorhouseDraw => Effect::PoorhouseDraw,
