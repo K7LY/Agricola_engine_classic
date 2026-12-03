@@ -30799,6 +30799,69 @@ mod tests {
     }
 
     #[test]
+    fn fr_harvester_awards_every_qualifying_player_from_the_final_actual_harvest() {
+        use crate::farm::{CellId, Crop, FarmPlan, Planting};
+
+        let card = CardId::Harvester;
+        let mut game = fixture(0, [vec![card], vec![], vec![], vec![], vec![]]);
+        game.state.round = 5;
+        let wood = game.state.players[0].inventory[&Good::Wood];
+        apply(
+            &mut game,
+            Command::Place {
+                player: 0,
+                worker: 0,
+                space: "occupation".into(),
+            },
+        );
+        extra_card_play_select(&mut game, card);
+        finish_retention_take(&mut game);
+        assert_eq!(game.state.players[0].inventory[&Good::Wood], wood + 4);
+
+        for (player, count) in [(1, 5), (2, 4), (3, 5)] {
+            let farm = &mut game.state.players[player].farm;
+            let cells: Vec<_> = [(2, 0), (3, 0), (4, 0), (4, 1), (3, 1)]
+                .into_iter()
+                .take(count)
+                .map(|(x, y)| CellId::new(x, y).unwrap())
+                .collect();
+            *farm = farm
+                .plan(FarmPlan::Plow {
+                    source: PlowSource::Ordinary,
+                    cells: cells.clone(),
+                })
+                .unwrap()
+                .0;
+            let plantings = cells
+                .into_iter()
+                .map(|cell| Planting {
+                    site: cell.into(),
+                    crop: Crop::Grain,
+                })
+                .collect();
+            *farm = farm.plan(FarmPlan::Sow { plantings }).unwrap().0;
+        }
+        game.state.round = 14;
+        game.state.phase = Phase::WorkPhaseComplete;
+        game.state.current_player = None;
+        assert!(
+            game.calculate_outcome()
+                .scores
+                .iter()
+                .all(|score| score.cards == 0)
+        );
+        apply(&mut game, Command::Advance);
+        until(&mut game, |game| game.feeding_observation().is_some());
+        let points: Vec<_> = game
+            .calculate_outcome()
+            .scores
+            .iter()
+            .map(|player| player.cards)
+            .collect();
+        assert_eq!(points, [0, 3, 0, 3, 0]);
+    }
+
+    #[test]
     fn fr_stroller_fills_all_four_material_types_and_withdraws_the_top_in_the_field_phase() {
         let card = CardId::Stroller;
         let mut game = fixture(0, [vec![card], vec![], vec![], vec![], vec![]]);

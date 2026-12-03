@@ -3154,6 +3154,7 @@ mod tests {
             owned_cards: &owned,
             played_cards: &[],
             worked_people_in_round14: 0,
+            goods_harvested_in_round14: 0,
         };
         let context = crate::cards::ScoreContext {
             players: &[player],

@@ -2093,6 +2093,10 @@ pub enum EndScoreProviderRule {
         minimum: u32,
         points: u32,
     },
+    MinimumFinalHarvestGoods {
+        minimum: u32,
+        points: u32,
+    },
 }
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -5119,7 +5123,8 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
         | CardId::WoodGatherers
         | CardId::LandscapeGardener
         | CardId::MartialArtist
-        | CardId::Stroller => (CardKind::Occupation, Inventory::new(), 0, 0),
+        | CardId::Stroller
+        | CardId::Harvester => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::DoveHunter
         | CardId::HeadOfTheRevolution
         | CardId::ParquetSetter
@@ -8229,6 +8234,12 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
                     points: 1,
                 },
                 other_player_food_fee: 0,
+            },
+        }),
+        CardId::Harvester => d.modifiers.push(Modifier::EndScoreProvider {
+            rule: EndScoreProviderRule::MinimumFinalHarvestGoods {
+                minimum: 5,
+                points: 3,
             },
         }),
         CardId::Stroller => {
@@ -14749,6 +14760,7 @@ pub struct ScorePlayerContext<'a> {
     pub external_crops: Inventory,
     /// Distinct people who acted in the final work phase, frozen before return.
     pub worked_people_in_round14: u32,
+    pub goods_harvested_in_round14: u32,
     pub farm: &'a Farm,
     pub inventory: &'a Inventory,
     pub housing: &'a [AnimalPlacement],
@@ -15661,6 +15673,9 @@ fn end_score_provider_points(
         EndScoreProviderRule::WorkedPeople { minimum, .. } => {
             owner.worked_people_in_round14 >= minimum
         }
+        EndScoreProviderRule::MinimumFinalHarvestGoods { minimum, .. } => {
+            owner.goods_harvested_in_round14 >= minimum
+        }
     };
     let points = match rule {
         EndScoreProviderRule::Most { points, .. }
@@ -15668,7 +15683,8 @@ fn end_score_provider_points(
         | EndScoreProviderRule::FewestPlayedCards { points }
         | EndScoreProviderRule::NoNegativeCategories { points }
         | EndScoreProviderRule::HouseMaterial { points, .. }
-        | EndScoreProviderRule::WorkedPeople { points, .. } => points,
+        | EndScoreProviderRule::WorkedPeople { points, .. }
+        | EndScoreProviderRule::MinimumFinalHarvestGoods { points, .. } => points,
     };
     i32::try_from(if qualifies { points } else { 0 }).map_err(|_| CardError::QuantityOverflow)
 }
@@ -17625,6 +17641,7 @@ pub fn on_play_with_facts(
     if matches!(
         id,
         CardId::EbonyShoe
+            | CardId::Harvester
             | CardId::HeadOfTheRevolution
             | CardId::HumbleFarmboy
             | CardId::AnimalHolder
@@ -22758,6 +22775,7 @@ mod tests {
                 players: &[ScorePlayerContext {
                     family_members: 2,
                     worked_people_in_round14: 0,
+                    goods_harvested_in_round14: 0,
                     hand_size: 0,
                     external_crops: goods(&[(Good::Grain, 3)]),
                     farm,
@@ -22830,6 +22848,7 @@ mod tests {
                 external_crops: Inventory::new(),
                 family_members: 2,
                 worked_people_in_round14: 0,
+                goods_harvested_in_round14: 0,
                 housing: &[],
                 owned_cards: &[card],
                 played_cards: &[(card, 1)],
@@ -22873,6 +22892,7 @@ mod tests {
                     hand_size: 0,
                     family_members: 2,
                     worked_people_in_round14: 0,
+                    goods_harvested_in_round14: 0,
                     external_crops: Inventory::new(),
                     farm,
                     inventory: &inventory,
@@ -22907,6 +22927,7 @@ mod tests {
                 hand_size: 0,
                 family_members: 2,
                 worked_people_in_round14: 0,
+                goods_harvested_in_round14: 0,
                 external_crops: Inventory::new(),
                 farm: &farm,
                 inventory: &inventory,
@@ -22969,6 +22990,7 @@ mod tests {
                 hand_size: 0,
                 family_members: 2,
                 worked_people_in_round14: 0,
+                goods_harvested_in_round14: 0,
                 external_crops: Inventory::new(),
                 farm: &farm,
                 inventory: &inventory,
@@ -23014,6 +23036,7 @@ mod tests {
                     hand_size: 0,
                     family_members: 2,
                     worked_people_in_round14: 0,
+                    goods_harvested_in_round14: 0,
                     external_crops: Inventory::new(),
                     farm: &farm,
                     inventory: &inventory,
@@ -23053,6 +23076,7 @@ mod tests {
                     hand_size: 0,
                     family_members: 2,
                     worked_people_in_round14: 0,
+                    goods_harvested_in_round14: 0,
                     external_crops: Inventory::new(),
                     farm,
                     inventory: &inventory,
@@ -23084,6 +23108,7 @@ mod tests {
                     hand_size: 0,
                     family_members: 2,
                     worked_people_in_round14: 0,
+                    goods_harvested_in_round14: 0,
                     external_crops: Inventory::new(),
                     farm: &farm,
                     inventory: &inventory,
@@ -23138,6 +23163,7 @@ mod tests {
             hand_size: 0,
             family_members: 2,
             worked_people_in_round14: 0,
+            goods_harvested_in_round14: 0,
             external_crops: Inventory::new(),
             farm: &farm,
             inventory: &inventory,
@@ -23179,6 +23205,7 @@ mod tests {
                 hand_size: 0,
                 family_members: 2,
                 worked_people_in_round14: 0,
+                goods_harvested_in_round14: 0,
                 external_crops: Inventory::new(),
                 farm: &farms[index],
                 inventory: &inventories[index],
@@ -23252,6 +23279,7 @@ mod tests {
                 hand_size: 0,
                 family_members: 2,
                 worked_people_in_round14: 0,
+                goods_harvested_in_round14: 0,
                 external_crops: Inventory::new(),
                 farm: &farms[player],
                 inventory: &inventories[player],
@@ -23298,6 +23326,7 @@ mod tests {
                 hand_size: 0,
                 family_members: 2,
                 worked_people_in_round14: 0,
+                goods_harvested_in_round14: 0,
                 external_crops: Inventory::new(),
                 farm: &farm,
                 inventory: &inventory,
@@ -23330,6 +23359,7 @@ mod tests {
             hand_size: 0,
             family_members: 2,
             worked_people_in_round14: 0,
+            goods_harvested_in_round14: 0,
             external_crops: Inventory::new(),
             farm: &farm,
             inventory: &inventory,
@@ -23369,6 +23399,7 @@ mod tests {
                 hand_size: 0,
                 family_members: 2,
                 worked_people_in_round14: 0,
+                goods_harvested_in_round14: 0,
                 external_crops: Inventory::new(),
                 farm: &reeve_farms[player],
                 inventory: &reeve_inventories[player],
@@ -23444,6 +23475,7 @@ mod tests {
                 hand_size: 0,
                 family_members: 2,
                 worked_people_in_round14: 0,
+                goods_harvested_in_round14: 0,
                 external_crops: Inventory::new(),
                 farm: &farms[player],
                 inventory: &inventories[player],
@@ -23519,6 +23551,7 @@ mod tests {
             let players = [ScorePlayerContext {
                 family_members: 2,
                 worked_people_in_round14: 0,
+                goods_harvested_in_round14: 0,
                 hand_size: 0,
                 external_crops: Inventory::new(),
                 farm: &farm,
@@ -23567,6 +23600,7 @@ mod tests {
                     hand_size: 0,
                     family_members: 2,
                     worked_people_in_round14: 0,
+                    goods_harvested_in_round14: 0,
                     farm: &farm,
                     inventory: &inventory,
                     housing: &[],

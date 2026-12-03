@@ -343,6 +343,7 @@ fn g_village_farmer_awards_every_tied_physical_field_leader_excluding_card_field
             family_members: 2,
             external_crops: Inventory::new(),
             worked_people_in_round14: 0,
+            goods_harvested_in_round14: 0,
             farm: &farms[player],
             inventory: &inventories[player],
             housing: &[],

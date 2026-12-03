@@ -9119,7 +9119,47 @@ impl Game {
             .map(|(_, _, player)| player)
     }
 
+    fn goods_harvested_in_final_round(&self) -> [u32; PLAYER_COUNT] {
+        let mut counts = [0_u32; PLAYER_COUNT];
+        if self.state.round != 14 || !self.state.card_table.effect_is_active(CardId::Harvester) {
+            return counts;
+        }
+        let Some(final_harvest) = self.state.round_context.harvest_id else {
+            return counts;
+        };
+        for event in self
+            .state
+            .lifecycle_trace
+            .iter()
+            .rev()
+            .take_while(|event| event.round == 14)
+        {
+            if event.boundary.is_some() {
+                continue;
+            }
+            let (player, goods) = match &event.result {
+                Some(LifecycleResult::CropHarvest {
+                    source_player,
+                    goods,
+                    ..
+                }) => (*source_player, goods),
+                Some(LifecycleResult::FarmFieldStockReceipt {
+                    from: GoodsSource::FarmFieldStock { player, .. },
+                    goods,
+                }) => (*player, goods),
+                _ => continue,
+            };
+            if self.full_harvest_ancestor(&event.operation) == Some(final_harvest) {
+                for &amount in goods.values() {
+                    counts[player] = counts[player].saturating_add(amount);
+                }
+            }
+        }
+        counts
+    }
+
     pub(crate) fn calculate_outcome(&self) -> GameOutcome {
+        let final_harvest_goods = self.goods_harvested_in_final_round();
         let final_work_has_ended = self.state.round == 14
             && self.state.lifecycle_trace.iter().any(|event| {
                 event.round == 14
@@ -9216,6 +9256,7 @@ impl Game {
                     add_goods(&mut goods, &self.stored_crop_goods(player));
                     goods
                 },
+                goods_harvested_in_round14: final_harvest_goods[player],
                 worked_people_in_round14: if final_work_has_ended {
                     self.state.work_phase_facts.players[player].worked_people
                 } else {
