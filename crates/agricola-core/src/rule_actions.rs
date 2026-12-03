@@ -24665,6 +24665,84 @@ mod tests {
     }
 
     #[test]
+    fn choir_boy_can_return_materials_from_hand_and_scores_only_the_family() {
+        use crate::farm::{CellId, Crop, FarmPlan, Planting};
+        let card = CardId::ChoirBoy;
+        let mut game = fixture(0, [vec![card], vec![], vec![], vec![], vec![]]);
+        let actor = &mut game.state.players[0];
+        actor.inventory = goods(&[(Good::Wood, 4), (Good::Food, 2)]);
+        let field = CellId::new(2, 0).unwrap();
+        actor.farm = actor
+            .farm
+            .plan(FarmPlan::Plow {
+                cells: vec![field],
+                source: crate::PlowSource::Ordinary,
+            })
+            .unwrap()
+            .0
+            .plan(FarmPlan::Sow {
+                plantings: vec![Planting {
+                    site: field.into(),
+                    crop: Crop::Grain,
+                }],
+            })
+            .unwrap()
+            .0;
+        let occupation = Command::Place {
+            player: 0,
+            worker: 0,
+            space: "occupation".into(),
+        };
+        assert!(!game.legal_actions().contains(&occupation));
+        let returned = Command::ReturnChoirBoyResource {
+            player: 0,
+            good: Good::Wood,
+            amount: 1,
+        };
+        assert!(game.legal_actions().contains(&returned));
+        let mut cereal = game.clone();
+        cereal.state.players[0].inventory.insert(Good::Grain, 1);
+        assert!(
+            cereal
+                .apply(
+                    "uncultivated-grain-cannot-return",
+                    Command::ReturnChoirBoyResource {
+                        player: 0,
+                        good: Good::Grain,
+                        amount: 1,
+                    }
+                )
+                .is_err()
+        );
+        apply(&mut game, returned);
+        until(&mut game, |game| game.state.lifecycle.is_empty());
+        assert_eq!(game.state.players[0].inventory[&Good::Wood], 3);
+        assert!(game.legal_actions().contains(&occupation));
+        let mut late = game.clone();
+        late.state.round = 12;
+        assert!(!late.legal_actions().contains(&occupation));
+
+        apply(&mut game, occupation);
+        let play = Command::ChooseCard {
+            player: 0,
+            card,
+            cost: CostChoice::Resources,
+        };
+        until(&mut game, |game| game.legal_actions().contains(&play));
+        apply(&mut game, play);
+        finish_retention_take(&mut game);
+        assert_eq!(game.calculate_outcome().scores[0].cards, 2);
+        assert!(
+            game.legal_actions()
+                .contains(&Command::ReturnChoirBoyResource {
+                    player: 0,
+                    good: Good::Wood,
+                    amount: 3,
+                })
+        );
+    }
+
+    #[test]
     fn matchmaker_earns_its_reward_and_retires_a_physical_family_member_at_home() {
         use crate::farm::{CellId, FarmPlan};
         let card = CardId::Matchmaker;

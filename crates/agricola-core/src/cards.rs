@@ -181,6 +181,10 @@ pub enum Prerequisite {
     RoundAtMost {
         maximum: u8,
     },
+    ResourceStockAndRound {
+        maximum_resources: u32,
+        maximum_round: u8,
+    },
     OwnedImprovement {
         one_of: ImprovementGroup,
     },
@@ -1652,6 +1656,7 @@ pub enum EndScoreRule {
         count: u32,
         points: u32,
     },
+    FamilyMemberCount,
     StandingMaypole {
         points: u32,
     },
@@ -3566,7 +3571,8 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
         | CardId::GlassesMaker
         | CardId::HomoLudens
         | CardId::Discoverer
-        | CardId::Matchmaker => (CardKind::Occupation, Inventory::new(), 0, 0),
+        | CardId::Matchmaker
+        | CardId::ChoirBoy => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::ClearCutting => (CardKind::MinorImprovement, goods(&[(Wood, 1)]), 1, 0),
         CardId::DebrisDealer => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::HillFarmer
@@ -4545,6 +4551,10 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
             },
             CardId::Brook => Prerequisite::OwnerFamilyOnFishing,
             CardId::Maypole => Prerequisite::RoundAtMost { maximum: 4 },
+            CardId::ChoirBoy => Prerequisite::ResourceStockAndRound {
+                maximum_resources: 3,
+                maximum_round: 11,
+            },
             CardId::Honeymoon | CardId::HolidayHouse => Prerequisite::RoundAtMost { maximum: 13 },
             CardId::Ratcatcher => Prerequisite::RoundAtMost { maximum: 9 },
             CardId::GoldMedal | CardId::CarrotMuseum => Prerequisite::RoundAtMost { maximum: 7 },
@@ -7567,6 +7577,12 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
             movement.effect = AbilityEffect::MoveAfterFamilyGrowth;
             d.abilities.push(movement);
         }
+        CardId::ChoirBoy => d.modifiers.extend([
+            Modifier::ReturnPersonalResources,
+            Modifier::EndScore {
+                rule: EndScoreRule::FamilyMemberCount,
+            },
+        ]),
         CardId::Matchmaker => {
             let mut bonus = ability(Target::CardPlay, Selector::OwnerSourcePlay, vec![]);
             bonus.execution = Execution::Optional;
@@ -11104,6 +11120,9 @@ pub fn plan_play(
         Prerequisite::HouseMaterial { material } if ctx.farm.house_material != material => {
             return Err(CardError::PrerequisiteNotMet);
         }
+        Prerequisite::ResourceStockAndRound { maximum_round, .. } if ctx.round > maximum_round => {
+            return Err(CardError::PrerequisiteNotMet);
+        }
         Prerequisite::RoundAtMost { maximum } if ctx.round > maximum => {
             return Err(CardError::PrerequisiteNotMet);
         }
@@ -11144,6 +11163,7 @@ pub fn plan_play(
         | Prerequisite::HouseMaterial { .. }
         | Prerequisite::RoundAtMost { .. }
         | Prerequisite::UnusedFarmCells { .. }
+        | Prerequisite::ResourceStockAndRound { .. }
         | Prerequisite::OwnerFamilyOnFishing => None,
     };
     let validate_return = |one_of: ImprovementGroup, card: CardId| {
@@ -11397,6 +11417,22 @@ pub(crate) fn validate_play_stock(
         ctx.inventory,
         &required_play_stock(id, ctx.round, ctx.farm, &quote.pay)?,
     )?;
+    if let Prerequisite::ResourceStockAndRound {
+        maximum_resources, ..
+    } = card(id)?.prerequisite
+    {
+        let resources: u64 = ctx
+            .inventory
+            .iter()
+            .filter(|&(good, _)| {
+                is_building_resource(*good) || matches!(good, Good::Grain | Good::Vegetable)
+            })
+            .map(|(_, &amount)| u64::from(amount))
+            .sum();
+        if resources > u64::from(maximum_resources) {
+            return Err(CardError::PrerequisiteNotMet);
+        }
+    }
     if let Prerequisite::InventoryGood { good, minimum } = card(id)?.prerequisite
         && ctx.inventory.get(&good).copied().unwrap_or(0) < minimum
     {
@@ -12257,6 +12293,7 @@ fn end_score_points(
             };
             count / animals_per_point
         }
+        EndScoreRule::FamilyMemberCount => owner.family_members,
         EndScoreRule::FamilyMembersExactly { count, points } => {
             if owner.family_members == *count {
                 *points

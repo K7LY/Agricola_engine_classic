@@ -2,7 +2,7 @@
 //!
 //! This is deliberately not a complete Agricola engine. Unsupported action
 //! branches remain visible and reject execution. The trace exposes extension
-//! points. Ten majors and 665 handcards execute through explicit effects;
+//! points. Ten majors and 666 handcards execute through explicit effects;
 //! the remaining physical cards are dealt but reject unsupported play.
 
 use serde::{Deserialize, Serialize};
@@ -274,6 +274,11 @@ pub enum Command {
     GrowAdultFamily {
         player: usize,
         source: crate::occupation_sources::RuleSource,
+    },
+    ReturnChoirBoyResource {
+        player: usize,
+        good: Good,
+        amount: u32,
     },
     ReturnPersonalGood {
         player: usize,
@@ -551,6 +556,11 @@ impl<'de> Deserialize<'de> for Command {
             GrowAdultFamily {
                 player: usize,
                 source: crate::occupation_sources::RuleSource,
+            },
+            ReturnChoirBoyResource {
+                player: usize,
+                good: Good,
+                amount: u32,
             },
             ReturnPersonalGood {
                 player: usize,
@@ -849,6 +859,15 @@ impl<'de> Deserialize<'de> for Command {
                 Self::CommitTemporaryGuest { player, card }
             }
             Input::PassOptionalGuestTurn { player } => Self::PassOptionalGuestTurn { player },
+            Input::ReturnChoirBoyResource {
+                player,
+                good,
+                amount,
+            } => Self::ReturnChoirBoyResource {
+                player,
+                good,
+                amount,
+            },
             Input::ReturnPersonalGood {
                 player,
                 source,
@@ -2344,6 +2363,14 @@ impl Game {
                 self.pass_optional_guest_turn(*player)?;
                 Vec::new()
             }
+            Command::ReturnChoirBoyResource {
+                player,
+                good,
+                amount,
+            } => {
+                self.return_choir_boy_resource(*player, *good, *amount)?;
+                Vec::new()
+            }
             Command::ReturnPersonalGood {
                 player,
                 source,
@@ -3589,6 +3616,7 @@ impl Game {
         actions.extend(self.temporary_guest_choices());
         for player in 0..PLAYER_COUNT {
             actions.extend(self.personal_return_choices(player, return_window));
+            actions.extend(self.choir_boy_return_choices(player, return_window));
             actions.extend(self.adult_family_growth_choices(player));
         }
         if let Some(player) = self.state.current_player {

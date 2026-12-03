@@ -164,6 +164,11 @@ pub enum RecordDecision {
         player: usize,
         source_card: CardId,
     },
+    ReturnChoirBoyResource {
+        player: usize,
+        good: Good,
+        amount: u32,
+    },
     ReturnPersonalGood {
         player: usize,
         source_card: CardId,
@@ -469,6 +474,11 @@ impl<'de> Deserialize<'de> for RecordDecision {
             GrowAdultFamily {
                 player: usize,
                 source_card: CardId,
+            },
+            ReturnChoirBoyResource {
+                player: usize,
+                good: Good,
+                amount: u32,
             },
             ReturnPersonalGood {
                 player: usize,
@@ -782,6 +792,15 @@ impl<'de> Deserialize<'de> for RecordDecision {
             } => Self::GrowAdultFamily {
                 player,
                 source_card,
+            },
+            Input::ReturnChoirBoyResource {
+                player,
+                good,
+                amount,
+            } => Self::ReturnChoirBoyResource {
+                player,
+                good,
+                amount,
             },
             Input::ReturnPersonalGood {
                 player,
@@ -1526,6 +1545,15 @@ impl Game {
                 source_card: source.card(),
                 sleep: *sleep,
             },
+            Command::ReturnChoirBoyResource {
+                player,
+                good,
+                amount,
+            } => RecordDecision::ReturnChoirBoyResource {
+                player: *player,
+                good: *good,
+                amount: *amount,
+            },
             Command::ReturnPersonalGood {
                 player,
                 source,
@@ -2063,6 +2091,15 @@ impl RecordDecision {
             Self::PassOptionalGuestTurn { player } => {
                 Command::PassOptionalGuestTurn { player: *player }
             }
+            Self::ReturnChoirBoyResource {
+                player,
+                good,
+                amount,
+            } => Command::ReturnChoirBoyResource {
+                player: *player,
+                good: *good,
+                amount: *amount,
+            },
             Self::ReturnPersonalGood {
                 player,
                 source_card,

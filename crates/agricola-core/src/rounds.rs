@@ -1056,6 +1056,12 @@ pub(crate) enum LifecycleEffect {
         source: crate::occupation_sources::RuleSource,
         action_event_id: u64,
     },
+    ReturnChoirBoyResource {
+        player: usize,
+        source: Option<RuleSource>,
+        good: Good,
+        amount: u32,
+    },
     ReturnPersonalGood {
         player: usize,
         source: crate::occupation_sources::RuleSource,
@@ -3427,6 +3433,16 @@ impl Game {
                 let goods =
                     self.pay_work_movement_body(source, action_event_id, &step.event.operation)?;
                 step.event.result = Some(LifecycleResult::Payment { goods });
+            }
+            LifecycleEffect::ReturnChoirBoyResource {
+                player,
+                source,
+                good,
+                amount,
+            } => {
+                step.event.result = Some(LifecycleResult::Payment {
+                    goods: self.return_choir_boy_resource_body(player, source, good, amount)?,
+                });
             }
             LifecycleEffect::ReturnPersonalGood {
                 player,
