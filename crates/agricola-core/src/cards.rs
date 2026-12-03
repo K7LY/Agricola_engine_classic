@@ -1551,6 +1551,10 @@ pub enum GrantedAction {
         allow_occupation: bool,
         allow_minor: bool,
     },
+    PlayGeodeMinor {
+        activation_event_id: u64,
+        position: u8,
+    },
     GovernorOccupations {
         activation_event_id: u64,
         draw_event_id: u64,
@@ -1675,7 +1679,8 @@ pub(crate) fn base_improvement_opportunities(
 impl GrantedAction {
     pub(crate) fn opportunity_space(&self) -> &'static str {
         match self.base_action() {
-            Self::GovernorOccupations { .. }
+            Self::PlayGeodeMinor { .. }
+            | Self::GovernorOccupations { .. }
             | Self::PlayHandCard { .. }
             | Self::PlayCard { .. }
             | Self::PlayImprovement { .. }
@@ -3821,7 +3826,7 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
             0,
             0,
         ),
-        CardId::Spars => (CardKind::MinorImprovement, Inventory::new(), 0, 0),
+        CardId::Spars | CardId::Geode => (CardKind::MinorImprovement, Inventory::new(), 0, 0),
         CardId::Retirement => (CardKind::MinorImprovement, Inventory::new(), 1, 1),
         CardId::AngryDuck | CardId::LandscapeDesign => {
             (CardKind::MinorImprovement, Inventory::new(), 0, 0)
@@ -5040,6 +5045,10 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
             CardId::StarMeal => Prerequisite::HouseMaterial {
                 material: HouseMaterial::Stone,
             },
+            CardId::Geode => Prerequisite::InventoryGood {
+                good: Stone,
+                minimum: 1,
+            },
             CardId::ArdennesForest => Prerequisite::InventoryGood {
                 good: Clay,
                 minimum: 6,
@@ -5188,6 +5197,7 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
                 | CardId::ClayHutExtension
                 | CardId::HolidayPresent
                 | CardId::EarlyGrain
+                | CardId::Geode
                 | CardId::TulipField
                 | CardId::CarriageTrip
                 | CardId::PoppyField
@@ -7843,7 +7853,7 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
             a.effect = AbilityEffect::GrowFromHousedOffspring;
             d.abilities.push(a);
         }
-        CardId::Professor | CardId::Spars | CardId::Pitchfork => {}
+        CardId::Professor | CardId::Geode | CardId::Spars | CardId::Pitchfork => {}
         CardId::Retirement => {
             let mut food = ability(Target::Round, Selector::Owner, vec![gain(Food, 1)]);
             food.trigger.boundary = Boundary::Start;
@@ -14702,6 +14712,7 @@ pub enum Effect {
         source: CardId,
     },
     RemovePlayingFamily,
+    DrawGeodeMinors,
     DrawGovernorOccupations,
     DrawFieldMessengerCell,
     ReturnPriceMarker {
@@ -15709,6 +15720,9 @@ pub fn on_play_with_facts(
             action,
             optional,
         }]);
+    }
+    if id == CardId::Geode {
+        return Ok(vec![Effect::DrawGeodeMinors]);
     }
     if matches!(id, CardId::Broom | CardId::Professor) {
         let occupation = id == CardId::Professor;

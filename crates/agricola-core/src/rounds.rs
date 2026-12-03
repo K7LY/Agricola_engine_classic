@@ -420,6 +420,10 @@ pub enum LifecycleResult {
         discarded: Vec<CardId>,
         drawn: Vec<CardId>,
     },
+    GeodeDraw {
+        source: crate::card_table::CardPlayHistory,
+        cards: Vec<CardId>,
+    },
     PrivateRoundInspection {
         source: crate::occupation_sources::RuleSource,
         count: u8,
@@ -995,6 +999,8 @@ pub struct FenceMarkerChoiceObservation {
 }
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ImmediateCardChoiceObservation {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub drawn_minors: Option<Vec<CardId>>,
     pub player: usize,
     pub source_card: CardId,
     pub options: Vec<ImmediateCardOption>,
@@ -6401,12 +6407,16 @@ impl Game {
                 activation_event_id,
                 candidates,
             } => {
-                step.event.result = Some(self.commit_minor_redraw(
-                    player,
-                    card,
-                    activation_event_id,
-                    &candidates,
-                )?);
+                step.event.result = Some(if card == CardId::Geode {
+                    self.draw_geode_minors(
+                        player,
+                        activation_event_id,
+                        &candidates,
+                        step.event.action_cause,
+                    )?
+                } else {
+                    self.commit_minor_redraw(player, card, activation_event_id, &candidates)?
+                });
             }
             LifecycleEffect::None => {}
             LifecycleEffect::OfferMatchmakerRetirement { source } => {

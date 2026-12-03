@@ -8885,7 +8885,8 @@ impl Game {
             cards::GrantedAction::FamilyGrowth {
                 room_rule, count, ..
             } => self.can_grant_family_growth(player, *room_rule, *count, action_cause),
-            cards::GrantedAction::GovernorOccupations { .. }
+            cards::GrantedAction::PlayGeodeMinor { .. }
+            | cards::GrantedAction::GovernorOccupations { .. }
             | cards::GrantedAction::PlayHandCard { .. }
             | cards::GrantedAction::PlayCard { .. }
             | cards::GrantedAction::PlayImprovement { .. }
@@ -8934,7 +8935,8 @@ impl Game {
             cards::GrantedAction::FamilyGrowth {
                 room_rule, count, ..
             } => self.can_grant_family_growth(player, *room_rule, *count, action_cause),
-            cards::GrantedAction::GovernorOccupations { .. }
+            cards::GrantedAction::PlayGeodeMinor { .. }
+            | cards::GrantedAction::GovernorOccupations { .. }
             | cards::GrantedAction::PlayHandCard { .. }
             | cards::GrantedAction::PlayCard { .. }
             | cards::GrantedAction::PlayImprovement { .. }
@@ -28644,6 +28646,126 @@ mod tests {
             goods(&[(Good::Sheep, 1)])
         );
     }
+    #[test]
+    fn pi_geode_keeps_one_private_minor_and_only_offers_that_cards_normal_play() {
+        let geode = CardId::Geode;
+        let pool = [CardId::Pitchfork, CardId::FishingPier, CardId::CornSheaf];
+        let decks: BTreeSet<_> = pool
+            .iter()
+            .filter_map(|&card| cards::metadata(card).deck)
+            .collect();
+        let old_hand = CardId::LandscapeDesign;
+        let dealt = cards::all_metadata()
+            .iter()
+            .filter(|m| {
+                m.kind == CardKind::MinorImprovement
+                    && m.deck.is_some_and(|d| decks.contains(&d))
+                    && !pool.contains(&m.id)
+                    && m.id != geode
+                    && m.id != old_hand
+            })
+            .map(|m| m.id)
+            .collect();
+        let mut game = fixture(0, [vec![geode, old_hand], vec![], vec![], vec![], dealt]);
+        game.decks = decks.into_iter().collect();
+        game.state.players[0].inventory = goods(&[(Good::Wood, 1)]);
+        assert!(
+            game.card_choices_for_card_at(0, "starting_player", geode)
+                .is_empty()
+        );
+        game.state.players[0].inventory.insert(Good::Stone, 1);
+        apply(
+            &mut game,
+            Command::Place {
+                player: 0,
+                worker: 0,
+                space: "starting_player".into(),
+            },
+        );
+        extra_card_play_select(&mut game, geode);
+        until(&mut game, |g| {
+            g.immediate_card_choice_observation().is_some()
+        });
+        let observation = game.observe(0).unwrap();
+        let drawn = observation
+            .lifecycle_trace
+            .iter()
+            .find_map(|event| match &event.result {
+                Some(LifecycleResult::GeodeDraw { cards, .. }) => Some(cards.clone()),
+                _ => None,
+            })
+            .unwrap();
+        assert_eq!(
+            drawn.iter().copied().collect::<BTreeSet<_>>(),
+            pool.into_iter().collect()
+        );
+        assert!(
+            game.observe(1)
+                .unwrap()
+                .lifecycle_trace
+                .iter()
+                .all(|e| !matches!(e.result, Some(LifecycleResult::GeodeDraw { .. })))
+        );
+        assert!(game.undo.is_none());
+        assert!(game.state.card_table.undealt_minors(&game.decks).is_empty());
+        assert_eq!(
+            observation.immediate_card_choice.unwrap().drawn_minors,
+            Some(drawn.clone())
+        );
+        assert!(
+            game.observe_state_only(1)
+                .unwrap()
+                .immediate_card_choice
+                .unwrap()
+                .drawn_minors
+                .is_none()
+        );
+        let resumed: Game = serde_json::from_slice(&serde_json::to_vec(&game).unwrap()).unwrap();
+        for kept in pool {
+            let mut branch = resumed.clone();
+            let position = drawn.iter().position(|&id| id == kept).unwrap() as u8;
+            apply(
+                &mut branch,
+                Command::ChooseImmediateCardEffect {
+                    player: 0,
+                    source_card: geode,
+                    option: ImmediateCardOption::KeepGeodeMinor { position },
+                },
+            );
+            if kept != CardId::FishingPier {
+                until(&mut branch, |g| {
+                    g.legal_actions()
+                        .iter()
+                        .any(|c| matches!(c,Command::ChooseCard {card,..} if *card == kept))
+                });
+                assert!(
+                    branch
+                        .legal_actions()
+                        .iter()
+                        .all(|c| !matches!(c,Command::ChooseCard {card,..} if *card != kept))
+                );
+                extra_card_play_select(&mut branch, kept);
+            }
+            finish_retention_take(&mut branch);
+            let table = &branch.state.card_table;
+            assert!(table.hand(0).unwrap().contains(&old_hand));
+            assert!(table.hand(1).unwrap().contains(&geode));
+            match kept {
+                CardId::Pitchfork => {
+                    assert!(table.active_owned(0).unwrap().contains(&kept));
+                    assert!(!branch.state.players[0].inventory.contains_key(&Good::Stone));
+                    assert!(!branch.state.players[0].inventory.contains_key(&Good::Wood));
+                }
+                CardId::CornSheaf => {
+                    assert!(table.hand(1).unwrap().contains(&kept));
+                    assert_eq!(branch.state.players[0].inventory[&Good::Grain], 1);
+                }
+                _ => assert!(table.hand(0).unwrap().contains(&kept)),
+            }
+            assert!(table.undealt_minors(&branch.decks).is_empty());
+        }
+    }
+
     #[test]
     fn pi_market_square_stocks_four_materials_and_pays_the_owner_for_another_players_trade() {
         let card = CardId::MarketSquare;

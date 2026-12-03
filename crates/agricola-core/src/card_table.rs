@@ -205,6 +205,7 @@ impl From<CardError> for TableError {
 pub struct CardTable {
     occupation_pile: Vec<CardId>,
     occupation_draw: Option<crate::governor::OccupationDraw>,
+    geode_draw: Vec<CardId>,
     occupation_lease: Option<crate::occupation_sources::OccupationLease>,
     major_supply: BTreeSet<CardId>,
     hands: [BTreeSet<CardId>; PLAYER_COUNT],
@@ -239,6 +240,8 @@ struct FenceActionMarker {
 struct TableWire {
     occupation_pile: Vec<CardId>,
     occupation_draw: Option<crate::governor::OccupationDraw>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    geode_draw: Vec<CardId>,
     occupation_lease: Option<crate::occupation_sources::OccupationLease>,
     major_supply: Vec<CardId>,
     hands: [Vec<CardId>; PLAYER_COUNT],
@@ -296,6 +299,7 @@ impl TryFrom<TableWire> for CardTable {
         let table = Self {
             occupation_pile: wire.occupation_pile,
             occupation_draw: wire.occupation_draw,
+            geode_draw: wire.geode_draw,
             occupation_lease: wire.occupation_lease,
             fence_markers,
             baking_marker: wire.baking_marker,
@@ -319,6 +323,7 @@ impl From<CardTable> for TableWire {
         Self {
             occupation_pile: table.occupation_pile,
             occupation_draw: table.occupation_draw,
+            geode_draw: table.geode_draw,
             occupation_lease: table.occupation_lease,
             major_supply: table.major_supply.into_iter().collect(),
             hands: table.hands.map(|set| set.into_iter().collect()),
@@ -375,6 +380,7 @@ impl CardTable {
         let table = Self {
             occupation_pile: vec![],
             occupation_draw: None,
+            geode_draw: Vec::new(),
             occupation_lease: None,
             major_supply: majors(),
             hands,
@@ -813,6 +819,40 @@ impl CardTable {
         }
     }
 
+    pub(crate) fn reserve_geode_draw(&mut self, drawn: &[CardId]) -> Result<(), TableError> {
+        if !self.geode_draw.is_empty()
+            || drawn.len() > 3
+            || drawn.iter().copied().collect::<BTreeSet<_>>().len() != drawn.len()
+            || drawn.iter().any(|card| {
+                self.dealt.contains(card)
+                    || cards::metadata(*card).kind != CardKind::MinorImprovement
+            })
+        {
+            return Err(TableError::InvalidState("invalid Geode draw"));
+        }
+        self.dealt.extend(drawn.iter().copied());
+        self.geode_draw = drawn.to_vec();
+        Ok(())
+    }
+    pub(crate) fn keep_geode_draw(
+        &mut self,
+        player: usize,
+        drawn: &[CardId],
+        position: u8,
+    ) -> Result<(), TableError> {
+        check_player(player)?;
+        if self.geode_draw != drawn || usize::from(position) >= drawn.len() {
+            return Err(TableError::InvalidState("invalid Geode selection"));
+        }
+        for (index, card) in self.geode_draw.drain(..).enumerate() {
+            if index == usize::from(position) {
+                self.hands[player].insert(card);
+            } else {
+                self.discarded.insert(card);
+            }
+        }
+        Ok(())
+    }
     pub(crate) fn undealt_minors(&self, decks: &[cards::Deck]) -> Vec<CardId> {
         cards::all_metadata()
             .iter()
@@ -1913,6 +1953,17 @@ impl CardTable {
             {
                 return Err(TableError::InvalidState("invalid undealt occupation pile"));
             }
+        }
+        if self.geode_draw.len() > 3
+            || (!self.geode_draw.is_empty() && !self.effect_is_active(CardId::Geode))
+        {
+            return Err(TableError::InvalidState("invalid Geode draw"));
+        }
+        for &card in &self.geode_draw {
+            if cards::metadata(card).kind != CardKind::MinorImprovement || !located.insert(card) {
+                return Err(TableError::InvalidState("invalid minor in Geode draw"));
+            }
+            nonmajor_all.insert(card);
         }
         if let Some(draw) = &self.occupation_draw {
             if !draw.valid() {

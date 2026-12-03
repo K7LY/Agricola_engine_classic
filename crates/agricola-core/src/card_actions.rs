@@ -702,7 +702,8 @@ impl Game {
         let options: Vec<_> = options
             .into_iter()
             .filter(|option| match option {
-                ImmediateCardOption::StockMarketSquare { .. }
+                ImmediateCardOption::KeepGeodeMinor { .. }
+                | ImmediateCardOption::StockMarketSquare { .. }
                 | ImmediateCardOption::KeepDrawnResource { .. }
                 | ImmediateCardOption::PlaceChiselArrow { .. }
                 | ImmediateCardOption::ParlorRoom { .. }
@@ -830,6 +831,7 @@ impl Game {
             return None;
         };
         Some(ImmediateCardChoiceObservation {
+            drawn_minors: None,
             player: *player,
             source_card: *source_card,
             options: options.clone(),
@@ -884,6 +886,14 @@ impl Game {
         let operation = marker.event.operation.clone();
         self.state.lifecycle_trace.push(marker.event);
         match option {
+            ImmediateCardOption::KeepGeodeMinor { position } if source_card == CardId::Geode => {
+                self.keep_geode_minor(player, activation_event_id, position)?;
+            }
+            ImmediateCardOption::KeepGeodeMinor { .. } => {
+                return Err(RuleError::InvalidDecision(
+                    "minor selection requires Geode".into(),
+                ));
+            }
             ImmediateCardOption::StockMarketSquare { goods } => {
                 self.stock_market_square(player, source_card, activation_event_id, goods)?;
             }
@@ -1735,6 +1745,11 @@ impl Game {
         card: CardId,
     ) -> Option<(Option<u32>, Inventory)> {
         match action.base_action() {
+            cards::GrantedAction::PlayGeodeMinor {
+                activation_event_id,
+                position,
+            } => (self.geode_kept_minor(player, *activation_event_id, *position) == Some(card))
+                .then_some((None, Inventory::new())),
             cards::GrantedAction::GovernorOccupations {
                 cards: kept,
                 activation_event_id,
@@ -3090,6 +3105,8 @@ impl Game {
                                 self.state.lifecycle.push_front(step);
                             }
                         }
+                        cards::Effect::DrawGeodeMinors => self.queue_hand_redraw(
+                            pending.player, CardId::Geode, source_activation_event_id, pending.action_cause())?,
                         cards::Effect::DrawGovernorOccupations => {
                             self.queue_governor_draw(
                                 pending.player,
@@ -11629,6 +11646,7 @@ mod tests {
         assert_eq!(
             game.immediate_card_choice_observation().unwrap(),
             ImmediateCardChoiceObservation {
+                drawn_minors: None,
                 player: 0,
                 source_card: CardId::BuildingMaterial,
                 options: vec![wood.clone(), clay.clone()],
