@@ -81,6 +81,28 @@ impl BakingOpportunity {
             .sum()
     }
 }
+pub(crate) fn validate_oven_mode(
+    source: crate::mooch::ConversionSource,
+    recipe_index: usize,
+    opportunity_id: Option<u64>,
+    usage: &[crate::card_actions::ConversionUsage],
+) -> Result<(), RuleError> {
+    use crate::card_actions::ConversionUsageScope;
+
+    if matches!(source.card(), CardId::ClayOven | CardId::StoneOven)
+        && usage.iter().any(|usage| {
+            usage.source.use_key() == source.use_key()
+                && Some(usage.opportunity_id) == opportunity_id
+                && matches!(usage.scope, ConversionUsageScope::Recipe { recipe_index: used } if used != recipe_index)
+        })
+    {
+        return Err(RuleError::InvalidDecision(
+            "one oven must keep its mode for this baking opportunity".into(),
+        ));
+    }
+    Ok(())
+}
+
 impl Game {
     pub(crate) fn baking_observation(&self) -> Option<BakingObservation> {
         let LifecycleEffect::AwaitBake { player } = self.state.lifecycle.front()?.effect else {
@@ -1598,6 +1620,74 @@ mod tests {
                 .is_some_and(|bake| bake.current.operation.is_some())
         );
     }
+    #[test]
+    fn fl_rough_baker_feeds_its_own_bake_and_exchanges_each_oven_mode_once() {
+        let card = CardId::RoughBaker;
+        let mut game = fixture(&[], 3);
+        game.state.card_table =
+            crate::card_table::CardTable::new([vec![card], vec![], vec![], vec![], vec![]])
+                .unwrap();
+        for oven in [CardId::ClayOven, CardId::StoneOven] {
+            let prepared = game
+                .state
+                .card_table
+                .prepare_play(
+                    0,
+                    oven,
+                    &game.state.players[0].inventory,
+                    CostChoice::Resources,
+                    None,
+                    1,
+                )
+                .unwrap();
+            let event = game.allocate_id().unwrap();
+            game.state.card_table.commit_play(prepared, event).unwrap();
+        }
+        assert!(game.first_bake_quote(0, CardId::ClayOven, 1, 1).is_err());
+        start(&mut game, "occupation");
+        apply(
+            &mut game,
+            Command::ChooseCard {
+                player: 0,
+                card,
+                cost: CostChoice::Resources,
+            },
+        );
+        advance_to_choice(&mut game);
+        assert_eq!(
+            game.baking_observation().unwrap().source,
+            BakingSource::Card { card }
+        );
+        assert_eq!(game.state.players[0].inventory[&Good::Grain], 4);
+        let before = game.clone();
+        assert!(
+            game.apply(
+                "mixed-oven-modes",
+                Command::BeginBakeBatch {
+                    player: 0,
+                    selections: [0, 1]
+                        .map(|recipe_index| crate::CardConversionSelection {
+                            card: CardId::ClayOven,
+                            recipe_index,
+                            units: 1,
+                        })
+                        .to_vec(),
+                }
+            )
+            .is_err()
+        );
+        assert_eq!(game, before);
+        begin(&mut game, CardId::ClayOven, 1, 2);
+        convert(&mut game, CardId::StoneOven, 1, 1);
+        assert_eq!(game.state.players[0].inventory[&Good::Food], 13);
+        assert_eq!(game.state.players[0].inventory[&Good::Grain], 1);
+        for oven in [CardId::ClayOven, CardId::StoneOven] {
+            assert!(game.legal_actions().iter().all(
+                |command| !matches!(command, Command::ConvertCard { card, .. } if *card == oven)
+            ));
+        }
+    }
+
     #[test]
     fn shared_opportunity_has_per_oven_limits_and_counts_only_bread_conversions() {
         let mut game = fixture(

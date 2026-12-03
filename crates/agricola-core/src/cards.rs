@@ -3873,6 +3873,7 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
         CardId::PancakePan => (CardKind::MinorImprovement, goods(&[(Clay, 1)]), 0, 0),
         CardId::SmallFarmer => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::LandscapePainter => (CardKind::Occupation, Inventory::new(), 0, 0),
+        CardId::RoughBaker => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::MeatSupplier => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::Freemason | CardId::StableArchitect | CardId::FryCook | CardId::Rainmaker => {
             (CardKind::Occupation, Inventory::new(), 0, 0)
@@ -8904,12 +8905,21 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
             };
             d.abilities.push(bonus);
         }
-        CardId::ClayOven => d
-            .conversions
-            .push(recipe(Grain, 5, Target::BreadBake, Some(1))),
-        CardId::StoneOven => d
-            .conversions
-            .push(recipe(Grain, 4, Target::BreadBake, Some(2))),
+        CardId::ClayOven | CardId::StoneOven => {
+            let clay_mode = recipe(Grain, 5, Target::BreadBake, Some(1));
+            let stone_mode = recipe(Grain, 4, Target::BreadBake, Some(2));
+            let (normal, mut alternate) = if id == CardId::ClayOven {
+                (clay_mode, stone_mode)
+            } else {
+                (stone_mode, clay_mode)
+            };
+            alternate.condition = ConversionCondition::OwnerOwnsAny {
+                cards: vec![CardId::RoughBaker],
+            };
+            d.conversions.extend([normal, alternate]);
+        }
+        CardId::RoughBaker => {}
+
         CardId::Joinery | CardId::Pottery | CardId::BasketmakersWorkshop => {
             let (good, rate, thresholds) = match id {
                 CardId::Joinery => (Wood, 2, [3, 5, 7]),
@@ -15663,6 +15673,15 @@ pub fn on_play_with_facts(
             | CardId::PumpkinPie
     ) {
         return Ok(vec![Effect::BakeOpportunity { source: id }]);
+    }
+    if id == CardId::RoughBaker {
+        return Ok(vec![
+            Effect::Receive {
+                source: id,
+                goods: goods(&[(Good::Grain, 1)]),
+            },
+            Effect::BakeOpportunity { source: id },
+        ]);
     }
     if matches!(id, CardId::Baker | CardId::BakersDaughter) {
         return Ok(vec![Effect::BakeOpportunity { source: id }]);

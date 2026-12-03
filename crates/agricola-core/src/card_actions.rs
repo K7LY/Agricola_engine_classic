@@ -3562,6 +3562,12 @@ impl Game {
         let (target, opportunity_id) = self.card_conversion_period(player, card, recipe_index)?;
         let limit = cards::card(card).map_err(card_error)?.conversions[recipe_index].limit;
         let source = self.conversion_source(player, card, recipe_index)?;
+        crate::baking::validate_oven_mode(
+            source,
+            recipe_index,
+            opportunity_id,
+            &self.state.conversion_usage,
+        )?;
         let used_input = self.conversion_used_input(source, recipe_index, limit, opportunity_id);
         let (owner_cards, cards_in_play) = self.conversion_owned_cards(player)?;
         let available = self.conversion_input_stock(player);
@@ -3819,6 +3825,12 @@ impl Game {
                 "missing conversion opportunity".into(),
             ));
         }
+        crate::baking::validate_oven_mode(
+            source,
+            recipe_index,
+            opportunity_id,
+            &self.state.conversion_usage,
+        )?;
         let used_input = self.conversion_used_input(source, recipe_index, limit, opportunity_id);
         let (owner_cards, cards_in_play) = self.conversion_owned_cards(player)?;
         let available = self.conversion_input_stock(player);
