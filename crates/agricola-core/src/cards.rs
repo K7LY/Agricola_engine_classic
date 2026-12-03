@@ -577,6 +577,7 @@ pub enum Condition {
     /// current house, rather than a completed renovation's event facts.
     OwnerHouseMaterialBetweenActions {
         material: HouseMaterial,
+        minimum_pastures: u32,
     },
     OwnerRoomsExactly {
         rooms: u32,
@@ -1456,6 +1457,7 @@ pub enum AbilityEffect {
     },
     RedeemConvertedAnimals,
     GrowFamilyAfterRoomBuild,
+    InsertTowerRoom,
     AdoptNewborns,
     StoreSheepConversionFood,
     StoreBountifulHarvestFood,
@@ -1497,6 +1499,7 @@ pub enum AbilityEffect {
     ChooseReceive {
         options: Vec<GainOption>,
     },
+    PayAnotherImprovementMaterial,
     CollectPaidMajorResource {
         additional: bool,
     },
@@ -4561,7 +4564,11 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
         CardId::ShelterInTheField => (CardKind::MinorImprovement, Inventory::new(), 0, 1),
         CardId::CatLover | CardId::Miser => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::WitchesDanceGround => (CardKind::MinorImprovement, Inventory::new(), 0, 0),
-        CardId::MasterCarpenter => (CardKind::Occupation, Inventory::new(), 0, 0),
+        CardId::TowerBuilder
+        | CardId::Benefactor
+        | CardId::AwardWinner
+        | CardId::Reformer
+        | CardId::MasterCarpenter => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::MeetingPost => (CardKind::MinorImprovement, Inventory::new(), 0, 1),
         CardId::MarketSquare => (CardKind::MinorImprovement, goods(&[(Wood, 2)]), 0, 1),
         CardId::FishingPier => (CardKind::MinorImprovement, goods(&[(Wood, 2)]), 1, 1),
@@ -6296,6 +6303,13 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
             a.effect = AbilityEffect::SeekOccupation;
             d.abilities.push(a);
         }
+        CardId::AwardWinner => {
+            let mut reward = ability(Target::CardPlay, Selector::OwnerImprovementPlay, vec![]);
+            reward.execution = Execution::Optional;
+            reward.limit = Limit::OncePerRound;
+            reward.effect = AbilityEffect::PayAnotherImprovementMaterial;
+            d.abilities.push(reward);
+        }
         CardId::TaxCollector => {
             for additional in [false, true] {
                 let mut a = ability(Target::CardPlay, Selector::OtherPlayer, vec![]);
@@ -6909,7 +6923,10 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
             };
             let mut a = ability(Target::Game, Selector::Owner, vec![]);
             a.trigger.boundary = Boundary::During;
-            a.condition = Condition::OwnerHouseMaterialBetweenActions { material: from };
+            a.condition = Condition::OwnerHouseMaterialBetweenActions {
+                material: from,
+                minimum_pastures: 0,
+            };
             a.execution = Execution::Optional;
             a.effect = AbilityEffect::GrantAction {
                 action: GrantedAction::RenovateAtOrdinaryCost { from },
@@ -6989,6 +7006,44 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
         CardId::HedgeKeeper => {
             d.modifiers
                 .push(Modifier::FreeAdditionalFences { amount: 3 });
+        }
+        CardId::TowerBuilder => {
+            let mut room = ability(
+                Target::RoomBuild,
+                Selector::OwnerActionSpaceAny {
+                    spaces: vec![
+                        "build_rooms_or_stables",
+                        "p5_build_room_or_traveling_players",
+                    ],
+                },
+                vec![],
+            );
+            room.execution = Execution::Optional;
+            room.effect = AbilityEffect::InsertTowerRoom;
+            d.abilities.push(room);
+        }
+        CardId::Benefactor => {
+            let mut room = ability(Target::Game, Selector::Owner, vec![]);
+            room.trigger.boundary = Boundary::During;
+            room.condition = Condition::OwnerHouseMaterialBetweenActions {
+                material: HouseMaterial::Wood,
+                minimum_pastures: 4,
+            };
+            room.limit = Limit::OncePerSource;
+            room.execution = Execution::Optional;
+            room.effect = AbilityEffect::ChooseGrantAction {
+                actions: [Sheep, Boar, Cattle]
+                    .into_iter()
+                    .map(|animal| GrantedAction::AfterPayingSupply {
+                        payment: goods(&[(animal, 1)]),
+                        action: Box::new(GrantedAction::BuildRoom {
+                            cost: Inventory::new(),
+                            forbidden_material: None,
+                        }),
+                    })
+                    .collect(),
+            };
+            d.abilities.push(room);
         }
         CardId::MasterBuilder | CardId::Mason => {
             let mut a = ability(Target::Game, Selector::Owner, vec![]);
@@ -9785,7 +9840,8 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
             a.effect = AbilityEffect::GrowFromHousedOffspring;
             d.abilities.push(a);
         }
-        CardId::ShelterInTheField
+        CardId::Reformer
+        | CardId::ShelterInTheField
         | CardId::MasterCarpenter
         | CardId::MeetingPost
         | CardId::Professor
@@ -16685,7 +16741,9 @@ fn end_score_points(
                                 AnimalPen::Pasture { anchor } => pastures.iter().any(|pasture| {
                                     pasture.anchor() == anchor && pasture.cells.contains(&cell)
                                 }),
-                                AnimalPen::Card { .. } => false,
+                                AnimalPen::Card { .. } | AnimalPen::PlayedOccupation { .. } => {
+                                    false
+                                }
                             }
                     })
                 })
@@ -17867,6 +17925,9 @@ pub enum Effect {
     },
     PlaceStreetChansonnierPerson {
         source: CardId,
+    },
+    InsertTowerRoom {
+        cells: Vec<crate::farm::CellId>,
     },
     PlaceRoomMarker {
         source: CardId,
@@ -20322,6 +20383,7 @@ pub struct TriggerFacts<'a> {
     pub can_pay_willow_wood: bool,
     pub owner_renovated_this_round: bool,
     pub actual_card_payment: Option<&'a Inventory>,
+    pub extra_improvement_materials: Vec<Inventory>,
     pub family_took_one_accumulated_building_resource: bool,
     pub owner_unused_people_at_home: usize,
     pub first_paid_resource_claim: Option<Good>,
@@ -20419,6 +20481,7 @@ pub struct TriggerFacts<'a> {
     pub crop_rotation_sites: Vec<(crate::SowSite, crate::farm::Crop)>,
     pub pawnable_improvements: Vec<(CardId, u32)>,
     pub room_marker_choices: &'a [crate::farm::CellId],
+    pub tower_room_cells: Vec<crate::farm::CellId>,
 }
 #[derive(Clone, Default)]
 pub struct PlayerBoundaryFacts {
@@ -21609,8 +21672,12 @@ pub fn trigger_effect(
         {
             return Ok(None);
         }
-        Condition::OwnerHouseMaterialBetweenActions { material }
-            if !ctx.card_facts.between_actions || ctx.owner_farm.house_material != *material =>
+        Condition::OwnerHouseMaterialBetweenActions {
+            material,
+            minimum_pastures,
+        } if !ctx.card_facts.between_actions
+            || ctx.owner_farm.house_material != *material
+            || ctx.owner_farm.pastures < *minimum_pastures =>
         {
             return Ok(None);
         }
@@ -22713,6 +22780,18 @@ pub fn trigger_effect(
                 goods: goods(&[(material, 1)]),
             }
         }
+        AbilityEffect::PayAnotherImprovementMaterial => {
+            let costs = &ctx.card_facts.extra_improvement_materials;
+            if costs.is_empty() {
+                return Ok(None);
+            }
+            Effect::PayForPointsWithGoods {
+                source: id,
+                costs: costs.clone(),
+                points: 1,
+                other_receipt: Inventory::new(),
+            }
+        }
         AbilityEffect::CollectPaidMajorResource { additional } => {
             if ctx.actor_is_owner
                 || ctx
@@ -23157,6 +23236,14 @@ pub fn trigger_effect(
             Effect::AwardPoints {
                 source: id,
                 bonus_points,
+            }
+        }
+        AbilityEffect::InsertTowerRoom => {
+            if ctx.card_facts.tower_room_cells.is_empty() {
+                return Ok(None);
+            }
+            Effect::InsertTowerRoom {
+                cells: ctx.card_facts.tower_room_cells.clone(),
             }
         }
         AbilityEffect::PlaceRoomMarker { material } => {

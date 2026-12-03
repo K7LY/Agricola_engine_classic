@@ -673,6 +673,7 @@ pub enum AnimalPen {
     Card { card: crate::cards::CardId },
     FarmCell { cell: CellId },
     CowboyCell { cell: CellId },
+    PlayedOccupation { position: usize },
     NonbreedingFarmCell { cell: CellId },
 }
 impl AnimalPen {

@@ -8,6 +8,8 @@ pub struct FarmFact {
     pub plan: FarmPlan,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rooms_before_remodeler: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tower_builder: Option<crate::occupation_sources::RuleSource>,
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub pitchfork_reed: std::collections::BTreeMap<String, u32>,
     pub borrowed_modifier_source: Option<crate::occupation_sources::BorrowedRuleSource>,
@@ -193,6 +195,7 @@ impl Pending {
         {
             *fact = Some(FarmFact {
                 pitchfork_reed,
+                tower_builder: None,
                 rooms_before_remodeler: None,
                 decline_hedge_keeper: false,
                 stored_reed,
@@ -3588,6 +3591,7 @@ impl Game {
                 payment,
                 fact: FarmFact {
                     pitchfork_reed: BTreeMap::new(),
+                    tower_builder: None,
                     rooms_before_remodeler: None,
                     borrowed_modifier_source: game.borrowed_farm_modifier_source(
                         player,
@@ -3877,6 +3881,86 @@ impl Game {
         })
     }
 
+    pub(crate) fn tower_room_cells(
+        &self,
+        card: CardId,
+        owner: usize,
+        trigger: &OperationRef,
+    ) -> Vec<farm::CellId> {
+        if card != CardId::TowerBuilder || trigger.target != "room-build" {
+            return vec![];
+        }
+        let Some(pending) = self.state.pending.as_ref() else {
+            return vec![];
+        };
+        let farm = &self.state.players[owner].farm;
+        if pending.player != owner || pending.granted_action.is_some()
+            || !matches!(pending.space.as_str(), "build_rooms_or_stables" | "p5_build_room_or_traveling_players")
+            || farm.room_count() != 3
+            || self.state.players.iter().enumerate().any(|(other,actor)| other != owner && actor.farm.room_count() < 3)
+            || !pending.farm_step_index.checked_sub(1).and_then(|index| pending.farm_steps.get(index))
+                .is_some_and(|step| matches!(step,FarmStep::Operation {operation, fact,..} if operation == trigger && fact.result.is_some()))
+        { return vec![]; }
+        farm.legal_room_cells().into_iter().filter(|cell| !pending.farm_steps[pending.farm_step_index..].iter().any(|step|
+            matches!(step, FarmStep::Operation {fact,..} if matches!(&fact.plan,FarmPlan::Build{rooms,stables} if rooms.contains(cell)||stables.contains(cell)))
+        )).collect()
+    }
+
+    pub(crate) fn queue_tower_room(
+        &mut self,
+        source: occupation_sources::RuleSource,
+        trigger: &OperationRef,
+        cell: farm::CellId,
+    ) -> Result<(), RuleError> {
+        if !self
+            .tower_room_cells(source.card(), source.user(), trigger)
+            .contains(&cell)
+        {
+            return Err(RuleError::InvalidFarmPlan(
+                "additional room is no longer available".into(),
+            ));
+        }
+        let operation = self.operation("room-build", trigger.parent_event_id)?;
+        let pending = self
+            .state
+            .pending
+            .as_mut()
+            .expect("verified active extension");
+        let fact = FarmFact {
+            plan: FarmPlan::Build {
+                rooms: vec![cell],
+                stables: vec![],
+            },
+            tower_builder: Some(source),
+            rooms_before_remodeler: None,
+            pitchfork_reed: BTreeMap::new(),
+            borrowed_modifier_source: None,
+            sow_sources: vec![],
+            plow_source: None,
+            room_costs: vec![cards::RoomCostChoice::Ordinary],
+            renovation_cost: None,
+            wood_substitution: None,
+            wood_carver: None,
+            decline_hedge_keeper: false,
+            wood_carver_activation: None,
+            construction_payment: None,
+            stable_discount: None,
+            stored_reed: None,
+            cost: Inventory::new(),
+            result: None,
+        };
+        pending.farm_steps.insert(
+            pending.farm_step_index,
+            FarmStep::Operation {
+                operation,
+                payment: None,
+                fact,
+            },
+        );
+        pending.stage = pending.next_farm_stage();
+        Ok(())
+    }
+
     pub(crate) fn advance_farm(&mut self, pending: &mut Pending) -> Result<Stage, RuleError> {
         let step = pending.farm_steps[pending.farm_step_index].clone();
         match pending.stage {
@@ -4003,6 +4087,11 @@ impl Game {
                         &fact.plan,
                         FarmPlan::Build { .. } | FarmPlan::Renovate { .. } | FarmPlan::Fence { .. }
                     ) {
+                        let tower_grant =
+                            fact.tower_builder.map(|_| cards::GrantedAction::BuildRoom {
+                                cost: Inventory::new(),
+                                forbidden_material: None,
+                            });
                         let mut current_cost = self.quote_farm_payment(
                             pending.player,
                             &self.state.players[pending.player].farm,
@@ -4012,7 +4101,7 @@ impl Game {
                             FarmCostContext {
                                 decline_hedge_keeper: fact.decline_hedge_keeper,
                                 wood_substitution: fact.wood_substitution,
-                                grant: pending.granted_action.as_ref(),
+                                grant: tower_grant.as_ref().or(pending.granted_action.as_ref()),
                                 work_turn: Some(pending.work_turn_event_id),
                             },
                             fact.wood_carver,

@@ -330,8 +330,7 @@ impl Game {
                             .farm
                             .rearrange_fences(&edges)
                             .expect("validated geometry");
-                        let capacities =
-                            cards::animal_capacities(&farm, &owned).expect("supported capacities");
+                        let capacities = self.animal_capacities_on(player, &farm, &owned);
                         let plans = if capacities.iter().any(|capacity| {
                             matches!(capacity.pen, crate::farm::AnimalPen::FarmCell { .. })
                         }) {
@@ -450,7 +449,7 @@ impl Game {
                     released: Inventory::new(),
                 };
                 crate::livestock::validate_housing(
-                    &cards::animal_capacities(&farm, &owned).map_err(|_| invalid())?,
+                    &self.animal_capacities_on(player, &farm, &owned),
                     &actor.inventory,
                     &plan,
                 )

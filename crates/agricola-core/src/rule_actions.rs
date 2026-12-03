@@ -107,6 +107,9 @@ pub enum EffectOption {
     PlaceStreetChansonnierPerson {
         worker: WorkerRef,
     },
+    InsertTowerRoom {
+        cell: crate::farm::CellId,
+    },
     PlaceRoomMarker {
         room: crate::farm::CellId,
     },
@@ -347,6 +350,9 @@ pub enum TimingEffect {
     },
     RemodelBeforeRenovation {
         choices: Vec<crate::remodeling::RemodelChoice>,
+    },
+    InsertTowerRoom {
+        cells: Vec<crate::farm::CellId>,
     },
     PlaceRoomMarker {
         material: Good,
@@ -914,6 +920,7 @@ impl TimingContext {
             "crop-sow" => Some(Target::CropSow),
             "field-plow" => Some(Target::FieldPlow),
             "fence-build" => Some(Target::FenceBuild),
+            "room-build" => Some(Target::RoomBuild),
             "house-extend" => Some(Target::HouseExtend),
             "room-build" => Some(Target::RoomBuild),
             "stable-build" => Some(Target::StableBuild),
@@ -1860,6 +1867,41 @@ pub(crate) fn successful_renovation_rank(
 }
 
 impl Game {
+    fn extra_improvement_materials(
+        &self,
+        card: CardId,
+        owner: usize,
+        context: &TimingContext,
+    ) -> Vec<Inventory> {
+        if card != CardId::AwardWinner
+            || context.target() != Some(cards::Target::CardPlay)
+            || context.boundary != Boundary::After
+            || context.actor != Some(owner)
+            || !context.played_card.is_some_and(|played| {
+                matches!(
+                    cards::metadata(played).kind,
+                    cards::CardKind::MajorImprovement | cards::CardKind::MinorImprovement
+                )
+            })
+        {
+            return vec![];
+        }
+        let Some(paid) = self.completed_card_payment(context.operation.event_id) else {
+            return vec![];
+        };
+        let stock = self.fraudster_materials_stock(owner, &self.state.players[owner].inventory);
+        [Good::Wood, Good::Clay, Good::Reed, Good::Stone]
+            .into_iter()
+            .filter(|good| paid.get(good).is_some_and(|amount| *amount > 0))
+            .filter_map(|good| {
+                let cost = goods(&[(good, 1)]);
+                (stock.get(&good).is_some_and(|amount| *amount > 0)
+                    || self.can_discount_ability_payment(owner, context.action_cause, &cost))
+                .then_some(cost)
+            })
+            .collect()
+    }
+
     pub(crate) fn personal_return_payment_timing_active(&self) -> bool {
         self.state
             .timing_frames
@@ -3664,6 +3706,16 @@ impl Game {
                 };
                 let definition = cards::card(card).expect("owned card has definition");
                 match &definition.abilities[usize::from(ability_index)].effect {
+                    cards::AbilityEffect::ChooseGrantAction { actions } => actions
+                        .iter()
+                        .filter(|action| self.can_begin_granted_action(player, action, None))
+                        .cloned()
+                        .map(|action| Command::ChooseEffectOption {
+                            player,
+                            key,
+                            option: EffectOption::GrantAction { action },
+                        })
+                        .collect(),
                     cards::AbilityEffect::ExchangeMinorForOccupation => self
                         .state
                         .card_table
@@ -6436,6 +6488,7 @@ impl Game {
                         .is_some_and(|source| context.occupation_fee_discount_used(source)),
                     owner_renovated_this_round: card == CardId::HomeGarden
                         && self.owner_renovated_this_round(owner),
+                    extra_improvement_materials: self.extra_improvement_materials(card, owner, context),
                     actual_card_payment: tax_window
                         .then(|| self.completed_card_payment(operation_event_id))
                         .flatten(),
@@ -6691,6 +6744,7 @@ impl Game {
                     source_used_this_round: source
                         .is_some_and(|source| self.source_used_in_round(source.use_key())),
                     newly_built_stables: &new_stables,
+                    tower_room_cells: self.tower_room_cells(card, owner, &context.operation),
                     room_marker_choices: &room_marker_choices,
                     source_used_this_turn: source.is_some_and(|source| {
                         self.source_used_for_reaction(card, source.use_key(), context)
@@ -9116,6 +9170,7 @@ impl Game {
                         points,
                         other_receipt,
                     },
+                    Effect::InsertTowerRoom { cells } => TimingEffect::InsertTowerRoom { cells },
                     Effect::PlaceRoomMarker {
                         material, rooms, ..
                     } => TimingEffect::PlaceRoomMarker { material, rooms },
@@ -9782,6 +9837,7 @@ impl Game {
                                             .context
                                             .occupation_fee_discount_used(binding.source),
                                         owner_renovated_this_round: binding.card() == CardId::HomeGarden && self.owner_renovated_this_round(binding.owner()),
+                                        extra_improvement_materials: self.extra_improvement_materials(binding.card(), binding.owner(), &frame.context),
                                         actual_card_payment: (binding.card() == CardId::TaxCollector
                                             && frame.context.tax_collector_window(binding.owner()))
                                             .then(|| self.completed_card_payment(frame.context.operation.event_id))
@@ -9879,6 +9935,7 @@ impl Game {
                                         crop_rotation_sites: vec![],
                                         pawnable_improvements: vec![],
                                         owner_emptied_crop_fields: 0,
+                                        tower_room_cells: self.tower_room_cells(binding.card(), binding.owner(), &frame.context.operation),
                                         room_marker_choices: &[],
                                         normal_family_feed_completed: self
                                             .normal_family_feed_completed(
@@ -14057,7 +14114,12 @@ impl Game {
                     goods: output,
                 }),
             ) if output.is_empty() && costs.contains(cost) => {
-                if other_receipt.is_empty() && source != CardId::RavensbergerSpinningMill {
+                if other_receipt.is_empty()
+                    && !matches!(
+                        source,
+                        CardId::AwardWinner | CardId::RavensbergerSpinningMill
+                    )
+                {
                     (
                         vec![],
                         None,
@@ -14281,6 +14343,11 @@ impl Game {
                 Some(TimingChildEffect::OfferGrainSale),
                 None,
             ),
+            (Effect::InsertTowerRoom { cells }, Some(EffectOption::InsertTowerRoom { cell }))
+                if cells.contains(cell) =>
+            {
+                (vec![], None, None, None, None)
+            }
             (
                 Effect::PlaceRoomMarker { rooms, .. },
                 Some(EffectOption::PlaceRoomMarker { room }),
@@ -14539,6 +14606,9 @@ impl Game {
             .window
             .choose(key, &live, |candidate| applicable.contains(&candidate.key))
             .map_err(invalid)?;
+        if let Some(EffectOption::InsertTowerRoom { cell }) = option {
+            self.queue_tower_room(binding.source, &trigger, *cell)?;
+        }
         if let Some(amount) = chanson_food {
             self.retain_chanson_receipt_food(player, &trigger, amount)?;
         }
@@ -16871,6 +16941,13 @@ impl Game {
                             key: choice.key,
                             option: EffectOption::PlaceSaxophoneFamily { choice: placement },
                         }
+                    }));
+                }
+                TimingEffect::InsertTowerRoom { cells } => {
+                    actions.extend(cells.iter().map(|&cell| Command::ChooseEffectOption {
+                        player: timing.player,
+                        key: choice.key,
+                        option: EffectOption::InsertTowerRoom { cell },
                     }));
                 }
                 TimingEffect::PlaceRoomMarker { rooms, .. } => {
@@ -21676,6 +21753,116 @@ mod tests {
             })
         ));
         assert_eq!(game, before);
+    }
+
+    #[test]
+    fn fr_tower_builder_extends_the_last_two_room_home_once_after_paid_construction() {
+        let tower = CardId::TowerBuilder;
+        let mut game = fixture(
+            0,
+            [
+                vec![tower, CardId::Architect],
+                vec![],
+                vec![],
+                vec![],
+                vec![],
+            ],
+        );
+        activate(&mut game, 0, tower);
+        activate(&mut game, 0, CardId::Architect);
+        for other in &mut game.state.players[1..] {
+            other.farm = other
+                .farm
+                .plan(farm::FarmPlan::Build {
+                    rooms: vec![farm::CellId::new(2, 0).unwrap()],
+                    stables: vec![],
+                })
+                .unwrap()
+                .0;
+        }
+        game.state.players[0].inventory = goods(&[(Good::Wood, 5), (Good::Reed, 2)]);
+        apply(
+            &mut game,
+            Command::Place {
+                player: 0,
+                worker: 0,
+                space: "build_rooms_or_stables".into(),
+            },
+        );
+        let room = |game: &Game| {
+            game.legal_actions().into_iter().find(|c| matches!(c,Command::ChooseFarm{plan:farm::FarmPlan::Build {rooms,stables},..} if rooms.len()==1 && stables.is_empty()))
+        };
+        extra_card_play_until(&mut game, |g| room(g).is_some());
+        let first = room(&game).unwrap();
+        apply(&mut game, first);
+        let offer = extra_card_play_offer(&mut game, tower);
+        assert_eq!(game.state.players[0].farm.room_count(), 3);
+        assert!(game.state.players[0].inventory.is_empty());
+        let cell = game.legal_actions().into_iter().find(|c| matches!(c, Command::ChooseEffectOption { key, option: EffectOption::InsertTowerRoom{..},..} if *key == offer)).unwrap();
+        apply(&mut game, cell);
+        finish_retention_take(&mut game);
+        assert_eq!(game.state.players[0].farm.room_count(), 4);
+        assert_eq!(game.state.players[0].inventory.get(&Good::Food), Some(&4));
+        let extension = game
+            .state
+            .trace
+            .iter()
+            .filter(|e| {
+                e.boundary == Some(Boundary::After)
+                    && e.operation
+                        .as_ref()
+                        .is_some_and(|op| op.target == "house-extend")
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(extension.len(), 1);
+        let parent = extension[0].operation.as_ref().unwrap().event_id;
+        assert_eq!(
+            game.state
+                .trace
+                .iter()
+                .filter(|e| e.stage == Stage::FarmBody
+                    && e.operation.as_ref().is_some_and(
+                        |op| op.target == "room-build" && op.parent_event_id == Some(parent)
+                    ))
+                .count(),
+            2
+        );
+    }
+
+    #[test]
+    fn fr_benefactor_returns_one_housed_animal_for_one_free_room() {
+        let card = CardId::Benefactor;
+        let mut game = fixture(1, [vec![card], vec![], vec![], vec![], vec![]]);
+        activate(&mut game, 0, card);
+        let actor = &mut game.state.players[0];
+        actor.inventory = goods(&[(Good::Sheep, 1)]);
+        actor.housing = vec![farm::AnimalPlacement {
+            animal: farm::Animal::Sheep,
+            count: 1,
+            pen: farm::AnimalPen::House {},
+        }];
+        assert!(game.during_ability_choices().is_empty());
+        let edges = [(3, 0), (4, 0), (3, 1), (4, 1)]
+            .into_iter()
+            .flat_map(|(x, y)| farm::CellId::new(x, y).unwrap().edges())
+            .collect::<std::collections::BTreeSet<_>>()
+            .into_iter()
+            .collect();
+        let actor = &mut game.state.players[0];
+        actor.farm = actor.farm.plan(farm::FarmPlan::Fence { edges }).unwrap().0;
+        let choices = game.during_ability_choices();
+        assert_eq!(choices.len(), 1);
+        apply(&mut game, choices.into_iter().next().unwrap());
+        extra_card_play_until(&mut game, |g| {
+            g.legal_actions().iter().any(|command| matches!(command, Command::ChooseFarm { plan: farm::FarmPlan::Build {rooms,..},.. } if rooms.len()==1))
+        });
+        let build = game.legal_actions().into_iter().find(|command| matches!(command, Command::ChooseFarm {plan: farm::FarmPlan::Build {rooms,..},..} if rooms.len()==1)).unwrap();
+        apply(&mut game, build);
+        finish_retention_take(&mut game);
+        assert_eq!(game.state.players[0].farm.room_count(), 3);
+        assert!(game.state.players[0].inventory.is_empty());
+        assert!(game.state.players[0].housing.is_empty());
+        assert!(game.during_ability_choices().is_empty());
     }
 
     #[test]
@@ -36629,6 +36816,53 @@ mod tests {
                 .accumulation,
             goods(&[(Good::Stone, 1)])
         );
+    }
+
+    #[test]
+    fn fr_award_winner_only_pays_a_material_used_for_the_improvement() {
+        let award = CardId::AwardWinner;
+        let mut game = fixture(0, [vec![award], vec![], vec![], vec![], vec![]]);
+        activate(&mut game, 0, award);
+        crate::schedule_round_space_for_test(&mut game, "major_or_minor");
+        game.state.spaces.push(round_space("major_or_minor"));
+        let clay = game.state.players[0].inventory[&Good::Clay];
+        apply(
+            &mut game,
+            Command::Place {
+                player: 0,
+                worker: 0,
+                space: "major_or_minor".into(),
+            },
+        );
+        extra_card_play_select(&mut game, CardId::Fireplace2);
+        let key = extra_card_play_offer(&mut game, award);
+        let payments: Vec<_> = game
+            .legal_actions()
+            .into_iter()
+            .filter_map(|cmd| match cmd {
+                Command::ChooseEffectOption {
+                    key: option_key,
+                    option: EffectOption::PayThenReceive { cost, .. },
+                    ..
+                } if key == option_key => Some(cost),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(payments, [goods(&[(Good::Clay, 1)])]);
+        apply(
+            &mut game,
+            Command::ChooseEffectOption {
+                player: 0,
+                key,
+                option: EffectOption::PayThenReceive {
+                    cost: payments[0].clone(),
+                    goods: Inventory::new(),
+                },
+            },
+        );
+        finish_retention_take(&mut game);
+        assert_eq!(game.state.players[0].inventory[&Good::Clay], clay - 3);
+        assert_eq!(game.calculate_outcome().scores[0].cards, 2);
     }
 
     #[test]
