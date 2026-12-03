@@ -1,7 +1,7 @@
 //! End-work movement freezes eligible people and evaluates destinations live.
 use crate::{
     ActionBranch, Command, Game, ImplementationStatus, Pending, PendingCompletion, RuleError,
-    Stage, WorkerPlacement, WorkerRef, cards::CardId,
+    Stage, WorkerIdentity, WorkerPlacement, WorkerRef, cards::CardId,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -11,6 +11,7 @@ pub enum MovementOrigin {
     TravelingPlayers,
     CropSeeds,
     Fishing,
+    CardSpace,
 }
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -23,6 +24,7 @@ pub enum MovementLimit {
 pub enum MovementDestinations {
     Spaces { spaces: &'static [&'static str] },
     WoodAccumulation,
+    AnyUnusedSpace,
 }
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 pub struct EndWorkMovementRule {
@@ -63,6 +65,14 @@ pub fn movement_rule(card: CardId) -> Option<EndWorkMovementRule> {
             allow_foreign_occupied: false,
             food_cost: 1,
         }),
+        CardId::Archway => Some(EndWorkMovementRule {
+            origin: MovementOrigin::CardSpace,
+            destinations: MovementDestinations::AnyUnusedSpace,
+            limit: MovementLimit::EachPerson,
+            post_activation_placement: false,
+            allow_foreign_occupied: false,
+            food_cost: 0,
+        }),
         _ => None,
     }
 }
@@ -75,6 +85,7 @@ fn origin_matches(rule: EndWorkMovementRule, space: &str, branches: &[ActionBran
         }
         MovementOrigin::CropSeeds => matches!(space, "grain_seeds" | "vegetable"),
         MovementOrigin::Fishing => space == "fishing",
+        MovementOrigin::CardSpace => false,
     }
 }
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -83,11 +94,34 @@ pub struct RegularPlacementSnapshot {
     pub player: usize,
     pub occupants: BTreeMap<String, Vec<WorkerPlacement>>,
 }
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum MovementPerson {
+    Family(usize),
+    Other(WorkerIdentity),
+}
+
+impl MovementPerson {
+    fn new(identity: WorkerIdentity) -> Self {
+        match identity {
+            WorkerIdentity::Family { index } => Self::Family(index),
+            other => Self::Other(other),
+        }
+    }
+
+    pub(crate) fn identity(self) -> WorkerIdentity {
+        match self {
+            Self::Family(index) => WorkerIdentity::Family { index },
+            Self::Other(person) => person,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct WorkMovementClaim {
     pub player: usize,
-    pub worker: usize,
+    pub worker: MovementPerson,
     pub source: crate::occupation_sources::RuleSource,
     pub from: String,
 }
@@ -123,7 +157,7 @@ impl Default for WorkMovementPhase {
 pub struct WorkerMovementFact {
     pub source: crate::occupation_sources::RuleSource,
     pub work_phase_event_id: u64,
-    pub worker: usize,
+    pub worker: MovementPerson,
     pub from: String,
     pub to: String,
 }
@@ -165,6 +199,9 @@ impl Game {
                 let Some(rule) = movement_rule(source) else {
                     continue;
                 };
+                if rule.origin == MovementOrigin::CardSpace {
+                    continue;
+                }
                 let qualified = self
                     .state
                     .card_table
@@ -220,7 +257,7 @@ impl Game {
                     }
                     let claim = WorkMovementClaim {
                         player,
-                        worker: index,
+                        worker: MovementPerson::Family(index),
                         source: qualified,
                         from: entry.space.clone(),
                     };
@@ -230,9 +267,41 @@ impl Game {
                 }
             }
         }
-        let owner_order = (0..self.state.players.len())
+        for event in current_work
+            .iter()
+            .filter(|event| event.stage == Stage::ActionUseAfter)
+        {
+            let Some(visit) = event
+                .action_use
+                .as_ref()
+                .and_then(|action| action.card_space_visit)
+            else {
+                continue;
+            };
+            if !movement_rule(visit.source.card)
+                .is_some_and(|rule| rule.origin == MovementOrigin::CardSpace)
+            {
+                continue;
+            }
+            let claim = WorkMovementClaim {
+                player: event.actor,
+                worker: MovementPerson::new(visit.visitor),
+                source: visit.source.physical_rule_source(),
+                from: event.space.clone(),
+            };
+            if !claims.contains(&claim) {
+                claims.push(claim);
+            }
+        }
+        let mut owner_order: Vec<_> = (0..self.state.players.len())
             .map(|offset| (self.state.round_starting_player + offset) % self.state.players.len())
             .collect();
+        if claims
+            .iter()
+            .any(|claim| claim.source.card() == CardId::Archway)
+        {
+            owner_order.extend_from_within(..);
+        }
         self.state.round_context.work_movements = WorkMovementPhase::Active {
             window: WorkMovementWindow {
                 last_placement: snapshot,
@@ -266,14 +335,15 @@ impl Game {
         let Some(rule) = movement_rule(claim.source.card()) else {
             return false;
         };
-        claim.source.user() == claim.player
+        (rule.origin == MovementOrigin::CardSpace || claim.source.user() == claim.player)
             && !self.opportunist_final_action_taken(claim.player)
             && self.state.card_table.rule_source_live(claim.source)
-            && self.state.players[claim.player]
-                .workers
-                .get(claim.worker)
-                .and_then(|location| location.as_deref())
-                == Some(claim.from.as_str())
+            && self.claim_person(claim).is_some_and(|person| {
+                self.state.players[claim.player]
+                    .person_location(person)
+                    .and_then(|location| location.as_deref())
+                    == Some(claim.from.as_str())
+            })
             && !self.movement_results().any(|(player, fact)| {
                 player == claim.player
                     && (fact.worker == claim.worker
@@ -281,9 +351,14 @@ impl Game {
                             && fact.source.use_key() == claim.source.use_key()))
             })
     }
+    fn claim_person(&self, claim: &WorkMovementClaim) -> Option<WorkerRef> {
+        self.resolve_worker_identity(claim.player, claim.worker.identity())
+    }
+
     fn movement_destination(&self, rule: EndWorkMovementRule, destination: &str) -> bool {
         match rule.destinations {
             MovementDestinations::Spaces { spaces } => spaces.contains(&destination),
+            MovementDestinations::AnyUnusedSpace => true,
             MovementDestinations::WoodAccumulation => self.state.spaces.iter().any(|space| {
                 space.id == destination
                     && space.refill.get(&crate::Good::Wood).copied().unwrap_or(0) > 0
@@ -327,9 +402,8 @@ impl Game {
             }
             let permission = self.placement_permission(
                 claim.player,
-                WorkerRef::Family {
-                    index: claim.worker,
-                },
+                self.claim_person(claim)
+                    .ok_or(RuleError::NoResolutionPending)?,
                 destination,
             )?;
             if !matches!(permission,Some(crate::stored_goods::PlacementPermission::SourceAccess(source)) if source.card()==CardId::FieldWarden)
@@ -341,6 +415,9 @@ impl Game {
         Ok(None)
     }
     fn movement_structurally_legal(&self, claim: &WorkMovementClaim, destination: &str) -> bool {
+        let Some(person) = self.claim_person(claim) else {
+            return false;
+        };
         self.claim_available(claim)
             && self.movement_permission(claim, destination).is_ok()
             && self.state.spaces.iter().any(|space| {
@@ -350,13 +427,8 @@ impl Game {
                         ImplementationStatus::Unsupported { .. }
                     )
             })
-            && (self.printed_space_action_available(
-                claim.player,
-                WorkerRef::Family {
-                    index: claim.worker,
-                },
-                destination,
-            ) || self.marked_space_bake_available(claim.player, destination))
+            && (self.printed_space_action_available(claim.player, person, destination)
+                || self.marked_space_bake_available(claim.player, destination))
     }
     fn movement_payment_available(&self, claim: &WorkMovementClaim, destination: &str) -> bool {
         let rule = movement_rule(claim.source.card()).expect("registered movement rule");
@@ -388,24 +460,47 @@ impl Game {
         let Some(window) = self.active_work_movement_window() else {
             return vec![];
         };
-        let Some(&player) = window.owner_order.get(window.owner_index) else {
-            return vec![];
-        };
         let mut actions = Vec::new();
-        for claim in window.claims.iter().filter(|claim| claim.player == player) {
+        for claim in self.current_movement_claims(window) {
+            let Some(worker) = self.claim_person(claim) else {
+                continue;
+            };
             for space in &self.state.spaces {
                 if self.movement_is_legal(claim, &space.id) {
-                    actions.push(Command::MoveFamily {
-                        player,
-                        worker: claim.worker,
-                        source: claim.source.card(),
-                        space: space.id.clone(),
+                    let player = claim.player;
+                    let source = claim.source.card();
+                    let space = space.id.clone();
+                    actions.push(match worker {
+                        WorkerRef::Family { index } => Command::MoveFamily {
+                            player,
+                            worker: index,
+                            source,
+                            space,
+                        },
+                        _ => Command::MovePerson {
+                            player,
+                            worker,
+                            source,
+                            space,
+                        },
                     });
                 }
             }
         }
         actions
     }
+    fn current_movement_claims<'a>(
+        &self,
+        window: &'a WorkMovementWindow,
+    ) -> impl Iterator<Item = &'a WorkMovementClaim> {
+        let player = window.owner_order.get(window.owner_index).copied();
+        let terminal_pass = window.owner_index >= self.state.players.len();
+        window.claims.iter().filter(move |claim| {
+            Some(claim.player) == player
+                && (claim.source.card() == CardId::Archway) == terminal_pass
+        })
+    }
+
     fn movement_payment_recorded(
         &self,
         source: crate::occupation_sources::RuleSource,
@@ -479,10 +574,7 @@ impl Game {
                 window.claims.iter().find(|claim| {
                     claim.source == source
                         && claim.player == pending.player
-                        && pending.worker
-                            == WorkerRef::Family {
-                                index: claim.worker,
-                            }
+                        && self.claim_person(claim) == Some(pending.worker)
                 })
             })
             .ok_or_else(|| RuleError::InvalidDecision("stale movement payment claim".into()))?;
@@ -509,6 +601,23 @@ impl Game {
         )?;
         Ok(payment)
     }
+    fn complete_work_movements(&mut self) {
+        self.state.round_context.work_movements = WorkMovementPhase::Complete {};
+        self.state.current_player = None;
+        self.state.phase = crate::Phase::WorkPhaseComplete;
+    }
+
+    pub(crate) fn finish_work_movement_action(
+        &mut self,
+        source: crate::occupation_sources::RuleSource,
+    ) {
+        if source.card() == CardId::Archway {
+            self.complete_work_movements();
+        } else {
+            self.resume_work_movements();
+        }
+    }
+
     pub(crate) fn resume_work_movements(&mut self) {
         if let Some(window) = self.active_work_movement_window()
             && let Some(player) = (1..=self.state.players.len())
@@ -528,9 +637,7 @@ impl Game {
                 return;
             };
             if window.owner_index >= window.owner_order.len() {
-                self.state.round_context.work_movements = WorkMovementPhase::Complete {};
-                self.state.current_player = None;
-                self.state.phase = crate::Phase::WorkPhaseComplete;
+                self.complete_work_movements();
                 return;
             }
             if !self.work_movement_actions().is_empty() {
@@ -564,10 +671,10 @@ impl Game {
         self.resume_work_movements();
         Ok(())
     }
-    pub(crate) fn move_family(
+    pub(crate) fn move_person(
         &mut self,
         player: usize,
-        worker: usize,
+        worker: WorkerRef,
         source: CardId,
         space: &str,
     ) -> Result<(), RuleError> {
@@ -585,10 +692,8 @@ impl Game {
         let claim = self
             .active_work_movement_window()
             .and_then(|window| {
-                window.claims.iter().find(|claim| {
-                    claim.player == player
-                        && claim.worker == worker
-                        && claim.source.card() == source
+                self.current_movement_claims(window).find(|claim| {
+                    self.claim_person(claim) == Some(worker) && claim.source.card() == source
                 })
             })
             .cloned()
@@ -607,7 +712,7 @@ impl Game {
             .clone();
         self.begin_person_action(
             player,
-            WorkerRef::Family { index: worker },
+            worker,
             action_space,
             permission,
             fee,
@@ -617,20 +722,17 @@ impl Game {
         )?;
         self.queue_work_movement_payment(claim.source)
     }
-    pub(crate) fn move_family_body(&mut self, pending: &mut Pending) -> Result<(), RuleError> {
+    pub(crate) fn move_person_body(&mut self, pending: &mut Pending) -> Result<(), RuleError> {
         self.validate_early_round_permission(pending)?;
         let PendingCompletion::WorkMovement { source } = pending.completion else {
             return Err(RuleError::InvalidDecision("movement has no source".into()));
-        };
-        let WorkerRef::Family { index } = pending.worker else {
-            return Err(RuleError::InvalidDecision("only family may move".into()));
         };
         let claim = self
             .active_work_movement_window()
             .and_then(|window| {
                 window.claims.iter().find(|claim| {
                     claim.player == pending.player
-                        && claim.worker == index
+                        && self.claim_person(claim) == Some(pending.worker)
                         && claim.source == source
                 })
             })
@@ -645,11 +747,13 @@ impl Game {
         {
             return Err(RuleError::NoLegalAction(pending.space.clone()));
         }
-        self.state.players[pending.player].workers[index] = Some(pending.space.clone());
+        *self.state.players[pending.player]
+            .person_location_mut(pending.worker)
+            .ok_or(RuleError::NoResolutionPending)? = Some(pending.space.clone());
         pending.action_use.movement = Some(WorkerMovementFact {
             source,
             work_phase_event_id: self.state.round_context.work_id,
-            worker: index,
+            worker: claim.worker,
             from: claim.from,
             to: pending.space.clone(),
         });

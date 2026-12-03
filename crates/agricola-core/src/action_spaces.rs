@@ -6,6 +6,7 @@ use crate::{
 };
 use serde::{Deserialize, Serialize};
 
+pub const ARCHWAY_SPACE: &str = "archway";
 pub const CHAPEL_SPACE: &str = "chapel";
 
 pub const CLAY_DIGGER_SPACE: &str = "clay_digger";

@@ -2,7 +2,7 @@
 //!
 //! This is deliberately not a complete Agricola engine. Unsupported action
 //! branches remain visible and reject execution. The trace exposes extension
-//! points. Ten majors and 674 handcards execute through explicit effects;
+//! points. Ten majors and 675 handcards execute through explicit effects;
 //! the remaining physical cards are dealt but reject unsupported play.
 
 use serde::{Deserialize, Serialize};
@@ -346,6 +346,12 @@ pub enum Command {
         source: CardId,
         space: String,
     },
+    MovePerson {
+        player: usize,
+        worker: WorkerRef,
+        source: CardId,
+        space: String,
+    },
     FinishWorkMovements {
         player: usize,
     },
@@ -620,6 +626,12 @@ impl<'de> Deserialize<'de> for Command {
             MoveFamily {
                 player: usize,
                 worker: usize,
+                source: CardId,
+                space: String,
+            },
+            MovePerson {
+                player: usize,
+                worker: WorkerRef,
                 source: CardId,
                 space: String,
             },
@@ -909,6 +921,17 @@ impl<'de> Deserialize<'de> for Command {
                 source,
                 space,
             } => Self::MoveFamily {
+                player,
+                worker,
+                source,
+                space,
+            },
+            Input::MovePerson {
+                player,
+                worker,
+                source,
+                space,
+            } => Self::MovePerson {
                 player,
                 worker,
                 source,
@@ -2402,7 +2425,21 @@ impl Game {
                 source,
                 space,
             } => {
-                self.move_family(*player, *worker, *source, space)?;
+                self.move_person(
+                    *player,
+                    WorkerRef::Family { index: *worker },
+                    *source,
+                    space,
+                )?;
+                Vec::new()
+            }
+            Command::MovePerson {
+                player,
+                worker,
+                source,
+                space,
+            } => {
+                self.move_person(*player, *worker, *source, space)?;
                 Vec::new()
             }
             Command::FinishWorkMovements { player } => {
@@ -3081,7 +3118,7 @@ impl Game {
         let mut event = pending.trace();
         let next = match pending.stage {
             Stage::WorkerMoveBody => {
-                self.move_family_body(&mut pending)?;
+                self.move_person_body(&mut pending)?;
                 event = pending.trace();
                 Stage::ActionUseBefore
             }
@@ -3411,14 +3448,14 @@ impl Game {
                         }
                         return Ok(event);
                     }
-                    PendingCompletion::WorkMovement { .. } => {
+                    PendingCompletion::WorkMovement { source } => {
                         self.state.card_table.expire_occupation_lease(
                             crate::occupation_sources::LeaseExpiry::WorkTurnEnd {
                                 event_id: pending.work_turn_event_id,
                             },
                         );
                         self.state.trace.push(event.clone());
-                        self.resume_work_movements();
+                        self.finish_work_movement_action(source);
                         return Ok(event);
                     }
                     PendingCompletion::WorkHandoff => {}

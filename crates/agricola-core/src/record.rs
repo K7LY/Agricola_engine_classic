@@ -243,6 +243,12 @@ pub enum RecordDecision {
         source: CardId,
         space: String,
     },
+    MovePerson {
+        player: usize,
+        worker: crate::WorkerRef,
+        source: CardId,
+        space: String,
+    },
     FinishWorkMovements {
         player: usize,
     },
@@ -546,6 +552,12 @@ impl<'de> Deserialize<'de> for RecordDecision {
             MoveFamily {
                 player: usize,
                 worker: usize,
+                source: CardId,
+                space: String,
+            },
+            MovePerson {
+                player: usize,
+                worker: crate::WorkerRef,
                 source: CardId,
                 space: String,
             },
@@ -891,6 +903,17 @@ impl<'de> Deserialize<'de> for RecordDecision {
                 source,
                 space,
             } => Self::MoveFamily {
+                player,
+                worker,
+                source,
+                space,
+            },
+            Input::MovePerson {
+                player,
+                worker,
+                source,
+                space,
+            } => Self::MovePerson {
                 player,
                 worker,
                 source,
@@ -1587,6 +1610,17 @@ impl Game {
                 source: *source,
                 space: space.clone(),
             },
+            Command::MovePerson {
+                player,
+                worker,
+                source,
+                space,
+            } => RecordDecision::MovePerson {
+                player: *player,
+                worker: *worker,
+                source: *source,
+                space: space.clone(),
+            },
             Command::FinishWorkMovements { player } => {
                 RecordDecision::FinishWorkMovements { player: *player }
             }
@@ -2142,6 +2176,17 @@ impl RecordDecision {
                 source,
                 space,
             } => Command::MoveFamily {
+                player: *player,
+                worker: *worker,
+                source: *source,
+                space: space.clone(),
+            },
+            Self::MovePerson {
+                player,
+                worker,
+                source,
+                space,
+            } => Command::MovePerson {
                 player: *player,
                 worker: *worker,
                 source: *source,

@@ -4195,6 +4195,7 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
         CardId::Greenhouse => (CardKind::MinorImprovement, goods(&[(Wood, 2)]), 1, 1),
         CardId::Maid => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::SixthSenseAcademy => (CardKind::MinorImprovement, goods(&[(Food, 2)]), 1, 0),
+        CardId::Archway => (CardKind::MinorImprovement, goods(&[(Clay, 2)]), 0, 4),
         CardId::FoieGras | CardId::HoveringStone => {
             (CardKind::MinorImprovement, Inventory::new(), 0, 0)
         }
@@ -4533,7 +4534,7 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
                 minimum: 1,
             },
             CardId::MadonnaStatue => Prerequisite::ReturnOwnedImprovements { count: 2 },
-            CardId::Alms => Prerequisite::NoOccupations,
+            CardId::Alms | CardId::Archway => Prerequisite::NoOccupations,
             CardId::Outhouse | CardId::Bust => Prerequisite::OtherPlayerOccupationsBelow {
                 maximum_exclusive: 2,
             },
@@ -6790,6 +6791,18 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
             replenish.effect = AbilityEffect::ReceiveMissingFarmGood;
             d.abilities.push(replenish);
         }
+        CardId::Archway => d.modifiers.push(Modifier::AdditionalActionSpace {
+            rule: crate::action_spaces::AdditionalActionSpaceRule {
+                id: crate::action_spaces::ARCHWAY_SPACE,
+                name: crate::action_spaces::ARCHWAY_SPACE,
+                reward: crate::action_spaces::AdditionalActionSpaceReward::Receive {
+                    good: Food,
+                    amount: 1,
+                    owner_bonus_points: None,
+                },
+                other_player_food_fee: 0,
+            },
+        }),
         CardId::FoieGras => d.modifiers.push(Modifier::FoieGrasPairedActions),
         CardId::HoveringStone => {
             d.play_disposition = PlayDisposition::PassLeftAfterUse;

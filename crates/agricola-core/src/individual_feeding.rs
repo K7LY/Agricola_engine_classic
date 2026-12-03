@@ -38,13 +38,13 @@ impl Game {
                         .as_ref()
                         .and_then(|fact| fact.placement)
                         .is_some_and(|fact| fact.worker == worker),
-                    Stage::WorkerMoveBody => matches!(
-                        worker,
-                        WorkerRef::Family { index }
-                            if entry.action_use.as_ref()
-                                .and_then(|fact| fact.movement.as_ref())
-                                .is_some_and(|fact| fact.worker == index)
-                    ),
+                    Stage::WorkerMoveBody => entry
+                        .action_use
+                        .as_ref()
+                        .and_then(|fact| fact.movement.as_ref())
+                        .is_some_and(|fact| {
+                            Some(fact.worker.identity()) == self.worker_identity(player, worker)
+                        }),
                     _ => false,
                 }
             })

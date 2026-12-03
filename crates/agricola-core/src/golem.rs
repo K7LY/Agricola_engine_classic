@@ -615,6 +615,7 @@ impl Game {
                         | Command::PlaceReedHut { .. }
                         | Command::PlacePersonOnCard { .. }
                         | Command::MoveFamily { .. }
+                        | Command::MovePerson { .. }
                         | Command::Undo { .. }
                         | Command::InspectFutureRounds { .. }
                 )

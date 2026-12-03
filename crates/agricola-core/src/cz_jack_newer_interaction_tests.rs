@@ -1023,7 +1023,7 @@ fn cz_jack_newer_last_card_person_opens_a_paid_acrobat_movement_before_work_phas
     );
     assert!(window.claims.iter().any(|claim| {
         claim.player == 0
-            && claim.worker == 0
+            && claim.worker.identity() == WorkerIdentity::Family { index: 0 }
             && claim.source == lease.rule_source()
             && claim.from == "p5_build_room_or_traveling_players"
     }));
@@ -1089,7 +1089,10 @@ fn cz_jack_newer_last_card_person_opens_a_paid_acrobat_movement_before_work_phas
         movement.work_phase_event_id,
         game.state.round_context.work_id
     );
-    assert_eq!(movement.worker, 0);
+    assert_eq!(
+        movement.worker.identity(),
+        WorkerIdentity::Family { index: 0 }
+    );
     assert_eq!(movement.from, "p5_build_room_or_traveling_players");
     assert_eq!(movement.to, "grain_seeds");
     assert_eq!(
@@ -1369,7 +1372,10 @@ fn last_card_keg_decision_keeps_only_the_actual_final_movement(use_guest: bool) 
             .as_ref()
             .unwrap();
         assert_eq!(movement.source, paid.rule_source());
-        assert_eq!(movement.worker, 0);
+        assert_eq!(
+            movement.worker.identity(),
+            WorkerIdentity::Family { index: 0 }
+        );
         assert_eq!(movement.from, "p5_build_room_or_traveling_players");
         assert_eq!(movement.to, "grain_seeds");
         assert_eq!(
@@ -1502,7 +1508,10 @@ fn cz_jack_newer_copied_acrobat_moves_a_real_bible_person_and_preserves_physical
         .as_ref()
         .unwrap();
     assert_eq!(movement.source, lease.rule_source());
-    assert_eq!(movement.worker, 1);
+    assert_eq!(
+        movement.worker.identity(),
+        WorkerIdentity::Family { index: 1 }
+    );
     assert_eq!(movement.from, "p5_build_room_or_traveling_players");
     assert_eq!(movement.to, "grain_seeds");
     assert!(game.state.players[0].workers.iter().all(Option::is_none));
