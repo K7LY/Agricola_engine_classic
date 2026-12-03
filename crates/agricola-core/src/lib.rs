@@ -2,7 +2,7 @@
 //!
 //! This is deliberately not a complete Agricola engine. Unsupported action
 //! branches remain visible and reject execution. The trace exposes extension
-//! points. Ten majors and 760 handcards execute through explicit effects;
+//! points. Ten majors and 761 handcards execute through explicit effects;
 //! the remaining physical cards are dealt but reject unsupported play.
 
 use serde::{Deserialize, Serialize};
@@ -1478,6 +1478,7 @@ pub struct ActionSpaceObservation {
     pub name: String,
     pub accumulation: Inventory,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    /// Food on the space collected by its next visitor.
     pub wood_worker_food: Option<u32>,
     pub refill: Inventory,
     pub immediate: Inventory,
@@ -1918,8 +1919,11 @@ struct State {
     #[serde(skip_serializing_if = "Option::is_none")]
     begging_origins: Option<[begging::BeggingOrigins; PLAYER_COUNT]>,
     spaces: Vec<ActionSpace>,
-    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
-    wood_worker_food: BTreeMap<String, u32>,
+    #[serde(
+        rename = "wood_worker_food",
+        skip_serializing_if = "BTreeMap::is_empty"
+    )]
+    next_visitor_food: BTreeMap<String, u32>,
     pending: Option<Pending>,
     trace: Vec<TraceEntry>,
     private_round_view: Option<future_rounds::PrivateRoundView>,
@@ -1954,8 +1958,8 @@ struct StateWire {
     #[serde(default)]
     begging_origins: Option<[begging::BeggingOrigins; PLAYER_COUNT]>,
     spaces: Vec<ActionSpace>,
-    #[serde(default)]
-    wood_worker_food: BTreeMap<String, u32>,
+    #[serde(default, rename = "wood_worker_food")]
+    next_visitor_food: BTreeMap<String, u32>,
     pending: Option<Pending>,
     trace: Vec<TraceEntry>,
     private_round_view: Option<future_rounds::PrivateRoundView>,
@@ -1994,7 +1998,7 @@ impl From<StateWire> for State {
             players: wire.players,
             begging_origins: wire.begging_origins,
             spaces: wire.spaces,
-            wood_worker_food: wire.wood_worker_food,
+            next_visitor_food: wire.next_visitor_food,
             pending: wire.pending,
             trace: wire.trace,
             private_round_view: wire.private_round_view,
@@ -2271,7 +2275,7 @@ impl Game {
                 players,
                 begging_origins: None,
                 spaces,
-                wood_worker_food: BTreeMap::new(),
+                next_visitor_food: BTreeMap::new(),
                 pending: None,
                 trace: Vec::new(),
                 private_round_view: None,
@@ -3277,7 +3281,7 @@ impl Game {
             }
             Stage::WorkerPlaceAfter => Stage::ActionUseBefore,
             Stage::ActionUseBefore => {
-                self.queue_wood_worker_food(&pending)?;
+                self.queue_next_visitor_food(&pending)?;
                 self.queue_action_space_fee(&mut pending)?;
                 self.queue_marked_action_choice(&pending)?;
                 if Self::family_space(&pending.space)

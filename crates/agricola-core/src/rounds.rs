@@ -125,6 +125,10 @@ pub enum LifecycleResult {
         from: String,
         to: String,
     },
+    GoldenHelmetMarker {
+        source: AbilityReceiptSource,
+        space: String,
+    },
     ArchivedHandCard {
         source: RuleSource,
     },
@@ -1078,6 +1082,10 @@ pub(crate) enum LifecycleEffect {
         player: usize,
         space: String,
         food: u32,
+    },
+    PlaceGoldenHelmetMarker {
+        source: AbilityReceiptSource,
+        space: String,
     },
     WoodWorkerTrade {
         player: usize,
@@ -5330,8 +5338,12 @@ impl Game {
                 space,
                 food,
             } => {
-                self.take_wood_worker_food(player, &space, food, step.event.action_cause)?;
+                self.take_next_visitor_food(player, &space, food, step.event.action_cause)?;
                 step.event.result = Some(LifecycleResult::WoodWorkerFood { space, food });
+            }
+            LifecycleEffect::PlaceGoldenHelmetMarker { source, space } => {
+                self.place_golden_helmet_marker(&source, &space)?;
+                step.event.result = Some(LifecycleResult::GoldenHelmetMarker { source, space });
             }
             LifecycleEffect::WoodWorkerTrade {
                 player,

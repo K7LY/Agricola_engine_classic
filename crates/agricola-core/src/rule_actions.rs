@@ -229,6 +229,9 @@ pub enum TimingEffect {
     WoodWorkerTrade {
         space: String,
     },
+    GoldenHelmetMarker {
+        spaces: Vec<String>,
+    },
     ExchangeNurseryReed {
         options: Vec<ReedNurseryPayment>,
     },
@@ -1338,6 +1341,9 @@ enum TimingChildEffect {
     VillageSchoolDiscount {
         position: usize,
         resource: Good,
+    },
+    GoldenHelmetMarker {
+        space: String,
     },
     WoodWorkerTrade {
         space: String,
@@ -6105,6 +6111,13 @@ impl Game {
                     {
                         None
                     }
+                    Effect::GoldenHelmetMarker
+                        if self
+                            .golden_helmet_spaces(binding.owner(), frame.context.operation.event_id)
+                            .is_empty() =>
+                    {
+                        None
+                    }
                     Effect::WoodWorkerTrade
                         if self
                             .wood_worker_trade_space(
@@ -7977,6 +7990,12 @@ impl Game {
                                 .map_or_else(Vec::new, |draft| draft.order.clone()),
                         }
                     }
+                    Effect::GoldenHelmetMarker => TimingEffect::GoldenHelmetMarker {
+                        spaces: self.golden_helmet_spaces(
+                            candidate.owner,
+                            frame.context.operation.event_id,
+                        ),
+                    },
                     Effect::WoodWorkerTrade => TimingEffect::WoodWorkerTrade {
                         space: self
                             .wood_worker_trade_space(
@@ -11694,6 +11713,21 @@ impl Game {
             {
                 (vec![], None, None, None, Some(action))
             }
+            (Effect::GoldenHelmetMarker, Some(EffectOption::ActionSpace { space }))
+                if self
+                    .golden_helmet_spaces(player, frame.context.operation.event_id)
+                    .contains(space) =>
+            {
+                (
+                    vec![],
+                    None,
+                    None,
+                    Some(TimingChildEffect::GoldenHelmetMarker {
+                        space: space.clone(),
+                    }),
+                    None,
+                )
+            }
             (Effect::WoodWorkerTrade, None) => (
                 vec![],
                 None,
@@ -12543,6 +12577,7 @@ impl Game {
                     TimingChildEffect::PawnImprovement { .. } => "pawn-improvement",
                     TimingChildEffect::Place { .. } => "action-space-goods-place",
                     TimingChildEffect::ReplaceOccupation => "occupation-replacement",
+                    TimingChildEffect::GoldenHelmetMarker { .. } => "action-space-goods-place",
                     TimingChildEffect::WoodWorkerTrade { .. } => "goods-receive",
                     TimingChildEffect::Auction { .. } => "auction",
                     TimingChildEffect::AdmitReservedAdult { .. } => "adult-admission",
@@ -12622,6 +12657,16 @@ impl Game {
                             trigger_event_id: trigger.event_id,
                         },
                         other_player: *other_player,
+                    }
+                }
+                TimingChildEffect::GoldenHelmetMarker { space } => {
+                    LifecycleEffect::PlaceGoldenHelmetMarker {
+                        source: AbilityReceiptSource {
+                            key,
+                            source: binding.source,
+                            trigger_event_id: trigger.event_id,
+                        },
+                        space: space.clone(),
                     }
                 }
                 TimingChildEffect::WoodWorkerTrade { space } => LifecycleEffect::WoodWorkerTrade {
@@ -13481,7 +13526,8 @@ impl Game {
                             card: *card,
                         }
                     }
-                    TimingChildEffect::WoodWorkerTrade { space } => {
+                    TimingChildEffect::GoldenHelmetMarker { space }
+                    | TimingChildEffect::WoodWorkerTrade { space } => {
                         LifecycleSubject::ActionSpaceGoodsPlacement {
                             source_card: binding.card(),
                             goods: goods(&[(Good::Food, 1)]),
@@ -13781,7 +13827,8 @@ impl Game {
                         option: EffectOption::JoyHouseLodging { worker },
                     }))
                 }
-                TimingEffect::JoyHouseLowerSpace { spaces } => {
+                TimingEffect::JoyHouseLowerSpace { spaces }
+                | TimingEffect::GoldenHelmetMarker { spaces } => {
                     actions.extend(spaces.iter().map(|space| Command::ChooseEffectOption {
                         player: timing.player,
                         key: choice.key,
@@ -28605,6 +28652,114 @@ mod tests {
     }
 
     #[test]
+    fn golden_helmet_marks_any_space_on_an_actual_harvest_round_placement() {
+        let card = CardId::GoldenHelmet;
+        let earring = CardId::GoldenEarring;
+        let visitor_card = CardId::GoldenHands;
+        let target = "major_or_minor";
+        let mut game = fixture(
+            0,
+            [
+                vec![card, earring],
+                vec![visitor_card],
+                vec![],
+                vec![],
+                vec![],
+            ],
+        );
+        game.state.round = 4;
+        assert!(
+            game.card_choices_for_card_at(0, "starting_player", card)
+                .is_empty()
+        );
+        game.state.round = 3;
+        game.state.players[0].inventory.insert(Good::Grain, 1);
+        activate(&mut game, 0, earring);
+        apply(
+            &mut game,
+            Command::Place {
+                player: 0,
+                worker: 0,
+                space: "starting_player".into(),
+            },
+        );
+        extra_card_play_select(&mut game, card);
+        finish_retention_take(&mut game);
+        assert_eq!(game.calculate_outcome().scores[0].cards, 2);
+        game.state.players[0].inventory.remove(&Good::Food);
+        game.state.players[1].inventory.clear();
+        game.state.players[0].workers.fill(None);
+        game.state.current_player = Some(0);
+        game.state.round = 4;
+        game.state.round_context.round_id = game.allocate_id().unwrap();
+        crate::set_current_round_space_for_test(&mut game, target);
+        let forest = Command::Place {
+            player: 0,
+            worker: 0,
+            space: "forest".into(),
+        };
+        let mut non_harvest = game.clone();
+        non_harvest.state.round = 3;
+        apply(&mut non_harvest, forest.clone());
+        until(&mut non_harvest, |game| game.state.pending.is_none());
+        assert!(non_harvest.state.next_visitor_food.is_empty());
+
+        apply(&mut game, forest);
+        let key = extra_card_play_offer(&mut game, card);
+        let mut second = game.clone();
+        apply(&mut second, Command::FinishTiming { player: 0 });
+        finish_retention_take(&mut second);
+        second.state.current_player = Some(0);
+        let earring_placement = Command::PlacePersonOnCard {
+            player: 0,
+            worker: WorkerRef::Family { index: 1 },
+            card: earring,
+        };
+        apply(&mut second, earring_placement.clone());
+        let earring_key = extra_card_play_offer(&mut second, card);
+        assert_eq!(
+            second.timing_observation().unwrap().operation.target,
+            "worker-place"
+        );
+        let mark = |key| Command::ChooseEffectOption {
+            player: 0,
+            key,
+            option: EffectOption::ActionSpace {
+                space: target.into(),
+            },
+        };
+        apply(&mut second, mark(earring_key));
+        finish_retention_take(&mut second);
+        assert_eq!(second.state.next_visitor_food.get(target), Some(&1));
+
+        assert_eq!(
+            game.timing_observation().unwrap().operation.target,
+            "worker-place"
+        );
+        apply(&mut game, mark(key));
+        finish_retention_take(&mut game);
+        game.state.current_player = Some(0);
+        apply(&mut game, earring_placement);
+        until(&mut game, |game| game.state.lifecycle.is_empty());
+        assert_eq!(game.state.next_visitor_food.get(target), Some(&1));
+        assert!(!game.state.players[0].inventory.contains_key(&Good::Food));
+        game.state.round = 5;
+        let mut game: Game = serde_json::from_value(serde_json::to_value(&game).unwrap()).unwrap();
+        assert_eq!(game.state.next_visitor_food.get(target), Some(&1));
+        let visit = Command::Place {
+            player: 1,
+            worker: 0,
+            space: target.into(),
+        };
+        assert!(game.legal_actions().contains(&visit));
+        apply(&mut game, visit);
+        extra_card_play_select(&mut game, visitor_card);
+        finish_retention_take(&mut game);
+        assert!(!game.state.players[1].inventory.contains_key(&Good::Food));
+        assert!(game.state.next_visitor_food.is_empty());
+    }
+
+    #[test]
     fn wood_worker_food_persists_on_the_space_and_can_pay_for_the_next_visit() {
         let card = CardId::WoodWorker;
         let space = "major_or_minor";
@@ -28647,7 +28802,7 @@ mod tests {
         );
         extra_card_play_select(&mut guest, CardId::Spices);
         until(&mut guest, |game| game.state.pending.is_none());
-        assert!(guest.state.wood_worker_food.is_empty());
+        assert!(guest.state.next_visitor_food.is_empty());
 
         apply(&mut game, place(0));
         extra_card_play_select(&mut game, CardId::Spices);
@@ -28655,7 +28810,7 @@ mod tests {
         let timing = game.timing_observation().unwrap();
         assert_eq!(timing.operation.target, "action-use");
         assert_eq!(timing.boundary, Boundary::After);
-        assert!(game.state.wood_worker_food.is_empty());
+        assert!(game.state.next_visitor_food.is_empty());
         apply(
             &mut game,
             Command::ChooseEffect {
@@ -28665,7 +28820,7 @@ mod tests {
         );
         finish_retention_take(&mut game);
         assert_eq!(game.state.players[0].inventory, goods(&[(Good::Wood, 1)]));
-        assert_eq!(game.state.wood_worker_food.get(space), Some(&1));
+        assert_eq!(game.state.next_visitor_food.get(space), Some(&1));
 
         game = serde_json::from_value(serde_json::to_value(&game).unwrap()).unwrap();
         game.state.players[0].workers[0] = None;
@@ -28673,7 +28828,7 @@ mod tests {
         apply(&mut game, place(1));
         extra_card_play_select(&mut game, CardId::GoldenHands);
         finish_retention_take(&mut game);
-        assert!(game.state.wood_worker_food.is_empty());
+        assert!(game.state.next_visitor_food.is_empty());
         assert!(game.state.players[1].inventory.is_empty());
         assert!(
             game.state
