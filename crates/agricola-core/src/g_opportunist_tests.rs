@@ -448,7 +448,7 @@ fn g_opportunist_actual_receipt_scopes_work_adult_growth_to_this_actor_and_round
         .unwrap();
     assert_eq!(
         harvest
-            .grow_adult_family_body(0, source, None)
+            .grow_adult_family_body(0, source, None, false)
             .unwrap()
             .after_count,
         3

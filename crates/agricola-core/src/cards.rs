@@ -4237,6 +4237,7 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
         | CardId::PestExterminator
         | CardId::MarriageCounselor
         | CardId::WoundedVeteran => (CardKind::Occupation, Inventory::new(), 0, 0),
+        CardId::ShelterInTheField => (CardKind::MinorImprovement, Inventory::new(), 0, 1),
         CardId::MasterCarpenter => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::MeetingPost => (CardKind::MinorImprovement, Inventory::new(), 0, 1),
         CardId::MarketSquare => (CardKind::MinorImprovement, goods(&[(Wood, 2)]), 0, 1),
@@ -5476,6 +5477,12 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
         CardId::Chronicle => CardCost::ResourceAlternatives {
             options: vec![goods(&[(Wood, 2)]), goods(&[(Clay, 2)])],
         },
+        CardId::ShelterInTheField => CardCost::ResourceAlternatives {
+            options: vec![
+                goods(&[(Wood, 3), (Reed, 1)]),
+                goods(&[(Clay, 3), (Reed, 1)]),
+            ],
+        },
         CardId::HolidayHouse => CardCost::ResourceAlternatives {
             options: vec![
                 goods(&[(Wood, 3), (Reed, 2)]),
@@ -5607,7 +5614,9 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
             },
             CardId::AmusementPark => Prerequisite::Pastures { minimum: 1 },
             CardId::AnimalFeed => Prerequisite::CultivatedFields { minimum: 4 },
-            CardId::Orchard => Prerequisite::PlantedFields { minimum: 1 },
+            CardId::ShelterInTheField | CardId::Orchard => {
+                Prerequisite::PlantedFields { minimum: 1 }
+            }
             CardId::PlumPatch => Prerequisite::PlantedCropFields {
                 grain: 1,
                 vegetable: 1,
@@ -8882,7 +8891,8 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
             a.effect = AbilityEffect::GrowFromHousedOffspring;
             d.abilities.push(a);
         }
-        CardId::MasterCarpenter
+        CardId::ShelterInTheField
+        | CardId::MasterCarpenter
         | CardId::MeetingPost
         | CardId::Professor
         | CardId::Geode

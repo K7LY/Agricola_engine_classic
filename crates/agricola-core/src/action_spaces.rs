@@ -1245,6 +1245,23 @@ impl crate::Game {
         worker: crate::WorkerRef,
         space: &str,
     ) -> Result<Option<crate::stored_goods::PlacementPermission>, crate::RuleError> {
+        if self.oyster_requires_skip_before(player, worker) {
+            return Err(crate::RuleError::InvalidDecision(
+                "a work turn must be skipped before placing the last family member".into(),
+            ));
+        }
+        self.board_space_permission(player, worker, space)
+    }
+
+    pub(crate) fn board_space_permission(
+        &self,
+        player: usize,
+        worker: crate::WorkerRef,
+        space: &str,
+    ) -> Result<Option<crate::stored_goods::PlacementPermission>, crate::RuleError> {
+        if self.is_shelter_worker(player, worker) && !crate::field_shelter::allows_space(space) {
+            return Err(crate::RuleError::NoLegalAction(space.into()));
+        }
         self.validate_board_action_access(player, space)?;
         if space == EDUCATIONAL_BUILDING_SPACE && !self.first_educational_visit(player, worker) {
             return Err(crate::RuleError::NoLegalAction(space.into()));
@@ -1279,11 +1296,6 @@ impl crate::Game {
             && !self.has_placed_person_this_round(player)
         {
             return Err(crate::RuleError::NoLegalAction(space.into()));
-        }
-        if self.oyster_requires_skip_before(player, worker) {
-            return Err(crate::RuleError::InvalidDecision(
-                "a work turn must be skipped before placing the last family member".into(),
-            ));
         }
         if self.anatomist_guest_source(player, worker).is_some()
             && !self

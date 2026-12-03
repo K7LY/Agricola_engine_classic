@@ -175,11 +175,11 @@ enum Action {
         #[arg(long)]
         id: String,
     },
-    /// Choose a supply disc, Reed Hut resident, or Backyard site for family growth.
+    /// Choose the family piece and its residence for family growth.
     FamilyGrowthDestination {
         #[arg(long)]
         player: usize,
-        #[arg(long, value_parser = ["supply", "reed-hut-resident", "backyard", "backyard-reed-hut"])]
+        #[arg(long, value_parser = ["supply", "reed-hut-resident", "backyard", "backyard-reed-hut", "field-shelter", "field-shelter-reed-hut"])]
         destination: String,
         /// Row-major upper-left cell of the Backyard area.
         #[arg(long, required_if_eq_any([("destination", "backyard"), ("destination", "backyard-reed-hut")]), value_parser = clap::value_parser!(u8).range(0..=14))]
@@ -1117,6 +1117,14 @@ fn run(cli: Cli) -> Result<Option<Value>> {
             let destination = match destination.as_str() {
                 "supply" => FamilyGrowthDestination::Supply,
                 "reed-hut-resident" => FamilyGrowthDestination::ReedHutResident,
+                "field-shelter" | "field-shelter-reed-hut" => {
+                    FamilyGrowthDestination::FieldShelter {
+                        backyard_corner: corner
+                            .map(agricola_core::farm::CellId::try_from)
+                            .transpose()?,
+                        reed_hut: destination == "field-shelter-reed-hut",
+                    }
+                }
                 _ => FamilyGrowthDestination::Backyard {
                     corner: agricola_core::farm::CellId::try_from(
                         corner.ok_or("a Backyard corner is required")?,
@@ -2573,7 +2581,12 @@ mod tests {
                 ..
             }
         ));
-        for destination in ["supply", "reed-hut-resident"] {
+        for destination in [
+            "supply",
+            "reed-hut-resident",
+            "field-shelter",
+            "field-shelter-reed-hut",
+        ] {
             let cli = Cli::try_parse_from([
                 "agricola",
                 "family-growth-destination",

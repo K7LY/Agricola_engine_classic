@@ -98,6 +98,15 @@ impl Game {
 
     pub(crate) fn reconcile_backyard_residences(&mut self) -> Result<(), RuleError> {
         for player in 0..PLAYER_COUNT {
+            let actor = &mut self.state.players[player];
+            if actor.field_shelter_resident.is_some_and(|worker| {
+                matches!(
+                    actor.family_absences.get(&worker),
+                    Some(FamilyAbsence::Retired { .. } | FamilyAbsence::BackyardSupply { .. })
+                )
+            }) {
+                actor.field_shelter_resident = None;
+            }
             let actor = &self.state.players[player];
             let Some(residence) = actor.backyard_residence else {
                 continue;
