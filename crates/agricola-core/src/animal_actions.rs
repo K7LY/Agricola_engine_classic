@@ -111,6 +111,51 @@ impl Game {
             .expect("owned supported cards")
     }
 
+    pub(crate) fn populate_wild_animals(
+        &mut self,
+        player: usize,
+    ) -> Result<Vec<ImmediateCardOption>, RuleError> {
+        use crate::farm::Animal;
+        let capacities = self.effective_animal_capacities(player);
+        let mut options = Vec::new();
+        for space in self
+            .state
+            .spaces
+            .iter_mut()
+            .filter(|space| !space.refill.is_empty())
+        {
+            for animal in [Animal::Sheep, Animal::Boar, Animal::Cattle] {
+                let good = animal.good();
+                let Some(count) = space.accumulation.get_mut(&good).filter(|n| **n >= 2) else {
+                    continue;
+                };
+                *count = count
+                    .checked_add(1)
+                    .ok_or_else(|| invalid("animal pile overflow"))?;
+                let mut stock = self.state.players[player].inventory.clone();
+                let headcount = stock.entry(good).or_default();
+                let Some(total) = headcount.checked_add(1) else {
+                    continue;
+                };
+                *headcount = total;
+                if recommend_housing(&capacities, &stock)
+                    .map_err(invalid)?
+                    .released
+                    .is_empty()
+                {
+                    options.push(ImmediateCardOption::TakeWildAnimal {
+                        space: space.id.clone(),
+                        animal,
+                    });
+                }
+            }
+        }
+        if !options.is_empty() {
+            options.insert(0, ImmediateCardOption::LeaveWildAnimals);
+        }
+        Ok(options)
+    }
+
     pub(crate) fn animal_choices(&self, player: usize) -> Vec<Command> {
         [
             AnimalChoice::SheepAndFood,

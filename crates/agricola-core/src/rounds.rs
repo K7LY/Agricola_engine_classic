@@ -4024,6 +4024,31 @@ impl Game {
                         &goods,
                     )?;
                 }
+                let from = if card == CardId::WildBreeding {
+                    let Some(LifecycleSubject::ImmediateCardReceipt {
+                        from: GoodsSource::ActionSpace { space },
+                        ..
+                    }) = &step.event.subject
+                    else {
+                        return Err(RuleError::InvalidDecision(
+                            "wild animal requires its original board space".into(),
+                        ));
+                    };
+                    let pile = self
+                        .state
+                        .spaces
+                        .iter_mut()
+                        .find(|candidate| &candidate.id == space)
+                        .ok_or_else(|| {
+                            RuleError::InvalidDecision("wild animal space disappeared".into())
+                        })?;
+                    crate::farm_actions::pay_inventory(&mut pile.accumulation, &goods)?;
+                    GoodsSource::ActionSpace {
+                        space: space.clone(),
+                    }
+                } else {
+                    GoodsSource::GeneralStock
+                };
                 for (&good, &amount) in &goods {
                     self.state.players[player]
                         .inventory
@@ -4051,7 +4076,7 @@ impl Game {
                     bundle_id,
                     card,
                     activation_event_id,
-                    from: GoodsSource::GeneralStock,
+                    from,
                     goods,
                 });
             }

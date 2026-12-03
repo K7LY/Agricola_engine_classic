@@ -3297,6 +3297,7 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
         CardId::HiredHelpers => (CardKind::MinorImprovement, goods(&[(Food, 1)]), 0, 0),
         CardId::AnimalFarm => (CardKind::MinorImprovement, goods(&[(Wood, 1)]), 0, 0),
         CardId::PearlSeeker => (CardKind::Occupation, Inventory::new(), 0, 0),
+        CardId::WildBreeding => (CardKind::MinorImprovement, Inventory::new(), 0, 0),
         CardId::Raspberries => (CardKind::MinorImprovement, Inventory::new(), 2, 1),
         CardId::GoldMedal => (CardKind::MinorImprovement, Inventory::new(), 0, 0),
         CardId::ResourceCollector => (CardKind::Occupation, Inventory::new(), 0, 0),
@@ -4359,7 +4360,8 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
         },
         play_disposition: if matches!(
             id,
-            CardId::Guest
+            CardId::WildBreeding
+                | CardId::Guest
                 | CardId::Keg
                 | CardId::BuildingMaterial
                 | CardId::MarketStall
@@ -4450,7 +4452,8 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
             a.effect = AbilityEffect::ClaimMinerStone;
             d.abilities.push(a);
         }
-        CardId::Raspberries
+        CardId::WildBreeding
+        | CardId::Raspberries
         | CardId::GoldMedal
         | CardId::ResourceCollector
         | CardId::Auctioneer => {}
@@ -12247,6 +12250,7 @@ pub enum Effect {
         cost: Inventory,
         options: Vec<Inventory>,
     },
+    PopulateWildAnimals,
     PlaceRaspberries {
         source: CardId,
     },
@@ -12484,6 +12488,9 @@ pub fn on_play_with_facts(
     }
     if id == CardId::Nicholas {
         return Ok(vec![Effect::OffspringGifts { source: id }]);
+    }
+    if id == CardId::WildBreeding {
+        return Ok(vec![Effect::PopulateWildAnimals]);
     }
     if id == CardId::Raspberries {
         return Ok(vec![Effect::PlaceRaspberries { source: id }]);

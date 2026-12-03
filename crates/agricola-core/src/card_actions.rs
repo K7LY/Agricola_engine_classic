@@ -486,8 +486,26 @@ impl Game {
         receipts: Vec<(usize, Inventory)>,
         action_cause: Option<ActionUseCause>,
     ) -> Result<(), RuleError> {
+        self.queue_card_receipts_from(
+            card,
+            activation_event_id,
+            cause_event_id,
+            receipts
+                .into_iter()
+                .map(|(player, goods)| (player, goods, GoodsSource::GeneralStock)),
+            action_cause,
+        )
+    }
+    fn queue_card_receipts_from(
+        &mut self,
+        card: CardId,
+        activation_event_id: u64,
+        cause_event_id: u64,
+        receipts: impl IntoIterator<Item = (usize, Inventory, GoodsSource)>,
+        action_cause: Option<ActionUseCause>,
+    ) -> Result<(), RuleError> {
         let mut steps = std::collections::VecDeque::new();
-        for (player, goods) in receipts {
+        for (player, goods, from) in receipts {
             let operation = self.operation("goods-receive", Some(cause_event_id))?;
             let bundle_id = self.allocate_id()?;
             let first = steps.len();
@@ -511,7 +529,7 @@ impl Game {
                     bundle_id,
                     card,
                     activation_event_id,
-                    from: GoodsSource::GeneralStock,
+                    from: from.clone(),
                     goods: goods.clone(),
                 });
             }
@@ -538,7 +556,9 @@ impl Game {
         let options = options
             .into_iter()
             .filter(|option| match option {
-                ImmediateCardOption::RaspberrySites { .. }
+                ImmediateCardOption::LeaveWildAnimals
+                | ImmediateCardOption::TakeWildAnimal { .. }
+                | ImmediateCardOption::RaspberrySites { .. }
                 | ImmediateCardOption::MedalCategory { .. }
                 | ImmediateCardOption::Receive { .. }
                 | ImmediateCardOption::ScheduleGoods { .. } => true,
@@ -693,6 +713,20 @@ impl Game {
         let action_cause = marker.event.action_cause;
         self.state.lifecycle_trace.push(marker.event);
         match option {
+            ImmediateCardOption::LeaveWildAnimals => {}
+            ImmediateCardOption::TakeWildAnimal { space, animal } => {
+                self.queue_card_receipts_from(
+                    source_card,
+                    activation_event_id,
+                    activation_event_id,
+                    [(
+                        player,
+                        goods(&[(animal.good(), 1)]),
+                        GoodsSource::ActionSpace { space },
+                    )],
+                    action_cause,
+                )?;
+            }
             ImmediateCardOption::RaspberrySites { cells } => {
                 let unused = self.state.players[player].farm.unused_cells();
                 if cells.len() > 3
@@ -2523,6 +2557,13 @@ impl Game {
                             pending.action_event_id,
                             pending.action_cause(),
                         ),
+                        cards::Effect::PopulateWildAnimals => {
+                            let options = self.populate_wild_animals(pending.player)?;
+                            if !options.is_empty() {
+                                self.queue_immediate_card_choice(pending.player, CardId::WildBreeding,
+                                    source_activation_event_id, options, pending.action_event_id, pending.action_cause());
+                            }
+                        }
                         cards::Effect::PlaceRaspberries { source } => self.queue_immediate_card_choice(
                             pending.player, source, pending.card_event_id.expect("card activation ID"),
                             crate::raspberries::site_choices(&self.state.players[pending.player].farm),
@@ -4934,6 +4975,99 @@ mod tests {
                 (14, goods(&[(Good::Food, 1)]))
             ]
         );
+    }
+
+    #[test]
+    fn gamma_wild_breeding_takes_one_added_animal_only_if_it_can_be_housed() {
+        use crate::farm::Animal;
+        let mut game = fixture();
+        let card = CardId::WildBreeding;
+        game.state.card_table =
+            CardTable::new([vec![card], vec![], vec![], vec![], vec![]]).unwrap();
+        game.state.round = 11;
+        for space in &game.round_order[..11] {
+            if !game.state.spaces.iter().any(|s| s.id == *space) {
+                game.state.spaces.push(round_space(space));
+            }
+        }
+        for (space, good, count) in [
+            ("sheep", Good::Sheep, 2),
+            ("wild_boar", Good::Boar, 3),
+            ("cattle", Good::Cattle, 1),
+        ] {
+            game.state
+                .spaces
+                .iter_mut()
+                .find(|s| s.id == space)
+                .unwrap()
+                .accumulation
+                .insert(good, count);
+        }
+        apply(
+            &mut game,
+            Command::Place {
+                player: 0,
+                worker: 0,
+                space: "starting_player".into(),
+            },
+        );
+        let play = Command::ChooseCard {
+            player: 0,
+            card,
+            cost: CostChoice::Resources,
+        };
+        run_until(&mut game, |g| g.legal_actions().contains(&play));
+        let count = |g: &Game, space: &str, good| {
+            g.state
+                .spaces
+                .iter()
+                .find(|s| s.id == space)
+                .unwrap()
+                .accumulation[&good]
+        };
+        let mut full = game.clone();
+        full.state.players[0].inventory.insert(Good::Cattle, 1);
+        full.state.players[0].housing = crate::livestock::recommend_housing(
+            &full.effective_animal_capacities(0),
+            &full.state.players[0].inventory,
+        )
+        .unwrap()
+        .placements;
+        apply(&mut full, play.clone());
+        run_until(&mut full, |g| {
+            g.state.pending.is_none() && g.state.lifecycle.is_empty()
+        });
+        assert!(!full.state.lifecycle_trace.iter().any(|e| matches!(e.result,Some(LifecycleResult::ImmediateCardChoice{source_card,..}) if source_card==card)));
+        assert_eq!(count(&full, "sheep", Good::Sheep), 3);
+        assert_eq!(count(&full, "wild_boar", Good::Boar), 4);
+        apply(&mut game, play);
+        run_until(&mut game, |g| {
+            g.immediate_card_choice_observation().is_some()
+        });
+        let option = ImmediateCardOption::TakeWildAnimal {
+            space: "wild_boar".into(),
+            animal: Animal::Boar,
+        };
+        let options = game.immediate_card_choice_observation().unwrap().options;
+        assert_eq!(options.len(), 3);
+        assert!(options.contains(&ImmediateCardOption::LeaveWildAnimals));
+        apply(
+            &mut game,
+            Command::ChooseImmediateCardEffect {
+                player: 0,
+                source_card: card,
+                option,
+            },
+        );
+        run_until(&mut game, |g| {
+            g.state.pending.is_none() && g.state.lifecycle.is_empty()
+        });
+        assert_eq!(count(&game, "sheep", Good::Sheep), 3);
+        assert_eq!(count(&game, "wild_boar", Good::Boar), 3);
+        assert_eq!(count(&game, "cattle", Good::Cattle), 1);
+        assert_eq!(game.state.players[0].inventory[&Good::Boar], 1);
+        assert!(game.state.card_table.hand(1).unwrap().contains(&card));
+        assert!(game.state.lifecycle_trace.iter().any(|e| matches!(&e.result,Some(LifecycleResult::ImmediateCardReceipt{card:source, from: GoodsSource::ActionSpace{space}, ..}) if *source==card && space=="wild_boar")));
     }
 
     #[test]
