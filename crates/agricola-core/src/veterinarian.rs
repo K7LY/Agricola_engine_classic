@@ -134,48 +134,4 @@ impl Game {
         self.undo = None;
         Ok(outcome)
     }
-    pub(crate) fn queue_veterinarian_receipt(
-        &mut self,
-        player: usize,
-        source: AbilityReceiptSource,
-        animal: Good,
-        draw: &OperationRef,
-    ) -> Result<(), RuleError> {
-        let receive = self.operation("goods-receive", Some(draw.event_id))?;
-        let bundle_id = self.allocate_id()?;
-        let goods = goods(&[(animal, 1)]);
-        let mut steps = std::collections::VecDeque::new();
-        Self::queue_operation(
-            &mut steps,
-            self.state.phase,
-            self.state.round,
-            &receive,
-            Some(player),
-            rounds::LifecycleEffect::ReceiveAbility {
-                from: GoodsSource::GeneralStock,
-                player,
-                bundle_id,
-                source: source.clone(),
-                goods: goods.clone(),
-            },
-        );
-        for step in &mut steps {
-            step.event.subject = Some(rounds::LifecycleSubject::AbilityReceipt {
-                bundle_id,
-                source: source.clone(),
-                from: GoodsSource::GeneralStock,
-                goods: goods.clone(),
-            });
-        }
-        let position = self
-            .state
-            .lifecycle
-            .iter()
-            .position(|s| s.event.operation != *draw)
-            .unwrap_or(self.state.lifecycle.len());
-        for (offset, step) in steps.into_iter().enumerate() {
-            self.state.lifecycle.insert(position + offset, step);
-        }
-        Ok(())
-    }
 }

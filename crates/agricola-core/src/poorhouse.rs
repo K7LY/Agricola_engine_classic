@@ -1,6 +1,4 @@
 use super::*;
-use crate::rounds::{LifecycleEffect, LifecycleStep, LifecycleSubject};
-use std::collections::VecDeque;
 
 impl Game {
     pub(crate) fn poorhouse_recipients(&self, owner: usize) -> Vec<usize> {
@@ -49,41 +47,13 @@ impl Game {
         } else {
             recipients[0]
         };
-        let receipt = self.operation("goods-receive", Some(operation.event_id))?;
-        let bundle_id = self.allocate_id()?;
-        let goods = goods(&[(Good::Food, 1)]);
-        let mut steps = VecDeque::<LifecycleStep>::new();
-        Self::queue_operation(
-            &mut steps,
-            self.state.phase,
-            self.state.round,
-            &receipt,
-            Some(recipient),
-            LifecycleEffect::ReceiveAbility {
-                from: GoodsSource::GeneralStock,
-                player: recipient,
-                bundle_id,
-                source: source.clone(),
-                goods: goods.clone(),
-            },
-        );
-        for step in &mut steps {
-            step.event.subject = Some(LifecycleSubject::AbilityReceipt {
-                bundle_id,
-                source: source.clone(),
-                from: GoodsSource::GeneralStock,
-                goods: goods.clone(),
-            });
-        }
-        let after = self
-            .state
-            .lifecycle
-            .iter()
-            .take_while(|step| step.event.operation == *operation)
-            .count();
-        for (offset, step) in steps.into_iter().enumerate() {
-            self.state.lifecycle.insert(after + offset, step);
-        }
+        self.queue_draw_receipt(
+            recipient,
+            source,
+            goods(&[(Good::Food, 1)]),
+            GoodsSource::GeneralStock,
+            operation,
+        )?;
         Ok((recipient, random))
     }
 }

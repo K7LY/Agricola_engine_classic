@@ -1072,6 +1072,7 @@ pub enum AbilityEffect {
     ChooseZeroStockReward,
     StockpileRoundGoods,
     PoorhouseDraw,
+    EastIndiaCompanyDraw,
     ChooseMissingBuildingResources,
     TakeMatchedAccumulation {
         minimum_round: u8,
@@ -4138,6 +4139,12 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
         CardId::Heiress => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::Chef => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::WoodenGable => (CardKind::MinorImprovement, goods(&[(Wood, 2)]), 0, 0),
+        CardId::EastIndiaCompany => (
+            CardKind::MinorImprovement,
+            goods(&[(Clay, 2), (Stone, 1), (Reed, 1)]),
+            0,
+            0,
+        ),
         CardId::Poorhouse => (
             CardKind::MinorImprovement,
             goods(&[(Wood, 1), (Clay, 1)]),
@@ -9283,6 +9290,13 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
         }
         CardId::LateSleeper => d.modifiers.push(Modifier::ChooseRoundLatePlacement),
         CardId::LateBloomer => d.modifiers.push(Modifier::AdultFamilyGrowthBelowAllOthers),
+        CardId::EastIndiaCompany => {
+            let mut draw = ability(Target::Round, Selector::Owner, vec![]);
+            draw.trigger.boundary = Boundary::Before;
+            draw.limit = Limit::OncePerRound;
+            draw.effect = AbilityEffect::EastIndiaCompanyDraw;
+            d.abilities.push(draw);
+        }
         CardId::Poorhouse => {
             let mut receive = ability(Target::Round, Selector::Owner, vec![]);
             receive.trigger.boundary = Boundary::Start;
@@ -12467,6 +12481,7 @@ pub fn evaluate_end_score(
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Effect {
     PoorhouseDraw,
+    EastIndiaCompanyDraw,
     PlaceMail {
         source: CardId,
     },
@@ -16929,6 +16944,7 @@ pub fn trigger_effect(
             }
         }
         AbilityEffect::PoorhouseDraw => Effect::PoorhouseDraw,
+        AbilityEffect::EastIndiaCompanyDraw => Effect::EastIndiaCompanyDraw,
         AbilityEffect::StockpileRoundGoods => {
             let food = ctx.owner_inventory.get(&Good::Food).copied().unwrap_or(0);
             let good = match food {

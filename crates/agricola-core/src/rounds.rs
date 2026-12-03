@@ -50,6 +50,10 @@ impl FamilyGrowthFact {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum LifecycleResult {
+    EastIndiaCompanyDraw {
+        source: AbilityReceiptSource,
+        good: Good,
+    },
     PoorhouseDraw {
         source: AbilityReceiptSource,
         recipient: usize,
@@ -517,6 +521,9 @@ pub enum LifecycleResult {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum LifecycleSubject {
+    EastIndiaCompanyDraw {
+        source: RuleSource,
+    },
     PoorhouseDraw {
         source: RuleSource,
     },
@@ -878,6 +885,9 @@ pub(crate) struct PastureReceiptPlacement {
 }
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) enum LifecycleEffect {
+    EastIndiaCompanyDraw {
+        source: AbilityReceiptSource,
+    },
     PoorhouseDraw {
         source: AbilityReceiptSource,
     },
@@ -3745,6 +3755,10 @@ impl Game {
                 }
                 step.event.result = Some(result);
             }
+            LifecycleEffect::EastIndiaCompanyDraw { source } => {
+                let good = self.draw_east_india_company(&source, &step.event.operation)?;
+                step.event.result = Some(LifecycleResult::EastIndiaCompanyDraw { source, good });
+            }
             LifecycleEffect::PoorhouseDraw { source } => {
                 let (recipient, random) =
                     self.poorhouse_draw(source.clone(), &step.event.operation)?;
@@ -3757,10 +3771,11 @@ impl Game {
             LifecycleEffect::DrawAnimals { player, source } => {
                 let (drawn, kept) = self.draw_veterinarian(player, &source)?;
                 if let Some(animal) = kept {
-                    self.queue_veterinarian_receipt(
+                    self.queue_draw_receipt(
                         player,
                         source.clone(),
-                        animal,
+                        goods(&[(animal, 1)]),
+                        GoodsSource::GeneralStock,
                         &step.event.operation,
                     )?;
                 }

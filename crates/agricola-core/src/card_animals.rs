@@ -96,6 +96,50 @@ pub(crate) fn free_converted_ranges(
     free
 }
 impl Game {
+    pub(crate) fn queue_draw_receipt(
+        &mut self,
+        player: usize,
+        source: AbilityReceiptSource,
+        goods: Inventory,
+        from: GoodsSource,
+        draw: &OperationRef,
+    ) -> Result<(), RuleError> {
+        let receive = self.operation("goods-receive", Some(draw.event_id))?;
+        let bundle_id = self.allocate_id()?;
+        let mut steps = std::collections::VecDeque::new();
+        Self::queue_operation(
+            &mut steps,
+            self.state.phase,
+            self.state.round,
+            &receive,
+            Some(player),
+            rounds::LifecycleEffect::ReceiveAbility {
+                from: from.clone(),
+                player,
+                bundle_id,
+                source: source.clone(),
+                goods: goods.clone(),
+            },
+        );
+        for step in &mut steps {
+            step.event.subject = Some(rounds::LifecycleSubject::AbilityReceipt {
+                bundle_id,
+                source: source.clone(),
+                from: from.clone(),
+                goods: goods.clone(),
+            });
+        }
+        let position = self
+            .state
+            .lifecycle
+            .iter()
+            .position(|s| s.event.operation != *draw)
+            .unwrap_or(self.state.lifecycle.len());
+        for (offset, step) in steps.into_iter().enumerate() {
+            self.state.lifecycle.insert(position + offset, step);
+        }
+        Ok(())
+    }
     pub(crate) fn clear_expired_borrowed_goods(&mut self) {
         let table = &self.state.card_table;
         self.state.card_animal_states.retain(|state| {

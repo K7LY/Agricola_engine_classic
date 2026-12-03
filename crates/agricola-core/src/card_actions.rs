@@ -2394,6 +2394,14 @@ impl Game {
                 }
                 self.invalidate_housing(pending.player);
                 let source_activation_event_id = pending.card_event_id.expect("card activation ID");
+                if outcome.quote.card == CardId::EastIndiaCompany {
+                    self.initialize_east_india_company(
+                        self.state
+                            .card_table
+                            .rule_source(pending.player, outcome.quote.card)
+                            .expect("just played East India Company source"),
+                    );
+                }
                 if outcome.quote.card == CardId::Veterinarian {
                     self.initialize_veterinarian(
                         self.state

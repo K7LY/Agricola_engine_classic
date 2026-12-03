@@ -143,6 +143,9 @@ pub enum EffectOption {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum TimingEffect {
+    EastIndiaCompanyDraw {
+        remaining: Inventory,
+    },
     PoorhouseDraw {
         recipients: Vec<usize>,
     },
@@ -1161,6 +1164,7 @@ impl HandBinding {
 }
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum TimingChildEffect {
+    EastIndiaCompanyDraw,
     PoorhouseDraw,
     BuyMail {
         lot: MailLot,
@@ -5283,6 +5287,13 @@ impl Game {
                     self.is_between_actions_for_timing(frame),
                 )?;
                 let effect = effect.and_then(|effect| match &effect {
+                    Effect::EastIndiaCompanyDraw
+                        if self
+                            .east_india_company_stock(binding.source)
+                            .is_none_or(Inventory::is_empty) =>
+                    {
+                        None
+                    }
                     Effect::Convert { input, output, .. }
                         if crate::animal_actions::has_animals(input)
                             && self.resolving_breeding()
@@ -6670,6 +6681,17 @@ impl Game {
                     },
                     Effect::FarmCardAction { action, .. } => TimingEffect::FarmCardMovements {
                         movements: self.farm_card_movements(candidate.owner, action),
+                    },
+                    Effect::EastIndiaCompanyDraw => TimingEffect::EastIndiaCompanyDraw {
+                        remaining: self
+                            .east_india_company_stock(
+                                self.state
+                                    .card_table
+                                    .rule_source(candidate.owner, source_card)
+                                    .expect("owned company"),
+                            )
+                            .expect("applicable company stock")
+                            .clone(),
                     },
                     Effect::PoorhouseDraw => TimingEffect::PoorhouseDraw {
                         recipients: self.poorhouse_recipients(candidate.owner),
@@ -8562,6 +8584,13 @@ impl Game {
                     None,
                 )
             }
+            (Effect::EastIndiaCompanyDraw, None) => (
+                vec![],
+                None,
+                None,
+                Some(TimingChildEffect::EastIndiaCompanyDraw),
+                None,
+            ),
             (Effect::PoorhouseDraw, None) => (
                 vec![],
                 None,
@@ -10229,9 +10258,9 @@ impl Game {
                     {
                         "poorhouse-selection"
                     }
-                    TimingChildEffect::PoorhouseDraw | TimingChildEffect::DrawAnimals => {
-                        "card-random-draw"
-                    }
+                    TimingChildEffect::EastIndiaCompanyDraw
+                    | TimingChildEffect::PoorhouseDraw
+                    | TimingChildEffect::DrawAnimals => "card-random-draw",
                     TimingChildEffect::CollectGrowthFood { .. } => "goods-receive",
                     TimingChildEffect::TakeFirstWorkTurn { .. } => "goods-transfer",
                     TimingChildEffect::RevealFutureRounds => "round-cards-request",
@@ -10510,6 +10539,13 @@ impl Game {
                         remaining: *remaining,
                     }
                 }
+                TimingChildEffect::EastIndiaCompanyDraw => LifecycleEffect::EastIndiaCompanyDraw {
+                    source: AbilityReceiptSource {
+                        key,
+                        source: binding.source,
+                        trigger_event_id: trigger.event_id,
+                    },
+                },
                 TimingChildEffect::PoorhouseDraw => LifecycleEffect::PoorhouseDraw {
                     source: AbilityReceiptSource {
                         key,
@@ -10901,6 +10937,11 @@ impl Game {
                                 trigger_event_id: trigger.event_id,
                             },
                             movement: movement.clone(),
+                        }
+                    }
+                    TimingChildEffect::EastIndiaCompanyDraw => {
+                        LifecycleSubject::EastIndiaCompanyDraw {
+                            source: binding.source,
                         }
                     }
                     TimingChildEffect::PoorhouseDraw => LifecycleSubject::PoorhouseDraw {
@@ -11484,12 +11525,12 @@ impl Game {
                         },
                     }))
                 }
-                TimingEffect::PoorhouseDraw { .. } | TimingEffect::DrawAnimals => {
-                    actions.push(Command::ChooseEffect {
-                        player: timing.player,
-                        key: choice.key,
-                    })
-                }
+                TimingEffect::EastIndiaCompanyDraw { .. }
+                | TimingEffect::PoorhouseDraw { .. }
+                | TimingEffect::DrawAnimals => actions.push(Command::ChooseEffect {
+                    player: timing.player,
+                    key: choice.key,
+                }),
                 TimingEffect::BuyActionResource {
                     good,
                     food_per_good,
@@ -23043,6 +23084,80 @@ mod tests {
                 .iter()
                 .all(|event| !matches!(event.result, Some(LifecycleResult::FamilyGrowth { .. })))
         );
+    }
+
+    #[test]
+    fn east_india_company_draws_its_own_stock_without_replacement_before_phase_one() {
+        let card = CardId::EastIndiaCompany;
+        let mut game = fixture(0, [vec![card], vec![], vec![], vec![], vec![]]);
+        apply(
+            &mut game,
+            Command::Place {
+                player: 0,
+                worker: 0,
+                space: "starting_player".into(),
+            },
+        );
+        extra_card_play_select(&mut game, card);
+        finish_retention_take(&mut game);
+        let source = game.state.card_table.rule_source(0, card).unwrap();
+        assert_eq!(game.east_india_company_stock(source).unwrap().len(), 9);
+        game.state.players[0].farm = game.state.players[0]
+            .farm
+            .plan(farm::FarmPlan::Build {
+                rooms: vec![],
+                stables: [2, 3]
+                    .into_iter()
+                    .map(|x| farm::CellId::new(x, 0).unwrap())
+                    .collect(),
+            })
+            .unwrap()
+            .0;
+        game.state.players[0].inventory.clear();
+        let mut seen = BTreeSet::new();
+        for round in 2..=3 {
+            game.state.round = round;
+            let operation = game.operation("round", None).unwrap();
+            game.state.lifecycle.push_back(LifecycleStep::new(
+                Phase::RoundStart,
+                round,
+                &operation,
+                Some(Boundary::Before),
+                None,
+                LifecycleEffect::None,
+            ));
+            game.refresh_lifecycle_state();
+            let key = extra_card_play_offer(&mut game, card);
+            assert_eq!(
+                game.timing_observation().unwrap().boundary,
+                Boundary::Before
+            );
+            apply(&mut game, Command::ChooseEffect { player: 0, key });
+            game = serde_json::from_value(serde_json::to_value(&game).unwrap()).unwrap();
+            finish_retention_take(&mut game);
+            let drawn = game
+                .state
+                .lifecycle_trace
+                .iter()
+                .rev()
+                .find_map(|event| match event.result {
+                    Some(LifecycleResult::EastIndiaCompanyDraw { good, .. }) => Some(good),
+                    _ => None,
+                })
+                .unwrap();
+            assert!(seen.insert(drawn));
+            assert_eq!(
+                game.east_india_company_stock(source).unwrap().len(),
+                10 - round as usize
+            );
+            assert!(
+                !game
+                    .east_india_company_stock(source)
+                    .unwrap()
+                    .contains_key(&drawn)
+            );
+            assert_eq!(game.state.players[0].inventory[&drawn], 1);
+        }
     }
 
     #[test]

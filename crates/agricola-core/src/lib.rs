@@ -31,6 +31,7 @@ mod conversion_batches;
 mod conversion_permissions;
 pub mod crop_storage;
 pub use crop_storage::{StoredCropConversionMethod, StoredCropConversionQuote};
+mod east_india_company;
 pub mod individual_feeding;
 pub mod irrigation;
 pub mod late_sleep;
