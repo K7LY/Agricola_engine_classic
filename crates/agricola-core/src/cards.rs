@@ -3872,6 +3872,7 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
         CardId::PancakePan => (CardKind::MinorImprovement, goods(&[(Clay, 1)]), 0, 0),
         CardId::SmallFarmer => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::LandscapePainter => (CardKind::Occupation, Inventory::new(), 0, 0),
+        CardId::MeatSupplier => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::Freemason | CardId::StableArchitect | CardId::FryCook | CardId::Rainmaker => {
             (CardKind::Occupation, Inventory::new(), 0, 0)
         }
@@ -6057,6 +6058,17 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
                 minimum: 1,
             };
             d.abilities.push(a);
+        }
+        CardId::MeatSupplier => {
+            let mut trade = ability(Target::Harvest, Selector::Owner, vec![]);
+            trade.trigger.boundary = Boundary::Start;
+            trade.execution = Execution::Optional;
+            trade.limit = Limit::OncePerFullHarvest;
+            trade.effect = AbilityEffect::PayForPointsWithGoods {
+                costs: vec![goods(&[(Boar, 1)]), goods(&[(Cattle, 1)])],
+                points: 1,
+            };
+            d.abilities.push(trade);
         }
         CardId::TavernKeeper => {
             let mut receipt = ability(

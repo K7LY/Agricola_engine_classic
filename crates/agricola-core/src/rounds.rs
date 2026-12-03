@@ -6735,6 +6735,18 @@ impl Game {
                         ));
                     }
                 }
+                let meat_supplier = source.card() == CardId::MeatSupplier;
+                if meat_supplier
+                    && (!self.ability_payment_active(player, &source)
+                        || bonus_points != 1
+                        || !output.is_empty()
+                        || !(input == goods(&[(Good::Boar, 1)])
+                            || input == goods(&[(Good::Cattle, 1)])))
+                {
+                    return Err(RuleError::InvalidDecision(
+                        "meat supply lost its active harvest trade".into(),
+                    ));
+                }
                 let mut available = self.conversion_input_stock(player);
                 crate::farm_actions::pay_inventory(&mut available, &input)?;
                 let mut converted_inventory = self.state.players[player].inventory.clone();
@@ -6766,6 +6778,16 @@ impl Game {
                         1,
                         step.event.action_cause,
                     );
+                }
+                if meat_supplier {
+                    self.queue_rule_card_receipts(
+                        source.source,
+                        step.event.operation.event_id,
+                        (0..PLAYER_COUNT)
+                            .map(|recipient| (recipient, goods(&[(Good::Food, 1)])))
+                            .collect(),
+                        step.event.action_cause,
+                    )?;
                 }
                 let result = LifecycleResult::AbilityConversion {
                     bonus_points,
@@ -11979,6 +12001,92 @@ mod tests {
             game.state.players[1].workers = vec![Some("forest".into()); 4];
             assert_eq!(game.feeding_required(1), 8, "another player has no Cook");
         }
+    }
+
+    #[test]
+    fn fl_meat_supplier_trades_real_cattle_for_one_point_and_food_for_every_player() {
+        let mut game = work_end_fixture(4, 0);
+        let card = CardId::MeatSupplier;
+        game.state.card_table = crate::card_table::CardTable::new([
+            vec![card, CardId::Vegetarian],
+            vec![],
+            vec![],
+            vec![],
+            vec![],
+        ])
+        .unwrap();
+        game.state.players[0].inventory.insert(Good::Cattle, 1);
+        game.state.players[0].inventory.insert(Good::Sheep, 1);
+        for id in [card, CardId::Vegetarian] {
+            let prepared = game
+                .state
+                .card_table
+                .prepare_play(
+                    0,
+                    id,
+                    &game.state.players[0].inventory,
+                    cards::CostChoice::Resources,
+                    Some(0),
+                    4,
+                )
+                .unwrap();
+            let event = game.allocate_id().unwrap();
+            game.state.card_table.commit_play(prepared, event).unwrap();
+        }
+        let prior_food: [u32; PLAYER_COUNT] = std::array::from_fn(|player| {
+            game.state.players[player]
+                .inventory
+                .get(&Good::Food)
+                .copied()
+                .unwrap_or(0)
+        });
+        run_until(&mut game, "meat-supplier-start", |game| {
+            game.timing_observation().is_some_and(|window| {
+                window
+                    .choices
+                    .iter()
+                    .any(|choice| choice.source_card == card)
+            })
+        });
+        let window = game.timing_observation().unwrap();
+        assert_eq!(
+            (&*window.operation.target, window.boundary),
+            ("harvest", Boundary::Start)
+        );
+        let choice = window
+            .choices
+            .iter()
+            .find(|choice| choice.source_card == card)
+            .unwrap();
+        let cost = goods(&[(Good::Cattle, 1)]);
+        assert_eq!(
+            choice.effect,
+            crate::rule_actions::TimingEffect::PayForPointsWithGoods {
+                costs: vec![cost.clone()],
+                points: 1
+            }
+        );
+        let command = Command::ChooseEffectOption {
+            player: 0,
+            key: choice.key,
+            option: crate::rule_actions::EffectOption::PayThenReceive {
+                cost,
+                goods: Inventory::new(),
+            },
+        };
+        game.apply("meat-supplier-pay", command).unwrap();
+        run_until(&mut game, "meat-supplier-food", |game| {
+            game.state.players[PLAYER_COUNT - 1]
+                .inventory
+                .get(&Good::Food)
+                == Some(&(prior_food[PLAYER_COUNT - 1] + 1))
+        });
+        for (player, prior) in prior_food.into_iter().enumerate() {
+            assert_eq!(game.state.players[player].inventory[&Good::Food], prior + 1);
+        }
+        assert_eq!(game.state.players[0].inventory[&Good::Sheep], 1);
+        assert!(!game.state.players[0].inventory.contains_key(&Good::Cattle));
+        assert_eq!(game.calculate_outcome().scores[0].cards, 1);
     }
 
     #[test]
