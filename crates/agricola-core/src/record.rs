@@ -1406,10 +1406,9 @@ impl Game {
             OccupationFeeReference::Physical { source } => source.card,
             OccupationFeeReference::Borrowed { copied, .. } => copied.card,
         };
-        if !matches!(
-            card,
-            CardId::TeacherOfNations | CardId::Headmaster | CardId::Investor
-        ) {
+        if !matches!(card, CardId::TeacherOfNations | CardId::Investor)
+            && !cards::is_occupation_food_card(card)
+        {
             return Err(invalid_record("unsupported occupation payment source"));
         }
         let mut sources = (0..PLAYER_COUNT)
@@ -2744,7 +2743,7 @@ impl RecordDecision {
                 amount,
             } => {
                 let source = game.resolve_occupation_source(*source)?;
-                if source.card() != CardId::Headmaster || source.user() != *player {
+                if !cards::is_occupation_food_card(source.card()) || source.user() != *player {
                     return Err(invalid_record("occupation card Food source is unavailable"));
                 }
                 Command::ChooseEffectOption {

@@ -171,6 +171,7 @@ impl Game {
                     | CardId::StorehouseMinder
                     | CardId::SodaProducer
                     | CardId::Bathroom
+                    | CardId::Chocolade
                     | CardId::GoodsFraudster
             ) && self.state.card_table.rule_source_live(state.source)
             {

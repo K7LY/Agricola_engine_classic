@@ -1003,7 +1003,9 @@ impl CardTable {
         choice: &CostChoice,
     ) -> Result<(), TableError> {
         if let CostChoice::OccupationCardFood { budget, base } = choice {
-            if budget.source.card() != CardId::Headmaster || !self.rule_source_live(budget.source) {
+            if !cards::is_occupation_food_card(budget.source.card())
+                || !self.rule_source_live(budget.source)
+            {
                 return Err(TableError::InvalidState(
                     "occupation card Food source is no longer active",
                 ));
@@ -1061,7 +1063,7 @@ impl CardTable {
             ));
         }
         match payment {
-            Some(payment) if ctx.owned_cards.contains(&CardId::Headmaster) => {
+            Some(payment) if ctx.owned_cards.contains(&payment.source.card()) => {
                 cards::split_card_food_budget(quote, payment).map_err(TableError::Card)
             }
             Some(_) => Err(TableError::Card(CardError::InvalidCostChoice)),

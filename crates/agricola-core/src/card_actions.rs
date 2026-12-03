@@ -3251,6 +3251,17 @@ impl Game {
                                 space: None,
                             });
                         }
+                        cards::Effect::ReserveOccupationFood { source, amount } => {
+                            let source = self.state.card_table.physical_rule_source(pending.player, source)
+                                .filter(|source| source.activation_event_id == source_activation_event_id)
+                                .ok_or_else(|| RuleError::InvalidDecision("occupation Food lost its card activation".into()))?;
+                            self.state.card_animal_states.push(crate::card_animals::CardAnimalState {
+                                source: crate::occupation_sources::RuleSource::Physical { source },
+                                holding: crate::card_animals::CardAnimalHolding::StoredGoods {
+                                    goods: goods(&[(Good::Food, amount)]),
+                                },
+                            });
+                        }
                         cards::Effect::ReserveConstructionMaterials { source, ref goods } => {
                             let source = self.state.card_table.physical_rule_source(pending.player, source)
                                 .filter(|source| source.activation_event_id == source_activation_event_id)
@@ -7943,6 +7954,68 @@ mod tests {
         assert_eq!(
             game.state.players[0].workers[0].as_deref(),
             Some("starting_player")
+        );
+    }
+
+    #[test]
+    fn fr_chocolade_food_pays_only_occupation_charges() {
+        let card = CardId::Chocolade;
+        let occupation = CardId::Woodcutter;
+        let mut game = fixture();
+        game.state.card_table = CardTable::new([
+            vec![card, occupation, CardId::Tutor],
+            vec![],
+            vec![],
+            vec![],
+            vec![],
+        ])
+        .unwrap();
+        game.state.players[0].inventory.insert(Good::Clay, 2);
+        direct_play(&mut game, 0, CardId::Fireplace2, CostChoice::Resources);
+        direct_play(&mut game, 0, CardId::Tutor, CostChoice::Resources);
+        acquire_at(&mut game, "starting_player", card, CostChoice::Resources);
+        let source = game.state.card_table.rule_source(0, card).unwrap();
+        assert_eq!(
+            game.stored_materials(source),
+            Some(&goods(&[(Good::Food, 4)]))
+        );
+        game.state.players[0].inventory.remove(&Good::Food);
+        game.state.current_player = Some(0);
+        apply(
+            &mut game,
+            Command::Place {
+                player: 0,
+                worker: 1,
+                space: "occupation".into(),
+            },
+        );
+        let choose = Command::ChooseCard {
+            player: 0,
+            card: occupation,
+            cost: CostChoice::OccupationCardFood {
+                budget: cards::CardFoodBudget {
+                    source,
+                    maximum: std::num::NonZeroU32::MIN,
+                },
+                base: Box::new(CostChoice::Resources),
+            },
+        };
+        run_until(&mut game, |g| g.legal_actions().contains(&choose));
+        apply(&mut game, choose);
+        run_until(&mut game, |g| {
+            g.state.pending.is_none() && g.state.lifecycle.is_empty()
+        });
+        assert_eq!(
+            game.stored_materials(source),
+            Some(&goods(&[(Good::Food, 3)]))
+        );
+        assert!(!game.state.players[0].inventory.contains_key(&Good::Food));
+        assert!(
+            game.state
+                .card_table
+                .owned(0)
+                .unwrap()
+                .contains(&occupation)
         );
     }
 

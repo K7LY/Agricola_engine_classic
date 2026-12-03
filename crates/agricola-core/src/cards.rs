@@ -141,6 +141,9 @@ pub enum Prerequisite {
     PrintedImprovementPoints {
         minimum: i32,
     },
+    OwnedMajorImprovements {
+        minimum: u32,
+    },
     PlayedCardsIncludingBegging {
         minimum: u32,
     },
@@ -4552,6 +4555,7 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
         CardId::Badger => (CardKind::MinorImprovement, goods(&[(Clay, 1)]), 0, 0),
         CardId::Brickyard => (CardKind::MinorImprovement, Inventory::new(), 2, 0),
         CardId::Camembert => (CardKind::MinorImprovement, Inventory::new(), 2, 1),
+        CardId::Chocolade => (CardKind::MinorImprovement, Inventory::new(), 0, 0),
         CardId::Chameleon => (CardKind::MinorImprovement, goods(&[(Sheep, 1)]), 0, 0),
         CardId::FishPond => (CardKind::MinorImprovement, goods(&[(Clay, 1)]), 0, 0),
         CardId::AbandonedWillow | CardId::PigWallow => {
@@ -5196,6 +5200,7 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
             }
             CardId::AbandonedWillow => Prerequisite::EmptyPhysicalFields { minimum: 1 },
             CardId::Bathroom => Prerequisite::PhysicalFields { minimum: 1 },
+            CardId::Chocolade => Prerequisite::OwnedMajorImprovements { minimum: 1 },
             CardId::PigWallow => Prerequisite::ReturnableFieldAndSinglePasture,
             CardId::BackDoor => Prerequisite::RevealedFamilyGrowthAndAvailablePerson,
             CardId::Remodeling => Prerequisite::WoodenHouseAndRemovableStable,
@@ -11996,6 +12001,7 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
         | CardId::Absinthe
         | CardId::BarberShop
         | CardId::Camembert
+        | CardId::Chocolade
         | CardId::PigWallow
         | CardId::MiniPasture
         | CardId::Lover
@@ -12862,12 +12868,16 @@ impl PlayQuote {
         Ok(total)
     }
 }
+pub(crate) fn is_occupation_food_card(card: CardId) -> bool {
+    matches!(card, CardId::Headmaster | CardId::Chocolade)
+}
+
 pub(crate) fn split_card_food_budget(
     quote: PlayQuote,
     budget: CardFoodBudget,
 ) -> Result<PlayQuote, CardError> {
     if metadata(quote.card).kind != CardKind::Occupation
-        || budget.source.card() != CardId::Headmaster
+        || !is_occupation_food_card(budget.source.card())
         || quote.card_food.is_some()
     {
         return Err(CardError::InvalidCostChoice);
@@ -12894,7 +12904,7 @@ pub(crate) fn split_card_food(
     payment: CardFoodPayment,
 ) -> Result<PlayQuote, CardError> {
     if metadata(quote.card).kind != CardKind::Occupation
-        || payment.source.card() != CardId::Headmaster
+        || !is_occupation_food_card(payment.source.card())
         || quote.card_food.is_some()
     {
         return Err(CardError::InvalidCostChoice);
@@ -12971,7 +12981,7 @@ pub fn plan_play(
     choice: CostChoice,
 ) -> Result<PlayQuote, CardError> {
     if let CostChoice::OccupationCardFood { budget, base } = choice {
-        if !ctx.owned_cards.contains(&CardId::Headmaster) {
+        if !ctx.owned_cards.contains(&budget.source.card()) {
             return Err(CardError::InvalidCostChoice);
         }
         return split_card_food_budget(plan_play(id, ctx, *base)?, budget);
@@ -13223,6 +13233,18 @@ pub fn plan_play(
         }
         Prerequisite::CultivatedFields { minimum } if ctx.farm.crop_plantings() < minimum => {
             return Err(CardError::PrerequisiteNotMet);
+        }
+        Prerequisite::OwnedMajorImprovements { minimum } => {
+            if ctx
+                .owned_cards
+                .iter()
+                .filter(|&&card| metadata(card).kind == CardKind::MajorImprovement)
+                .count()
+                < minimum as usize
+            {
+                return Err(CardError::PrerequisiteNotMet);
+            }
+            None
         }
         Prerequisite::PrintedImprovementPoints { minimum } => {
             let points = ctx
@@ -15467,6 +15489,10 @@ pub enum Effect {
         source: CardId,
         goods: Inventory,
     },
+    ReserveOccupationFood {
+        source: CardId,
+        amount: u32,
+    },
     CreateGuest {
         source: CardId,
         round: u8,
@@ -15982,6 +16008,12 @@ pub fn on_play_with_facts(
                 resolution: ReservationResolution::PlaceNextVisitorFood,
             })
             .collect());
+    }
+    if id == CardId::Chocolade {
+        return Ok(vec![Effect::ReserveOccupationFood {
+            source: id,
+            amount: 4,
+        }]);
     }
     if id == CardId::Camembert {
         return Ok(vec![Effect::DistributeVisitorFood]);

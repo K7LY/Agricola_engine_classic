@@ -7,10 +7,17 @@ impl Game {
         &self,
         player: usize,
     ) -> Option<(occupation_sources::RuleSource, u32)> {
-        let source = self
-            .state
-            .card_table
-            .rule_source(player, CardId::Headmaster)?;
+        self.occupation_food_stock(player, CardId::Headmaster)
+    }
+    fn occupation_food_stock(
+        &self,
+        player: usize,
+        card: CardId,
+    ) -> Option<(occupation_sources::RuleSource, u32)> {
+        if !cards::is_occupation_food_card(card) {
+            return None;
+        }
+        let source = self.state.card_table.rule_source(player, card)?;
         if !self.state.card_table.rule_source_live(source) {
             return None;
         }
@@ -28,15 +35,26 @@ impl Game {
             .unwrap_or(0);
         Some((source, food))
     }
+    fn occupation_food_stocks(
+        &self,
+        player: usize,
+    ) -> impl Iterator<Item = (occupation_sources::RuleSource, u32)> {
+        [CardId::Headmaster, CardId::Chocolade]
+            .into_iter()
+            .filter_map(move |card| self.occupation_food_stock(player, card))
+            .filter(|(_, food)| *food > 0)
+    }
     pub(crate) fn validate_card_food_payment(
         &self,
         player: usize,
         payment: cards::CardFoodPayment,
     ) -> Result<(), RuleError> {
         if payment.source.user() != player
-            || self.headmaster_food(player).is_none_or(|(source, food)| {
-                source != payment.source || food < payment.amount.get()
-            })
+            || self
+                .occupation_food_stock(player, payment.source.card())
+                .is_none_or(|(source, food)| {
+                    source != payment.source || food < payment.amount.get()
+                })
         {
             return Err(RuleError::InvalidDecision(
                 "occupation card Food source or balance changed".into(),
@@ -78,31 +96,30 @@ impl Game {
         if cards::metadata(card).kind != cards::CardKind::Occupation {
             return choices;
         }
-        let Some((source, food)) = self.headmaster_food(player).filter(|(_, food)| *food > 0)
-        else {
-            return choices;
-        };
-        for base in choices.clone() {
-            let Ok(prepared) = self.state.card_table.plan_play_with_conditions_and_cost(
-                player,
-                card,
-                base.clone(),
-                self.card_play_conditions(player, fee),
-                contextual.clone(),
-                self.state.round,
-            ) else {
-                continue;
-            };
-            let total = prepared.quote().pay.get(&Good::Food).copied().unwrap_or(0);
-            choices.extend(
-                (1..=food.min(total)).map(|amount| CostChoice::OccupationCardFood {
-                    budget: CardFoodBudget {
-                        source,
-                        maximum: std::num::NonZeroU32::new(amount).unwrap(),
-                    },
-                    base: Box::new(base.clone()),
-                }),
-            );
+        let bases = choices.clone();
+        for (source, food) in self.occupation_food_stocks(player) {
+            for base in &bases {
+                let Ok(prepared) = self.state.card_table.plan_play_with_conditions_and_cost(
+                    player,
+                    card,
+                    base.clone(),
+                    self.card_play_conditions(player, fee),
+                    contextual.clone(),
+                    self.state.round,
+                ) else {
+                    continue;
+                };
+                let total = prepared.quote().pay.get(&Good::Food).copied().unwrap_or(0);
+                choices.extend((1..=food.min(total)).map(|amount| {
+                    CostChoice::OccupationCardFood {
+                        budget: CardFoodBudget {
+                            source,
+                            maximum: std::num::NonZeroU32::new(amount).unwrap(),
+                        },
+                        base: Box::new(base.clone()),
+                    }
+                }));
+            }
         }
         choices
     }
@@ -112,8 +129,9 @@ impl Game {
         fee: u32,
     ) -> Vec<CostChoice> {
         let mut choices = self.occupation_cost_choices(fee);
-        if let Some((source, food)) = self.headmaster_food(player) {
-            for base in choices.clone() {
+        let bases = choices.clone();
+        for (source, food) in self.occupation_food_stocks(player) {
+            for base in &bases {
                 let maximum = self
                     .state
                     .card_table
@@ -167,13 +185,13 @@ impl Game {
         let Some(cost) = action.trigger_actor_payment() else {
             return vec![];
         };
-        let Some((source, food)) = self.headmaster_food(player) else {
-            return vec![];
-        };
-        (1..=food.min(cost.get(&Good::Food).copied().unwrap_or(0)))
-            .map(|amount| CardFoodPayment {
-                source,
-                amount: std::num::NonZeroU32::new(amount).unwrap(),
+        let food_cost = cost.get(&Good::Food).copied().unwrap_or(0);
+        self.occupation_food_stocks(player)
+            .flat_map(|(source, food)| {
+                (1..=food.min(food_cost)).map(move |amount| CardFoodPayment {
+                    source,
+                    amount: std::num::NonZeroU32::new(amount).unwrap(),
+                })
             })
             .collect()
     }
