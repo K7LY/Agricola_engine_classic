@@ -2,7 +2,7 @@
 //!
 //! This is deliberately not a complete Agricola engine. Unsupported action
 //! branches remain visible and reject execution. The trace exposes extension
-//! points. Ten majors and 667 handcards execute through explicit effects;
+//! points. Ten majors and 668 handcards execute through explicit effects;
 //! the remaining physical cards are dealt but reject unsupported play.
 
 use serde::{Deserialize, Serialize};
@@ -45,6 +45,7 @@ mod personal_returns;
 pub use personal_returns::PersonalReturnDomain;
 mod played_worker_returns;
 pub use played_worker_returns::FamilyAbsence;
+pub use work_movements::TravelingPlayersMovement;
 mod random_occupation;
 pub mod veterinarian;
 #[cfg(test)]
@@ -1530,6 +1531,10 @@ enum PendingCompletion {
         frame_id: u64,
         key: BoundaryKey,
     },
+    AdditionalTimingPlacement {
+        frame_id: u64,
+        key: BoundaryKey,
+    },
     ImmediateCardEffect {
         optional: bool,
     },
@@ -1546,6 +1551,7 @@ impl PendingCompletion {
                 | Self::RepeatedAction { .. }
                 | Self::MovedAction { .. }
                 | Self::WorkerlessAction { .. }
+                | Self::AdditionalTimingPlacement { .. }
         )
     }
 }
@@ -2945,7 +2951,12 @@ impl Game {
                 ids
             } else {
                 // The attempt covers the physical person's complete pair of uses.
-                self.begin_attempt(player);
+                if !matches!(
+                    completion,
+                    PendingCompletion::AdditionalTimingPlacement { .. }
+                ) {
+                    self.begin_attempt(player);
+                }
                 (self.allocate_id()?, self.allocate_id()?)
             };
         if existing_placement.is_none() && !matches!(completion, PendingCompletion::BackDoor { .. })
@@ -3372,7 +3383,18 @@ impl Game {
                     PendingCompletion::TimingEffect { frame_id, key }
                     | PendingCompletion::RepeatedAction { frame_id, key }
                     | PendingCompletion::MovedAction { frame_id, key, .. }
-                    | PendingCompletion::WorkerlessAction { frame_id, key } => {
+                    | PendingCompletion::WorkerlessAction { frame_id, key }
+                    | PendingCompletion::AdditionalTimingPlacement { frame_id, key } => {
+                        if matches!(
+                            pending.completion,
+                            PendingCompletion::AdditionalTimingPlacement { .. }
+                        ) {
+                            self.state.card_table.expire_occupation_lease(
+                                crate::occupation_sources::LeaseExpiry::WorkTurnEnd {
+                                    event_id: pending.work_turn_event_id,
+                                },
+                            );
+                        }
                         self.state.trace.push(event.clone());
                         // Sibling reactions must see their enclosing action
                         // when grant completion revalidates the timing window.

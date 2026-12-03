@@ -57,6 +57,9 @@ pub enum EffectOption {
     MoveAfterFamilyGrowth {
         space: String,
     },
+    MoveToTravelingPlayers {
+        choice: crate::work_movements::TravelingPlayersMovement,
+    },
     UseSpaceAfterHarvest {
         space: String,
     },
@@ -188,6 +191,9 @@ pub enum TimingEffect {
     },
     MoveAfterFamilyGrowth {
         spaces: Vec<String>,
+    },
+    MoveToTravelingPlayers {
+        choices: Vec<crate::work_movements::TravelingPlayersMovement>,
     },
     UseSpaceAfterHarvest {
         spaces: Vec<String>,
@@ -5184,6 +5190,11 @@ impl Game {
                             .flying_housewife_destinations(source, operation_event_id)
                             .is_empty()
                     }),
+                    Effect::MoveToTravelingPlayers { .. } => source.is_some_and(|source| {
+                        self.traveling_players_movement_origins(source, operation_event_id)
+                            .next()
+                            .is_some()
+                    }),
                     Effect::Irrigate { .. } => self.has_irrigation_choice(owner, &timing_operation),
                     Effect::HarvestWinterRoom { .. } => self.winter_room_source(owner).is_some(),
                     Effect::ClaimMinerStone { .. } => {
@@ -6631,6 +6642,19 @@ impl Game {
                             .expect("family movement binding");
                         TimingEffect::MoveAfterFamilyGrowth {
                             spaces: self.flying_housewife_destinations(
+                                binding.source,
+                                frame.context.operation.event_id,
+                            ),
+                        }
+                    }
+                    Effect::MoveToTravelingPlayers { .. } => {
+                        let binding = frame
+                            .bindings
+                            .iter()
+                            .find(|binding| binding.key == candidate.key)
+                            .expect("traveling players movement binding");
+                        TimingEffect::MoveToTravelingPlayers {
+                            choices: self.traveling_players_movement_choices(
                                 binding.source,
                                 frame.context.operation.event_id,
                             ),
@@ -8552,6 +8576,103 @@ impl Game {
         Ok(())
     }
 
+    fn choose_traveling_players_movement(
+        &mut self,
+        player: usize,
+        key: BoundaryKey,
+        choice: &crate::work_movements::TravelingPlayersMovement,
+    ) -> Result<(), RuleError> {
+        let frame = self
+            .active_timing_frame()
+            .expect("traveling players movement timing");
+        let source = frame
+            .bindings
+            .iter()
+            .find(|binding| binding.key == key)
+            .ok_or_else(|| invalid("movement source is unavailable"))?
+            .source;
+        let frame_id = frame.id;
+        let trigger = frame.context.operation.event_id;
+        let action_cause = frame.context.action_cause;
+        let (space, person) = self
+            .traveling_players_movement_origins(source, trigger)
+            .find(|(space, _)| space.id == choice.from)
+            .ok_or_else(|| invalid("movement requires a space with exactly one person"))?;
+        let space = space.clone();
+        let destination = self
+            .state
+            .pending
+            .as_ref()
+            .expect("completed action")
+            .space
+            .clone();
+        let live = self.live_timing_keys(frame);
+        let applicable = self.applicable_timing_keys(frame)?;
+        self.close_foreign_timing_checkpoint(player);
+        if self.undo.is_none() {
+            self.begin_attempt(player);
+        }
+        self.state
+            .timing_frames
+            .last_mut()
+            .expect("movement frame")
+            .window
+            .choose(key, &live, |candidate| applicable.contains(&candidate.key))
+            .map_err(invalid)?;
+        *self.state.players[person.player]
+            .person_location_mut(person.worker)
+            .expect("occupied origin") = Some(destination.clone());
+        let operation = self.operation("worker-move", Some(trigger))?;
+        self.state.lifecycle_trace.push(LifecycleEvent {
+            action_cause,
+            operation,
+            boundary: None,
+            round: self.state.round,
+            actor: Some(player),
+            subject: None,
+            result: Some(LifecycleResult::MovedToTravelingPlayers {
+                source,
+                person,
+                from: choice.from.clone(),
+                to: destination,
+            }),
+        });
+        self.capture_regular_placement(player);
+        self.record_source_use(source.use_key(), None)?;
+
+        if let Some(worker) = choice.replacement {
+            if !self.traveling_players_replacement_permitted(player, worker, &space) {
+                return Err(RuleError::NoLegalAction(space.id));
+            }
+            let permission = self.placement_permission(player, worker, &space.id)?;
+            let fee = self.action_space_fee(player, &space.id)?;
+            self.state.lifecycle.pop_front();
+            self.state
+                .timing_frames
+                .last_mut()
+                .expect("movement frame")
+                .suspended_lifecycle = std::mem::take(&mut self.state.lifecycle);
+            let original = self.state.pending.take().map(Box::new);
+            self.begin_person_action(
+                player,
+                worker,
+                space,
+                permission,
+                fee,
+                PendingCompletion::AdditionalTimingPlacement { frame_id, key },
+            )?;
+            self.state
+                .pending
+                .as_mut()
+                .expect("additional action")
+                .suspended_pending = original;
+        } else {
+            self.complete_timing_effect(frame_id, key)?;
+        }
+        self.refresh_lifecycle_state();
+        Ok(())
+    }
+
     fn choose_flying_housewife_destination(
         &mut self,
         player: usize,
@@ -8738,6 +8859,12 @@ impl Game {
                 return Err(invalid("select a destination for the family member"));
             };
             return self.choose_flying_housewife_destination(player, key, space);
+        }
+        if matches!(effect, Effect::MoveToTravelingPlayers { .. }) {
+            let Some(EffectOption::MoveToTravelingPlayers { choice }) = option else {
+                return Err(invalid("select a person to move to Traveling Players"));
+            };
+            return self.choose_traveling_players_movement(player, key, choice);
         }
         if let Effect::ExtraFieldHarvest { source } = effect {
             if option.is_some() {
@@ -11758,6 +11885,15 @@ impl Game {
                             player: timing.player,
                             key: choice.key,
                             option: EffectOption::MoveAfterFamilyGrowth { space },
+                        }
+                    }));
+                }
+                TimingEffect::MoveToTravelingPlayers { choices } => {
+                    actions.extend(choices.iter().cloned().map(|movement| {
+                        Command::ChooseEffectOption {
+                            player: timing.player,
+                            key: choice.key,
+                            option: EffectOption::MoveToTravelingPlayers { choice: movement },
                         }
                     }));
                 }
@@ -25213,6 +25349,101 @@ mod tests {
                 .iter()
                 .any(|entry| entry.actor == 0 && entry.stage == Stage::WorkerPlaceBody)
         );
+    }
+
+    #[test]
+    fn dancer_and_spy_moves_one_person_and_optionally_uses_the_space() {
+        let card = CardId::DancerAndSpy;
+        let mut game = fixture(4, [vec![card], vec![], vec![], vec![], vec![]]);
+        activate(&mut game, 0, card);
+        apply(
+            &mut game,
+            Command::Place {
+                player: 4,
+                worker: 0,
+                space: "day_laborer".into(),
+            },
+        );
+        until(&mut game, |g| g.state.pending.is_none());
+        let day_laborer_food = game.state.players[4].inventory[&Good::Food];
+        let own_food = game.state.players[0].inventory[&Good::Food];
+        game.state.players[1].workers[0] = Some("grain_seeds".into());
+        game.state.players[2].workers[0] = Some("grain_seeds".into());
+        let theater = "p5_build_room_or_traveling_players";
+        let theater_food = game
+            .state
+            .spaces
+            .iter()
+            .find(|space| space.id == theater)
+            .unwrap()
+            .accumulation[&Good::Food];
+        apply(
+            &mut game,
+            Command::Place {
+                player: 0,
+                worker: 0,
+                space: theater.into(),
+            },
+        );
+        until(&mut game, |g| {
+            g.legal_actions()
+                .contains(&Command::ChooseTravelingPlayers { player: 0 })
+        });
+        assert!(game.timing_observation().is_none());
+        apply(&mut game, Command::ChooseTravelingPlayers { player: 0 });
+        until(&mut game, |g| {
+            g.timing_observation()
+                .is_some_and(|t| t.choices.iter().any(|choice| choice.source_card == card))
+        });
+        let timing = game.timing_observation().unwrap();
+        let choice = timing
+            .choices
+            .iter()
+            .find(|choice| choice.source_card == card)
+            .unwrap();
+        let TimingEffect::MoveToTravelingPlayers { choices } = &choice.effect else {
+            panic!("qualified traveling players movement")
+        };
+        assert!(
+            !choices
+                .iter()
+                .any(|choice| choice.from == "grain_seeds" || choice.from == theater)
+        );
+        let command = |replacement| Command::ChooseEffectOption {
+            player: 0,
+            key: choice.key,
+            option: EffectOption::MoveToTravelingPlayers {
+                choice: crate::TravelingPlayersMovement {
+                    from: "day_laborer".into(),
+                    replacement,
+                },
+            },
+        };
+        let worker = WorkerRef::Family { index: 1 };
+        assert!(game.legal_actions().contains(&command(Some(worker))));
+
+        let mut move_only = game.clone();
+        apply(&mut move_only, command(None));
+        until(&mut move_only, |g| g.state.pending.is_none());
+        assert!(move_only.space_occupants("day_laborer").is_empty());
+        assert_eq!(move_only.state.players[0].workers[1], None);
+
+        apply(&mut game, command(Some(worker)));
+        until(&mut game, |g| g.state.pending.is_none());
+        assert_eq!(game.state.players[4].workers[0].as_deref(), Some(theater));
+        assert_eq!(
+            game.state.players[4].inventory[&Good::Food],
+            day_laborer_food
+        );
+        assert_eq!(
+            game.state.players[0].workers[1].as_deref(),
+            Some("day_laborer")
+        );
+        assert_eq!(
+            game.state.players[0].inventory[&Good::Food],
+            own_food + theater_food + 2
+        );
+        assert_eq!(game.state.current_player, Some(1));
     }
 
     #[test]

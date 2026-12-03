@@ -5,6 +5,13 @@ use crate::{
 };
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TravelingPlayersMovement {
+    pub from: String,
+    pub replacement: Option<WorkerRef>,
+}
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum MovementOrigin {
@@ -620,6 +627,100 @@ impl Game {
         )?;
         self.queue_work_movement_payment(claim.source)
     }
+    pub(crate) fn traveling_players_movement_origins(
+        &self,
+        source: crate::occupation_sources::RuleSource,
+        action: u64,
+    ) -> impl Iterator<Item = (&ActionSpace, WorkerPlacement)> {
+        let original = self.state.pending.as_ref().filter(|pending| {
+            self.state.phase == crate::Phase::Work
+                && pending.player == source.user()
+                && pending.action_event_id == action
+                && self.state.card_table.rule_source_live(source)
+                && (pending.space == "traveling_players"
+                    || pending.space == "p5_build_room_or_traveling_players"
+                        && pending
+                            .action_use
+                            .completed_branches
+                            .contains(&ActionBranch::TravelingPlayers))
+        });
+        self.state.spaces.iter().filter_map(move |space| {
+            if original?.space == space.id {
+                return None;
+            }
+            let [person] = &self.space_occupants(&space.id)[..] else {
+                return None;
+            };
+            Some((space, person.clone()))
+        })
+    }
+
+    pub(crate) fn traveling_players_movement_choices(
+        &self,
+        source: crate::occupation_sources::RuleSource,
+        action: u64,
+    ) -> Vec<TravelingPlayersMovement> {
+        let player = source.user();
+        let Some(original) = &self.state.pending else {
+            return vec![];
+        };
+        let replacements = self.state.players[player]
+            .people()
+            .into_iter()
+            .filter(|&worker| self.require_available_person(player, worker).is_ok())
+            .collect::<Vec<_>>();
+        self.traveling_players_movement_origins(source, action)
+            .flat_map(|(space, moved)| {
+                let mut choices = vec![TravelingPlayersMovement {
+                    from: space.id.clone(),
+                    replacement: None,
+                }];
+                if !replacements.is_empty() {
+                    let mut projected = self.clone();
+                    *projected.state.players[moved.player]
+                        .person_location_mut(moved.worker)
+                        .expect("occupied origin") = Some(original.space.clone());
+                    choices.extend(replacements.iter().filter_map(|&worker| {
+                        projected
+                            .traveling_players_replacement_permitted(player, worker, space)
+                            .then(|| TravelingPlayersMovement {
+                                from: space.id.clone(),
+                                replacement: Some(worker),
+                            })
+                    }));
+                }
+                choices
+            })
+            .collect()
+    }
+
+    pub(crate) fn traveling_players_replacement_permitted(
+        &self,
+        player: usize,
+        worker: WorkerRef,
+        space: &ActionSpace,
+    ) -> bool {
+        if !space.implementation.usable()
+            || self.require_available_person(player, worker).is_err()
+            || self
+                .placement_permission(player, worker, &space.id)
+                .is_err()
+            || self.action_space_fee(player, &space.id).is_err()
+            || !(self.printed_space_action_available(player, worker, &space.id)
+                || self.marked_space_bake_available(player, &space.id))
+        {
+            return false;
+        }
+        if self.golem_first_repeat(player, worker).is_none() {
+            return true;
+        }
+        let mut projected = self.clone();
+        projected.state.pending = None;
+        projected.state.lifecycle.clear();
+        projected.state.current_player = Some(player);
+        projected.golem_placement_is_legal(player, worker, &space.id)
+    }
+
     pub(crate) fn flying_housewife_destinations(
         &self,
         source: crate::occupation_sources::RuleSource,
@@ -662,7 +763,9 @@ impl Game {
             || original.action_use.placement.is_none()
             || !matches!(
                 original.completion,
-                PendingCompletion::WorkHandoff | PendingCompletion::PersonPairSecond { .. }
+                PendingCompletion::WorkHandoff
+                    | PendingCompletion::PersonPairSecond { .. }
+                    | PendingCompletion::AdditionalTimingPlacement { .. }
             )
             || self.state.players[player]
                 .workers

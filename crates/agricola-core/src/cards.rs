@@ -1033,6 +1033,7 @@ pub enum AbilityEffect {
     RewardRoundCardPlayer,
     CollectDistinctGoods,
     MoveAfterFamilyGrowth,
+    MoveToTravelingPlayers,
     UseSpaceAfterHarvest {
         cost: Inventory,
     },
@@ -3574,7 +3575,8 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
         | CardId::Discoverer
         | CardId::Matchmaker
         | CardId::ChoirBoy
-        | CardId::PotatoEater => (CardKind::Occupation, Inventory::new(), 0, 0),
+        | CardId::PotatoEater
+        | CardId::DancerAndSpy => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::ClearCutting => (CardKind::MinorImprovement, goods(&[(Wood, 1)]), 1, 0),
         CardId::DebrisDealer => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::HillFarmer
@@ -7578,6 +7580,22 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
             movement.execution = Execution::Optional;
             movement.effect = AbilityEffect::MoveAfterFamilyGrowth;
             d.abilities.push(movement);
+        }
+        CardId::DancerAndSpy => {
+            for selector in [
+                Selector::OwnerActionSpace {
+                    space: "traveling_players",
+                },
+                Selector::OwnerActionBranch {
+                    space: "p5_build_room_or_traveling_players",
+                    branch: ActionBranch::TravelingPlayers,
+                },
+            ] {
+                let mut movement = ability(Target::ActionUse, selector, vec![]);
+                movement.execution = Execution::Optional;
+                movement.effect = AbilityEffect::MoveToTravelingPlayers;
+                d.abilities.push(movement);
+            }
         }
         CardId::PotatoEater => d.modifiers.push(Modifier::VegetableFeedingDiscount),
         CardId::ChoirBoy => d.modifiers.extend([
@@ -12714,6 +12732,9 @@ pub enum Effect {
     MoveAfterFamilyGrowth {
         source: CardId,
     },
+    MoveToTravelingPlayers {
+        source: CardId,
+    },
     UseSpaceAfterHarvest {
         source: CardId,
         cost: Inventory,
@@ -17079,6 +17100,7 @@ pub fn trigger_effect(
         }
         AbilityEffect::ChooseMoochPeer => Effect::ChooseMoochPeer { source: id },
         AbilityEffect::MoveAfterFamilyGrowth => Effect::MoveAfterFamilyGrowth { source: id },
+        AbilityEffect::MoveToTravelingPlayers => Effect::MoveToTravelingPlayers { source: id },
         AbilityEffect::UseSpaceAfterHarvest { cost } => {
             Effect::UseSpaceAfterHarvest { source: id, cost }
         }

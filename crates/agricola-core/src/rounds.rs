@@ -57,6 +57,12 @@ pub enum LifecycleResult {
         reservation_id: u64,
         worker: usize,
     },
+    MovedToTravelingPlayers {
+        source: RuleSource,
+        person: WorkerPlacement,
+        from: String,
+        to: String,
+    },
     ArchivedHandCard {
         source: RuleSource,
     },
