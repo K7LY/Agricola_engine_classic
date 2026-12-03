@@ -5518,6 +5518,12 @@ impl Game {
         {
             return Ok(None);
         }
+        if card == CardId::Cockaigne
+            && (context.operation.event_id != self.state.round_context.work_id
+                || self.has_placed_person_this_round(owner))
+        {
+            return Ok(None);
+        }
         if card == CardId::BirdTrap
             && (self.state.round_context.harvest_id.is_none()
                 || context.operation.parent_event_id != self.state.round_context.harvest_id)
@@ -9669,7 +9675,7 @@ impl Game {
     fn house_boat_fishing_available(&self, source: crate::occupation_sources::RuleSource) -> bool {
         self.state.phase == Phase::ReturnHome
             && self.house_boat_guests(source) > 0
-            && self.crown_prince_work_finished(source.user()).is_none()
+            && self.finished_round_placements(source.user()).is_none()
             && self
                 .validate_board_action_access(source.user(), "fishing")
                 .is_ok()
@@ -28807,6 +28813,66 @@ mod tests {
                 (4, ReservationStatus::Cancelled),
             ]
         );
+    }
+
+    #[test]
+    fn fl_cockaigne_awards_once_for_sitting_out_all_placements() {
+        let card = CardId::Cockaigne;
+        let mut game = fixture(0, [vec![card], vec![], vec![], vec![], vec![]]);
+        activate(&mut game, 0, card);
+        game.state.players[0].inventory = cards::cockaigne_requirements();
+        let start_work = |game: &mut Game| {
+            let operation = game
+                .operation("work-phase", Some(game.state.round_context.round_id))
+                .unwrap();
+            game.state.round_context.work_id = operation.event_id;
+            game.state.lifecycle.push_back(LifecycleStep::new(
+                Phase::Work,
+                game.state.round,
+                &operation,
+                Some(Boundary::Start),
+                None,
+                LifecycleEffect::StartWork,
+            ));
+            apply(game, Command::Advance);
+        };
+        let mut missing_food = game.clone();
+        missing_food.state.players[0].inventory.remove(&Good::Food);
+        start_work(&mut missing_food);
+        assert!(missing_food.timing_observation().is_none());
+        assert_eq!(missing_food.state.current_player, Some(0));
+
+        start_work(&mut game);
+        let choice = game
+            .timing_observation()
+            .unwrap()
+            .choices
+            .into_iter()
+            .find(|choice| choice.source_card == card)
+            .unwrap();
+        apply(
+            &mut game,
+            Command::ChooseEffect {
+                player: 0,
+                key: choice.key,
+            },
+        );
+        finish_retention_take(&mut game);
+        assert_eq!(game.calculate_outcome().scores[0].cards, 7);
+        assert_eq!(
+            game.state.players[0].inventory,
+            cards::cockaigne_requirements()
+        );
+        assert_eq!(game.state.current_player, Some(1));
+        assert!(!game.worker_availability(0, 0).unwrap().is_available());
+        assert!(!game.has_work_turn_opportunity(0));
+
+        game.state.round += 1;
+        game.state.round_context.cockaigne_work_skip = None;
+        start_work(&mut game);
+        assert!(game.timing_observation().is_none());
+        assert!(game.worker_availability(0, 0).unwrap().is_available());
+        assert_eq!(game.calculate_outcome().scores[0].cards, 7);
     }
 
     #[test]

@@ -182,7 +182,7 @@ impl Game {
         let current_work = &self.state.trace[trace_start..];
         let mut claims = Vec::new();
         for player in 0..self.state.players.len() {
-            if self.crown_prince_work_finished(player).is_some() {
+            if self.finished_round_placements(player).is_some() {
                 continue;
             }
             for &source in &self

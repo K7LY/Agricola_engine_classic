@@ -587,6 +587,9 @@ pub enum Condition {
         amount: u32,
         rounds: Vec<u8>,
     },
+    OwnerHoldsGoods {
+        goods: Inventory,
+    },
     OwnerHasAtLeastAny {
         goods: Vec<Good>,
         amount: u32,
@@ -3586,6 +3589,12 @@ fn recipe(input: Good, rate: u32, target: Target, maximum: Option<u32>) -> Conve
         ConversionCondition::Always,
     )
 }
+pub(crate) fn cockaigne_requirements() -> Inventory {
+    use Good::*;
+
+    goods(&[(Food, 1), (Grain, 1), (Vegetable, 1), (Sheep, 1), (Boar, 1)])
+}
+
 fn gain(good: Good, amount: u32) -> Gain {
     Gain {
         good,
@@ -3891,6 +3900,7 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
         CardId::SmallFarmer => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::LandscapePainter => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::RoughBaker => (CardKind::Occupation, Inventory::new(), 0, 0),
+        CardId::Cockaigne => (CardKind::MinorImprovement, Inventory::new(), 0, 0),
         CardId::WildBoarHunt => (CardKind::MinorImprovement, Inventory::new(), 0, 1),
         CardId::ShepherdWithFlock => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::ChansonSinger => (CardKind::Occupation, Inventory::new(), 0, 0),
@@ -7257,6 +7267,18 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
                 other_player_food_fee: (id == CardId::Harrow).then_some(2),
             },
         }),
+        CardId::Cockaigne => {
+            d.prerequisite = Prerequisite::AtMostOccupations { maximum: 1 };
+            let mut reward = ability(Target::WorkPhase, Selector::Owner, vec![]);
+            reward.trigger.boundary = Boundary::Start;
+            reward.execution = Execution::Optional;
+            reward.limit = Limit::OncePerSource;
+            reward.condition = Condition::OwnerHoldsGoods {
+                goods: cockaigne_requirements(),
+            };
+            reward.effect = AbilityEffect::AwardPoints { points: 7 };
+            d.abilities.push(reward);
+        }
         CardId::WildBoarHunt => {}
         CardId::BirdTrap => {
             d.prerequisite = Prerequisite::GrainFields { minimum: 1 };
@@ -17770,6 +17792,9 @@ pub fn trigger_effect(
         {
             return Ok(None);
         }
+        Condition::OwnerHoldsGoods { goods } if affordable(ctx.owner_inventory, goods).is_err() => {
+            return Ok(None);
+        }
         Condition::OwnerHasAtLeastAny { goods, amount }
             if !goods
                 .iter()
@@ -17853,6 +17878,7 @@ pub fn trigger_effect(
         | Condition::WorkAccumulationExactly { .. }
         | Condition::WorkPrintedForestAtLeastInRounds { .. }
         | Condition::WorkPrintedForestBelowInRounds { .. }
+        | Condition::OwnerHoldsGoods { .. }
         | Condition::OwnerHasAtLeastAny { .. }
         | Condition::OwnerUsedFarmSpacesStrictlyGreatest
         | Condition::DuringHarvestFeeding

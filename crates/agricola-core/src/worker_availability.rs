@@ -325,6 +325,17 @@ impl Game {
                     })
             })
     }
+    pub(crate) fn finished_round_placements(
+        &self,
+        player: usize,
+    ) -> Option<crate::occupation_sources::RuleSource> {
+        self.crown_prince_work_finished(player).or(self
+            .state
+            .round_context
+            .cockaigne_work_skip
+            .filter(|source| source.user() == player))
+    }
+
     pub fn worker_availability(
         &self,
         player: usize,
@@ -377,7 +388,7 @@ impl Game {
                 space: space.clone(),
             });
         }
-        if let Some(source) = self.crown_prince_work_finished(player) {
+        if let Some(source) = self.finished_round_placements(player) {
             return Ok(WorkerAvailability::CardRestricted {
                 source: WorkerRestrictionSource {
                     card: source.card(),

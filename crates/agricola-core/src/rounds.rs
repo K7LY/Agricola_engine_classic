@@ -1010,6 +1010,8 @@ pub(crate) struct RoundContext {
     pub(crate) potato_feeding_food: BTreeMap<usize, u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) crown_prince: Option<crate::crown_prince::CrownPrinceTour>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) cockaigne_work_skip: Option<crate::occupation_sources::RuleSource>,
     pub(crate) harvest_id: Option<u64>,
     harvest_skips: Vec<HarvestSkipFact>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -3611,6 +3613,7 @@ impl Game {
             harvest_holding: BTreeMap::new(),
             potato_feeding_food: BTreeMap::new(),
             crown_prince: None,
+            cockaigne_work_skip: None,
             terminal_animal_receipts: BTreeMap::new(),
             oyster_skip_awards: BTreeMap::new(),
             grand_pensionary_marks: Vec::new(),
@@ -4346,6 +4349,24 @@ impl Game {
                     ));
                 }
                 let player = source.source.user();
+                if source.card() == CardId::Cockaigne {
+                    let mut required_stock = self.state.players[player].inventory.clone();
+                    if bonus_points != 7
+                        || source.trigger_event_id != self.state.round_context.work_id
+                        || self.state.round_context.cockaigne_work_skip.is_some()
+                        || self.has_placed_person_this_round(player)
+                        || farm_actions::pay_inventory(
+                            &mut required_stock,
+                            &cards::cockaigne_requirements(),
+                        )
+                        .is_err()
+                    {
+                        return Err(RuleError::InvalidDecision(
+                            "Cockaigne requires its qualifying household at work start".into(),
+                        ));
+                    }
+                    self.state.round_context.cockaigne_work_skip = Some(source.source);
+                }
                 step.event.result = Some(if source.card() == CardId::OysterEater {
                     let skip_owed = self.has_available_family(player);
                     if skip_owed {
