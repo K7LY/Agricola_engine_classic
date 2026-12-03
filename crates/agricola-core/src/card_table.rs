@@ -189,6 +189,7 @@ pub struct CardTable {
     dealt: BTreeSet<CardId>,
     /// Dealt improvements discarded or returned as a prerequisite leave circulation.
     discarded: BTreeSet<CardId>,
+    pawned_improvements: BTreeSet<CardId>,
     /// Retained only for currently owned cards; validates reservation origins.
     activations: BTreeMap<CardId, CardActivation>,
     play_history: Vec<CardPlayHistory>,
@@ -220,6 +221,8 @@ struct TableWire {
     owned: [Vec<CardId>; PLAYER_COUNT],
     dealt: Vec<CardId>,
     discarded: Vec<CardId>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pawned_improvements: Vec<CardId>,
     activations: Vec<PlayedActivation>,
     play_history: Vec<CardPlayHistory>,
     fence_markers: Vec<FenceActionMarker>,
@@ -277,6 +280,7 @@ impl TryFrom<TableWire> for CardTable {
             owned: card_sets(wire.owned)?,
             dealt: unique_cards(wire.dealt)?,
             discarded: unique_cards(wire.discarded)?,
+            pawned_improvements: unique_cards(wire.pawned_improvements)?,
             activations,
             play_history: wire.play_history,
             reservations,
@@ -297,6 +301,7 @@ impl From<CardTable> for TableWire {
             owned: table.owned.map(|set| set.into_iter().collect()),
             dealt: table.dealt.into_iter().collect(),
             discarded: table.discarded.into_iter().collect(),
+            pawned_improvements: table.pawned_improvements.into_iter().collect(),
             activations: table
                 .activations
                 .into_iter()
@@ -352,6 +357,7 @@ impl CardTable {
             owned: std::array::from_fn(|_| BTreeSet::new()),
             dealt,
             discarded: BTreeSet::new(),
+            pawned_improvements: BTreeSet::new(),
             activations: BTreeMap::new(),
             play_history: Vec::new(),
             fence_markers: BTreeMap::new(),
@@ -812,6 +818,44 @@ impl CardTable {
                 )
         })
     }
+    pub(crate) fn pawned_improvements(&self) -> &BTreeSet<CardId> {
+        &self.pawned_improvements
+    }
+
+    fn pawn_value(card: CardId) -> Option<u32> {
+        let definition = cards::card(card).ok()?;
+        (definition.kind != CardKind::Occupation
+            && definition.play_disposition == PlayDisposition::Keep
+            && definition.printed_points > 0)
+            .then_some(definition.printed_points * 3)
+    }
+
+    pub(crate) fn pawnable_improvements(&self, player: usize) -> Vec<(CardId, u32)> {
+        self.owned[player]
+            .iter()
+            .filter_map(|&card| {
+                if self.pawned_improvements.contains(&card) {
+                    return None;
+                }
+                Self::pawn_value(card).map(|food| (card, food))
+            })
+            .collect()
+    }
+
+    pub(crate) fn pawn_improvement(
+        &mut self,
+        player: usize,
+        card: CardId,
+    ) -> Result<(), TableError> {
+        if !self.owned(player)?.contains(&card)
+            || Self::pawn_value(card).is_none()
+            || !self.pawned_improvements.insert(card)
+        {
+            return Err(TableError::InvalidState("improvement cannot be pawned"));
+        }
+        Ok(())
+    }
+
     pub fn reservations(&self) -> impl Iterator<Item = &Reservation> {
         self.reservations.values()
     }
@@ -886,6 +930,7 @@ impl CardTable {
     }
 
     fn quote_with_context(
+        &self,
         id: CardId,
         ctx: &PlayPlanContext<'_>,
         choice: CostChoice,
@@ -897,6 +942,15 @@ impl CardTable {
         };
         let quote =
             Self::with_contextual_play_cost(cards::plan_play(id, ctx, base)?, contextual_cost)?;
+        if quote
+            .return_cards
+            .iter()
+            .any(|card| self.pawned_improvements.contains(card))
+        {
+            return Err(TableError::InvalidState(
+                "a pawned improvement cannot leave play",
+            ));
+        }
         match payment {
             Some(payment) if ctx.owned_cards.contains(&CardId::Headmaster) => {
                 cards::split_card_food_budget(quote, payment).map_err(TableError::Card)
@@ -969,7 +1023,7 @@ impl CardTable {
         }
         let owned_cards: Vec<_> = self.rule_cards(player)?.into_iter().collect();
         let other_player_occupations = self.other_player_minor_occupation_counts(player);
-        let quote = Self::quote_with_context(
+        let quote = self.quote_with_context(
             id,
             &PlayPlanContext {
                 owned_cards: &owned_cards,
@@ -1181,7 +1235,7 @@ impl CardTable {
         }
         let owned_cards: Vec<_> = self.rule_cards(player)?.into_iter().collect();
         let other_player_occupations = self.other_player_minor_occupation_counts(player);
-        let mut current = Self::quote_with_context(
+        let mut current = self.quote_with_context(
             id,
             &PlayPlanContext {
                 owned_cards: &owned_cards,
@@ -1358,6 +1412,7 @@ impl CardTable {
             }
         };
         if cards::card(id)?.play_disposition != disposition
+            || self.pawned_improvements.contains(&id)
             || !self.owned[player].contains(&id)
             || self
                 .activations
@@ -1639,6 +1694,14 @@ impl CardTable {
         Ok(())
     }
     pub fn validate(&self) -> Result<(), TableError> {
+        if self.pawned_improvements.iter().any(|&card| {
+            Self::pawn_value(card).is_none()
+                || !self.owned.iter().any(|owned| owned.contains(&card))
+        }) {
+            return Err(TableError::InvalidState(
+                "pawned improvement must remain in play",
+            ));
+        }
         if let Some(lease) = self.occupation_lease {
             lease.validate().map_err(TableError::InvalidState)?;
             if !self.rule_source_live(lease.rule_source()) {

@@ -33,6 +33,9 @@ pub enum EffectOption {
         position: usize,
         resource: Good,
     },
+    PawnImprovement {
+        card: CardId,
+    },
     ConversionOutput {
         goods: Inventory,
     },
@@ -152,6 +155,9 @@ pub enum TimingEffect {
     },
     ExchangeNurseryReed {
         options: Vec<ReedNurseryPayment>,
+    },
+    PawnImprovement {
+        choices: Vec<(CardId, u32)>,
     },
     ChooseConversionOutput {
         input: Inventory,
@@ -1185,6 +1191,9 @@ enum TimingChildEffect {
     },
     RemodelBeforeRenovation {
         choice: crate::remodeling::RemodelChoice,
+    },
+    PawnImprovement {
+        card: CardId,
     },
     PlaceRoomMarker {
         room: crate::farm::CellId,
@@ -2766,6 +2775,32 @@ impl Game {
         }
     }
 
+    pub(crate) fn pawnable_improvements(&self, owner: usize) -> Vec<(CardId, u32)> {
+        let food = self.state.players[owner]
+            .inventory
+            .get(&Good::Food)
+            .copied()
+            .unwrap_or(0);
+        self.state
+            .card_table
+            .pawnable_improvements(owner)
+            .into_iter()
+            .filter(|(_, payout)| food.checked_add(*payout).is_some())
+            .filter(|(card, _)| {
+                !std::iter::successors(self.state.pending.as_ref(), |pending| {
+                    pending.suspended_pending.as_deref()
+                })
+                .any(|pending| {
+                    pending.player == owner
+                        && pending
+                            .card_play
+                            .as_ref()
+                            .is_some_and(|plan| plan.quote().return_cards.contains(card))
+                })
+            })
+            .collect()
+    }
+
     fn covetous_farmer_turn(&self) -> Option<usize> {
         if self.state.phase != Phase::Work || self.active_work_movement_window().is_some() {
             return None;
@@ -2888,8 +2923,10 @@ impl Game {
                     )
                 });
                 let begging_repayment_source = card == CardId::Borrower;
-                if ((matches!(card, CardId::VillageBeauty | CardId::Hero)
-                    || stock_crop_source
+                if ((matches!(
+                    card,
+                    CardId::VillageBeauty | CardId::Hero | CardId::Pawnbroker
+                ) || stock_crop_source
                     || finite_stock_source
                     || begging_repayment_source)
                     && self.village_beauty_game_ended())
@@ -2897,8 +2934,10 @@ impl Game {
                     || (!ordinary_during
                         && card != CardId::CovetousFarmer
                         && !matches!(card, CardId::ClassicStoneCarrier | CardId::JackOfAllTrades)
-                        && !(matches!(card, CardId::VillageBeauty | CardId::Hero)
-                            && village_beauty_during)
+                        && !(matches!(
+                            card,
+                            CardId::VillageBeauty | CardId::Hero | CardId::Pawnbroker
+                        ) && village_beauty_during)
                         && !((farm_movement_source
                             || stock_crop_source
                             || finite_stock_source
@@ -2949,6 +2988,11 @@ impl Game {
                                 action_receipts: self.action_receipt_facts(),
                                 converted_animal_claims: None,
                                 owner,
+                                pawnable_improvements: if card == CardId::Pawnbroker {
+                                    self.pawnable_improvements(owner)
+                                } else {
+                                    vec![]
+                                },
                                 owner_repayable_begging: self.repayable_begging(owner),
                                 owner_cards: &owner_cards,
                                 owner_occupation_count: self
@@ -3108,6 +3152,15 @@ impl Game {
                                 owner: source.owner,
                                 card: source.card,
                             },
+                        })
+                        .collect(),
+                    cards::AbilityEffect::PawnImprovement => self
+                        .pawnable_improvements(player)
+                        .into_iter()
+                        .map(|(card, _)| Command::ChooseEffectOption {
+                            player,
+                            key,
+                            option: EffectOption::PawnImprovement { card },
                         })
                         .collect(),
                     cards::AbilityEffect::CovetousFarmer => {
@@ -5308,6 +5361,11 @@ impl Game {
                         && self.family_took_one_accumulated_building_resource(owner, context),
                     owner_grain_harvested_in_phase: self
                         .owner_grain_harvested_in_phase(owner, context),
+                    pawnable_improvements: if card == CardId::Pawnbroker {
+                        self.pawnable_improvements(owner)
+                    } else {
+                        vec![]
+                    },
                     crop_rotation_sites: if card == CardId::CropRotator {
                         self.crop_rotation_sites(owner, context)
                     } else {
@@ -6991,6 +7049,9 @@ impl Game {
                     Effect::ChooseConversionOutput { input, outputs, .. } => {
                         TimingEffect::ChooseConversionOutput { input, outputs }
                     }
+                    Effect::PawnImprovement { choices, .. } => {
+                        TimingEffect::PawnImprovement { choices }
+                    }
                     Effect::ChooseReceive { options, .. } => {
                         TimingEffect::ChooseReceive { options }
                     }
@@ -7617,6 +7678,7 @@ impl Game {
                                                 &frame.context,
                                             ),
                                         crop_rotation_sites: vec![],
+                                        pawnable_improvements: vec![],
                                         owner_emptied_crop_fields: 0,
                                         room_marker_choices: &[],
                                         normal_family_feed_completed: self
@@ -8269,29 +8331,31 @@ impl Game {
                 .any(|(owner, card, candidate)| {
                     owner == player
                         && candidate == key
-                        && (matches!(card, CardId::VillageBeauty | CardId::Hero)
-                            || cards::card(card).is_ok_and(|definition| {
-                                let BoundaryKey::Ability { ability_index, .. } = key else {
-                                    return false;
-                                };
-                                definition
-                                    .abilities
-                                    .get(usize::from(ability_index))
-                                    .is_some_and(|ability| {
-                                        matches!(
-                                            ability.effect,
-                                            cards::AbilityEffect::FarmCardAction { .. }
-                                                | cards::AbilityEffect::StoreStockCrop { .. }
-                                                | cards::AbilityEffect::WithdrawStoredCrop
-                                                | cards::AbilityEffect::BuyCardStock { .. }
-                                                | cards::AbilityEffect::BuyPriceMarkerStock
-                                                | cards::AbilityEffect::StorehouseStock {
-                                                    operation: cards::StorehouseOperation::Withdraw
-                                                }
-                                                | cards::AbilityEffect::RepayBegging { .. }
-                                        )
-                                    })
-                            }))
+                        && (matches!(
+                            card,
+                            CardId::VillageBeauty | CardId::Hero | CardId::Pawnbroker
+                        ) || cards::card(card).is_ok_and(|definition| {
+                            let BoundaryKey::Ability { ability_index, .. } = key else {
+                                return false;
+                            };
+                            definition
+                                .abilities
+                                .get(usize::from(ability_index))
+                                .is_some_and(|ability| {
+                                    matches!(
+                                        ability.effect,
+                                        cards::AbilityEffect::FarmCardAction { .. }
+                                            | cards::AbilityEffect::StoreStockCrop { .. }
+                                            | cards::AbilityEffect::WithdrawStoredCrop
+                                            | cards::AbilityEffect::BuyCardStock { .. }
+                                            | cards::AbilityEffect::BuyPriceMarkerStock
+                                            | cards::AbilityEffect::StorehouseStock {
+                                                operation: cards::StorehouseOperation::Withdraw
+                                            }
+                                            | cards::AbilityEffect::RepayBegging { .. }
+                                    )
+                                })
+                        }))
                 });
         if standalone_claim {
             self.begin_attempt(player);
@@ -9391,6 +9455,22 @@ impl Game {
                     None,
                 )
             }
+            (
+                Effect::PawnImprovement { choices, .. },
+                Some(EffectOption::PawnImprovement { card }),
+            ) => {
+                let &(_, food) = choices
+                    .iter()
+                    .find(|(candidate, _)| candidate == card)
+                    .ok_or_else(|| invalid("improvement cannot be pawned"))?;
+                (
+                    vec![(player, goods(&[(Good::Food, food)]))],
+                    None,
+                    None,
+                    Some(TimingChildEffect::PawnImprovement { card: *card }),
+                    None,
+                )
+            }
             (Effect::ChooseReceive { options, .. }, Some(EffectOption::Receive { goods })) => {
                 if options
                     .iter()
@@ -9951,6 +10031,9 @@ impl Game {
             (Effect::BakeOpportunity { .. }, Some(_)) => {
                 return Err(invalid("bake opportunity accepts no option"));
             }
+            (Effect::PawnImprovement { .. }, None) => {
+                return Err(invalid("an improvement choice is required"));
+            }
             (Effect::ChooseReceive { .. }, None) => {
                 return Err(invalid("receive option is required"));
             }
@@ -10466,9 +10549,12 @@ impl Game {
             self.offer_oven_bake(player, source, trigger, action_cause)?;
             return Ok(());
         }
-        // A placement has to finish before the player can use its reward.
-        let placement_rewards = matches!(&child_effect, Some(TimingChildEffect::Place { .. }))
-            .then(|| steps.split_off(receipts_start));
+        // The committed improvement change or placement comes before its reward.
+        let child_rewards = matches!(
+            &child_effect,
+            Some(TimingChildEffect::Place { .. } | TimingChildEffect::PawnImprovement { .. })
+        )
+        .then(|| steps.split_off(receipts_start));
         if let Some(child_effect) = child_effect {
             let settlement_source =
                 if matches!(&child_effect, TimingChildEffect::SettleActionAdvance { .. }) {
@@ -10522,6 +10608,7 @@ impl Game {
                     | TimingChildEffect::ReceiveResourceStock { .. } => "goods-receive",
                     TimingChildEffect::ReceiveFromActionSpace { .. } => "goods-receive",
                     TimingChildEffect::Distribute { .. } => "action-space-goods-move",
+                    TimingChildEffect::PawnImprovement { .. } => "pawn-improvement",
                     TimingChildEffect::Place { .. } => "action-space-goods-place",
                     TimingChildEffect::ReplaceOccupation => "occupation-replacement",
                     TimingChildEffect::Auction { .. } => "auction",
@@ -10907,6 +10994,15 @@ impl Game {
                     from: from.clone(),
                     destinations: destinations.clone(),
                     amount_each: *amount_each,
+                },
+                TimingChildEffect::PawnImprovement { card } => LifecycleEffect::PawnImprovement {
+                    player,
+                    source: AbilityReceiptSource {
+                        key,
+                        source: binding.source,
+                        trigger_event_id: trigger.event_id,
+                    },
+                    card: *card,
                 },
                 TimingChildEffect::Place { goods, space } => {
                     LifecycleEffect::PlaceGoodsOnActionSpace {
@@ -11321,6 +11417,16 @@ impl Game {
                         destinations: destinations.clone(),
                         amount_each: *amount_each,
                     },
+                    TimingChildEffect::PawnImprovement { card } => {
+                        LifecycleSubject::PawnImprovement {
+                            source: AbilityReceiptSource {
+                                key,
+                                source: binding.source,
+                                trigger_event_id: trigger.event_id,
+                            },
+                            card: *card,
+                        }
+                    }
                     TimingChildEffect::Place { goods, space } => {
                         LifecycleSubject::ActionSpaceGoodsPlacement {
                             source_card: binding.card(),
@@ -11395,7 +11501,7 @@ impl Game {
                 });
             }
         }
-        if let Some(rewards) = placement_rewards {
+        if let Some(rewards) = child_rewards {
             steps.extend(rewards);
         }
         if let BoundaryKey::SharedConversion { .. } = key {
@@ -11993,6 +12099,17 @@ impl Game {
                             option: EffectOption::ConversionOutput { goods },
                         }
                     }));
+                }
+                TimingEffect::PawnImprovement { choices } => {
+                    actions.extend(
+                        choices
+                            .iter()
+                            .map(|&(card, _)| Command::ChooseEffectOption {
+                                player: timing.player,
+                                key: choice.key,
+                                option: EffectOption::PawnImprovement { card },
+                            }),
+                    );
                 }
                 TimingEffect::ChooseReceive { options } => {
                     actions.extend(options.iter().cloned().map(|goods| {
@@ -18863,6 +18980,63 @@ mod tests {
             apply(game, command);
         }
         panic!("retained take did not finish");
+    }
+
+    #[test]
+    fn pawnbroker_preserves_joinerys_bonus_but_loses_printed_points_and_blocks_an_upgrade() {
+        let card = CardId::Pawnbroker;
+        let workshop = CardId::Joinery;
+        let upgrade = CardId::Sawmill;
+        let mut game = fixture(0, [vec![card, upgrade], vec![], vec![], vec![], vec![]]);
+        activate(&mut game, 0, card);
+        activate(&mut game, 0, workshop);
+        let activation = game.state.card_table.activation(card).unwrap().event_id;
+        let old_score = game.calculate_outcome().scores[0].cards;
+        let old_food = game.state.players[0].inventory[&Good::Food];
+        assert!(
+            !game
+                .card_choices_for_card_at(0, "starting_player", upgrade)
+                .is_empty()
+        );
+        let pawn = Command::ChooseEffectOption {
+            player: 0,
+            key: BoundaryKey::Ability {
+                instance_id: activation,
+                ability_index: 0,
+            },
+            option: EffectOption::PawnImprovement { card: workshop },
+        };
+        assert!(game.legal_actions().contains(&pawn));
+        apply(&mut game, pawn.clone());
+        until(&mut game, |g| g.state.lifecycle.is_empty());
+        assert!(!game.legal_actions().contains(&pawn));
+        assert!(
+            game.card_choices_for_card_at(0, "starting_player", upgrade)
+                .is_empty()
+        );
+        assert!(
+            game.state
+                .card_table
+                .active_owned(0)
+                .unwrap()
+                .contains(&workshop)
+        );
+        assert_eq!(game.state.players[0].inventory[&Good::Food], old_food + 6);
+        assert_eq!(game.calculate_outcome().scores[0].cards, old_score - 2);
+        let event = game.allocate_id().unwrap();
+        game.state
+            .card_table
+            .deactivate_occupation(0, card, activation, event)
+            .unwrap();
+        let saved = serde_json::to_value(&game.state.card_table).unwrap();
+        let restored: CardTable = serde_json::from_value(saved).unwrap();
+        assert_eq!(restored.pawned_improvements(), &BTreeSet::from([workshop]));
+        game.state.card_table = restored;
+        assert_eq!(game.calculate_outcome().scores[0].cards, old_score - 2);
+        assert!(
+            game.card_choices_for_card_at(0, "starting_player", upgrade)
+                .is_empty()
+        );
     }
 
     #[test]

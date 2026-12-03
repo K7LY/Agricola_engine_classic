@@ -57,6 +57,10 @@ pub enum LifecycleResult {
         reservation_id: u64,
         worker: usize,
     },
+    PawnImprovement {
+        source: AbilityReceiptSource,
+        card: CardId,
+    },
     ArchivedHandCard {
         source: RuleSource,
     },
@@ -516,6 +520,10 @@ pub enum LifecycleSubject {
         source: AbilityReceiptSource,
         choice: crate::remodeling::RemodelChoice,
     },
+    PawnImprovement {
+        source: AbilityReceiptSource,
+        card: CardId,
+    },
     LivestockBreedingFee {
         source: RuleSource,
         animal: Good,
@@ -879,6 +887,11 @@ pub(crate) enum LifecycleEffect {
         player: usize,
         source: AbilityReceiptSource,
         choice: crate::remodeling::RemodelChoice,
+    },
+    PawnImprovement {
+        player: usize,
+        source: AbilityReceiptSource,
+        card: CardId,
     },
     PayLivestockBreeding {
         player: usize,
@@ -5890,6 +5903,29 @@ impl Game {
                     amount_each,
                 });
             }
+            LifecycleEffect::PawnImprovement {
+                player,
+                source,
+                card,
+            } => {
+                if source.card() != CardId::Pawnbroker
+                    || !self.ability_payment_active(player, &source)
+                    || !self.state.card_table.rule_source_live(source.source)
+                    || !self
+                        .pawnable_improvements(player)
+                        .iter()
+                        .any(|&(candidate, _)| candidate == card)
+                {
+                    return Err(RuleError::InvalidDecision(
+                        "pawned improvement is no longer eligible".into(),
+                    ));
+                }
+                self.state
+                    .card_table
+                    .pawn_improvement(player, card)
+                    .map_err(crate::card_actions::card_error)?;
+                step.event.result = Some(LifecycleResult::PawnImprovement { source, card });
+            }
             LifecycleEffect::PlaceGoodsOnActionSpace { goods, space } => {
                 let target = self
                     .state
@@ -7521,14 +7557,27 @@ impl Game {
                         &self.state.lifecycle_trace,
                         player_index,
                     );
+                let pawned_points: i64 = physical_cards[player_index]
+                    .iter()
+                    .filter(|card| self.state.card_table.pawned_improvements().contains(card))
+                    .map(|&card| {
+                        i64::from(
+                            cards::card(card)
+                                .expect("owned card definition")
+                                .printed_points,
+                        )
+                    })
+                    .sum();
                 PlayerScore {
                     player: player.id,
                     farm: evaluated.farm,
                     family: evaluated.family,
                     begging: evaluated.begging,
                     animals: evaluated.animals,
-                    cards: i64::from(evaluated.cards) + earned_points + i64::from(storage_points),
-                    total: i64::from(evaluated.total) + earned_points + i64::from(storage_points),
+                    cards: i64::from(evaluated.cards) + earned_points + i64::from(storage_points)
+                        - pawned_points,
+                    total: i64::from(evaluated.total) + earned_points + i64::from(storage_points)
+                        - pawned_points,
                 }
             })
             .collect();

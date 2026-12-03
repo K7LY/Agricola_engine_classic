@@ -109,6 +109,8 @@ pub struct CardObservation {
     pub major_supply: Vec<CardId>,
     pub owned: [Vec<CardId>; PLAYER_COUNT],
     pub face_down_occupations: Vec<CardId>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub pawned_improvements: Vec<CardId>,
     /// Only the viewer's private card identities.
     pub hand: Vec<CardId>,
     pub hand_counts: [usize; PLAYER_COUNT],
@@ -949,6 +951,13 @@ impl Game {
         CardObservation {
             occupation_lease: self.state.card_table.occupation_lease(),
             mail_lots: self.live_mail().cloned().collect(),
+            pawned_improvements: self
+                .state
+                .card_table
+                .pawned_improvements()
+                .iter()
+                .copied()
+                .collect(),
             face_down_occupations: (0..PLAYER_COUNT)
                 .flat_map(|player| {
                     self.state

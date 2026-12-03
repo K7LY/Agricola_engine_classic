@@ -1024,6 +1024,7 @@ pub enum AbilityEffect {
     GemHunter,
     RemodelBeforeRenovation,
     CovetousFarmer,
+    PawnImprovement,
     StablemanBeforeAnimalTake,
     RotateCrops,
     ChooseMoochPeer,
@@ -4114,7 +4115,9 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
         CardId::Tutor => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::WoodenHutBuilder => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::LordOfTheManor => (CardKind::Occupation, Inventory::new(), 0, 0),
-        CardId::Braggart | CardId::Minimalist => (CardKind::Occupation, Inventory::new(), 0, 0),
+        CardId::Braggart | CardId::Minimalist | CardId::Pawnbroker => {
+            (CardKind::Occupation, Inventory::new(), 0, 0)
+        }
         CardId::OrganicFarmer => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::MilkingStool => (CardKind::MinorImprovement, goods(&[(Wood, 1)]), 2, 0),
         CardId::Loom => (CardKind::MinorImprovement, goods(&[(Wood, 2)]), 2, 1),
@@ -5307,6 +5310,13 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
             a.effect = AbilityEffect::RotateCrops;
             d.abilities.push(a.clone());
             a.trigger.target = Target::CropHarvest;
+            d.abilities.push(a);
+        }
+        CardId::Pawnbroker => {
+            let mut a = ability(Target::Game, Selector::Owner, vec![]);
+            a.trigger.boundary = Boundary::During;
+            a.execution = Execution::Optional;
+            a.effect = AbilityEffect::PawnImprovement;
             d.abilities.push(a);
         }
         CardId::CovetousFarmer => {
@@ -12535,6 +12545,10 @@ pub enum Effect {
     HarvestGrainAndVegetableFields {
         source: CardId,
     },
+    PawnImprovement {
+        source: CardId,
+        choices: Vec<(CardId, u32)>,
+    },
     Auction {
         source: CardId,
     },
@@ -14368,6 +14382,7 @@ pub struct TriggerFacts<'a> {
     pub owner_grain_harvested_in_phase: u32,
     pub owner_emptied_crop_fields: u32,
     pub crop_rotation_sites: Vec<(crate::SowSite, crate::farm::Crop)>,
+    pub pawnable_improvements: Vec<(CardId, u32)>,
     pub room_marker_choices: &'a [crate::farm::CellId],
 }
 #[derive(Clone, Default)]
@@ -15864,6 +15879,15 @@ pub fn trigger_effect(
                 return Ok(None);
             }
             Effect::DoubleActionFood { source: id, food }
+        }
+        AbilityEffect::PawnImprovement => {
+            if ctx.card_facts.pawnable_improvements.is_empty() {
+                return Ok(None);
+            }
+            Effect::PawnImprovement {
+                source: id,
+                choices: ctx.card_facts.pawnable_improvements.clone(),
+            }
         }
         AbilityEffect::RotateCrops => {
             if ctx.card_facts.crop_rotation_sites.is_empty() {
