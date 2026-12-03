@@ -952,7 +952,39 @@ impl CardId {
     pub const StuckCart: Self = Self(112110);
     pub const JeannekePis: Self = Self(112116);
     pub const LoversTryst: Self = Self(112124);
-    pub const IMPLEMENTED: [Self; 793] = [
+    pub const StableArchitect: Self = Self(112146);
+    pub const HashWithFries: Self = Self(112128);
+    pub const FryCook: Self = Self(112141);
+    pub const Rainmaker: Self = Self(112142);
+    pub const MeatSupplier: Self = Self(112150);
+    pub const BirdTrap: Self = Self(112129);
+    pub const RoughBaker: Self = Self(112137);
+    pub const Brakelhuhner: Self = Self(112161);
+    pub const NorthSeaFisherman: Self = Self(112151);
+    pub const WildBoarHunt: Self = Self(112130);
+    pub const RubenesqueWoman: Self = Self(112143);
+    pub const CafeSinger: Self = Self(112153);
+    pub const ShepherdWithFlock: Self = Self(112138);
+    pub const ChansonSinger: Self = Self(112154);
+    pub const Cockaigne: Self = Self(112125);
+    pub const PillarBiter: Self = Self(112159);
+    pub const Anatomist: Self = Self(112140);
+    pub const Returnee: Self = Self(112144);
+    pub const SpeculoosBakery: Self = Self(112126);
+    pub const GoldWeigher: Self = Self(112158);
+    pub const FlemishPatriot: Self = Self(112156);
+    pub const Accountant: Self = Self(112149);
+    pub const Scribbler: Self = Self(112152);
+    pub const FranciscanMonk: Self = Self(112134);
+    pub const Elder: Self = Self(112132);
+    pub const VegetableSeller: Self = Self(112136);
+    pub const TrappistBeer: Self = Self(112127);
+    pub const Cosmographer: Self = Self(112139);
+    pub const FarmLawyer: Self = Self(112147);
+    pub const SchoolDropout: Self = Self(112145);
+    pub const Chaplain: Self = Self(112157);
+    pub const VirtuousHero: Self = Self(112160);
+    pub const IMPLEMENTED: [Self; 825] = [
         Self::LoversTryst,
         Self::JeannekePis,
         Self::StuckCart,
@@ -976,6 +1008,38 @@ impl CardId {
         Self::EndiveField,
         Self::Brabant,
         Self::GoldenHelmet,
+        Self::VirtuousHero,
+        Self::Chaplain,
+        Self::SchoolDropout,
+        Self::FarmLawyer,
+        Self::Cosmographer,
+        Self::TrappistBeer,
+        Self::VegetableSeller,
+        Self::Elder,
+        Self::FranciscanMonk,
+        Self::Scribbler,
+        Self::Accountant,
+        Self::FlemishPatriot,
+        Self::GoldWeigher,
+        Self::SpeculoosBakery,
+        Self::Returnee,
+        Self::Anatomist,
+        Self::PillarBiter,
+        Self::Cockaigne,
+        Self::ChansonSinger,
+        Self::ShepherdWithFlock,
+        Self::CafeSinger,
+        Self::RubenesqueWoman,
+        Self::WildBoarHunt,
+        Self::NorthSeaFisherman,
+        Self::Brakelhuhner,
+        Self::RoughBaker,
+        Self::BirdTrap,
+        Self::MeatSupplier,
+        Self::Rainmaker,
+        Self::FryCook,
+        Self::HashWithFries,
+        Self::StableArchitect,
         Self::PoppyField,
         Self::JoyHouse,
         Self::Backyard,
@@ -1844,7 +1908,7 @@ mod tests {
         assert_eq!(counts, [(53, 73), (43, 48), (43, 48)]);
         assert_eq!(Deck::ALL_ACTIVE.len(), 18);
         assert_eq!(all_metadata().len(), 1033);
-        assert_eq!(CardId::IMPLEMENTED.len(), 793);
+        assert_eq!(CardId::IMPLEMENTED.len(), 825);
         assert_eq!(CardId::MAJORS.len(), 10);
         assert_eq!(
             CardId::IMPLEMENTED
@@ -1914,16 +1978,16 @@ mod tests {
                 .iter()
                 .filter(|&&id| metadata(id).kind == CardKind::Occupation)
                 .count(),
-            399
+            425
         );
         assert_eq!(
             CardId::IMPLEMENTED
                 .iter()
                 .filter(|&&id| metadata(id).kind == CardKind::MinorImprovement)
                 .count(),
-            384
+            390
         );
-        assert_eq!(CardId::IMPLEMENTED.len() - CardId::MAJORS.len(), 783);
+        assert_eq!(CardId::IMPLEMENTED.len() - CardId::MAJORS.len(), 815);
         for id in CardId::MAJORS {
             assert_eq!(metadata(id).kind, CardKind::MajorImprovement);
         }

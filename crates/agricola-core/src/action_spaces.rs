@@ -19,6 +19,8 @@ pub const SPIELEFEST_SPACE: &str = "spielefest";
 pub const COFFEE_HOUSE_SPACE: &str = "coffee_house";
 pub const PRIVATE_SCHOOL_SPACE: &str = "private_school";
 
+pub(crate) const SHEPHERD_FLOCK_SPACE: &str = "shepherd_with_flock";
+
 pub(crate) const HOMO_LUDENS_ACTIONS: [AdditionalActionSpaceRule; 6] = [
     homo_ludens_accumulation("homo_ludens_wood_1", "Wood accumulation", Good::Wood, 1),
     homo_ludens_accumulation("homo_ludens_wood_2", "Wood accumulation", Good::Wood, 2),
@@ -88,6 +90,9 @@ pub enum AdditionalActionSpaceReward {
     OccupiedAccessUntilHarvest,
     RepeatWell,
     ScheduleAlternatingMaterials,
+    DuplicateAnimalsUpToUnusedFarm {
+        animal: Good,
+    },
     PlayOccupationWithStandardFee,
     ReceiveBundle {
         goods: &'static [(Good, u32)],
@@ -237,7 +242,7 @@ impl crate::Game {
         used.into_iter().filter(|used| *used).count() >= 2
     }
 
-    pub(crate) fn validate_grand_pensionary_access(
+    pub(crate) fn validate_board_action_access(
         &self,
         player: usize,
         space: &str,
@@ -252,6 +257,18 @@ impl crate::Game {
             return Err(crate::RuleError::InvalidDecision(
                 "the remaining marked action space is reserved for Grand Pensionary".into(),
             ));
+        }
+        let hunt = CardId::WildBoarHunt;
+        if space == "wild_boar"
+            && self.state.card_table.effect_is_active(hunt)
+            && self
+                .state
+                .card_table
+                .physical_rule_source(player, hunt)
+                .is_none()
+            && self.has_placed_person_this_round(player)
+        {
+            return Err(crate::RuleError::NoLegalAction(space.into()));
         }
         Ok(())
     }
@@ -305,6 +322,7 @@ impl crate::Game {
             | AdditionalActionSpaceReward::RepeatWell
             | AdditionalActionSpaceReward::ScheduleAlternatingMaterials
             | AdditionalActionSpaceReward::ReturnBegging
+            | AdditionalActionSpaceReward::DuplicateAnimalsUpToUnusedFarm { .. }
             | AdditionalActionSpaceReward::PlayOccupationWithStandardFee
             | AdditionalActionSpaceReward::PlayOccupation { .. }
             | AdditionalActionSpaceReward::BonusPoints { .. } => {
@@ -695,6 +713,15 @@ impl crate::Game {
                             "additional space does not match its card".into(),
                         )
                     })?;
+                if matches!(
+                    rule.reward,
+                    AdditionalActionSpaceReward::DuplicateAnimalsUpToUnusedFarm { .. }
+                ) && self
+                    .additional_space_owner_rule_source(player, space_id)
+                    .is_none()
+                {
+                    return Err(crate::RuleError::NoLegalAction(space_id.into()));
+                }
                 if matches!(
                     rule.reward,
                     AdditionalActionSpaceReward::Accumulate { .. }
@@ -1124,7 +1151,7 @@ impl crate::Game {
         worker: crate::WorkerRef,
         space: &str,
     ) -> Result<Option<crate::stored_goods::PlacementPermission>, crate::RuleError> {
-        self.validate_grand_pensionary_access(player, space)?;
+        self.validate_board_action_access(player, space)?;
         if space == EDUCATIONAL_BUILDING_SPACE && !self.first_educational_visit(player, worker) {
             return Err(crate::RuleError::NoLegalAction(space.into()));
         }
@@ -1163,6 +1190,15 @@ impl crate::Game {
             return Err(crate::RuleError::InvalidDecision(
                 "a work turn must be skipped before placing the last family member".into(),
             ));
+        }
+        if self.anatomist_guest_source(player, worker).is_some()
+            && !self
+                .state
+                .spaces
+                .iter()
+                .any(|action| action.id == space && !action.refill.is_empty())
+        {
+            return Err(crate::RuleError::NoLegalAction(space.into()));
         }
         self.validate_mink_breeder_food(player, worker, space)?;
         let first_person_rule = self
@@ -1432,6 +1468,56 @@ impl crate::Game {
         goods
     }
 
+    fn flock_duplication_reward(&self, player: usize, animal: Good) -> u32 {
+        let state = &self.state.players[player];
+        state
+            .inventory
+            .get(&animal)
+            .copied()
+            .unwrap_or(0)
+            .min(state.farm.unused_cells().len() as u32)
+    }
+
+    pub(crate) fn queue_card_space_dynamic_receipt(
+        &mut self,
+        pending: &crate::Pending,
+    ) -> Result<(), crate::RuleError> {
+        let Some(rule_source) = pending.action_use.additional_space_owner_rule else {
+            return Ok(());
+        };
+        let definition = crate::cards::card(rule_source.card())
+            .map_err(|error| crate::RuleError::InvalidDecision(format!("card: {error}")))?;
+        let Some(animal) = definition
+            .modifiers
+            .iter()
+            .find_map(|modifier| match modifier {
+                crate::cards::Modifier::AdditionalActionSpace { rule }
+                    if rule.id == pending.space =>
+                {
+                    match rule.reward {
+                        AdditionalActionSpaceReward::DuplicateAnimalsUpToUnusedFarm { animal } => {
+                            Some(animal)
+                        }
+                        _ => None,
+                    }
+                }
+                _ => None,
+            })
+        else {
+            return Ok(());
+        };
+        let quantity = self.flock_duplication_reward(pending.player, animal);
+        if quantity > 0 {
+            self.queue_rule_card_receipts(
+                rule_source,
+                pending.action_event_id,
+                vec![(pending.player, crate::goods(&[(animal, quantity)]))],
+                pending.action_cause(),
+            )?;
+        }
+        Ok(())
+    }
+
     pub(crate) fn queue_card_space_owner_receipt(
         &mut self,
         pending: &crate::Pending,
@@ -1638,6 +1724,7 @@ impl crate::Game {
             })
             .map(|space| crate::ActionSpaceObservation {
                 wood_worker_food: self.state.next_visitor_food.get(&space.id).copied(),
+                returnee_grain: self.returnee_grain_observations(space),
                 early_access: self.early_round_access(&space.id),
                 grand_pensionary_marked_by: self
                     .state

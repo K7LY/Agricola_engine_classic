@@ -47,6 +47,8 @@ mod personal_returns;
 mod poorhouse;
 pub use personal_returns::PersonalReturnDomain;
 mod played_worker_returns;
+pub mod returnee;
+
 pub use backyard::BackyardResidence;
 pub use crown_prince::CrownPrinceChoice;
 pub use played_worker_returns::FamilyAbsence;
@@ -92,6 +94,7 @@ mod early_work_turns;
 mod earned_points;
 pub mod farm;
 mod fishing_purchases;
+mod flemish_patriot;
 pub mod grain_sales;
 mod harvest_order;
 mod headmaster;
@@ -118,6 +121,7 @@ pub mod draisine;
 mod farm_actions;
 mod farm_cart;
 mod final_housing_search;
+mod hash_with_fries;
 pub mod immediate_animal_purchase;
 mod joy_house;
 pub mod major_food_markers;
@@ -205,11 +209,14 @@ mod rules_revision;
 mod schoolhouse;
 mod sow_domain;
 pub use schoolhouse::SchoolReplacement;
+pub mod additional_persons;
 mod cut_willows;
 mod setup;
 pub mod stored_goods;
 mod temporary_guests;
+pub mod vegetable_loans;
 mod village_school;
+mod virtuous_hero;
 mod wine_closet;
 mod work_turn_skips;
 pub use action_spaces::CardActionSpaceChoice;
@@ -247,9 +254,11 @@ pub const WORKERS_PER_PLAYER: usize = 2;
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum ImmediateCardOption {
     SpittoonNeighbor { player: usize },
+    FarmLawyerRecipient { player: usize },
     ParlorRoom { cell: Option<farm::CellId> },
     MarkNeighborCell { owner: usize, cell: farm::CellId },
     FishPondSite { cell: farm::CellId },
+    Cosmography { markers: farm::CosmographyMarkers },
     ReturnEmptyField { cell: farm::CellId },
     BackDoorFamily { worker: WorkerRef },
     CarriageBoardPlacement { worker: WorkerRef, space: String },
@@ -334,6 +343,10 @@ pub enum Command {
         player: usize,
         source: card_table::CardPlayHistory,
         action: stored_goods::StoredGoodAction,
+    },
+    VegetableSellerLoan {
+        player: usize,
+        action: vegetable_loans::VegetableLoanAction,
     },
     SkipOysterTurn {
         player: usize,
@@ -622,6 +635,10 @@ impl<'de> Deserialize<'de> for Command {
                 source: card_table::CardPlayHistory,
                 action: stored_goods::StoredGoodAction,
             },
+            VegetableSellerLoan {
+                player: usize,
+                action: vegetable_loans::VegetableLoanAction,
+            },
             SkipOysterTurn {
                 player: usize,
             },
@@ -885,6 +902,9 @@ impl<'de> Deserialize<'de> for Command {
                 source,
                 backyard_corner,
             },
+            Input::VegetableSellerLoan { player, action } => {
+                Self::VegetableSellerLoan { player, action }
+            }
             Input::UseStoredGood {
                 player,
                 source,
@@ -1484,6 +1504,9 @@ pub struct ActionSpaceObservation {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     /// Food on the space collected by its next visitor.
     pub wood_worker_food: Option<u32>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub returnee_grain: Vec<returnee::ReservedGrain>,
+
     pub refill: Inventory,
     pub immediate: Inventory,
     pub source: action_spaces::ActionSpaceSource,
@@ -1928,6 +1951,11 @@ struct State {
         skip_serializing_if = "BTreeMap::is_empty"
     )]
     next_visitor_food: BTreeMap<String, u32>,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    virtuous_hero_fences: BTreeMap<usize, BTreeSet<usize>>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    returnee_grain: Vec<returnee::ReturneeGrain>,
+
     pending: Option<Pending>,
     trace: Vec<TraceEntry>,
     private_round_view: Option<future_rounds::PrivateRoundView>,
@@ -1964,6 +1992,10 @@ struct StateWire {
     spaces: Vec<ActionSpace>,
     #[serde(default, rename = "wood_worker_food")]
     next_visitor_food: BTreeMap<String, u32>,
+    #[serde(default)]
+    virtuous_hero_fences: BTreeMap<usize, BTreeSet<usize>>,
+    #[serde(default)]
+    returnee_grain: Vec<returnee::ReturneeGrain>,
     pending: Option<Pending>,
     trace: Vec<TraceEntry>,
     private_round_view: Option<future_rounds::PrivateRoundView>,
@@ -2003,6 +2035,8 @@ impl From<StateWire> for State {
             begging_origins: wire.begging_origins,
             spaces: wire.spaces,
             next_visitor_food: wire.next_visitor_food,
+            returnee_grain: wire.returnee_grain,
+            virtuous_hero_fences: wire.virtuous_hero_fences,
             pending: wire.pending,
             trace: wire.trace,
             private_round_view: wire.private_round_view,
@@ -2283,6 +2317,8 @@ impl Game {
                 begging_origins: None,
                 spaces,
                 next_visitor_food: BTreeMap::new(),
+                returnee_grain: Vec::new(),
+                virtuous_hero_fences: BTreeMap::new(),
                 pending: None,
                 trace: Vec::new(),
                 private_round_view: None,
@@ -2462,6 +2498,10 @@ impl Game {
                 backyard_corner,
             } => {
                 self.grow_adult_family(*player, *source, *backyard_corner)?;
+                Vec::new()
+            }
+            Command::VegetableSellerLoan { player, action } => {
+                self.choose_vegetable_loan(*player, *action)?;
                 Vec::new()
             }
             Command::UseStoredGood {
@@ -3285,8 +3325,17 @@ impl Game {
                     pending.completion,
                     PendingCompletion::PhaseGuestAction { .. }
                 );
+                let work_placement_ordinal = in_work.then(|| {
+                    std::num::NonZeroU32::new(
+                        u32::try_from(self.current_round_placements(pending.player).count())
+                            .expect("finite work placements")
+                            + 1,
+                    )
+                    .expect("a work placement has a positive ordinal")
+                });
                 pending.action_use.placement = Some(WorkerPlacementFact {
                     worker: pending.worker,
+                    work_placement_ordinal,
                     last_person: in_work && !self.has_remaining_placement_person(pending.player),
                 });
                 if in_work {
@@ -3298,6 +3347,7 @@ impl Game {
             Stage::WorkerPlaceAfter => Stage::ActionUseBefore,
             Stage::ActionUseBefore => {
                 self.queue_next_visitor_food(&pending)?;
+                self.queue_returnee_grain_receipt(&pending)?;
                 self.queue_action_space_fee(&mut pending)?;
                 self.queue_marked_action_choice(&pending)?;
                 if self.prepare_draisine_take(&mut pending)? {
@@ -3391,6 +3441,7 @@ impl Game {
             }
             Stage::ActionUseBody => {
                 self.validate_additional_space_owner_rule(&pending)?;
+                self.queue_card_space_dynamic_receipt(&pending)?;
                 self.schedule_educational_materials(&pending)?;
                 self.repeat_well_on_visit(&pending)?;
                 if pending.space == action_spaces::BOBBIN_TABLE_SPACE {
@@ -3567,6 +3618,15 @@ impl Game {
                     self.state.trace.push(event.clone());
                     self.begin_draisine_second(pending, pair)?;
                     return Ok(event);
+                }
+                if pending.action_use.placement.is_some()
+                    && !matches!(
+                        pending.completion,
+                        PendingCompletion::RepeatedAction { .. }
+                            | PendingCompletion::MovedAction { .. }
+                    )
+                {
+                    self.retire_speculoos_guest(pending.player, pending.worker);
                 }
                 match pending.completion {
                     PendingCompletion::TimingEffect { frame_id, key }
@@ -3855,6 +3915,7 @@ impl Game {
             actions.extend(self.personal_return_choices(player, return_window));
             actions.extend(self.choir_boy_return_choices(player, return_window));
             actions.extend(self.adult_family_growth_choices(player));
+            actions.extend(self.vegetable_loan_choices(player));
         }
         if let Some(player) = self.state.current_player {
             actions.extend(self.stored_good_choices(player));

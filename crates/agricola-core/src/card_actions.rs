@@ -24,6 +24,8 @@ pub struct CardPlayFact {
     pub card: CardId,
     pub payment: Inventory,
     pub card_food: Option<cards::CardFoodPayment>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub additional_card_food: Vec<cards::CardFoodPayment>,
     /// Unpaid food covered by the forced random occupation, after payment Body.
     pub begging: u32,
     pub return_cards: Vec<CardId>,
@@ -111,6 +113,8 @@ pub struct CardObservation {
     pub major_supply: Vec<CardId>,
     pub owned: [Vec<CardId>; PLAYER_COUNT],
     pub face_down_occupations: Vec<CardId>,
+    #[serde(default)]
+    pub marked_occupations: [u32; PLAYER_COUNT],
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub pawned_improvements: Vec<CardId>,
     /// Only the viewer's private card identities.
@@ -123,6 +127,8 @@ pub struct CardObservation {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub mail_lots: Vec<MailLot>,
     pub fence_markers: [Option<String>; PLAYER_COUNT],
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub virtuous_hero_fences: BTreeMap<usize, BTreeSet<usize>>,
     pub conversion_usage: Vec<ConversionUsage>,
     pub stocks: Vec<CardStockObservation>,
     pub major_food_markers: Vec<crate::major_food_markers::MajorFoodMarkerObservation>,
@@ -161,6 +167,7 @@ impl Pending {
                 .cost_choice()
                 .occupation_fee_source(),
             card_food: quote.card_food,
+            additional_card_food: quote.additional_card_food.clone(),
             original_improvements: self
                 .card_result
                 .as_ref()
@@ -444,15 +451,7 @@ impl Game {
             remodeling_possible: None,
             built_stables: player.farm.stables().len() as u32,
             has_bee_stable: bee_keeper.is_some_and(|source| player.farm.has_bee_stable(source)),
-            unfenced_stables: player
-                .farm
-                .stables()
-                .iter()
-                .filter(|&&cell| {
-                    Some(cell) != player.farm.stable_family_room()
-                        && !player.farm.is_pasture_cell(cell)
-                })
-                .count() as u32,
+            unfenced_stables: player.farm.unfenced_stable_count(),
             family_members: player.family_count() as u32,
             eligible_family_action: false,
             remaining_harvests_at_most_players: false,
@@ -619,7 +618,7 @@ impl Game {
             action_cause,
         )
     }
-    fn queue_card_receipts_from(
+    pub(crate) fn queue_card_receipts_from(
         &mut self,
         card: CardId,
         activation_event_id: u64,
@@ -683,8 +682,10 @@ impl Game {
             .filter(|option| match option {
                 ImmediateCardOption::ParlorRoom { .. }
                 | ImmediateCardOption::SpittoonNeighbor { .. }
+                | ImmediateCardOption::FarmLawyerRecipient { .. }
                 | ImmediateCardOption::MarkNeighborCell { .. }
                 | ImmediateCardOption::FishPondSite { .. }
+                | ImmediateCardOption::Cosmography { .. }
                 | ImmediateCardOption::ReturnEmptyField { .. }
                 | ImmediateCardOption::BackDoorFamily { .. }
                 | ImmediateCardOption::CarriageBoardPlacement { .. }
@@ -877,6 +878,33 @@ impl Game {
                     action_cause,
                 );
             }
+            ImmediateCardOption::FarmLawyerRecipient { player: recipient } => {
+                if source_card != CardId::FarmLawyer
+                    || self.farm_lawyer_recipient(player, activation_event_id)? != recipient
+                {
+                    return Err(RuleError::InvalidDecision(
+                        "Farm Lawyer recipient changed".into(),
+                    ));
+                }
+                let food = |seat: usize| {
+                    self.state.players[seat]
+                        .inventory
+                        .get(&Good::Food)
+                        .copied()
+                        .unwrap_or(0)
+                        .saturating_add(self.personal_supply_card_food(seat))
+                };
+                let difference = food(recipient).saturating_sub(food(player));
+                if difference > 0 {
+                    self.queue_card_receipts(
+                        source_card,
+                        activation_event_id,
+                        activation_event_id,
+                        vec![(player, goods(&[(Good::Food, difference)]))],
+                        action_cause,
+                    )?;
+                }
+            }
             ImmediateCardOption::SpittoonNeighbor { player: neighbor } => {
                 let payer = self.spittoon_neighbor(player, activation_event_id)?;
                 if source_card != CardId::Spittoon || payer != neighbor {
@@ -898,6 +926,22 @@ impl Game {
                         action_cause,
                     )?;
                 }
+            }
+            ImmediateCardOption::Cosmography { markers } => {
+                if source_card != CardId::Cosmographer
+                    || self
+                        .stored_good_source(player, source_card)
+                        .is_none_or(|source| source.event_id != activation_event_id)
+                    || !self.state.card_table.effect_is_active(source_card)
+                {
+                    return Err(RuleError::InvalidDecision(
+                        "Cosmographer placement source changed".into(),
+                    ));
+                }
+                let farm = &mut self.state.players[player].farm;
+                *farm = farm
+                    .place_cosmography(markers)
+                    .map_err(|err| RuleError::InvalidFarmPlan(err.to_string()))?;
             }
             ImmediateCardOption::ParlorRoom { cell } => {
                 if source_card != CardId::Parlor {
@@ -1181,6 +1225,12 @@ impl Game {
                 .iter()
                 .copied()
                 .collect(),
+            marked_occupations: std::array::from_fn(|player| {
+                self.state
+                    .card_table
+                    .marked_occupation_plays(player)
+                    .count() as u32
+            }),
             face_down_occupations: (0..PLAYER_COUNT)
                 .flat_map(|player| {
                     self.state
@@ -1192,6 +1242,7 @@ impl Game {
                 })
                 .filter(|&card| !self.state.card_table.effect_is_active(card))
                 .collect(),
+            virtuous_hero_fences: self.state.virtuous_hero_fences.clone(),
             fence_markers: std::array::from_fn(|player| {
                 self.state
                     .card_table
@@ -1276,6 +1327,9 @@ impl Game {
         }
     }
     fn minor_improvement_for_player(&self, player: usize, card: CardId) -> bool {
+        if card == CardId::TrappistBeer {
+            return false;
+        }
         let owned: Vec<_> = self
             .state
             .card_table
@@ -1686,7 +1740,8 @@ impl Game {
                         .minor_improvement_for_player(player, card)
                         .then(|| (None, Inventory::new())),
                     cards::ImprovementOpportunity::Major { major_food_cost } => {
-                        (cards::metadata(card).kind == cards::CardKind::MajorImprovement)
+                        (cards::metadata(card).kind == cards::CardKind::MajorImprovement
+                            || card == CardId::TrappistBeer)
                             .then(|| (None, goods(&[(Good::Food, *major_food_cost)])))
                     }
                     cards::ImprovementOpportunity::MajorOrMinor { major_food_cost } => {
@@ -1713,7 +1768,8 @@ impl Game {
                     || self.state.card_table.hand(player).ok()?.is_empty()))
             .then(|| (None, Inventory::new())),
             cards::GrantedAction::PlayMajorImprovement { major_food_cost } => {
-                (cards::metadata(card).kind == cards::CardKind::MajorImprovement)
+                (cards::metadata(card).kind == cards::CardKind::MajorImprovement
+                    || card == CardId::TrappistBeer)
                     .then(|| (None, goods(&[(Good::Food, *major_food_cost)])))
             }
             cards::GrantedAction::OriginalImprovementSequence {
@@ -1728,7 +1784,8 @@ impl Game {
                     .minor_improvement_for_player(player, card)
                     .then(|| (None, Inventory::new())),
                 cards::ImprovementOpportunity::Major { major_food_cost } => {
-                    (cards::metadata(card).kind == cards::CardKind::MajorImprovement)
+                    (cards::metadata(card).kind == cards::CardKind::MajorImprovement
+                        || card == CardId::TrappistBeer)
                         .then(|| (None, goods(&[(Good::Food, *major_food_cost)])))
                 }
                 cards::ImprovementOpportunity::MajorOrMinor { major_food_cost } => self
@@ -1850,6 +1907,13 @@ impl Game {
         pending: Option<&Pending>,
     ) -> Result<(), RuleError> {
         let player = plan.player();
+        if plan.card() == CardId::HashWithFries {
+            self.require_permitted_conversion(
+                player,
+                &crate::hash_with_fries::ingredients(),
+                &crate::hash_with_fries::meal(),
+            )?;
+        }
         let mut error = RuleError::InsufficientGoods;
         for plan in self.village_school_card_quotes(plan, pending) {
             let willow = self.willow_stock(player, pending);
@@ -1951,6 +2015,7 @@ impl Game {
             })
             || self
                 .next_visitor_food_projection(player, space)
+                .or_else(|| self.returnee_grain_projection(player, space))
                 .is_some_and(|projected| projected.has_card_opportunity_at(player, space))
     }
     pub(crate) fn card_choices_at(&self, player: usize, space: &str) -> Vec<Command> {
@@ -2340,7 +2405,7 @@ impl Game {
                 self.state.round,
             )
             .map_err(card_error)?;
-        if let Some(payment) = prepared.quote().card_food {
+        for payment in prepared.quote().card_food_payments() {
             self.validate_card_food_payment(player, payment)?;
         }
         let before_inventory =
@@ -2597,7 +2662,17 @@ impl Game {
                         return Ok(Stage::ActionChoice);
                     }
                 };
-                if let Some(payment) = prepared.quote().card_food {
+                if prepared.card() == CardId::HashWithFries
+                    && !self.conversion_permitted(
+                        pending.player,
+                        &crate::hash_with_fries::ingredients(),
+                        &crate::hash_with_fries::meal(),
+                    )
+                {
+                    Self::return_to_card_choice(pending);
+                    return Ok(Stage::ActionChoice);
+                }
+                for payment in prepared.quote().card_food_payments() {
                     self.pay_card_food(pending.player, payment)?;
                 }
                 let personal = self.personal_wood_payment(
@@ -2609,6 +2684,21 @@ impl Game {
                     &mut self.state.players[pending.player].inventory,
                     &personal,
                 )?;
+                for source in prepared.gold_weigher_sources().iter().rev() {
+                    self.queue_card_receipts_from(
+                        CardId::GoldWeigher,
+                        source.activation_event_id(),
+                        pending.card_payment_event_id.expect("paid improvement fee"),
+                        [(
+                            source.user(),
+                            goods(&[(Good::Food, 1)]),
+                            GoodsSource::PlayerStock {
+                                player: pending.player,
+                            },
+                        )],
+                        pending.action_cause(),
+                    )?;
+                }
                 if animal_actions::has_animals(&prepared.quote().pay) {
                     self.invalidate_housing(pending.player);
                 }
@@ -3226,6 +3316,12 @@ impl Game {
                                 self.queue_immediate_card_choice(pending.player, CardId::Parlor, source_activation_event_id, options, pending.action_event_id, pending.action_cause());
                             }
                         }
+                        cards::Effect::ChooseFarmLawyerRecipient => {
+                            let options = (0..PLAYER_COUNT).filter(|&player| player != pending.player)
+                                .map(|player| ImmediateCardOption::FarmLawyerRecipient { player }).collect();
+                            self.queue_immediate_card_choice(pending.player, CardId::FarmLawyer,
+                                source_activation_event_id, options, pending.action_event_id, pending.action_cause());
+                        }
                         cards::Effect::ChooseSpittoonNeighbor => {
                             let options = crate::spittoon::neighbors(pending.player).map(|player| ImmediateCardOption::SpittoonNeighbor {player}).to_vec();
                             self.queue_immediate_card_choice(pending.player, CardId::Spittoon, source_activation_event_id, options, pending.action_event_id, pending.action_cause());
@@ -3241,6 +3337,27 @@ impl Game {
                                 (owner + 1) % PLAYER_COUNT, source, source_activation_event_id,
                                 options, pending.action_event_id, pending.action_cause(),
                             );
+                        }
+                        cards::Effect::PlaceCosmography => {
+                            let cells = self.state.players[pending.player].farm.empty_cells();
+                            let choices = match cells.as_slice() {
+                                [] => vec![],
+                                &[only] => [
+                                    farm::CosmographyMarkers { reed: Some(only), stone: None },
+                                    farm::CosmographyMarkers { reed: None, stone: Some(only) },
+                                ].to_vec(),
+                                _ => cells.iter().flat_map(|&reed| {
+                                    cells.iter().copied().filter(move |&stone| reed != stone)
+                                        .map(move |stone| farm::CosmographyMarkers { reed: Some(reed), stone: Some(stone) })
+                                }).collect(),
+                            };
+                            if !choices.is_empty() {
+                                self.queue_immediate_card_choice(
+                                    pending.player, CardId::Cosmographer, source_activation_event_id,
+                                    choices.into_iter().map(|markers| ImmediateCardOption::Cosmography { markers }).collect(),
+                                    pending.action_event_id, pending.action_cause(),
+                                );
+                            }
                         }
                         cards::Effect::PlaceFishPond => {
                             let options=self.state.players[pending.player].farm.construction_empty_cells().into_iter().map(|cell|ImmediateCardOption::FishPondSite{cell}).collect();
@@ -3271,6 +3388,9 @@ impl Game {
                                 self.queue_immediate_card_choice(pending.player, CardId::WildBreeding,
                                     source_activation_event_id, options, pending.action_event_id, pending.action_cause());
                             }
+                        }
+                        cards::Effect::ServeHashWithFries => {
+                            self.queue_hash_with_fries(pending, source_activation_event_id)?;
                         }
                         cards::Effect::ChooseTulipField => {
                             let options = self.state.players[pending.player].farm.empty_fields()
@@ -3462,6 +3582,22 @@ impl Game {
                     .map_err(card_error)?
                     .play_disposition
                 {
+                    cards::PlayDisposition::PassToChosenPlayerWithOccupationMarker => {
+                        let activation = pending.card_event_id.expect("card activation ID");
+                        let recipient = self.farm_lawyer_recipient(pending.player, activation)?;
+                        result.passed_to = Some(
+                            self.state
+                                .card_table
+                                .return_active_to_hand(
+                                    pending.player,
+                                    result.card,
+                                    activation,
+                                    cards::PlayDisposition::PassToChosenPlayerWithOccupationMarker,
+                                    Some(recipient),
+                                )
+                                .map_err(card_error)?,
+                        );
+                    }
                     cards::PlayDisposition::PassToChosenNeighbor => {
                         let activation = pending.card_event_id.expect("card activation ID");
                         let recipient = self.spittoon_neighbor(pending.player, activation)?;
@@ -3539,6 +3675,37 @@ impl Game {
         }
     }
 
+    fn farm_lawyer_recipient(&self, owner: usize, activation: u64) -> Result<usize, RuleError> {
+        if self
+            .state
+            .card_table
+            .physical_rule_source(owner, CardId::FarmLawyer)
+            .is_none_or(|source| source.activation_event_id != activation)
+        {
+            return Err(RuleError::InvalidDecision(
+                "Farm Lawyer source changed".into(),
+            ));
+        }
+        self.state
+            .lifecycle_trace
+            .iter()
+            .rev()
+            .find_map(|event| match event.result {
+                Some(LifecycleResult::ImmediateCardChoice {
+                    source_card: CardId::FarmLawyer,
+                    option: ImmediateCardOption::FarmLawyerRecipient { player },
+                }) if event.operation.event_id == activation
+                    && event.actor == Some(owner)
+                    && player < PLAYER_COUNT
+                    && player != owner =>
+                {
+                    Some(player)
+                }
+                _ => None,
+            })
+            .ok_or_else(|| RuleError::InvalidDecision("Farm Lawyer needs its chosen player".into()))
+    }
+
     fn return_to_card_choice(pending: &mut Pending) {
         pending.wood_carver_activation = None;
         pending.stage = Stage::ActionChoice;
@@ -3612,6 +3779,12 @@ impl Game {
         let (target, opportunity_id) = self.card_conversion_period(player, card, recipe_index)?;
         let limit = cards::card(card).map_err(card_error)?.conversions[recipe_index].limit;
         let source = self.conversion_source(player, card, recipe_index)?;
+        crate::baking::validate_oven_mode(
+            source,
+            recipe_index,
+            opportunity_id,
+            &self.state.conversion_usage,
+        )?;
         let used_input = self.conversion_used_input(source, recipe_index, limit, opportunity_id);
         let (owner_cards, cards_in_play) = self.conversion_owned_cards(player)?;
         let available = self.conversion_input_stock(player);
@@ -3869,6 +4042,12 @@ impl Game {
                 "missing conversion opportunity".into(),
             ));
         }
+        crate::baking::validate_oven_mode(
+            source,
+            recipe_index,
+            opportunity_id,
+            &self.state.conversion_usage,
+        )?;
         let used_input = self.conversion_used_input(source, recipe_index, limit, opportunity_id);
         let (owner_cards, cards_in_play) = self.conversion_owned_cards(player)?;
         let available = self.conversion_input_stock(player);

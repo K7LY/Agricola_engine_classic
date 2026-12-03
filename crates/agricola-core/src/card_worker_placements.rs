@@ -11,7 +11,9 @@ impl Game {
         worker: WorkerRef,
         card: CardId,
     ) -> bool {
-        if self.oyster_requires_skip_before(player, worker) {
+        if self.oyster_requires_skip_before(player, worker)
+            || self.anatomist_guest_source(player, worker).is_some()
+        {
             return false;
         }
 
@@ -328,7 +330,12 @@ impl Game {
         } else if let PendingCompletion::PhaseGuestAction { phase_event_id, .. } = completion {
             self.operation("work-turn", Some(phase_event_id))?
         } else {
-            self.begin_attempt(player);
+            if !matches!(
+                completion,
+                PendingCompletion::AdditionalTimingPlacement { .. }
+            ) {
+                self.begin_attempt(player);
+            }
             let turn = self.operation("work-turn", None)?;
             self.state.card_table.bind_occupation_lease_turn(
                 self.state.round_context.work_id,
