@@ -5135,6 +5135,18 @@ impl Game {
         context: &TimingContext,
         between_actions: bool,
     ) -> Result<Option<Effect>, RuleError> {
+        if card == CardId::SteamEngine
+            && !self.state.spaces.iter().any(|space| {
+                context.action_space.as_deref() == Some(space.id.as_str())
+                    && !space.refill.is_empty()
+                    && (space.id != "p5_build_room_or_traveling_players"
+                        || context
+                            .completed_action_branches
+                            .contains(&ActionBranch::TravelingPlayers))
+            })
+        {
+            return Ok(None);
+        }
         if card == CardId::BeerParlor
             && !cards::all_placed_on_one_board(
                 self.state.players[owner]

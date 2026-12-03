@@ -5487,6 +5487,76 @@ mod tests {
     }
 
     #[test]
+    fn wa_steam_engine_offers_baking_only_after_a_last_persons_accumulation_action() {
+        let card = CardId::SteamEngine;
+        let mut game = fixture();
+        game.state.card_table =
+            CardTable::new([vec![card], vec![], vec![], vec![], vec![]]).unwrap();
+        direct_play(&mut game, 0, card, CostChoice::Resources);
+        direct_play(&mut game, 0, CardId::Fireplace2, CostChoice::Resources);
+        game.state.players[0].inventory.insert(Good::Grain, 1);
+        let place = |space: &str| Command::Place {
+            player: 0,
+            worker: 0,
+            space: space.into(),
+        };
+        let steam_opportunity = |game: &Game| {
+            game.timing_observation().and_then(|window| {
+                window
+                    .choices
+                    .into_iter()
+                    .find(|choice| choice.source_card == card)
+            })
+        };
+        for (space, last) in [("forest", false), ("grain_seeds", true)] {
+            let mut branch = game.clone();
+            if last {
+                branch.state.players[0].workers[1] = Some("day_laborer".into());
+            }
+            apply(&mut branch, place(space));
+            run_until(&mut branch, |game| {
+                game.state.pending.is_none() || steam_opportunity(game).is_some()
+            });
+            assert!(steam_opportunity(&branch).is_none());
+        }
+        game.state.players[0].workers[1] = Some("day_laborer".into());
+        apply(&mut game, place("forest"));
+        run_until(&mut game, |game| steam_opportunity(game).is_some());
+        let choice = steam_opportunity(&game).unwrap();
+        apply(
+            &mut game,
+            Command::ChooseEffect {
+                player: 0,
+                key: choice.key,
+            },
+        );
+        let bake = game
+            .legal_actions()
+            .into_iter()
+            .find(|command| {
+                matches!(
+                    command,
+                    Command::BeginBake {
+                        player: 0,
+                        card: CardId::Fireplace2,
+                        units: 1,
+                        ..
+                    }
+                )
+            })
+            .expect("actual fireplace baking choice");
+        apply(&mut game, bake);
+        run_until(&mut game, |game| {
+            game.baking_observation()
+                .is_some_and(|bake| bake.baked_grain == 1)
+        });
+        apply(&mut game, Command::FinishBake { player: 0 });
+        run_until(&mut game, |game| game.state.pending.is_none());
+        assert_eq!(game.state.players[0].inventory.get(&Good::Grain), None);
+        assert_eq!(game.state.players[0].inventory.get(&Good::Food), Some(&2));
+    }
+
+    #[test]
     fn wa_comic_shop_grants_its_foreign_last_family_visitor_two_rounds_of_paired_turns() {
         let card = CardId::ComicShop;
         let shop = crate::action_spaces::COMIC_SHOP_SPACE;
