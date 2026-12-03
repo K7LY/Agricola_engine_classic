@@ -2304,6 +2304,9 @@ pub enum Modifier {
     RoomCropCultivation,
     VegetableFieldGaps,
     GrainOrVegetableCardField,
+    GrainOrVegetableCardFields {
+        slots: u8,
+    },
     CardCropField {
         crop: crate::farm::Crop,
         slots: u8,
@@ -5110,7 +5113,8 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
         | CardId::CattleDealer
         | CardId::DrawingGenius
         | CardId::PearPeeler
-        | CardId::WoodGatherers => (CardKind::Occupation, Inventory::new(), 0, 0),
+        | CardId::WoodGatherers
+        | CardId::LandscapeGardener => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::DoveHunter
         | CardId::HeadOfTheRevolution
         | CardId::ParquetSetter
@@ -8351,6 +8355,9 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
             d.abilities.push(reward);
         }
         CardId::CashCrop => d.modifiers.push(Modifier::GrainOrVegetableCardField),
+        CardId::LandscapeGardener => d
+            .modifiers
+            .push(Modifier::GrainOrVegetableCardFields { slots: 2 }),
         CardId::SeedScatterer => {
             d.modifiers.push(Modifier::CardCropField {
                 crop: crate::farm::Crop::Grain,
@@ -15857,6 +15864,7 @@ pub fn evaluate_end_score(
                 | Modifier::VegetableFieldGaps
                 | Modifier::CardCropField { .. }
                 | Modifier::GrainOrVegetableCardField
+                | Modifier::GrainOrVegetableCardFields { .. }
                 | Modifier::FewFieldsSowBonus
                 | Modifier::RoomAdjacentSowBonus
                 | Modifier::StableAdjacentSowBonus
@@ -17188,7 +17196,7 @@ pub fn on_play_with_facts(
             },
             false,
         )),
-        CardId::TurnipField => Some((
+        CardId::TurnipField | CardId::LandscapeGardener => Some((
             GrantedAction::Sow {
                 maximum_plantings: None,
                 crop: None,

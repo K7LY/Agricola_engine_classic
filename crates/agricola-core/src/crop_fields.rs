@@ -542,12 +542,19 @@ pub(crate) fn card_cultivation(card: CardId) -> Option<CardCultivationRule> {
                     between_fields: false,
                 })
             }
-            crate::cards::Modifier::GrainOrVegetableCardField => Some(CardCultivationRule {
-                crops: CultivationCrops::GrainAndVegetable,
-                slots: 1,
-                is_field: true,
-                between_fields: false,
-            }),
+            crate::cards::Modifier::GrainOrVegetableCardField
+            | crate::cards::Modifier::GrainOrVegetableCardFields { .. } => {
+                let slots = match modifier {
+                    crate::cards::Modifier::GrainOrVegetableCardFields { slots } => *slots,
+                    _ => 1,
+                };
+                Some(CardCultivationRule {
+                    crops: CultivationCrops::GrainAndVegetable,
+                    slots,
+                    is_field: true,
+                    between_fields: false,
+                })
+            }
             crate::cards::Modifier::RoomCropCultivation => Some(CardCultivationRule {
                 crops: CultivationCrops::GrainAndVegetable,
                 slots: 1,

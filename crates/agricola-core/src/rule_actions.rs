@@ -30659,6 +30659,59 @@ mod tests {
     }
 
     #[test]
+    fn fr_landscape_gardener_can_sow_two_different_crops_immediately_on_its_card() {
+        use crate::crop_fields::SowSite;
+        use crate::farm::{Crop, FarmPlan, Planting};
+
+        let card = CardId::LandscapeGardener;
+        let mut game = fixture(0, [vec![card], vec![], vec![], vec![], vec![]]);
+        game.state.players[0].inventory.insert(Good::Grain, 1);
+        game.state.players[0].inventory.insert(Good::Vegetable, 1);
+        let fields_before = game.calculate_outcome().scores[0].farm.fields;
+        apply(
+            &mut game,
+            Command::Place {
+                player: 0,
+                worker: 0,
+                space: "occupation".into(),
+            },
+        );
+        extra_card_play_select(&mut game, card);
+        let sow = Command::ChooseFarm {
+            player: 0,
+            plan: FarmPlan::Sow {
+                plantings: vec![
+                    Planting {
+                        site: SowSite::Card { card, slot: 0 },
+                        crop: Crop::Grain,
+                    },
+                    Planting {
+                        site: SowSite::Card { card, slot: 1 },
+                        crop: Crop::Vegetable,
+                    },
+                ],
+            },
+            room_costs: Vec::new(),
+            wood_substitution: None,
+            wood_carver: None,
+            decline_hedge_keeper: false,
+            renovation_cost: None,
+            construction_payment: None,
+        };
+        until(&mut game, |game| game.legal_actions().contains(&sow));
+        apply(&mut game, sow);
+        finish_retention_take(&mut game);
+        let stacks = &game.state.players[0].card_crops.stacks()[&card];
+        assert_eq!(stacks.len(), 2);
+        assert_eq!(stacks[&0].crop, Crop::Grain);
+        assert_eq!(stacks[&1].crop, Crop::Vegetable);
+        assert_eq!(
+            game.calculate_outcome().scores[0].farm.fields,
+            fields_before
+        );
+    }
+
+    #[test]
     fn fr_wood_gatherers_combines_improvement_and_stable_payments_before_it_was_played() {
         use crate::farm::{CellId, FarmPlan};
 
