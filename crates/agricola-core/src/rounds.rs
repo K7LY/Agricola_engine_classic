@@ -340,6 +340,9 @@ pub enum LifecycleResult {
         source: crate::card_table::CardPlayHistory,
         amount: u32,
     },
+    CollectorBeggingReceipt {
+        source: RuleSource,
+    },
     BeggingRepayment {
         source: AbilityReceiptSource,
         origin: BeggingOrigin,
@@ -1254,6 +1257,9 @@ pub(crate) enum LifecycleEffect {
         source: AbilityReceiptSource,
         resource: Good,
         position: usize,
+    },
+    ReceiveCollectorBegging {
+        source: RuleSource,
     },
     ReceiveBegging {
         source: crate::card_table::CardPlayHistory,
@@ -3514,6 +3520,19 @@ impl Game {
                         None,
                     )?;
                 }
+                if source.card() == CardId::Collector {
+                    self.record_source_use(source.use_key(), step.event.operation.parent_event_id)?;
+                    let receipt =
+                        self.operation("begging-receive", Some(step.event.operation.event_id))?;
+                    self.state.lifecycle.push_front(LifecycleStep::new(
+                        step.phase,
+                        step.event.round,
+                        &receipt,
+                        None,
+                        Some(source.user()),
+                        LifecycleEffect::ReceiveCollectorBegging { source },
+                    ));
+                }
                 step.event.result = Some(LifecycleResult::CardWorkerPlacement {
                     source,
                     person,
@@ -3987,6 +4006,21 @@ impl Game {
                         ));
                     }
                 });
+            }
+            LifecycleEffect::ReceiveCollectorBegging { source } => {
+                let placement = step.event.operation.parent_event_id;
+                let valid = placement.is_some() && self.state.lifecycle_trace.iter().rev()
+                    .take_while(|event| event.round == self.state.round).any(|event| {
+                        Some(event.operation.event_id) == placement && event.boundary.is_none()
+                            && matches!(event.result, Some(LifecycleResult::CardWorkerPlacement { source: placed, .. }) if placed == source)
+                    });
+                if source.card() != CardId::Collector || !valid {
+                    return Err(RuleError::InvalidDecision(
+                        "invalid Collector begging receipt".into(),
+                    ));
+                }
+                self.receive_begging(source.user(), BeggingOrigin::Other, 1)?;
+                step.event.result = Some(LifecycleResult::CollectorBeggingReceipt { source });
             }
             LifecycleEffect::ReceiveBegging { source, amount } => {
                 if source.card != CardId::Borrower

@@ -10,6 +10,16 @@ impl Game {
         worker: WorkerRef,
         card: CardId,
     ) -> bool {
+        if card == CardId::Collector {
+            return self
+                .state
+                .card_table
+                .rule_source(player, card)
+                .is_some_and(|source| {
+                    self.source_uses(source.use_key()) < 4
+                        && !self.source_used_in_round(source.use_key())
+                });
+        }
         if card == CardId::CanalBoatman {
             return matches!(worker, WorkerRef::Family { .. })
                 && self

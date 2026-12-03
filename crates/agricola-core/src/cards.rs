@@ -1027,6 +1027,7 @@ pub enum AbilityEffect {
     RemodelBeforeRenovation,
     ChooseMoochPeer,
     RewardRoundCardPlayer,
+    CollectDistinctGoods,
     ClaimMinerStone,
     SeekOccupation,
     ChooseNewActionResource,
@@ -3549,7 +3550,8 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
         | CardId::Rationalist
         | CardId::ProlificWriter
         | CardId::Thresher
-        | CardId::CanalBoatman => (CardKind::Occupation, Inventory::new(), 0, 0),
+        | CardId::CanalBoatman
+        | CardId::Collector => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::ClearCutting => (CardKind::MinorImprovement, goods(&[(Wood, 1)]), 1, 0),
         CardId::DebrisDealer => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::HillFarmer
@@ -7509,6 +7511,19 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
                 amount: 3,
             };
             d.abilities.push(a);
+        }
+        CardId::Collector => {
+            d.modifiers.push(Modifier::CardWorkerPlacement {
+                points: 0,
+                food_cost: None,
+            });
+            let mut reward = ability(
+                Target::WorkerPlace,
+                Selector::OwnerCardWorkerPlacement,
+                vec![],
+            );
+            reward.effect = AbilityEffect::CollectDistinctGoods;
+            d.abilities.push(reward);
         }
         CardId::CanalBoatman => {
             d.modifiers.push(Modifier::CardWorkerPlacement {
@@ -16927,6 +16942,39 @@ pub fn trigger_effect(
             }
         }
         AbilityEffect::ChooseMoochPeer => Effect::ChooseMoochPeer { source: id },
+        AbilityEffect::CollectDistinctGoods => {
+            let visits = ctx.card_facts.source_uses;
+            if !(1..=4).contains(&visits) {
+                return Ok(None);
+            }
+            let available = [
+                Good::Wood,
+                Good::Clay,
+                Good::Reed,
+                Good::Stone,
+                Good::Grain,
+                Good::Vegetable,
+                Good::Sheep,
+                Good::Boar,
+                Good::Cattle,
+            ];
+            let options = (0_u16..1 << available.len())
+                .filter(|selection| selection.count_ones() == 5 + visits)
+                .map(|selection| {
+                    available
+                        .iter()
+                        .enumerate()
+                        .filter_map(|(index, &good)| {
+                            (selection & (1 << index) != 0).then_some((good, 1))
+                        })
+                        .collect()
+                })
+                .collect();
+            Effect::ChooseReceive {
+                source: id,
+                options,
+            }
+        }
         AbilityEffect::RewardRoundCardPlayer => {
             let players: Vec<_> = ctx
                 .card_facts

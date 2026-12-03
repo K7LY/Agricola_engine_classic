@@ -2205,7 +2205,9 @@ impl Game {
         if context.target() != Some(Target::WorkerPlace)
             || context.boundary != Boundary::After
             || context.action_cause.is_some()
-            || !self.state.card_table.effect_is_active(CardId::CanalBoatman)
+            || ![CardId::CanalBoatman, CardId::Collector]
+                .into_iter()
+                .any(|card| self.state.card_table.effect_is_active(card))
         {
             return None;
         }
@@ -4927,7 +4929,8 @@ impl Game {
                 u32::try_from(self.state.players[owner].workers.len())
                     .expect("a player cannot have more family members than u32"),
                 cards::TriggerFacts {
-                    card_worker_source: if card == CardId::CanalBoatman {
+                    card_worker_source: if matches!(card, CardId::CanalBoatman | CardId::Collector)
+                    {
                         self.card_worker_timing_source(context)
                     } else {
                         None
@@ -24384,6 +24387,64 @@ mod tests {
                     .as_ref()
                     .is_some_and(|operation| operation.target == "crop-sow")
         }));
+    }
+
+    #[test]
+    fn collector_awards_distinct_goods_and_nonrepayable_begging_for_four_visits() {
+        let card = CardId::Collector;
+        let mut game = fixture(0, [vec![card], vec![], vec![], vec![], vec![]]);
+        activate(&mut game, 0, card);
+        let place = Command::PlacePersonOnCard {
+            player: 0,
+            worker: WorkerRef::Family { index: 0 },
+            card,
+        };
+        for (round, options_count) in [(1, 84), (2, 36), (3, 9), (4, 1)] {
+            game.state.round = round;
+            game.state.current_player = Some(0);
+            assert!(game.legal_actions().contains(&place));
+            apply(&mut game, place.clone());
+            until(&mut game, |game| game.timing_observation().is_some());
+            let window = game.timing_observation().unwrap();
+            let choice = &window.choices[0];
+            assert_eq!(choice.source_card, card);
+            let TimingEffect::ChooseReceive { options } = &choice.effect else {
+                panic!("Collector must select goods");
+            };
+            assert_eq!(options.len(), options_count);
+            assert!(options.iter().all(|stock| {
+                stock.len() == usize::from(5 + round)
+                    && !stock.contains_key(&Good::Food)
+                    && stock.values().all(|&amount| amount == 1)
+            }));
+            assert_eq!(game.state.players[0].begging, u32::from(round));
+            assert_eq!(game.repayable_begging(0), 0);
+            assert!(
+                !game
+                    .legal_actions()
+                    .contains(&Command::FinishTiming { player: 0 })
+            );
+            let goods = options[0].clone();
+            apply(
+                &mut game,
+                Command::ChooseEffectOption {
+                    player: 0,
+                    key: choice.key,
+                    option: EffectOption::Receive { goods },
+                },
+            );
+            finish_retention_take(&mut game);
+            game.state.current_player = Some(0);
+            assert!(!game.legal_actions().contains(&Command::PlacePersonOnCard {
+                player: 0,
+                worker: WorkerRef::Family { index: 1 },
+                card,
+            }));
+        }
+        game.state.round = 5;
+        game.state.current_player = Some(0);
+        assert!(!game.legal_actions().contains(&place));
+        assert!(game.apply("collector-fifth-use", place).is_err());
     }
 
     #[test]
