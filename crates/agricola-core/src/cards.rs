@@ -3877,6 +3877,7 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
         CardId::SmallFarmer => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::LandscapePainter => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::RoughBaker => (CardKind::Occupation, Inventory::new(), 0, 0),
+        CardId::WildBoarHunt => (CardKind::MinorImprovement, Inventory::new(), 0, 1),
         CardId::NorthSeaFisherman => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::Brakelhuhner => (CardKind::MinorImprovement, goods(&[(Food, 2)]), 0, 0),
         CardId::MeatSupplier => (CardKind::Occupation, Inventory::new(), 0, 0),
@@ -4938,7 +4939,7 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
                 Prerequisite::GrainFields { minimum: 2 }
             }
             CardId::HerbGarden => Prerequisite::VegetableFields { minimum: 1 },
-            CardId::WritingDesk => Prerequisite::Occupations { minimum: 2 },
+            CardId::WritingDesk | CardId::WildBoarHunt => Prerequisite::Occupations { minimum: 2 },
             CardId::Bookshelf => Prerequisite::Occupations { minimum: 3 },
             CardId::LoveLetter => Prerequisite::OccupationsAndImprovements {
                 occupations: 0,
@@ -7238,6 +7239,7 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
                 other_player_food_fee: (id == CardId::Harrow).then_some(2),
             },
         }),
+        CardId::WildBoarHunt => {}
         CardId::BirdTrap => {
             d.prerequisite = Prerequisite::GrainFields { minimum: 1 };
             let mut food = ability(Target::HarvestField, Selector::Owner, vec![gain(Food, 1)]);

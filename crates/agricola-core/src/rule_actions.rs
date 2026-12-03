@@ -9571,7 +9571,7 @@ impl Game {
             && self.house_boat_guests(source) > 0
             && self.crown_prince_work_finished(source.user()).is_none()
             && self
-                .validate_grand_pensionary_access(source.user(), "fishing")
+                .validate_board_action_access(source.user(), "fishing")
                 .is_ok()
             && !self.source_used_in_round(source.use_key())
             && self.space_occupants("fishing").is_empty()
@@ -28658,6 +28658,80 @@ mod tests {
                 (4, ReservationStatus::Cancelled),
             ]
         );
+    }
+
+    #[test]
+    fn fl_wild_boar_hunt_adds_even_boars_and_limits_only_other_players() {
+        let card = CardId::WildBoarHunt;
+        let mut game = fixture(
+            0,
+            [
+                vec![card, CardId::Woodcutter, CardId::Academic],
+                vec![],
+                vec![],
+                vec![],
+                vec![],
+            ],
+        );
+        for id in [CardId::Woodcutter, CardId::Academic, card] {
+            activate(&mut game, 0, id);
+        }
+        assert_eq!(game.calculate_outcome().scores[0].cards, 1);
+
+        game.state.round = 8;
+        crate::set_current_round_space_for_test(&mut game, "wild_boar");
+        let round_ordered = game.clone();
+        for (round, amount) in [(6, 0), (8, 2), (9, 1)] {
+            let mut refill = round_ordered.clone();
+            refill.state.round = round;
+            let index = refill
+                .state
+                .spaces
+                .iter()
+                .position(|space| space.id == "wild_boar")
+                .unwrap();
+            refill.state.spaces[index].accumulation.clear();
+            let operation = refill.operation("replenish-phase", None).unwrap();
+            refill.state.lifecycle.push_back(LifecycleStep::new(
+                Phase::Work,
+                round,
+                &operation,
+                None,
+                None,
+                LifecycleEffect::Replenish,
+            ));
+            apply(&mut refill, Command::Advance);
+            assert_eq!(
+                refill.state.spaces[index]
+                    .accumulation
+                    .get(&Good::Boar)
+                    .copied()
+                    .unwrap_or(0),
+                amount
+            );
+        }
+
+        for player in [0, 1] {
+            let mut side = round_ordered.clone();
+            side.state.current_player = Some(player);
+            let take = |worker| Command::Place {
+                player,
+                worker,
+                space: "wild_boar".into(),
+            };
+            assert!(side.legal_actions().contains(&take(0)));
+            apply(
+                &mut side,
+                Command::Place {
+                    player,
+                    worker: 0,
+                    space: "day_laborer".into(),
+                },
+            );
+            finish_retention_take(&mut side);
+            side.state.current_player = Some(player);
+            assert_eq!(side.legal_actions().contains(&take(1)), player == 0);
+        }
     }
 
     #[test]

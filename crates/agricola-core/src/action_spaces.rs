@@ -216,7 +216,7 @@ impl crate::Game {
         used.into_iter().filter(|used| *used).count() >= 2
     }
 
-    pub(crate) fn validate_grand_pensionary_access(
+    pub(crate) fn validate_board_action_access(
         &self,
         player: usize,
         space: &str,
@@ -231,6 +231,18 @@ impl crate::Game {
             return Err(crate::RuleError::InvalidDecision(
                 "the remaining marked action space is reserved for Grand Pensionary".into(),
             ));
+        }
+        let hunt = CardId::WildBoarHunt;
+        if space == "wild_boar"
+            && self.state.card_table.effect_is_active(hunt)
+            && self
+                .state
+                .card_table
+                .physical_rule_source(player, hunt)
+                .is_none()
+            && self.has_placed_person_this_round(player)
+        {
+            return Err(crate::RuleError::NoLegalAction(space.into()));
         }
         Ok(())
     }
@@ -879,7 +891,7 @@ impl crate::Game {
         worker: crate::WorkerRef,
         space: &str,
     ) -> Result<Option<crate::stored_goods::PlacementPermission>, crate::RuleError> {
-        self.validate_grand_pensionary_access(player, space)?;
+        self.validate_board_action_access(player, space)?;
         if self.oyster_requires_skip_before(player, worker) {
             return Err(crate::RuleError::InvalidDecision(
                 "a work turn must be skipped before placing the last family member".into(),

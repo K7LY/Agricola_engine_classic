@@ -713,6 +713,7 @@ impl Game {
             payment_event_id: Some(id),
         }) = pending.placement_permission
         {
+            self.validate_board_action_access(pending.player, &pending.space)?;
             self.require_active_stored_good_source(source)?;
             let paid=self.state.lifecycle_trace.iter().any(|event|event.operation.event_id==id && event.boundary.is_none() && event.round==self.state.round && matches!(event.result,Some(LifecycleResult::StoredGoodChange {source:actual,good:Good::Food,amount:1,change:StoredGoodChange::PlacementPayment {worker_event_id}}) if actual==source && worker_event_id==pending.worker_event_id));
             if !paid

@@ -6959,6 +6959,8 @@ impl Game {
             LifecycleEffect::Replenish => {
                 let mut added = BTreeMap::new();
                 let water_house = self.state.card_table.effect_is_active(CardId::WaterHouse);
+                let wild_boar_hunt = self.state.round.is_multiple_of(2)
+                    && self.state.card_table.effect_is_active(CardId::WildBoarHunt);
                 let future: BTreeSet<_> = self
                     .round_order
                     .iter()
@@ -6972,6 +6974,9 @@ impl Game {
                     let mut refill = space.refill.clone();
                     if water_house && space.id == "fishing" {
                         *refill.entry(Good::Food).or_default() += 1;
+                    }
+                    if wild_boar_hunt && space.id == "wild_boar" {
+                        *refill.entry(Good::Boar).or_default() += 1;
                     }
                     if !refill.is_empty() {
                         add_goods(&mut space.accumulation, &refill);
