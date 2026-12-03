@@ -10,6 +10,7 @@ pub enum FarmCardAction {
     PlaceBonfire,
     BurnBonfire,
     ConvertStableToWineCellar,
+    ReturnAlmStable,
     PlaceWagonFort,
     ReturnWagonFort,
     PlaceHopsField,
@@ -32,6 +33,9 @@ pub enum FarmCardMovement {
         cell: CellId,
     },
     ConvertStableToWineCellar {
+        cell: CellId,
+    },
+    ReturnAlmStable {
         cell: CellId,
     },
     PlaceWagonFort {
@@ -79,6 +83,7 @@ impl FarmCardMovement {
             Self::BurnBonfire {} => FarmCardAction::BurnBonfire,
             Self::ClaimField { .. } => FarmCardAction::ClaimField,
             Self::ConvertStableToWineCellar { .. } => FarmCardAction::ConvertStableToWineCellar,
+            Self::ReturnAlmStable { .. } => FarmCardAction::ReturnAlmStable,
             Self::PlaceWagonFort { .. } => FarmCardAction::PlaceWagonFort,
             Self::ReturnWagonFort { .. } => FarmCardAction::ReturnWagonFort,
             Self::PlaceHopsField { .. } => FarmCardAction::PlaceHopsField,
@@ -95,6 +100,7 @@ impl FarmCardMovement {
             Self::BurnBonfire {} => "bonfire-burn",
             Self::ClaimField { .. } => "field-claim",
             Self::ConvertStableToWineCellar { .. } => "wine-cellar-convert",
+            Self::ReturnAlmStable { .. } => "alm-stable-return",
             Self::PlaceWagonFort { .. } => "wagon-fort-place",
             Self::ReturnWagonFort { .. } => "wagon-fort-return",
             Self::PlaceHopsField { .. } => "hops-field-place",
@@ -162,6 +168,13 @@ impl Game {
                 .into_iter()
                 .filter(|&cell| actor.farm.claim_field(cell).is_ok())
                 .map(|cell| FarmCardMovement::ClaimField { cell })
+                .collect(),
+            FarmCardAction::ReturnAlmStable => actor
+                .farm
+                .stables()
+                .into_iter()
+                .filter(|&cell| actor.farm.without_returned_stables(&[cell]).is_ok())
+                .map(|cell| FarmCardMovement::ReturnAlmStable { cell })
                 .collect(),
             FarmCardAction::ConvertStableToWineCellar => actor
                 .farm
@@ -313,6 +326,9 @@ impl Game {
             FarmCardMovement::ClaimField { cell } => {
                 before.claim_field(*cell).map_err(|_| invalid())?
             }
+            FarmCardMovement::ReturnAlmStable { cell } => before
+                .without_returned_stables(&[*cell])
+                .map_err(|_| invalid())?,
             FarmCardMovement::ConvertStableToWineCellar { cell } => before
                 .convert_stable_to_wine_cellar(*cell)
                 .map_err(|_| invalid())?,
@@ -389,6 +405,7 @@ impl Game {
             FarmCardMovement::PlaceBackyardWell { .. } => CardId::BackyardWell,
             FarmCardMovement::ClaimField { .. } => CardId::FiveYearPlan,
             FarmCardMovement::ConvertStableToWineCellar { .. } => CardId::WineCellar,
+            FarmCardMovement::ReturnAlmStable { .. } => CardId::Alm,
             FarmCardMovement::PlaceWagonFort { .. } | FarmCardMovement::ReturnWagonFort { .. } => {
                 CardId::WagonFort
             }

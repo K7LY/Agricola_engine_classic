@@ -4633,7 +4633,15 @@ impl Game {
                         &step.event.operation,
                     )?;
                 }
-                if !matches!(
+                if matches!(movement, FarmCardMovement::ReturnAlmStable { .. }) {
+                    self.queue_follow_up_receipt(
+                        player,
+                        source.clone(),
+                        goods(&[(Good::Cattle, 1)]),
+                        GoodsSource::GeneralStock,
+                        &step.event.operation,
+                    )?;
+                } else if !matches!(
                     movement,
                     FarmCardMovement::PlaceBackyardWell { .. }
                         | FarmCardMovement::PlaceBonfire { .. }

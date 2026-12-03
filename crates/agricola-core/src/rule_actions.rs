@@ -28838,6 +28838,71 @@ mod tests {
     }
 
     #[test]
+    fn bi_alm_can_be_played_without_a_stable_and_exchanges_one_for_housed_cattle() {
+        use crate::farm::{Animal, AnimalPen, AnimalPlacement, CellId, FarmPlan};
+        use crate::z_animal_fences::FarmCardMovement;
+
+        let card = CardId::Alm;
+        let mut game = fixture(0, [vec![card], vec![], vec![], vec![], vec![]]);
+        let actor = &mut game.state.players[0];
+        actor.inventory.insert(Good::Sheep, 1);
+        actor.housing.push(AnimalPlacement {
+            animal: Animal::Sheep,
+            count: 1,
+            pen: AnimalPen::House {},
+        });
+        assert!(actor.farm.stables().is_empty());
+        assert!(
+            !game
+                .card_choices_for_card_at(0, "starting_player", card)
+                .is_empty()
+        );
+
+        let cell = CellId::new(2, 0).unwrap();
+        game.state.players[0].farm = game.state.players[0]
+            .farm
+            .plan(FarmPlan::Build {
+                rooms: vec![],
+                stables: vec![cell],
+            })
+            .unwrap()
+            .0;
+        apply(
+            &mut game,
+            Command::Place {
+                player: 0,
+                worker: 0,
+                space: "starting_player".into(),
+            },
+        );
+        extra_card_play_select(&mut game, card);
+        let exchange = |game: &Game| {
+            game.legal_actions().into_iter().find(|command| {
+                matches!(
+                    command,
+                    Command::ChooseEffectOption {
+                        option: EffectOption::FarmCardMovement {
+                            movement: FarmCardMovement::ReturnAlmStable { cell: candidate },
+                        }, ..
+                    } if *candidate == cell
+                )
+            })
+        };
+        extra_card_play_until(&mut game, |game| exchange(game).is_some());
+        let choice = exchange(&game).unwrap();
+        apply(&mut game, choice);
+        finish_retention_take(&mut game);
+        let actor = &game.state.players[0];
+        assert!(actor.farm.stables().is_empty());
+        assert_eq!(actor.inventory.get(&Good::Sheep).copied().unwrap_or(0), 0);
+        assert_eq!(actor.inventory[&Good::Cattle], 1);
+        assert_eq!(actor.housing[0].animal, Animal::Cattle);
+        assert!(game.effective_animal_capacities(0).iter().any(|capacity| {
+            capacity.pen == (AnimalPen::Card { card }) && capacity.capacities == [0, 0, u32::MAX]
+        }));
+    }
+
+    #[test]
     fn bi_custard_feeds_for_remaining_harvests_and_retains_one_stone_on_the_board() {
         let card = CardId::Custard;
         let mut game = fixture(0, [vec![card], vec![], vec![], vec![], vec![]]);

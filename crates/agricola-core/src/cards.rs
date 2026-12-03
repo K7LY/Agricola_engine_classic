@@ -3782,6 +3782,7 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
         CardId::Spielwiese => (CardKind::MinorImprovement, goods(&[(Food, 1)]), 0, 0),
         CardId::Conspiracy => (CardKind::MinorImprovement, Inventory::new(), 0, 0),
         CardId::Custard => (CardKind::MinorImprovement, Inventory::new(), 0, 0),
+        CardId::Alm => (CardKind::MinorImprovement, goods(&[(Sheep, 1)]), 0, 1),
         CardId::RavensbergerSpinningMill => (CardKind::MinorImprovement, Inventory::new(), 0, 0),
         CardId::HomeZoo => (
             CardKind::MinorImprovement,
@@ -11336,6 +11337,20 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
         CardId::LoversTryst => d.prerequisite = Prerequisite::Occupations { minimum: 2 },
         CardId::BielefeldCards => d.prerequisite = Prerequisite::NoOccupations,
         CardId::Spielwiese => d.prerequisite = Prerequisite::AtMostOccupations { maximum: 1 },
+        CardId::Alm => {
+            d.modifiers.push(Modifier::CardAnimalPen {
+                rule: CardAnimalPenRule::SingleSpecies {
+                    animal: Animal::Cattle,
+                    capacity: u32::MAX,
+                },
+            });
+            let mut exchange = ability(Target::CardPlay, Selector::OwnerSourcePlay, vec![]);
+            exchange.execution = Execution::Optional;
+            exchange.effect = AbilityEffect::FarmCardAction {
+                action: crate::z_animal_fences::FarmCardAction::ReturnAlmStable,
+            };
+            d.abilities.push(exchange);
+        }
         CardId::Custard => {
             d.prerequisite = Prerequisite::OwnedImprovement {
                 one_of: ImprovementGroup::CookingImprovement,
