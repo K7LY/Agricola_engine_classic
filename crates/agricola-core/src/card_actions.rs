@@ -7947,6 +7947,90 @@ mod tests {
     }
 
     #[test]
+    fn fr_chameleon_exchanges_sheep_and_houses_at_most_one_boar_with_sheep() {
+        use crate::farm::{Animal, AnimalPen, AnimalPlacement};
+        let card = CardId::Chameleon;
+        let mut game = fixture();
+        game.state.card_table =
+            CardTable::new([vec![card], vec![], vec![], vec![], vec![]]).unwrap();
+        let left = CellId::new(3, 1).unwrap();
+        let right = CellId::new(4, 1).unwrap();
+        let mut edges = BTreeSet::new();
+        for edge in [left.edges(), right.edges()].into_iter().flatten() {
+            if !edges.insert(edge) {
+                edges.remove(&edge);
+            }
+        }
+        game.state.players[0].farm = game.state.players[0]
+            .farm
+            .plan(FarmPlan::Fence {
+                edges: edges.into_iter().collect(),
+            })
+            .unwrap()
+            .0;
+        game.state.players[0].inventory = goods(&[(Good::Sheep, 4)]);
+        apply(
+            &mut game,
+            Command::Place {
+                player: 0,
+                worker: 0,
+                space: "starting_player".into(),
+            },
+        );
+        let play = Command::ChooseCard {
+            player: 0,
+            card,
+            cost: CostChoice::Resources,
+        };
+        run_until(&mut game, |g| g.legal_actions().contains(&play));
+        apply(&mut game, play);
+        run_until(&mut game, |g| g.housing_observation().is_some());
+        let capacities = cards::animal_capacities(&game.state.players[0].farm, &[card]).unwrap();
+        let pen = AnimalPen::Pasture { anchor: left };
+        let pasture = capacities
+            .iter()
+            .find(|capacity| capacity.pen == pen)
+            .unwrap();
+        assert!(pasture.fits([3, 1, 0]));
+        assert!(pasture.fits([0, 4, 0]));
+        assert!(!pasture.fits([1, 2, 0]));
+        assert!(!pasture.fits([2, 0, 1]));
+        assert!(!pasture.fits([4, 1, 0]));
+        let fit = crate::livestock::recommend_housing(
+            std::slice::from_ref(pasture),
+            &goods(&[(Good::Sheep, 3), (Good::Boar, 2)]),
+        )
+        .unwrap();
+        assert_eq!(fit.released.get(&Good::Boar), Some(&1));
+        apply(
+            &mut game,
+            Command::ChooseHousing {
+                player: 0,
+                plan: crate::livestock::HousingPlan {
+                    placements: vec![
+                        AnimalPlacement {
+                            pen,
+                            animal: Animal::Sheep,
+                            count: 3,
+                        },
+                        AnimalPlacement {
+                            pen,
+                            animal: Animal::Boar,
+                            count: 1,
+                        },
+                    ],
+                    released: Inventory::new(),
+                },
+            },
+        );
+        run_until(&mut game, |g| {
+            g.state.pending.is_none() && g.state.lifecycle.is_empty()
+        });
+        assert_eq!(game.state.players[0].inventory.get(&Good::Sheep), Some(&3));
+        assert_eq!(game.state.players[0].inventory.get(&Good::Boar), Some(&1));
+    }
+
+    #[test]
     fn fr_camembert_funds_three_distinct_spaces_including_an_occupied_one() {
         let card = CardId::Camembert;
         let mut game = fixture();

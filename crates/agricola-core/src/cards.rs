@@ -2142,6 +2142,7 @@ pub enum Modifier {
         rule: crate::worker_availability::WorkerRestrictionRule,
     },
     MixTwoSpeciesInStabledPastures,
+    MixSheepWithOneBoar,
     MixedPastures,
     OneUnfencedStable {
         capacity: u32,
@@ -2490,9 +2491,11 @@ pub fn animal_capacities(
         }
     }
     let mut stabled_mixing = false;
+    let mut sheep_with_boar = false;
     for &id in owned_cards {
         let modifiers = card(id)?.modifiers;
         stabled_mixing |= modifiers.contains(&Modifier::MixTwoSpeciesInStabledPastures);
+        sheep_with_boar |= modifiers.contains(&Modifier::MixSheepWithOneBoar);
         if modifiers.contains(&Modifier::MixedPastures) {
             for pen in &mut capacities {
                 if matches!(pen.pen, AnimalPen::Pasture { .. }) {
@@ -2520,6 +2523,18 @@ pub fn animal_capacities(
                     shared_capacity: pen.capacities[0],
                 };
                 pen.constraint = Some(AnimalCapacityConstraint::AtMostTwoSpecies);
+            }
+        }
+    }
+    if sheep_with_boar {
+        for pen in &mut capacities {
+            if matches!(pen.pen, AnimalPen::Pasture { .. })
+                && pen.sharing == AnimalSharing::SingleSpecies
+            {
+                pen.sharing = AnimalSharing::Mixed {
+                    shared_capacity: pen.capacities[0],
+                };
+                pen.constraint = Some(AnimalCapacityConstraint::SheepWithOneBoar);
             }
         }
     }
@@ -4537,6 +4552,7 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
         CardId::Badger => (CardKind::MinorImprovement, goods(&[(Clay, 1)]), 0, 0),
         CardId::Brickyard => (CardKind::MinorImprovement, Inventory::new(), 2, 0),
         CardId::Camembert => (CardKind::MinorImprovement, Inventory::new(), 2, 1),
+        CardId::Chameleon => (CardKind::MinorImprovement, goods(&[(Sheep, 1)]), 0, 0),
         CardId::FishPond => (CardKind::MinorImprovement, goods(&[(Clay, 1)]), 0, 0),
         CardId::AbandonedWillow | CardId::PigWallow => {
             (CardKind::MinorImprovement, Inventory::new(), 0, 0)
@@ -8198,6 +8214,7 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
             },
         ]),
         CardId::FriendlyPastures => d.modifiers.push(Modifier::MixTwoSpeciesInStabledPastures),
+        CardId::Chameleon => d.modifiers.push(Modifier::MixSheepWithOneBoar),
         CardId::AnimalKeeper => d.modifiers.push(Modifier::MixedPastures),
         CardId::Stablemaster => d
             .modifiers
@@ -14980,6 +14997,7 @@ pub fn evaluate_end_score(
                 | Modifier::PrivateNextRound
                 | Modifier::OtherPlayerWorkerRestriction { .. }
                 | Modifier::MixTwoSpeciesInStabledPastures
+                | Modifier::MixSheepWithOneBoar
                 | Modifier::MixedPastures
                 | Modifier::OneUnfencedStable { .. }
                 | Modifier::CardAnimalPen { .. }
@@ -16826,6 +16844,7 @@ pub fn on_play_with_facts(
             | CardId::CattleMarket
             | CardId::ReedExchange
             | CardId::BoarBreeding
+            | CardId::Chameleon
             | CardId::StoneExchange
     ) {
         let (good, amount) = match id {
@@ -16836,7 +16855,7 @@ pub fn on_play_with_facts(
             CardId::Lumber => (Good::Wood, 3),
             CardId::CattleMarket => (Good::Cattle, 1),
             CardId::ReedExchange => (Good::Reed, 2),
-            CardId::BoarBreeding => (Good::Boar, 1),
+            CardId::BoarBreeding | CardId::Chameleon => (Good::Boar, 1),
             CardId::StoneExchange => (Good::Stone, 2),
             _ => unreachable!("matched immediate receipt card"),
         };
