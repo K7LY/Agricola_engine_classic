@@ -350,7 +350,17 @@ fn o_guest_worker_interaction_emergency_housing_supplies_and_reserves_the_guest_
     assert_eq!(game.card_farm_facts(0).family_members, 2);
     assert_eq!(game.vacant_family_rooms(0), 0);
     assert_eq!(game.family_growth_capacity(0, true), 0);
-    assert!(game.family_growth_destinations(0, None, true, 1).is_empty());
+    assert!(
+        game.growth_destinations_with_room_quota(
+            0,
+            None,
+            cards::FamilyGrowthRoomRule::Ordinary,
+            1,
+            1,
+            false,
+        )
+        .is_empty()
+    );
     assert_eq!(game.family_growth_capacity(0, false), 3);
     drive(&mut game, |game| ready(game, 2, 0));
     assert_eq!(game.state.players[0].guest_workers.len(), 1);

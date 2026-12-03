@@ -2404,6 +2404,9 @@ pub enum Modifier {
         round: u8,
         minimum: u8,
     },
+    KeepFamilyHomeAfterPlay {
+        minimum: u8,
+    },
     /// The owner does not place any people in these rounds, including guests.
     OwnerPeopleRestriction {
         rounds: &'static [u8],
@@ -2478,7 +2481,7 @@ pub enum Modifier {
         additional: u32,
     },
     NextFamilyGrowthWithoutRoom,
-    NextBoardFamilyGrowthWithGrainFields {
+    NextBoardFamilyGrowthWithPlantedFields {
         minimum: u32,
     },
     /// A plough that grants its own action and counts for Yoke.
@@ -5854,6 +5857,7 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
         | CardId::Boatswain
         | CardId::CabbageLover
         | CardId::CountryDoctor
+        | CardId::ConvictNumber24601
         | CardId::Musketeer
         | CardId::UnicycleDriver => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::AnimalWelfarist
@@ -10527,9 +10531,12 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
         }
         CardId::Conservator => d.modifiers.push(Modifier::DirectStoneRenovation),
         CardId::FarmSteward => d.modifiers.push(Modifier::NextFamilyGrowthWithoutRoom),
+        CardId::ConvictNumber24601 => d
+            .modifiers
+            .push(Modifier::KeepFamilyHomeAfterPlay { minimum: 1 }),
         CardId::CountryDoctor => d
             .modifiers
-            .push(Modifier::NextBoardFamilyGrowthWithGrainFields { minimum: 3 }),
+            .push(Modifier::NextBoardFamilyGrowthWithPlantedFields { minimum: 3 }),
         CardId::WetNurse => {
             let mut a = ability(Target::HouseExtend, Selector::Owner, vec![]);
             a.execution = Execution::Optional;
@@ -15688,7 +15695,7 @@ impl FarmFacts {
             .saturating_sub(self.temporary_grain_fields)
     }
 
-    fn crop_plantings(self) -> u32 {
+    pub(crate) fn crop_plantings(self) -> u32 {
         self.grain_plantings
             .saturating_add(self.vegetable_fields)
             .saturating_add(self.card_vegetable_fields)
@@ -18245,6 +18252,7 @@ pub fn evaluate_end_score(
                 | Modifier::EndWorkMovement { .. }
                 | Modifier::PersonPlacementPair { .. }
                 | Modifier::KeepFamilyHome { .. }
+                | Modifier::KeepFamilyHomeAfterPlay { .. }
                 | Modifier::OwnerPeopleRestriction { .. }
                 | Modifier::PreserveHarvestedVegetables
                 | Modifier::PairedGrainSow
@@ -18270,7 +18278,7 @@ pub fn evaluate_end_score(
                 | Modifier::BreedingYield { .. }
                 | Modifier::DirectStoneRenovation
                 | Modifier::NextFamilyGrowthWithoutRoom
-                | Modifier::NextBoardFamilyGrowthWithGrainFields { .. }
+                | Modifier::NextBoardFamilyGrowthWithPlantedFields { .. }
                 | Modifier::FeedLast
                 | Modifier::StableWoodDiscount { .. }
                 | Modifier::FreeNextStable

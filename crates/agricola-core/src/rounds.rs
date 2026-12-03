@@ -2623,21 +2623,6 @@ impl Game {
             .filter(|pending| pending.action_cause() == Some(action_cause))
             .and_then(|pending| self.acting_worker_for_pending(player, pending))
     }
-    #[cfg(test)]
-    pub(crate) fn family_growth_destinations(
-        &self,
-        player: usize,
-        person: Option<WorkerRef>,
-        requires_room: bool,
-        count: u32,
-    ) -> Vec<FamilyGrowthDestination> {
-        let room_rule = if requires_room {
-            cards::FamilyGrowthRoomRule::Ordinary
-        } else {
-            cards::FamilyGrowthRoomRule::WithoutRoom
-        };
-        self.growth_destinations_with_room_quota(player, person, room_rule, count, count, false)
-    }
     pub(crate) fn growth_destinations_with_room_quota(
         &self,
         player: usize,
@@ -2789,12 +2774,9 @@ impl Game {
         let card = CardId::CountryDoctor;
         let source = self.state.card_table.rule_source(player, card)?;
         let definition = cards::card(card).expect("Country Doctor definition");
-        let grain = self.state.players[player]
-            .farm
-            .planted_field_count(farm::Crop::Grain)
-            + self.planted_card_field_count(player, farm::Crop::Grain);
+        let planted = self.card_farm_facts(player).crop_plantings();
         (self.source_uses(source.use_key()) == 0 && definition.modifiers.iter().any(|modifier| {
-            matches!(modifier, cards::Modifier::NextBoardFamilyGrowthWithGrainFields { minimum } if grain >= *minimum)
+            matches!(modifier, cards::Modifier::NextBoardFamilyGrowthWithPlantedFields { minimum } if planted >= *minimum)
         })).then_some(source)
     }
 
@@ -10729,6 +10711,17 @@ impl Game {
                         &self.state.lifecycle_trace,
                         player_index,
                     );
+                let convict_points =
+                    if owned_cards[player_index].contains(&CardId::ConvictNumber24601) {
+                        let played = self
+                            .state
+                            .card_table
+                            .activation(CardId::ConvictNumber24601)
+                            .expect("owned card activation");
+                        2 * i64::from(15 - played.round)
+                    } else {
+                        0
+                    };
                 let pawned_points: i64 = physical_cards[player_index]
                     .iter()
                     .filter(|card| self.state.card_table.pawned_improvements().contains(card))
@@ -10747,9 +10740,11 @@ impl Game {
                     begging: evaluated.begging,
                     animals: evaluated.animals,
                     cards: i64::from(evaluated.cards) + earned_points + i64::from(storage_points)
-                        - pawned_points,
+                        - pawned_points
+                        + convict_points,
                     total: i64::from(evaluated.total) + earned_points + i64::from(storage_points)
-                        - pawned_points,
+                        - pawned_points
+                        + convict_points,
                 }
             })
             .collect();

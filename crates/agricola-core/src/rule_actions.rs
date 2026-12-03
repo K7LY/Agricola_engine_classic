@@ -34514,7 +34514,10 @@ mod tests {
         finish_retention_take(&mut game);
         assert_ne!(original, extra);
         assert_eq!(game.state.players[0].inventory.get(&Good::Sheep), None);
-        assert_eq!(game.state.players[0].inventory[&Good::Food], initial_food + 4);
+        assert_eq!(
+            game.state.players[0].inventory[&Good::Food],
+            initial_food + 4
+        );
         assert_eq!(stock(&game), [Good::Boar, Good::Sheep, Good::Cattle]);
         assert!(game.state.lifecycle_trace.iter().any(|event| {
             event.operation.event_id == extra
