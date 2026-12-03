@@ -4669,7 +4669,24 @@ impl Game {
                 source,
                 movement,
             } => {
+                let redemption = if matches!(movement, CardAnimalMovement::RedeemConverted {}) {
+                    self.converted_animal_redemption(player)
+                } else {
+                    None
+                };
                 self.move_card_animals(player, &source, &movement)?;
+                if let Some(food) = redemption {
+                    self.queue_follow_up_receipt(
+                        player,
+                        source.clone(),
+                        goods(&[(Good::Food, food)]),
+                        GoodsSource::CardStock {
+                            card: source.card(),
+                            activation_event_id: source.activation_event_id(),
+                        },
+                        &step.event.operation,
+                    )?;
+                }
                 step.event.result = Some(LifecycleResult::CardAnimals { source, movement });
             }
             LifecycleEffect::AdoptNewborns {

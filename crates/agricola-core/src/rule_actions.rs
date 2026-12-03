@@ -466,6 +466,13 @@ pub enum TimingEffect {
         animal: Good,
         maximum: u32,
     },
+    StoreAllConvertedAnimals {
+        animal: Good,
+        amount: u32,
+    },
+    RedeemConvertedAnimals {
+        food: u32,
+    },
     GrowFamily {
         maximum: u32,
     },
@@ -1841,12 +1848,7 @@ impl Game {
         if amount == 0 || amount > context.unallocated_converted_animals(source.card(), animal) {
             return Err(invalid("converted animal was already allocated"));
         }
-        let free = crate::card_animals::free_converted_ranges(
-            &frame.converted_animal_claims,
-            source.card(),
-            animal,
-            context.animal_to_food_input(animal),
-        );
+        let free = context.unallocated_converted_animal_ranges(source.card(), animal);
         let mut remaining = amount;
         let mut ranges = Vec::new();
         for (start, end) in free {
@@ -3154,6 +3156,7 @@ impl Game {
                         ability.effect,
                         cards::AbilityEffect::BuyCardStock { .. }
                             | cards::AbilityEffect::BuyPriceMarkerStock
+                            | cards::AbilityEffect::RedeemConvertedAnimals
                             | cards::AbilityEffect::StorehouseStock {
                                 operation: cards::StorehouseOperation::Withdraw
                             }
@@ -3345,6 +3348,7 @@ impl Game {
             Effect::ReturnAnimals { .. } => !self.animal_feed_due(player),
             Effect::RepayBegging { food_cost, .. } => self
                 .action_food_ability_payment_available(player, &goods(&[(Good::Food, *food_cost)])),
+            Effect::RedeemConvertedAnimals => self.converted_animal_redemption(player).is_some(),
             Effect::Convert { input, output, .. } => {
                 if !self.conversion_permitted(player, input, output) {
                     return false;
@@ -8111,8 +8115,21 @@ impl Game {
                         TimingEffect::StoreDistinctMarker { good }
                     }
                     Effect::StoreConvertedAnimals {
+                        source: CardId::SchlachterChurch,
+                        animal,
+                        maximum,
+                    } => TimingEffect::StoreAllConvertedAnimals {
+                        animal,
+                        amount: maximum,
+                    },
+                    Effect::StoreConvertedAnimals {
                         animal, maximum, ..
                     } => TimingEffect::StoreConvertedAnimals { animal, maximum },
+                    Effect::RedeemConvertedAnimals => TimingEffect::RedeemConvertedAnimals {
+                        food: self
+                            .converted_animal_redemption(candidate.owner)
+                            .expect("available conversion stock"),
+                    },
                     Effect::PayUnusedCells { maximum, .. } => {
                         TimingEffect::PayUnusedCells { maximum }
                     }
@@ -9318,6 +9335,7 @@ impl Game {
                                             | cards::AbilityEffect::WithdrawStoredCrop
                                             | cards::AbilityEffect::BuyCardStock { .. }
                                             | cards::AbilityEffect::BuyPriceMarkerStock
+                                            | cards::AbilityEffect::RedeemConvertedAnimals
                                             | cards::AbilityEffect::StorehouseStock {
                                                 operation: cards::StorehouseOperation::Withdraw
                                             }
@@ -11192,10 +11210,40 @@ impl Game {
             ),
             (
                 Effect::StoreConvertedAnimals {
-                    animal, maximum, ..
+                    source: CardId::SchlachterChurch,
+                    animal,
+                    maximum,
+                },
+                None,
+            ) => (
+                vec![],
+                None,
+                None,
+                Some(TimingChildEffect::CardAnimals {
+                    movement: CardAnimalMovement::StoreConverted {
+                        animal,
+                        amount: maximum,
+                    },
+                }),
+                None,
+            ),
+            (Effect::RedeemConvertedAnimals, None) => (
+                vec![],
+                None,
+                None,
+                Some(TimingChildEffect::CardAnimals {
+                    movement: CardAnimalMovement::RedeemConverted {},
+                }),
+                None,
+            ),
+            (
+                Effect::StoreConvertedAnimals {
+                    source,
+                    animal,
+                    maximum,
                 },
                 Some(EffectOption::StoreConvertedAnimals { amount }),
-            ) if *amount > 0 && *amount <= maximum => (
+            ) if source != CardId::SchlachterChurch && *amount > 0 && *amount <= maximum => (
                 vec![],
                 None,
                 None,
@@ -12760,6 +12808,9 @@ impl Game {
                     TimingChildEffect::CardAnimals {
                         movement: CardAnimalMovement::StoreConverted { .. },
                     } => "converted-animal-store",
+                    TimingChildEffect::CardAnimals {
+                        movement: CardAnimalMovement::RedeemConverted {},
+                    } => "converted-animals-redeem",
                     TimingChildEffect::AdoptNewborns { .. } => "goods-pay",
                     TimingChildEffect::CardAnimals {
                         movement: CardAnimalMovement::StoreGoods { .. },
@@ -14370,6 +14421,8 @@ impl Game {
                 }
                 TimingEffect::BuyActionGood { .. }
                 | TimingEffect::RepayBegging { .. }
+                | TimingEffect::RedeemConvertedAnimals { .. }
+                | TimingEffect::StoreAllConvertedAnimals { .. }
                 | TimingEffect::HarvestWinterRoom
                 | TimingEffect::DivertActionSpaceGoods { .. }
                 | TimingEffect::ClaimFishingFood { .. }
@@ -28835,6 +28888,99 @@ mod tests {
                 _ => unreachable!("Carriage Trip placement"),
             }
         }
+    }
+
+    #[test]
+    fn bi_schlachter_church_redeems_only_other_players_cooked_animals_once() {
+        use crate::conversion_batches::CardConversionSelection;
+        use crate::farm::{Animal, AnimalPen, AnimalPlacement, CellId, FarmPlan};
+
+        let card = CardId::SchlachterChurch;
+        let mut game = fixture(
+            0,
+            [vec![card], vec![CardId::Butcher], vec![], vec![], vec![]],
+        );
+        let stable = CellId::new(2, 0).unwrap();
+        for (player, housed) in [(0, [Animal::Sheep, Animal::Boar]), (1, [Animal::Sheep; 2])] {
+            let actor = &mut game.state.players[player];
+            actor.farm = actor
+                .farm
+                .plan(FarmPlan::Build {
+                    rooms: vec![],
+                    stables: vec![stable],
+                })
+                .unwrap()
+                .0;
+            for (pen, animal) in [
+                AnimalPen::House {},
+                AnimalPen::UnfencedStable { cell: stable },
+            ]
+            .into_iter()
+            .zip(housed)
+            {
+                *actor.inventory.entry(animal.good()).or_default() += 1;
+                actor.housing.push(AnimalPlacement {
+                    pen,
+                    animal,
+                    count: 1,
+                });
+            }
+        }
+        activate(&mut game, 1, CardId::Butcher);
+        activate(&mut game, 1, CardId::Fireplace2);
+        apply(
+            &mut game,
+            Command::Place {
+                player: 0,
+                worker: 0,
+                space: "starting_player".into(),
+            },
+        );
+        extra_card_play_select(&mut game, card);
+        finish_retention_take(&mut game);
+        let selection = |card| CardConversionSelection {
+            card,
+            recipe_index: usize::from(card == CardId::Fireplace2),
+            units: 1,
+        };
+        apply(
+            &mut game,
+            Command::ConvertCardBatch {
+                player: 1,
+                selections: vec![selection(CardId::Butcher), selection(CardId::Fireplace2)],
+            },
+        );
+        finish_retention_take(&mut game);
+        assert_eq!(game.converted_animal_redemption(0), Some(1));
+        assert_eq!(game.state.players[1].inventory.get(&Good::Sheep), None);
+        let food = game.state.players[0].inventory[&Good::Food];
+        let (_, _, key) = game
+            .during_ability_sources()
+            .into_iter()
+            .find(|&(owner, source, _)| owner == 0 && source == card)
+            .unwrap();
+        apply(&mut game, Command::ChooseEffect { player: 0, key });
+        finish_retention_take(&mut game);
+        assert_eq!(game.state.players[0].inventory[&Good::Food], food + 1);
+        assert_eq!(game.calculate_outcome().scores[0].cards, 1);
+
+        let actor = &mut game.state.players[1];
+        actor.inventory.insert(Good::Sheep, 1);
+        actor.housing.push(AnimalPlacement {
+            pen: AnimalPen::House {},
+            animal: Animal::Sheep,
+            count: 1,
+        });
+        apply(
+            &mut game,
+            Command::ConvertCardBatch {
+                player: 1,
+                selections: vec![selection(CardId::Fireplace2)],
+            },
+        );
+        finish_retention_take(&mut game);
+        assert_eq!(game.converted_animal_redemption(0), None);
+        assert!(game.state.card_table.owned(0).unwrap().contains(&card));
     }
 
     #[test]

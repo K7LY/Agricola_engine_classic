@@ -1318,6 +1318,7 @@ pub enum AbilityEffect {
     StoreConvertedAnimals {
         animal: Good,
     },
+    RedeemConvertedAnimals,
     GrowFamilyAfterRoomBuild,
     AdoptNewborns,
     StoreSheepConversionFood,
@@ -3786,6 +3787,12 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
         CardId::Conspiracy => (CardKind::MinorImprovement, Inventory::new(), 0, 0),
         CardId::Custard => (CardKind::MinorImprovement, Inventory::new(), 0, 0),
         CardId::Alm => (CardKind::MinorImprovement, goods(&[(Sheep, 1)]), 0, 1),
+        CardId::SchlachterChurch => (
+            CardKind::MinorImprovement,
+            goods(&[(Wood, 1), (Clay, 1), (Stone, 1)]),
+            0,
+            1,
+        ),
         CardId::The52ndLatitude => (
             CardKind::MinorImprovement,
             goods(&[(Wood, 1), (Stone, 1)]),
@@ -11360,6 +11367,23 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
             };
             d.abilities.push(exchange);
         }
+        CardId::SchlachterChurch => {
+            d.prerequisite = Prerequisite::AnimalSpecies { minimum: 2 };
+            for animal in [Sheep, Boar, Cattle] {
+                let mut store = ability(
+                    Target::GoodsConvert,
+                    Selector::OtherPlayerAnimalToFoodConversion,
+                    vec![],
+                );
+                store.effect = AbilityEffect::StoreConvertedAnimals { animal };
+                d.abilities.push(store);
+            }
+            let mut redeem = ability(Target::Game, Selector::Owner, vec![]);
+            redeem.trigger.boundary = Boundary::During;
+            redeem.execution = Execution::Optional;
+            redeem.effect = AbilityEffect::RedeemConvertedAnimals;
+            d.abilities.push(redeem);
+        }
         CardId::The52ndLatitude => {
             d.prerequisite = Prerequisite::MinimumUnusedFarmCells { minimum: 1 };
             let mut place = ability(Target::CardPlay, Selector::OwnerSourcePlay, vec![]);
@@ -14886,6 +14910,7 @@ pub enum Effect {
         animal: Good,
         maximum: u32,
     },
+    RedeemConvertedAnimals,
     GrowFamily {
         source: CardId,
         maximum: u32,
@@ -16619,15 +16644,58 @@ impl TriggerContext<'_> {
         }
     }
     pub fn unallocated_converted_animals(&self, source: CardId, animal: Good) -> u32 {
-        crate::card_animals::free_converted_ranges(
+        self.unallocated_converted_animal_ranges(source, animal)
+            .iter()
+            .map(|(start, end)| end - start)
+            .sum()
+    }
+
+    pub(crate) fn unallocated_converted_animal_ranges(
+        &self,
+        source: CardId,
+        animal: Good,
+    ) -> Vec<(u32, u32)> {
+        let free = crate::card_animals::free_converted_ranges(
             self.card_facts.converted_animal_claims.unwrap_or(&[]),
             source,
             animal,
             self.animal_to_food_input(animal),
-        )
-        .iter()
-        .map(|(start, end)| end - start)
-        .sum()
+        );
+        if source != CardId::SchlachterChurch {
+            return free;
+        }
+        if self.card_facts.conversion_contributions.is_empty() {
+            return if self
+                .conversion_source_card
+                .is_some_and(|card| ImprovementGroup::CookingImprovement.contains(card))
+            {
+                free
+            } else {
+                vec![]
+            };
+        }
+        let mut offset = 0;
+        self.card_facts
+            .conversion_contributions
+            .iter()
+            .filter(|contribution| {
+                contribution
+                    .output
+                    .get(&Good::Food)
+                    .is_some_and(|&amount| amount > 0)
+            })
+            .flat_map(|contribution| {
+                let start = offset;
+                offset += contribution.input.get(&animal).copied().unwrap_or(0);
+                let end = offset;
+                let cooking = ImprovementGroup::CookingImprovement.contains(contribution.card);
+                free.iter().filter_map(move |&(free_start, free_end)| {
+                    let low = start.max(free_start);
+                    let high = end.min(free_end);
+                    (cooking && low < high).then_some((low, high))
+                })
+            })
+            .collect()
     }
 }
 /// Completed receipt facts preserve physical provenance and causal card identity.
@@ -19327,6 +19395,14 @@ pub fn trigger_effect(
             Effect::StoreDistinctMarker { source: id, good }
         }
         AbilityEffect::StoreConvertedAnimals { animal } => {
+            if id == CardId::SchlachterChurch
+                && ctx
+                    .card_facts
+                    .stored_card_goods
+                    .is_some_and(Inventory::is_empty)
+            {
+                return Ok(None);
+            }
             let stored = ctx
                 .card_facts
                 .stored_card_goods
@@ -19350,6 +19426,7 @@ pub fn trigger_effect(
                 maximum,
             }
         }
+        AbilityEffect::RedeemConvertedAnimals => Effect::RedeemConvertedAnimals,
         AbilityEffect::PayUnusedCells => {
             let maximum = ctx
                 .card_facts
