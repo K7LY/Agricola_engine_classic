@@ -58,8 +58,8 @@ impl Game {
         receipt
             .payment
             .iter()
-            .filter_map(|(&good, &paid)| {
-                (cards::is_building_resource(good)
+            .filter(|&(&good, &paid)| {
+                cards::is_building_resource(good)
                     && paid > 0
                     && stock.get(&good).copied().unwrap_or(0) > 0
                     && self.state.players[player]
@@ -67,9 +67,9 @@ impl Game {
                         .get(&good)
                         .copied()
                         .unwrap_or(0)
-                        < u32::MAX)
-                    .then(|| goods(&[(good, 1)]))
+                        < u32::MAX
             })
+            .map(|(&good, _)| goods(&[(good, 1)]))
             .collect()
     }
 
