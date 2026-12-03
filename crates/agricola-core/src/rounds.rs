@@ -7331,6 +7331,52 @@ impl Game {
                 .count()) as i32
     }
 
+    fn last_player_to_reach_five_family_members(&self) -> Option<usize> {
+        let reaches_five = |fact: &FamilyGrowthFact| fact.before_count < 5 && fact.after_count == 5;
+        let work_growth = self
+            .state
+            .trace
+            .iter()
+            .enumerate()
+            .rev()
+            .find_map(|(index, event)| {
+                (event.stage == Stage::FamilyGrowBody
+                    && event.family.as_ref().is_some_and(reaches_five))
+                .then_some((index + 1, None, event.actor))
+            });
+        let lifecycle_growth = self
+            .state
+            .lifecycle_trace
+            .iter()
+            .enumerate()
+            .rev()
+            .find_map(|(index, event)| {
+                if event.boundary.is_some() {
+                    return None;
+                }
+                let player = event.actor?;
+                let prior_work = match event.result.as_ref()? {
+                    LifecycleResult::FamilyGrowth {
+                        fact,
+                        prior_work_trace_len,
+                    } if reaches_five(fact) => *prior_work_trace_len,
+                    LifecycleResult::ReservedAdultAdmission { worker: 4, .. } => {
+                        // Round-start admissions precede that round's work-turn operations.
+                        self.state
+                            .trace
+                            .iter()
+                            .take_while(|entry| entry.work_turn.event_id < event.operation.event_id)
+                            .count()
+                    }
+                    _ => return None,
+                };
+                Some((prior_work, Some(index), player))
+            });
+        work_growth
+            .max(lifecycle_growth)
+            .map(|(_, _, player)| player)
+    }
+
     pub(crate) fn calculate_outcome(&self) -> GameOutcome {
         let final_work_has_ended = self.state.round == 14
             && self.state.lifecycle_trace.iter().any(|event| {
@@ -7489,6 +7535,15 @@ impl Game {
                 }
             })
             .collect();
+        if owned_cards
+            .iter()
+            .any(|cards| cards.contains(&CardId::DistantPrincess))
+            && let Some(player) = self.last_player_to_reach_five_family_members()
+        {
+            let points = i64::from(cards::DISTANT_PRINCESS_POINTS);
+            scores[player].cards += points;
+            scores[player].total += points;
+        }
         self.award_gold_medal(&mut scores, &counted_inventories, &owned_cards);
         let best = scores.iter().map(|s| s.total).max().expect("five players");
         let winners = scores

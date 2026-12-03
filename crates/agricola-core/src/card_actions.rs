@@ -5559,6 +5559,64 @@ mod tests {
     }
 
     #[test]
+    fn nl_distant_princess_rewards_the_last_actual_fifth_admission() {
+        let mut game = fixture();
+        let princess = CardId::DistantPrincess;
+        game.state.card_table =
+            CardTable::new([vec![princess], vec![], vec![], vec![], vec![]]).unwrap();
+        game.state.round = 6;
+        let wood = game.state.players[0].inventory[&Good::Wood];
+        acquire_at(&mut game, "occupation", princess, CostChoice::Resources);
+        assert_eq!(game.state.players[0].inventory[&Good::Wood], wood + 3);
+        assert_eq!(game.calculate_outcome().scores[0].cards, 0);
+
+        game.state.round = 13;
+        let space = "family_growth_without_room";
+        crate::set_current_round_space_for_test(&mut game, space);
+        game.state.players[1].workers.resize(4, None);
+        apply(
+            &mut game,
+            Command::Place {
+                player: 1,
+                worker: 0,
+                space: space.into(),
+            },
+        );
+        run_until(&mut game, |game| game.state.pending.is_none());
+        assert_eq!(game.state.players[1].workers.len(), 5);
+        assert_eq!(game.calculate_outcome().scores[1].cards, 2);
+
+        game.state.players[2].workers.resize(5, None);
+        let operation = game.operation("family-growth", None).unwrap();
+        game.state.lifecycle_trace.push(LifecycleEvent {
+            action_cause: None,
+            operation,
+            boundary: None,
+            round: 13,
+            actor: Some(2),
+            subject: None,
+            result: Some(LifecycleResult::FamilyGrowth {
+                fact: crate::rounds::FamilyGrowthFact {
+                    before_count: 4,
+                    after_count: 5,
+                    newborn_workers: vec![],
+                    reed_hut_admission: None,
+                    origin: crate::rounds::FamilyGrowthOrigin::CardEffect {
+                        source: CardId::Lover,
+                    },
+                    requires_room: true,
+                },
+                prior_work_trace_len: game.state.trace.len(),
+            }),
+        });
+        let scores = game.calculate_outcome().scores;
+        assert_eq!(
+            (scores[0].cards, scores[1].cards, scores[2].cards),
+            (0, 0, 2)
+        );
+    }
+
+    #[test]
     fn nl_freedom_fighter_requires_two_food_and_expires_at_the_next_full_harvest() {
         let mut game = fixture();
         let card = CardId::FreedomFighter;

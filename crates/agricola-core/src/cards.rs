@@ -12,6 +12,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 use std::fmt;
 
+pub(crate) const DISTANT_PRINCESS_POINTS: u32 = 2;
 pub(crate) const FISHING_NEIGHBORHOOD: [&str; 3] = ["fishing", "day_laborer", "reed_bank"];
 
 pub use crate::card_metadata::{
@@ -1834,6 +1835,9 @@ pub enum Modifier {
     PrivateRoundOrder,
     SkipWorkTurn,
     FamilyGrowthFoodToll,
+    LastFifthFamilyBonus {
+        points: u32,
+    },
     PrivateNextRound,
     PairedGrainSow,
     StoredCropEndBonus {
@@ -3848,6 +3852,7 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
         CardId::MilkJug => (CardKind::MinorImprovement, goods(&[(Clay, 1)]), 0, 0),
         CardId::BeachChair => (CardKind::MinorImprovement, goods(&[(Reed, 1)]), 0, 1),
         CardId::NlCornSheaf => (CardKind::MinorImprovement, goods(&[(Food, 1)]), 0, 0),
+        CardId::DistantPrincess => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::ClothMerchant => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::General => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::WomanWeighingPearls => (CardKind::Occupation, Inventory::new(), 0, 0),
@@ -5871,6 +5876,9 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
         )),
         CardId::General => d.modifiers.push(Modifier::EndScore {
             rule: EndScoreRule::UnusedRectangle,
+        }),
+        CardId::DistantPrincess => d.modifiers.push(Modifier::LastFifthFamilyBonus {
+            points: DISTANT_PRINCESS_POINTS,
         }),
         CardId::ClothMerchant => d.abilities.push(ability(
             Target::ActionUse,
@@ -12517,6 +12525,7 @@ pub fn evaluate_end_score(
                 | Modifier::PrivateRoundOrder
                 | Modifier::SkipWorkTurn
                 | Modifier::FamilyGrowthFoodToll
+                | Modifier::LastFifthFamilyBonus { .. }
                 | Modifier::PrivateNextRound
                 | Modifier::OtherPlayerWorkerRestriction { .. }
                 | Modifier::MixedPastures
@@ -13631,6 +13640,16 @@ pub fn on_play_with_facts(
                 optional: true,
             },
         ]);
+    }
+    if id == CardId::DistantPrincess {
+        let wood = goods_for_remaining_rounds(round);
+        return Ok((wood >= 3)
+            .then(|| Effect::Receive {
+                source: id,
+                goods: goods(&[(Good::Wood, wood)]),
+            })
+            .into_iter()
+            .collect());
     }
     if id == CardId::PotteryMaker {
         return Ok(vec![Effect::Receive {
