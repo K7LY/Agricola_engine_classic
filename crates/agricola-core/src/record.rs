@@ -3279,6 +3279,7 @@ mod tests {
         let plan = cards::HouseCostPlan {
             construction_discount: None,
             contractor_resource: None,
+            expert_builder: Default::default(),
             designer: None,
             reed: cards::ReedCostPlan::Roofs { clay: 1, wood: 1 },
             frame: Some(cards::FrameMaterial::Clay),
@@ -3314,6 +3315,7 @@ mod tests {
         let choice = cards::HouseCostPlan {
             construction_discount: None,
             contractor_resource: None,
+            expert_builder: Default::default(),
             designer: None,
             reed: cards::ReedCostPlan::Roofs { clay: 1, wood: 0 },
             frame: None,

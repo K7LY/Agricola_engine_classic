@@ -353,6 +353,7 @@ fn arrival(player: usize, event_id: u64, from: HouseMaterial, direct: bool) -> T
         farm: Some(FarmFact {
             rooms_before_remodeler: None,
             stored_reed: None,
+            expert_builder_source: None,
             stable_discount: None,
             construction_payment: None,
             borrowed_modifier_source: None,

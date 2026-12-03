@@ -1,7 +1,7 @@
 //! End-work movement freezes eligible people and evaluates destinations live.
 use crate::{
-    ActionBranch, Command, Game, ImplementationStatus, Pending, PendingCompletion, RuleError,
-    Stage, WorkerPlacement, WorkerRef, cards::CardId,
+    ActionBranch, Boundary, Command, Game, Good, ImplementationStatus, Pending, PendingCompletion,
+    RuleError, Stage, WorkerPlacement, WorkerRef, cards::CardId,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -11,6 +11,7 @@ pub enum MovementOrigin {
     TravelingPlayers,
     CropSeeds,
     Fishing,
+    Plowing,
 }
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -23,6 +24,7 @@ pub enum MovementLimit {
 pub enum MovementDestinations {
     Spaces { spaces: &'static [&'static str] },
     WoodAccumulation,
+    OriginallyFreeAction,
 }
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 pub struct EndWorkMovementRule {
@@ -32,6 +34,18 @@ pub struct EndWorkMovementRule {
     pub post_activation_placement: bool,
     pub allow_foreign_occupied: bool,
     pub food_cost: u32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub wood_cost: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub maximum_total_uses: Option<u8>,
+}
+impl EndWorkMovementRule {
+    pub(crate) fn payment(self) -> crate::Inventory {
+        crate::goods(&[
+            (crate::Good::Food, self.food_cost),
+            (crate::Good::Wood, self.wood_cost.unwrap_or_default()),
+        ])
+    }
 }
 pub fn movement_rule(card: CardId) -> Option<EndWorkMovementRule> {
     match card {
@@ -44,6 +58,8 @@ pub fn movement_rule(card: CardId) -> Option<EndWorkMovementRule> {
             post_activation_placement: true,
             allow_foreign_occupied: false,
             food_cost: 0,
+            wood_cost: None,
+            maximum_total_uses: None,
         }),
         CardId::Countryman => Some(EndWorkMovementRule {
             origin: MovementOrigin::CropSeeds,
@@ -54,6 +70,8 @@ pub fn movement_rule(card: CardId) -> Option<EndWorkMovementRule> {
             post_activation_placement: false,
             allow_foreign_occupied: true,
             food_cost: 0,
+            wood_cost: None,
+            maximum_total_uses: None,
         }),
         CardId::PondWatchman => Some(EndWorkMovementRule {
             origin: MovementOrigin::Fishing,
@@ -62,6 +80,18 @@ pub fn movement_rule(card: CardId) -> Option<EndWorkMovementRule> {
             post_activation_placement: false,
             allow_foreign_occupied: false,
             food_cost: 1,
+            wood_cost: None,
+            maximum_total_uses: None,
+        }),
+        CardId::ForestFarmer => Some(EndWorkMovementRule {
+            origin: MovementOrigin::Plowing,
+            destinations: MovementDestinations::OriginallyFreeAction,
+            limit: MovementLimit::OnePerson,
+            post_activation_placement: false,
+            allow_foreign_occupied: false,
+            food_cost: 0,
+            wood_cost: Some(1),
+            maximum_total_uses: Some(3),
         }),
         _ => None,
     }
@@ -75,6 +105,7 @@ fn origin_matches(rule: EndWorkMovementRule, space: &str, branches: &[ActionBran
         }
         MovementOrigin::CropSeeds => matches!(space, "grain_seeds" | "vegetable"),
         MovementOrigin::Fishing => space == "fishing",
+        MovementOrigin::Plowing => matches!(space, "plow_field" | "plow_and_sow"),
     }
 }
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -230,8 +261,16 @@ impl Game {
                 }
             }
         }
+        let first = if claims
+            .iter()
+            .any(|claim| claim.source.card() == CardId::ForestFarmer)
+        {
+            snapshot.player + 1
+        } else {
+            self.state.round_starting_player
+        };
         let owner_order = (0..self.state.players.len())
-            .map(|offset| (self.state.round_starting_player + offset) % self.state.players.len())
+            .map(|offset| (first + offset) % self.state.players.len())
             .collect();
         self.state.round_context.work_movements = WorkMovementPhase::Active {
             window: WorkMovementWindow {
@@ -249,17 +288,15 @@ impl Game {
             _ => None,
         }
     }
-    fn movement_results(&self) -> impl Iterator<Item = (usize, &WorkerMovementFact)> {
-        self.state.trace[self.state.round_context.work_trace_start..]
+    fn movement_results(
+        trace: &[crate::TraceEntry],
+    ) -> impl Iterator<Item = (usize, &WorkerMovementFact)> {
+        trace
             .iter()
             .filter(|entry| entry.stage == Stage::WorkerMoveBody)
             .filter_map(|entry| {
-                entry
-                    .action_use
-                    .as_ref()
-                    .and_then(|fact| fact.movement.as_ref())
-                    .filter(|fact| fact.work_phase_event_id == self.state.round_context.work_id)
-                    .map(|fact| (entry.actor, fact))
+                let movement = entry.action_use.as_ref()?.movement.as_ref()?;
+                Some((entry.actor, movement))
             })
     }
     fn claim_available(&self, claim: &WorkMovementClaim) -> bool {
@@ -274,8 +311,18 @@ impl Game {
                 .get(claim.worker)
                 .and_then(|location| location.as_deref())
                 == Some(claim.from.as_str())
-            && !self.movement_results().any(|(player, fact)| {
-                player == claim.player
+            && rule.maximum_total_uses.is_none_or(|limit| {
+                Self::movement_results(&self.state.trace)
+                    .filter(|(_, fact)| fact.source.use_key() == claim.source.use_key())
+                    .count()
+                    < usize::from(limit)
+            })
+            && !Self::movement_results(
+                &self.state.trace[self.state.round_context.work_trace_start..],
+            )
+            .any(|(player, fact)| {
+                fact.work_phase_event_id == self.state.round_context.work_id
+                    && player == claim.player
                     && (fact.worker == claim.worker
                         || (rule.limit == MovementLimit::OnePerson
                             && fact.source.use_key() == claim.source.use_key()))
@@ -284,6 +331,15 @@ impl Game {
     fn movement_destination(&self, rule: EndWorkMovementRule, destination: &str) -> bool {
         match rule.destinations {
             MovementDestinations::Spaces { spaces } => spaces.contains(&destination),
+            MovementDestinations::OriginallyFreeAction => {
+                self.active_work_movement_window().is_some_and(|window| {
+                    window
+                        .last_placement
+                        .occupants
+                        .get(destination)
+                        .is_some_and(Vec::is_empty)
+                })
+            }
             MovementDestinations::WoodAccumulation => self.state.spaces.iter().any(|space| {
                 space.id == destination
                     && space.refill.get(&crate::Good::Wood).copied().unwrap_or(0) > 0
@@ -363,7 +419,18 @@ impl Game {
         let Ok(fee) = self.action_space_fee(claim.player, destination) else {
             return false;
         };
-        let mut payment = crate::goods(&[(crate::Good::Food, rule.food_cost)]);
+        let mut payment = rule.payment();
+        if let Some(pending) = self.state.pending.as_ref().filter(|pending| {
+            pending.completion
+                == PendingCompletion::WorkMovement {
+                    source: claim.source,
+                }
+                && pending.space == destination
+        }) && let Some(resource) =
+            self.movement_village_school_discount(claim, pending.action_event_id)
+        {
+            crate::village_school::reduce(&mut payment, resource);
+        }
         if let Some(fee) = fee {
             for (&good, &amount) in &fee.goods {
                 let Some(total) = payment.get(&good).copied().unwrap_or(0).checked_add(amount)
@@ -374,8 +441,33 @@ impl Game {
             }
         }
         let mut stock = self.state.players[claim.player].inventory.clone();
-        crate::farm_actions::pay_inventory(&mut stock, &payment).is_ok()
-            && self.action_food_ability_payment_available(claim.player, &payment)
+        if crate::farm_actions::pay_inventory(&mut stock, &payment).is_ok() {
+            return self.action_food_ability_payment_available(claim.player, &payment);
+        }
+        let eligible = self.state.pending.as_ref().map_or_else(
+            || {
+                self.state
+                    .card_table
+                    .rule_source(claim.player, CardId::VillageSchool)
+                    .is_some()
+                    && self
+                        .state
+                        .card_table
+                        .hand(claim.player)
+                        .is_ok_and(|hand| !hand.is_empty())
+            },
+            |pending| {
+                self.village_school_source(claim.player, Some(pending), None)
+                    .is_some()
+            },
+        );
+        eligible
+            && rule.wood_cost.is_some()
+            && crate::village_school::fund_one_shortage(
+                &self.state.players[claim.player].inventory,
+                &payment,
+            )
+            .is_some()
     }
     fn movement_is_legal(&self, claim: &WorkMovementClaim, destination: &str) -> bool {
         self.movement_structurally_legal(claim, destination)
@@ -411,25 +503,52 @@ impl Game {
         source: crate::occupation_sources::RuleSource,
         action_event_id: u64,
     ) -> bool {
-        let amount = movement_rule(source.card())
+        let payment = movement_rule(source.card())
             .expect("registered movement rule")
-            .food_cost;
-        amount == 0 || self.state.lifecycle_trace.iter().any(|event| {
+            .payment();
+        payment.is_empty() || self.state.lifecycle_trace.iter().filter(|event| {
             event.boundary.is_none()
                 && event.operation.target == "goods-pay"
                 && event.operation.parent_event_id == Some(action_event_id)
                 && matches!(&event.subject, Some(crate::rounds::LifecycleSubject::WorkMovementPayment { source: actual, action_event_id: actual_event }) if *actual == source && *actual_event == action_event_id)
-                && matches!(&event.result, Some(crate::rounds::LifecycleResult::Payment { goods }) if goods == &crate::goods(&[(crate::Good::Food, amount)]))
+        }).any(|event| {
+            let mut expected = payment.clone();
+            if self.apply_village_school_discount(source.user(), Some(event.operation.event_id), &mut expected).is_err() {
+                return false;
+            }
+            matches!(&event.result, Some(crate::rounds::LifecycleResult::Payment { goods }) if goods == &expected)
         })
+    }
+    fn movement_village_school_discount(
+        &self,
+        claim: &WorkMovementClaim,
+        action_event_id: u64,
+    ) -> Option<Good> {
+        let payment_event = self.state.lifecycle.iter().find_map(|step| {
+            if step.event.boundary.is_none()
+                && matches!(step.effect, crate::rounds::LifecycleEffect::PayWorkMovement { source, action_event_id: actual }
+                    if source == claim.source && actual == action_event_id)
+            {
+                Some(step.event.operation.event_id)
+            } else {
+                None
+            }
+        }).or_else(|| self.state.lifecycle_trace.iter().rev().find_map(|event| {
+            (event.boundary == Some(Boundary::Before)
+                && matches!(&event.subject, Some(crate::rounds::LifecycleSubject::WorkMovementPayment { source, action_event_id: actual })
+                    if *source == claim.source && *actual == action_event_id))
+                .then_some(event.operation.event_id)
+        }))?;
+        self.village_school_discount(claim.player, Some(payment_event))
     }
     fn queue_work_movement_payment(
         &mut self,
         source: crate::occupation_sources::RuleSource,
     ) -> Result<(), RuleError> {
-        let amount = movement_rule(source.card())
+        let payment = movement_rule(source.card())
             .expect("registered movement rule")
-            .food_cost;
-        if amount == 0 {
+            .payment();
+        if payment.is_empty() {
             return Ok(());
         }
         let pending = self
@@ -439,6 +558,7 @@ impl Game {
             .expect("movement action prepared");
         let action_event_id = pending.action_event_id;
         let player = pending.player;
+        let cause = pending.action_cause();
         let operation = self.operation("goods-pay", Some(action_event_id))?;
         let mut queue = std::collections::VecDeque::new();
         Self::queue_operation(
@@ -453,6 +573,9 @@ impl Game {
             },
         );
         for step in &mut queue {
+            if payment.contains_key(&Good::Wood) {
+                step.event.action_cause = cause;
+            }
             step.event.subject = Some(crate::rounds::LifecycleSubject::WorkMovementPayment {
                 source,
                 action_event_id,
@@ -497,12 +620,10 @@ impl Game {
                 "movement payment changed".into(),
             ));
         }
-        let payment = crate::goods(&[(
-            crate::Good::Food,
-            movement_rule(source.card())
-                .expect("registered movement rule")
-                .food_cost,
-        )]);
+        let mut payment = movement_rule(source.card())
+            .expect("registered movement rule")
+            .payment();
+        self.apply_village_school_discount(source.user(), Some(operation.event_id), &mut payment)?;
         crate::farm_actions::pay_inventory(
             &mut self.state.players[source.user()].inventory,
             &payment,

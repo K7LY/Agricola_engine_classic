@@ -72,16 +72,6 @@ impl Game {
         }
         Ok(Some(StoredReedPayment { source, amount }))
     }
-    pub(crate) fn personal_farm_payment(
-        &self,
-        player: usize,
-        rooms: &[cards::RoomCostChoice],
-        renovation: Option<cards::HouseCostPlan>,
-        cost: Inventory,
-    ) -> Result<Inventory, RuleError> {
-        let payment = self.stored_reed_payment(player, rooms, renovation, &cost)?;
-        personal_cost(cost, payment)
-    }
     pub(crate) fn validate_stored_reed_source(
         &self,
         player: usize,

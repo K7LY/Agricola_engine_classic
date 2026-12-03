@@ -119,6 +119,39 @@ impl Game {
         Ok(origins)
     }
 
+    pub(crate) fn track_begging_origins(&mut self) -> Result<(), RuleError> {
+        if self.state.begging_origins.is_none() {
+            self.state.begging_origins = Some(self.recover_begging_origins()?);
+        }
+        Ok(())
+    }
+
+    pub(crate) fn feeding_begging(&self, player: usize) -> u32 {
+        self.state
+            .begging_origins
+            .map_or(0, |origins| origins[player].feeding)
+    }
+
+    pub(crate) fn retire_feeding_begging(&mut self, player: usize) -> Result<(), RuleError> {
+        let Some(origins) = &mut self.state.begging_origins else {
+            return Err(RuleError::InvalidDecision(
+                "feeding begging is not tracked".into(),
+            ));
+        };
+        let remaining = origins[player].feeding.checked_sub(1).ok_or_else(|| {
+            RuleError::InvalidDecision("no feeding begging card to retire".into())
+        })?;
+        let total = self.state.players[player]
+            .begging
+            .checked_sub(1)
+            .ok_or_else(|| {
+                RuleError::InvalidDecision("begging cards no longer available".into())
+            })?;
+        origins[player].feeding = remaining;
+        self.state.players[player].begging = total;
+        Ok(())
+    }
+
     pub(crate) fn receive_begging(
         &mut self,
         player: usize,
@@ -129,8 +162,8 @@ impl Game {
             .begging
             .checked_add(amount)
             .ok_or_else(|| RuleError::InvalidDecision("begging count overflow".into()))?;
-        if origin == BeggingOrigin::Borrower && self.state.begging_origins.is_none() {
-            self.state.begging_origins = Some(self.recover_begging_origins()?);
+        if origin == BeggingOrigin::Borrower {
+            self.track_begging_origins()?;
         }
         if let Some(origins) = &mut self.state.begging_origins {
             origins[player].receive(origin, amount)?;
@@ -276,6 +309,106 @@ mod tests {
 
         apply(&mut game, Command::Undo { player: 0 });
         assert_eq!(game.state, before);
+    }
+
+    #[test]
+    fn almshouse_recovers_feeding_origins_without_borrower_and_retires_one() {
+        let mut game = Game::new(0, 0).unwrap();
+        game.state.round = 4;
+        game.state.phase = Phase::Feeding;
+        game.state.players[0].inventory.clear();
+        let feeding = game.operation("harvest-feeding", None).unwrap();
+        game.state.lifecycle.push_back(LifecycleStep::new(
+            Phase::Feeding,
+            4,
+            &feeding,
+            None,
+            Some(0),
+            LifecycleEffect::AwaitFeed { player: 0 },
+        ));
+        let feed = game
+            .legal_actions()
+            .into_iter()
+            .find(|command| matches!(command, Command::Feed { player: 0, .. }))
+            .unwrap();
+        apply(&mut game, feed);
+        advance_until(&mut game, |game| game.state.lifecycle.is_empty());
+        let feeding_count = game.state.players[0].begging;
+        assert!(feeding_count > 1);
+        game.receive_begging(0, BeggingOrigin::Other, 1).unwrap();
+        assert!(game.state.begging_origins.is_none());
+
+        game.state.phase = Phase::Work;
+        game.state.current_player = Some(0);
+        game.state.players[0].inventory = goods(&[(Good::Wood, 1), (Good::Reed, 1)]);
+        game.state.card_table =
+            CardTable::new([vec![CardId::Almshouse], vec![], vec![], vec![], vec![]]).unwrap();
+        apply(
+            &mut game,
+            Command::Place {
+                player: 0,
+                worker: 0,
+                space: "starting_player".into(),
+            },
+        );
+        let play = |game: &Game| {
+            game.legal_actions().into_iter().find(|command| {
+                matches!(
+                    command,
+                    Command::ChooseCard {
+                        player: 0,
+                        card: CardId::Almshouse,
+                        ..
+                    }
+                )
+            })
+        };
+        advance_until(&mut game, |game| play(game).is_some());
+        let choice = play(&game).unwrap();
+        apply(&mut game, choice);
+        advance_until(&mut game, |game| {
+            game.state.pending.is_none() && game.state.lifecycle.is_empty()
+        });
+        assert_eq!(game.feeding_begging(0), feeding_count);
+
+        game.state.phase = Phase::Feeding;
+        let next_feeding = game.operation("harvest-feeding", None).unwrap();
+        let marker = LifecycleStep::new(
+            Phase::Feeding,
+            4,
+            &next_feeding,
+            Some(Boundary::End),
+            None,
+            LifecycleEffect::None,
+        );
+        game.state.lifecycle.push_back(marker.clone());
+        apply(&mut game, Command::Advance);
+        let choices = game.timing_observation().unwrap().choices;
+        assert_eq!(choices.len(), 1);
+        assert_eq!(choices[0].source_card, CardId::Almshouse);
+        let mut declined = game.clone();
+        apply(&mut declined, Command::FinishTiming { player: 0 });
+        assert_eq!(declined.feeding_begging(0), feeding_count);
+
+        apply(
+            &mut game,
+            Command::ChooseEffectOption {
+                player: 0,
+                key: choices[0].key,
+                option: EffectOption::DiscardBegging { amount: 1 },
+            },
+        );
+        advance_until(&mut game, |game| game.state.lifecycle.is_empty());
+        assert_eq!(game.state.players[0].begging, feeding_count);
+        assert_eq!(game.feeding_begging(0), feeding_count - 1);
+
+        for _ in 1..feeding_count {
+            game.retire_feeding_begging(0).unwrap();
+        }
+        assert_eq!(game.state.players[0].begging, 1);
+        game.state.lifecycle.push_back(marker);
+        apply(&mut game, Command::Advance);
+        assert!(game.timing_observation().is_none());
     }
 
     #[test]

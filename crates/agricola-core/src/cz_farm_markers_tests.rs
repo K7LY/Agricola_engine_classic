@@ -330,7 +330,7 @@ fn play_fixture_with_owned(card: CardId, owned: &[CardId]) -> Game {
             .unwrap()
             .0;
     }
-    if card == CardId::WineCellar {
+    if matches!(card, CardId::WineCellar | CardId::StorageShed) {
         game.state.players[0].inventory = goods(&[(Good::Stone, 2), (Good::Sheep, 2)]);
         game.state.players[0].farm = Farm::new()
             .plan(FarmPlan::Build {
@@ -944,6 +944,40 @@ fn cz_wine_cellar_printed_definition_requires_a_real_unfenced_stable() {
         card.prerequisite,
         cards::Prerequisite::UnfencedStables { minimum: 1 }
     );
+}
+
+#[test]
+fn delta_storage_shed_counts_a_removed_stable_toward_the_piece_limit() {
+    let mut game = play_fixture(CardId::StorageShed);
+    let pick = game
+        .legal_actions()
+        .into_iter()
+        .find(|command| {
+            matches!(
+                command,
+                Command::ChooseEffectOption {
+                    option: rule_actions::EffectOption::FarmCardMovement {
+                        movement: FarmCardMovement::MoveStableToShed { .. }
+                    },
+                    ..
+                }
+            )
+        })
+        .unwrap();
+    apply(&mut game, pick);
+    until(&mut game, |game| game.housing_observation().is_some());
+    let farm = &game.state.players[0].farm;
+    assert!(farm.stables().is_empty());
+    assert!(farm.unused_cells().contains(&cell(14)));
+    assert_eq!(game.card_farm_facts(0).built_stables, 1);
+    let (full, _) = farm
+        .plan(FarmPlan::Build {
+            rooms: vec![],
+            stables: vec![cell(11), cell(12), cell(14)],
+        })
+        .unwrap();
+    assert_eq!(full.used_stable_pieces(), 4);
+    assert!(full.legal_stable_cells().is_empty());
 }
 
 #[test]

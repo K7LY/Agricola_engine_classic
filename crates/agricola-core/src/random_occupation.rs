@@ -49,8 +49,11 @@ impl Game {
         if pending.school_replacement.is_some() {
             return self.school_occupation_fee(pending);
         }
-        if let Some(fee) = self.additional_space_occupation_fee(&pending.space) {
-            return Some(fee);
+        if self
+            .additional_space_occupation_fee(&pending.space)
+            .is_some()
+        {
+            return self.occupation_fee(pending.player, &pending.space);
         }
         match pending.space.as_str() {
             "occupation" | "p5_occupation_or_family_growth" => {

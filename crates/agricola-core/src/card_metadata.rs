@@ -817,7 +817,26 @@ impl CardId {
     pub const StableDeliveryman: Self = Self(110045);
     pub const BackDoor: Self = Self(110061);
     pub const Remodeler: Self = Self(110042);
-    pub const IMPLEMENTED: [Self; 658] = [
+    pub const StoneCurator: Self = Self(110046);
+    pub const FarmSchool: Self = Self(110078);
+    pub const FarmSchoolGraduate: Self = Self(110020);
+    pub const Almshouse: Self = Self(110056);
+    pub const AppleTree: Self = Self(110058);
+    pub const FreeRangeChickens: Self = Self(110083);
+    pub const ForestFarmer: Self = Self(110023);
+    pub const Crib: Self = Self(110072);
+    pub const Downsizing: Self = Self(110075);
+    pub const WormBait: Self = Self(110115);
+    pub const TapestryWeaver: Self = Self(110050);
+    pub const FamilyPlanner: Self = Self(110019);
+    pub const Hunter: Self = Self(110032);
+    pub const SlapdashRenovation: Self = Self(110107);
+    pub const Permaculturist: Self = Self(110040);
+    pub const AnimalNursery: Self = Self(110057);
+    pub const BranchCollector: Self = Self(110007);
+    pub const StorageShed: Self = Self(110110);
+    pub const ExpertBuilder: Self = Self(110018);
+    pub const IMPLEMENTED: [Self; 677] = [
         Self::VillageSchool,
         Self::FenceDealer,
         Self::Politician,
@@ -860,6 +879,25 @@ impl CardId {
         Self::SiloGirl,
         Self::GlassblowersShop,
         Self::Kindling,
+        Self::ExpertBuilder,
+        Self::StorageShed,
+        Self::BranchCollector,
+        Self::AnimalNursery,
+        Self::Permaculturist,
+        Self::SlapdashRenovation,
+        Self::Hunter,
+        Self::FamilyPlanner,
+        Self::TapestryWeaver,
+        Self::WormBait,
+        Self::Downsizing,
+        Self::Crib,
+        Self::ForestFarmer,
+        Self::FreeRangeChickens,
+        Self::AppleTree,
+        Self::Almshouse,
+        Self::FarmSchoolGraduate,
+        Self::FarmSchool,
+        Self::StoneCurator,
         Self::Cookies,
         Self::Attic,
         Self::Hoarder,
@@ -1574,7 +1612,7 @@ mod tests {
         assert_eq!(counts, [(53, 73), (43, 48), (43, 48)]);
         assert_eq!(Deck::ALL_ACTIVE.len(), 18);
         assert_eq!(all_metadata().len(), 1033);
-        assert_eq!(CardId::IMPLEMENTED.len(), 658);
+        assert_eq!(CardId::IMPLEMENTED.len(), 677);
         assert_eq!(CardId::MAJORS.len(), 10);
         assert_eq!(
             CardId::IMPLEMENTED
@@ -1642,16 +1680,16 @@ mod tests {
                 .iter()
                 .filter(|&&id| metadata(id).kind == CardKind::Occupation)
                 .count(),
-            342
+            351
         );
         assert_eq!(
             CardId::IMPLEMENTED
                 .iter()
                 .filter(|&&id| metadata(id).kind == CardKind::MinorImprovement)
                 .count(),
-            306
+            316
         );
-        assert_eq!(CardId::IMPLEMENTED.len() - CardId::MAJORS.len(), 648);
+        assert_eq!(CardId::IMPLEMENTED.len() - CardId::MAJORS.len(), 667);
         for id in CardId::MAJORS {
             assert_eq!(metadata(id).kind, CardKind::MajorImprovement);
         }

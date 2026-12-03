@@ -71,6 +71,42 @@ fn received(game: &mut Game, seller: usize, received: Inventory) {
     );
 }
 #[test]
+fn delta_hunter_converts_only_animals_from_the_current_receipt_before_housing() {
+    let mut game = fixture(CardId::Hunter);
+    game.state.players[0].inventory = goods(&[(Good::Sheep, 1), (Good::Cattle, 1)]);
+    received(&mut game, 0, goods(&[(Good::Sheep, 2)]));
+    until(&mut game, |game| game.timing_observation().is_some());
+    let timing = game.timing_observation().unwrap();
+    assert_eq!(timing.choices.len(), 1);
+    assert!(matches!(
+        timing.choices[0].effect,
+        TimingEffect::HuntReceivedAnimals {
+            animal: Good::Sheep,
+            maximum: 2,
+            food: 2
+        }
+    ));
+    let hunt = |amount| Command::ChooseEffectOption {
+        player: 0,
+        key: timing.choices[0].key,
+        option: crate::rule_actions::EffectOption::HuntReceivedAnimals { amount },
+    };
+    assert!(game.apply("over-claim", hunt(3)).is_err());
+    apply(&mut game, hunt(2));
+    until(&mut game, |game| {
+        game.state.players[0].inventory.get(&Good::Food) == Some(&4)
+    });
+    assert_eq!(
+        game.state.players[0].inventory,
+        goods(&[(Good::Sheep, 1), (Good::Cattle, 1), (Good::Food, 4)])
+    );
+    assert!(game.state.lifecycle_trace.iter().any(|entry| entry.boundary.is_none()
+        && matches!(&entry.result, Some(rounds::LifecycleResult::AbilityConversion { source, input, .. })
+            if source.card() == CardId::Hunter && source.trigger_event_id == timing.operation.event_id
+                && *input == goods(&[(Good::Sheep, 2)]))));
+}
+
+#[test]
 fn o_exchange_two_occupation_printed_contracts() {
     for (raw, players) in [(105001, 3), (105002, 4)] {
         let d = cards::card(id(raw)).expect("Ö occupation executes");
