@@ -4264,7 +4264,10 @@ impl Game {
     }
 }
 fn passes_after_card_reactions(card: CardId) -> bool {
-    matches!(card, CardId::NoSonOfMan | CardId::Saxophone)
+    matches!(
+        card,
+        CardId::NoSonOfMan | CardId::Saxophone | CardId::WateringCan
+    )
 }
 
 pub(crate) fn card_error(error: impl std::fmt::Display) -> RuleError {
@@ -8552,6 +8555,48 @@ mod tests {
         assert_eq!(game.state.players[0].farm.material(), HouseMaterial::Stone);
         assert_eq!(game.state.players[0].workers, workers);
         assert!(game.state.players[0].inventory.is_empty());
+    }
+
+    #[test]
+    fn fr_watering_can_feeds_plantings_then_passes_left() {
+        use crate::farm::Crop;
+        let mut game = fixture();
+        let card = CardId::WateringCan;
+        game.state.card_table =
+            CardTable::new([vec![card], vec![], vec![], vec![], vec![]]).unwrap();
+        game.state.players[0].inventory = goods(&[(Good::Food, 1)]);
+        let cells = [2, 3, 4].map(|x| CellId::new(x, 0).unwrap());
+        game.state.players[0].farm = game.state.players[0]
+            .farm
+            .plan(FarmPlan::Plow {
+                cells: cells.to_vec(),
+                source: crate::PlowSource::Ordinary,
+            })
+            .unwrap()
+            .0
+            .plan(FarmPlan::Sow {
+                plantings: [
+                    Planting {
+                        site: cells[0].into(),
+                        crop: Crop::Grain,
+                    },
+                    Planting {
+                        site: cells[1].into(),
+                        crop: Crop::Vegetable,
+                    },
+                ]
+                .to_vec(),
+            })
+            .unwrap()
+            .0;
+        acquire_at(&mut game, "starting_player", card, CostChoice::Resources);
+        let farm = &game.state.players[0].farm;
+        assert_eq!(farm.field_stacks(cells[0])[0].count, 4);
+        assert_eq!(farm.field_stacks(cells[1])[0].count, 3);
+        assert!(farm.field_stacks(cells[2]).is_empty());
+        assert!(game.state.players[0].inventory.is_empty());
+        assert!(game.state.card_table.hand(1).unwrap().contains(&card));
+        assert!(!game.state.card_table.owned(0).unwrap().contains(&card));
     }
 
     #[test]

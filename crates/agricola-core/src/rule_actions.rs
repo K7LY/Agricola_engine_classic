@@ -6487,10 +6487,13 @@ impl Game {
                     {
                         None
                     }
-                    Effect::AddPlantedCropBonus { crops, amount, .. }
-                        if self
-                            .planted_crop_bonus(binding.owner(), crops, *amount)
-                            .is_none() =>
+                    Effect::AddPlantedCropBonus {
+                        crops,
+                        amount,
+                        source,
+                    } if self
+                        .planted_crop_bonus(binding.owner(), *source, crops, *amount)
+                        .is_none() =>
                     {
                         None
                     }
@@ -8066,9 +8069,13 @@ impl Game {
                             .expect("applicable sow bonus");
                         TimingEffect::PlaceCrops { stacks, amount }
                     }
-                    Effect::AddPlantedCropBonus { crops, amount, .. } => {
+                    Effect::AddPlantedCropBonus {
+                        crops,
+                        amount,
+                        source,
+                    } => {
                         let (stacks, amount) = self
-                            .planted_crop_bonus(candidate.owner, &crops, amount)
+                            .planted_crop_bonus(candidate.owner, source, &crops, amount)
                             .expect("applicable planted bonus");
                         TimingEffect::PlaceCrops { stacks, amount }
                     }
@@ -11610,9 +11617,16 @@ impl Game {
                     Some(Self::pickaxe_grant(slots.clone())),
                 )
             }
-            (Effect::AddPlantedCropBonus { crops, amount, .. }, None) => {
+            (
+                Effect::AddPlantedCropBonus {
+                    crops,
+                    amount,
+                    source,
+                },
+                None,
+            ) => {
                 let (stacks, amount) = self
-                    .planted_crop_bonus(player, &crops, amount)
+                    .planted_crop_bonus(player, source, &crops, amount)
                     .ok_or_else(|| invalid("planted bonus has no positive matching stack"))?;
                 (
                     vec![],

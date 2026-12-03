@@ -1684,10 +1684,12 @@ impl crate::Game {
     pub(crate) fn planted_crop_bonus(
         &self,
         player: usize,
+        card: CardId,
         crops: &[Crop],
         amount: u32,
     ) -> Option<(Vec<CropStackRef>, u32)> {
         let actor = &self.state.players[player];
+        let mut watered = std::collections::BTreeSet::new();
         let stacks: Vec<_> = self
             .harvest_sources(player)
             .into_iter()
@@ -1710,7 +1712,12 @@ impl crate::Game {
                         (current.crop, current.count)
                     }
                 };
-                count > 0 && crops.contains(&crop)
+                count > 0
+                    && crops.contains(&crop)
+                    && (card != CardId::WateringCan
+                        || self
+                            .crop_site(player, *reference)
+                            .is_some_and(|site| watered.insert((site, crop))))
             })
             .collect();
         (!stacks.is_empty() && amount > 0).then_some((stacks, amount))
@@ -2080,7 +2087,9 @@ mod tests {
         else {
             panic!("Clapper places on existing stacks")
         };
-        let (stacks, actual) = game.planted_crop_bonus(0, crops, *amount).unwrap();
+        let (stacks, actual) = game
+            .planted_crop_bonus(0, CardId::Clapper, crops, *amount)
+            .unwrap();
         assert_eq!(stacks, vec![source]);
         assert_eq!(actual, 1);
         assert_eq!(game.crop_good(0, source).unwrap(), Good::Food);
@@ -2177,7 +2186,7 @@ mod tests {
                 }
             }
             let (stacks, amount) = placed
-                .planted_crop_bonus(0, &[Crop::Grain, Crop::Wood], 1)
+                .planted_crop_bonus(0, CardId::Clapper, &[Crop::Grain, Crop::Wood], 1)
                 .unwrap();
             assert_eq!(stacks.len(), 2 + usize::from(forester_slots + copse_slots));
             assert!(stacks.iter().all(|&stack| {
@@ -2212,15 +2221,15 @@ mod tests {
             ));
         }
         assert!(
-            game.planted_crop_bonus(1, &[Crop::Grain, Crop::Wood], 1)
+            game.planted_crop_bonus(1, CardId::Clapper, &[Crop::Grain, Crop::Wood], 1)
                 .is_none()
         );
         assert!(
-            game.planted_crop_bonus(0, &[Crop::Grain, Crop::Wood], 0)
+            game.planted_crop_bonus(0, CardId::Clapper, &[Crop::Grain, Crop::Wood], 0)
                 .is_none()
         );
         let (stacks, amount) = game
-            .planted_crop_bonus(0, &[Crop::Grain, Crop::Wood], 1)
+            .planted_crop_bonus(0, CardId::Clapper, &[Crop::Grain, Crop::Wood], 1)
             .unwrap();
         let snapshot = game.clone();
         let mut stale = source.clone();
@@ -2313,7 +2322,7 @@ mod tests {
             .unwrap();
         let source = crop_placement_source(&game);
         let (stacks, amount) = game
-            .planted_crop_bonus(0, &[Crop::Grain, Crop::Wood], 1)
+            .planted_crop_bonus(0, CardId::Clapper, &[Crop::Grain, Crop::Wood], 1)
             .unwrap();
         for replace_card in [false, true] {
             let mut replaced = game.clone();
@@ -2356,7 +2365,7 @@ mod tests {
             );
             assert_eq!(replaced, snapshot);
             let (current, _) = replaced
-                .planted_crop_bonus(0, &[Crop::Grain, Crop::Wood], 1)
+                .planted_crop_bonus(0, CardId::Clapper, &[Crop::Grain, Crop::Wood], 1)
                 .unwrap();
             assert_eq!(current.len(), 3);
             assert_ne!(current, stacks);
@@ -2404,7 +2413,7 @@ mod tests {
                     .unwrap();
             }
             let (stacks, amount) = overflow
-                .planted_crop_bonus(0, &[Crop::Grain, Crop::Wood], 1)
+                .planted_crop_bonus(0, CardId::Clapper, &[Crop::Grain, Crop::Wood], 1)
                 .unwrap();
             let snapshot = overflow.clone();
             assert!(
@@ -2440,7 +2449,7 @@ mod tests {
             )
             .unwrap();
         let (stacks, amount) = independent
-            .planted_crop_bonus(0, &[Crop::Grain, Crop::Wood], 1)
+            .planted_crop_bonus(0, CardId::Clapper, &[Crop::Grain, Crop::Wood], 1)
             .unwrap();
         independent
             .place_crop_bonus(0, source, stacks, amount)

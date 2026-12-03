@@ -4593,6 +4593,7 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
         CardId::FullBottomedWig => (CardKind::MinorImprovement, Inventory::new(), 0, 1),
         CardId::Goblet => (CardKind::MinorImprovement, goods(&[(Wood, 1)]), 0, 0),
         CardId::GoldenRose => (CardKind::MinorImprovement, Inventory::new(), 0, 1),
+        CardId::WateringCan => (CardKind::MinorImprovement, goods(&[(Food, 1)]), 0, 0),
         CardId::Sofa => (CardKind::MinorImprovement, goods(&[(Reed, 1)]), 0, 0),
         CardId::TreesForTheCitizens => (CardKind::MinorImprovement, goods(&[(Wood, 3)]), 1, 1),
         CardId::StoneHouseReconstruction => {
@@ -8152,6 +8153,15 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
                 Selector::Owner,
                 vec![gain(Stone, 1)],
             ));
+        }
+        CardId::WateringCan => {
+            d.play_disposition = PlayDisposition::PassLeft;
+            let mut water = ability(Target::CardPlay, Selector::OwnerSourcePlay, vec![]);
+            water.effect = AbilityEffect::AddPlantedCropBonus {
+                crops: vec![crate::farm::Crop::Grain, crate::farm::Crop::Vegetable],
+                amount: 1,
+            };
+            d.abilities.push(water);
         }
         CardId::Saxophone => {
             d.play_disposition = PlayDisposition::PassLeft;
