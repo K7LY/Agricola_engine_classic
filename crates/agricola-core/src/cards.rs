@@ -3944,6 +3944,7 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
         | CardId::Elder
         | CardId::VegetableSeller => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::FlemishPatriot => (CardKind::Occupation, Inventory::new(), 0, 0),
+        CardId::TrappistBeer => (CardKind::MinorImprovement, Inventory::new(), 0, 0),
         CardId::GoldWeigher => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::Anatomist => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::PillarBiter => (CardKind::Occupation, Inventory::new(), 0, 0),
@@ -7329,6 +7330,16 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
                 other_player_food_fee: (id == CardId::Harrow).then_some(2),
             },
         }),
+        CardId::TrappistBeer => {
+            let mut skip = ability(Target::Harvest, Selector::Owner, vec![]);
+            skip.trigger.boundary = Boundary::Start;
+            skip.execution = Execution::Optional;
+            skip.effect = AbilityEffect::PayThenReceive {
+                cost: goods(&[(Grain, 1)]),
+                gains: vec![],
+            };
+            d.abilities.push(skip);
+        }
         CardId::SpeculoosBakery => {
             let mut trade = ability(Target::BreadBake, Selector::Owner, vec![]);
             trade.execution = Execution::Optional;

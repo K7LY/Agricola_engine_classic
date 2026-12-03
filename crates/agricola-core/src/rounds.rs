@@ -2774,11 +2774,49 @@ impl Game {
         }
         Ok(())
     }
+    pub(crate) fn harvest_phases_skipped(&self, player: usize, harvest: u64) -> bool {
+        self.state
+            .round_context
+            .harvest_skips
+            .iter()
+            .any(|fact| fact.player == player && fact.harvest_event_id == harvest)
+    }
+
+    fn skip_paid_harvest_phases(&mut self, source: &AbilityReceiptSource) {
+        let player = source.source.user();
+        let harvest_event_id = source.trigger_event_id;
+        self.state
+            .round_context
+            .harvest_skips
+            .push(HarvestSkipFact {
+                player,
+                source_card: source.card(),
+                activation_event_id: source.activation_event_id(),
+                harvest_event_id,
+            });
+        let mut operations = BTreeSet::new();
+        self.state.lifecycle.retain(|step| {
+            let operation = &step.event.operation;
+            if operation.parent_event_id.is_some_and(|parent| {
+                operations.contains(&parent)
+                    || parent == harvest_event_id
+                        && matches!(
+                            operation.target.as_str(),
+                            "harvest-field" | "harvest-feeding" | "harvest-breeding"
+                        )
+            }) {
+                operations.insert(operation.event_id);
+            }
+            step.event.actor != Some(player) || !operations.contains(&operation.event_id)
+        });
+    }
+
     pub(crate) fn harvest_participates(&self, player: usize, operation: &OperationRef) -> bool {
         self.breeding_order_participates(player, operation)
             && !self.state.round_context.harvest_skips.iter().any(|fact| {
                 fact.player == player
                     && (operation.event_id == fact.harvest_event_id
+                        && fact.source_card != CardId::TrappistBeer
                         || operation.parent_event_id == Some(fact.harvest_event_id)
                             && matches!(
                                 operation.target.as_str(),
@@ -5978,6 +6016,17 @@ impl Game {
                         "ability payment no longer has an active effect".into(),
                     ));
                 }
+                if source.card() == CardId::TrappistBeer
+                    && (goods != crate::goods(&[(Good::Grain, 1)])
+                        || self.state.phase != Phase::Harvest
+                        || self.state.round_context.harvest_id != Some(source.trigger_event_id)
+                        || self.harvest_phases_skipped(player, source.trigger_event_id)
+                        || step.event.operation.parent_event_id != Some(source.trigger_event_id))
+                {
+                    return Err(RuleError::InvalidDecision(
+                        "Trappist Beer requires its unused full-harvest start".into(),
+                    ));
+                }
                 if source.card() == CardId::SpeculoosBakery
                     && (goods != crate::goods(&[(Good::Grain, 1)])
                         || self.state.phase != Phase::Work
@@ -6113,6 +6162,9 @@ impl Game {
                 farm_actions::pay_inventory(&mut self.state.players[player].inventory, &personal)?;
                 if stored_crop || oak {
                     self.record_source_use(source.use_key(), None)?;
+                }
+                if source.card() == CardId::TrappistBeer {
+                    self.skip_paid_harvest_phases(&source);
                 }
                 if source.card() == CardId::SpeculoosBakery {
                     self.create_speculoos_guest(
@@ -11063,6 +11115,104 @@ mod tests {
             .0;
         game
     }
+    #[test]
+    fn fl_trappist_beer_uses_major_opportunity_and_skips_only_its_three_harvest_phases() {
+        let card = CardId::TrappistBeer;
+        let mut game = Game::new(7, 0).unwrap();
+        game.state.card_table =
+            crate::card_table::CardTable::new([vec![card], vec![], vec![], vec![], vec![]])
+                .unwrap();
+        assert!(
+            game.card_choices_for_card_at(0, "starting_player", card)
+                .is_empty()
+        );
+        assert!(
+            !game
+                .card_choices_for_card_at(0, "major_or_minor", card)
+                .is_empty()
+        );
+        assert!(
+            !game
+                .granted_card_choices(
+                    0,
+                    &cards::GrantedAction::PlayMajorImprovement { major_food_cost: 0 }
+                )
+                .is_empty()
+        );
+        game.state.round = 4;
+        let ready = game
+            .state
+            .card_table
+            .prepare_play(
+                0,
+                card,
+                &game.state.players[0].inventory,
+                CostChoice::Resources,
+                None,
+                4,
+            )
+            .unwrap();
+        let activation = game.allocate_id().unwrap();
+        game.state
+            .card_table
+            .commit_play(ready, activation)
+            .unwrap();
+        game.state.players[0].inventory.insert(Good::Grain, 1);
+
+        let cell = CellId::new(4, 2).unwrap();
+        let farm = Farm::new()
+            .plan(FarmPlan::Plow {
+                source: PlowSource::Ordinary,
+                cells: vec![cell],
+            })
+            .unwrap()
+            .0
+            .plan(FarmPlan::Sow {
+                plantings: vec![Planting {
+                    site: cell.into(),
+                    crop: Crop::Grain,
+                }],
+            })
+            .unwrap()
+            .0;
+        game.state.players[0].farm = farm.clone();
+        game.state.players[1].farm = farm;
+        game.state.phase = Phase::WorkPhaseComplete;
+        game.state.current_player = None;
+        game.plan_round_finish().unwrap();
+        run_until(&mut game, "trappist-start", |g| {
+            g.timing_observation().is_some()
+        });
+        let offer = game.timing_observation().unwrap().choices[0].clone();
+        assert_eq!(offer.source_card, card);
+        game.apply(
+            "trappist-skip",
+            Command::ChooseEffect {
+                player: 0,
+                key: offer.key,
+            },
+        )
+        .unwrap();
+        let harvest_id = game.state.round_context.harvest_id.unwrap();
+        run_until(&mut game, "trappist-accepted", |g| {
+            g.harvest_phases_skipped(0, harvest_id)
+        });
+        assert!(!game.state.lifecycle.iter().any(|step| matches!(
+            step.effect,
+            LifecycleEffect::HarvestCrop { player: 0, .. }
+                | LifecycleEffect::AwaitFeed { player: 0 }
+                | LifecycleEffect::AwaitBreeding { player: 0, .. }
+        )));
+        run_until(&mut game, "trappist-feeding", |g| {
+            g.feeding_observation().is_some()
+        });
+        assert_eq!(game.feeding_observation().unwrap().player, 1);
+        assert_eq!(game.state.players[0].farm.crops()[&Good::Grain], 3);
+        assert!(!game.state.players[0].inventory.contains_key(&Good::Grain));
+        assert_eq!(game.state.players[1].farm.crops()[&Good::Grain], 2);
+        assert_eq!(game.state.players[1].inventory[&Good::Grain], 1);
+    }
+
     #[test]
     fn i_layabout_freezes_only_the_next_full_harvest_and_skips_own_operations() {
         let mut game = layabout_fixture(&[CardId::PipeSmoker, CardId::PicnicOnGrass]);

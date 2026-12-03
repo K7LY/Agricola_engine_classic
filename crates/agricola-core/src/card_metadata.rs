@@ -955,7 +955,9 @@ impl CardId {
     pub const FranciscanMonk: Self = Self(112134);
     pub const Elder: Self = Self(112132);
     pub const VegetableSeller: Self = Self(112136);
-    pub const IMPLEMENTED: [Self; 796] = [
+    pub const TrappistBeer: Self = Self(112127);
+    pub const IMPLEMENTED: [Self; 797] = [
+        Self::TrappistBeer,
         Self::VegetableSeller,
         Self::Elder,
         Self::FranciscanMonk,

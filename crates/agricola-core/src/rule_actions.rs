@@ -556,6 +556,9 @@ pub enum TimingEffect {
     AccountantTrade {
         options: Vec<cards::GoodsExchange>,
     },
+    SkipHarvestPhases {
+        cost: Inventory,
+    },
     RetainReceiptGoods {
         options: Vec<cards::GoodsExchange>,
     },
@@ -5577,6 +5580,12 @@ impl Game {
         {
             return Ok(None);
         }
+        if card == CardId::TrappistBeer
+            && (self.state.round_context.harvest_id != Some(context.operation.event_id)
+                || self.harvest_phases_skipped(owner, context.operation.event_id))
+        {
+            return Ok(None);
+        }
         if card == CardId::Scribbler
             && context.target() == Some(Target::Round)
             && self
@@ -8047,6 +8056,11 @@ impl Game {
                     Effect::ReturnPriceMarker { remaining, .. } => {
                         TimingEffect::ReturnPriceMarker { remaining }
                     }
+                    Effect::PayThenReceive {
+                        source: CardId::TrappistBeer,
+                        cost,
+                        ..
+                    } => TimingEffect::SkipHarvestPhases { cost },
                     Effect::PayThenReceive { cost, goods, .. } => {
                         TimingEffect::PayThenReceive { cost, goods }
                     }
@@ -14699,6 +14713,7 @@ impl Game {
                 | TimingEffect::ReceiveOwnerAndOthers { .. }
                 | TimingEffect::StoreStockCrop { .. }
                 | TimingEffect::PayThenReceive { .. }
+                | TimingEffect::SkipHarvestPhases { .. }
                 | TimingEffect::ReturnPriceMarker { .. }
                 | TimingEffect::StoreSupplyConversionGoods { .. }
                 | TimingEffect::StoreDistinctMarker { .. }

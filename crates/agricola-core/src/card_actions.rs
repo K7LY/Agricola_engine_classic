@@ -1220,6 +1220,9 @@ impl Game {
         }
     }
     fn minor_improvement_for_player(&self, player: usize, card: CardId) -> bool {
+        if card == CardId::TrappistBeer {
+            return false;
+        }
         let owned: Vec<_> = self
             .state
             .card_table
@@ -1630,7 +1633,8 @@ impl Game {
                         .minor_improvement_for_player(player, card)
                         .then(|| (None, Inventory::new())),
                     cards::ImprovementOpportunity::Major { major_food_cost } => {
-                        (cards::metadata(card).kind == cards::CardKind::MajorImprovement)
+                        (cards::metadata(card).kind == cards::CardKind::MajorImprovement
+                            || card == CardId::TrappistBeer)
                             .then(|| (None, goods(&[(Good::Food, *major_food_cost)])))
                     }
                     cards::ImprovementOpportunity::MajorOrMinor { major_food_cost } => {
@@ -1654,7 +1658,8 @@ impl Game {
                 == cards::CardKind::MajorImprovement)
                 .then(|| (None, Inventory::new())),
             cards::GrantedAction::PlayMajorImprovement { major_food_cost } => {
-                (cards::metadata(card).kind == cards::CardKind::MajorImprovement)
+                (cards::metadata(card).kind == cards::CardKind::MajorImprovement
+                    || card == CardId::TrappistBeer)
                     .then(|| (None, goods(&[(Good::Food, *major_food_cost)])))
             }
             cards::GrantedAction::OriginalImprovementSequence {
@@ -1669,7 +1674,8 @@ impl Game {
                     .minor_improvement_for_player(player, card)
                     .then(|| (None, Inventory::new())),
                 cards::ImprovementOpportunity::Major { major_food_cost } => {
-                    (cards::metadata(card).kind == cards::CardKind::MajorImprovement)
+                    (cards::metadata(card).kind == cards::CardKind::MajorImprovement
+                        || card == CardId::TrappistBeer)
                         .then(|| (None, goods(&[(Good::Food, *major_food_cost)])))
                 }
                 cards::ImprovementOpportunity::MajorOrMinor { major_food_cost } => self
