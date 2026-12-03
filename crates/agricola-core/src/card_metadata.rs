@@ -903,7 +903,9 @@ impl CardId {
     pub const HouseBoat: Self = Self(111053);
     pub const MonasticVows: Self = Self(111017);
     pub const PoppyField: Self = Self(111037);
-    pub const IMPLEMENTED: [Self; 744] = [
+    pub const GoldenHelmet: Self = Self(111055);
+    pub const IMPLEMENTED: [Self; 745] = [
+        Self::GoldenHelmet,
         Self::PoppyField,
         Self::MonasticVows,
         Self::HouseBoat,

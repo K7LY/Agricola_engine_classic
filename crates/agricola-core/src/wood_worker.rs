@@ -30,7 +30,7 @@ impl Game {
             .unwrap_or(0)
             .checked_add(1)?;
         self.state
-            .wood_worker_food
+            .next_visitor_food
             .get(&pending.space)
             .copied()
             .unwrap_or(0)
@@ -54,15 +54,19 @@ impl Game {
             &mut self.state.players[player].inventory,
             &goods(&[(Good::Food, 1)]),
         )?;
-        *self.state.wood_worker_food.entry(space.into()).or_default() += 1;
+        *self
+            .state
+            .next_visitor_food
+            .entry(space.into())
+            .or_default() += 1;
         let reward = goods(&[(Good::Wood, 1)]);
         add_goods(&mut self.state.players[player].inventory, &reward);
         self.record_action_receipt(self.active_action_conversion_cause(player), player, &reward);
         Ok(())
     }
 
-    pub(crate) fn wood_worker_food_projection(&self, player: usize, space: &str) -> Option<Self> {
-        let food = self.state.wood_worker_food.get(space).copied()?;
+    pub(crate) fn next_visitor_food_projection(&self, player: usize, space: &str) -> Option<Self> {
+        let food = self.state.next_visitor_food.get(space).copied()?;
         if food == 0 {
             return None;
         }
@@ -73,7 +77,7 @@ impl Game {
             .unwrap_or(0)
             .checked_add(food)?;
         let mut projected = self.clone();
-        projected.state.wood_worker_food.remove(space);
+        projected.state.next_visitor_food.remove(space);
         add_goods(
             &mut projected.state.players[player].inventory,
             &goods(&[(Good::Food, food)]),
@@ -81,8 +85,8 @@ impl Game {
         Some(projected)
     }
 
-    pub(crate) fn queue_wood_worker_food(&mut self, pending: &Pending) -> Result<(), RuleError> {
-        let Some(food) = self.state.wood_worker_food.get(&pending.space).copied() else {
+    pub(crate) fn queue_next_visitor_food(&mut self, pending: &Pending) -> Result<(), RuleError> {
+        let Some(food) = self.state.next_visitor_food.get(&pending.space).copied() else {
             return Ok(());
         };
         let operation = self.operation("goods-receive", Some(pending.action_event_id))?;
@@ -106,7 +110,7 @@ impl Game {
         Ok(())
     }
 
-    pub(crate) fn take_wood_worker_food(
+    pub(crate) fn take_next_visitor_food(
         &mut self,
         player: usize,
         space: &str,
@@ -116,7 +120,7 @@ impl Game {
         if self.state.pending.as_ref().is_none_or(|pending| {
             pending.player != player || pending.space != space || pending.action_cause() != cause
         }) || food == 0
-            || self.state.wood_worker_food.get(space).copied() != Some(food)
+            || self.state.next_visitor_food.get(space).copied() != Some(food)
         {
             return Err(RuleError::InvalidDecision(
                 "stale Wood Worker food receipt".into(),
@@ -131,10 +135,81 @@ impl Game {
             .ok_or_else(|| {
                 RuleError::InvalidDecision("Wood Worker food receipt overflow".into())
             })?;
-        self.state.wood_worker_food.remove(space);
+        self.state.next_visitor_food.remove(space);
         let receipt = goods(&[(Good::Food, food)]);
         add_goods(&mut self.state.players[player].inventory, &receipt);
         self.record_action_receipt(cause, player, &receipt);
+        Ok(())
+    }
+}
+
+impl Game {
+    pub(crate) fn golden_helmet_spaces(
+        &self,
+        player: usize,
+        placement_event_id: u64,
+    ) -> Vec<String> {
+        if !crate::rounds::is_harvest_round(self.state.round) {
+            return vec![];
+        }
+        let placed_on_board = self.state.trace.iter().rev().any(|event| {
+            event.actor == player
+                && event.stage == Stage::WorkerPlaceBody
+                && event
+                    .operation
+                    .as_ref()
+                    .is_some_and(|operation| operation.event_id == placement_event_id)
+                && event
+                    .action_use
+                    .as_ref()
+                    .is_some_and(|action| action.placement.is_some())
+        });
+        let placed_on_card = self.state.lifecycle_trace.iter().rev().any(|event| {
+            event.actor == Some(player)
+                && event.boundary.is_none()
+                && event.round == self.state.round
+                && event.operation.event_id == placement_event_id
+                && matches!(
+                    event.result,
+                    Some(LifecycleResult::CardWorkerPlacement { .. })
+                )
+        });
+        if !placed_on_board && !placed_on_card {
+            return vec![];
+        }
+        self.state
+            .spaces
+            .iter()
+            .filter(|space| {
+                space.implementation.usable()
+                    && self.state.next_visitor_food.get(&space.id) != Some(&u32::MAX)
+            })
+            .map(|space| space.id.clone())
+            .collect()
+    }
+
+    pub(crate) fn place_golden_helmet_marker(
+        &mut self,
+        source: &AbilityReceiptSource,
+        space: &str,
+    ) -> Result<(), RuleError> {
+        let player = source.source.user();
+        if source.card() != CardId::GoldenHelmet
+            || !self.ability_payment_active(player, source)
+            || !self
+                .golden_helmet_spaces(player, source.trigger_event_id)
+                .iter()
+                .any(|id| id == space)
+        {
+            return Err(RuleError::InvalidDecision(
+                "Golden Helmet requires a qualified placement and action space".into(),
+            ));
+        }
+        *self
+            .state
+            .next_visitor_food
+            .entry(space.into())
+            .or_default() += 1;
         Ok(())
     }
 }

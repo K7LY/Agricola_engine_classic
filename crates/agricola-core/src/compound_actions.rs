@@ -210,7 +210,7 @@ impl Game {
                 )))
             || (space == "sow_and_bake" && !self.begin_bake_candidates(player).is_empty())
             || self
-                .wood_worker_food_projection(player, space)
+                .next_visitor_food_projection(player, space)
                 .is_some_and(|projected| projected.has_farm_action(player, space))
     }
     pub(crate) fn compound_choices(&self, player: usize) -> Vec<Command> {

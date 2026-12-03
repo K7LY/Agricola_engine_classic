@@ -1117,6 +1117,7 @@ pub enum AbilityEffect {
     VillageSchoolDiscount,
     ResourceLender,
     WoodWorkerTrade,
+    GoldenHelmetMarker,
     GemHunter,
     RemodelBeforeRenovation,
     CovetousFarmer,
@@ -4395,6 +4396,7 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
         CardId::SunriseAdmirer => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::ResourceLender => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::WoodWorker => (CardKind::Occupation, Inventory::new(), 0, 0),
+        CardId::GoldenHelmet => (CardKind::MinorImprovement, goods(&[(Wood, 2)]), 0, 2),
         CardId::WoodenGable => (CardKind::MinorImprovement, goods(&[(Wood, 2)]), 0, 0),
         CardId::GoldenEarring => (CardKind::MinorImprovement, goods(&[(Grain, 1)]), 0, 0),
         CardId::OxCart => (CardKind::MinorImprovement, goods(&[(Wood, 2)]), 0, 0),
@@ -5995,6 +5997,14 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
             lend.execution = Execution::Optional;
             lend.effect = AbilityEffect::ResourceLender;
             d.abilities.push(lend);
+        }
+        CardId::GoldenHelmet => {
+            d.prerequisite = Prerequisite::RoundAtMost { maximum: 3 };
+            let mut mark = ability(Target::WorkerPlace, Selector::Owner, vec![]);
+            mark.execution = Execution::Optional;
+            mark.limit = Limit::OncePerRound;
+            mark.effect = AbilityEffect::GoldenHelmetMarker;
+            d.abilities.push(mark);
         }
         CardId::WoodWorker => {
             let mut trade = ability(Target::ActionUse, Selector::Owner, vec![]);
@@ -13618,6 +13628,7 @@ pub enum Effect {
     },
     ResourceLender,
     WoodWorkerTrade,
+    GoldenHelmetMarker,
     ReceiveAnimalOrAlternate {
         source: CardId,
         primary: Animal,
@@ -17368,6 +17379,7 @@ pub fn trigger_effect(
             }
         }
         AbilityEffect::ResourceLender => Effect::ResourceLender,
+        AbilityEffect::GoldenHelmetMarker => Effect::GoldenHelmetMarker,
         AbilityEffect::WoodWorkerTrade => {
             if !ctx.cause_is_action
                 || ctx.owner_inventory.get(&Good::Food).copied().unwrap_or(0) == 0

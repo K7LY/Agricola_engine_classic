@@ -1855,7 +1855,7 @@ impl Game {
                     })
             })
             || self
-                .wood_worker_food_projection(player, space)
+                .next_visitor_food_projection(player, space)
                 .is_some_and(|projected| projected.has_card_opportunity_at(player, space))
     }
     pub(crate) fn card_choices_at(&self, player: usize, space: &str) -> Vec<Command> {
