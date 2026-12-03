@@ -199,6 +199,9 @@ pub enum Prerequisite {
     RoundAtMost {
         maximum: u8,
     },
+    RoundAtLeast {
+        minimum: u8,
+    },
     OwnedImprovement {
         one_of: ImprovementGroup,
     },
@@ -1036,6 +1039,7 @@ pub enum CropBonusRule {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum AbilityEffect {
+    PlowPerRemainingHarvest,
     SowVegetablesInPlowedFields,
     ScheduleWine,
     BuyMail,
@@ -4160,6 +4164,7 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
         CardId::Chef => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::WoodenGable => (CardKind::MinorImprovement, goods(&[(Wood, 2)]), 0, 0),
         CardId::GoldenEarring => (CardKind::MinorImprovement, goods(&[(Grain, 1)]), 0, 0),
+        CardId::OxCart => (CardKind::MinorImprovement, goods(&[(Wood, 2)]), 0, 0),
         CardId::SingleSidedPlow => (CardKind::MinorImprovement, goods(&[(Wood, 2)]), 2, 0),
         CardId::ImpossibleCrate => (CardKind::MinorImprovement, goods(&[(Wood, 2)]), 0, 2),
         CardId::BeanBasket => (
@@ -6971,6 +6976,20 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
             }
         }
         CardId::StrawThatchedRoof => d.modifiers.push(Modifier::HouseReedExemption),
+        CardId::OxCart => {
+            d.prerequisite = Prerequisite::RoundAtLeast { minimum: 11 };
+            for (target, selector) in [
+                (Target::CardPlay, Selector::OwnerSourcePlay),
+                (Target::GoodsReceive, Selector::Owner),
+                (Target::GoodsConvert, Selector::Owner),
+            ] {
+                let mut plow = ability(target, selector, vec![]);
+                plow.execution = Execution::Optional;
+                plow.limit = Limit::OncePerSource;
+                plow.effect = AbilityEffect::PlowPerRemainingHarvest;
+                d.abilities.push(plow);
+            }
+        }
         CardId::GoldenEarring => {
             d.prerequisite = Prerequisite::RoundAtMost { maximum: 7 };
             d.modifiers.extend([
@@ -11040,6 +11059,9 @@ pub fn plan_play(
         Prerequisite::RoundAtMost { maximum } if ctx.round > maximum => {
             return Err(CardError::PrerequisiteNotMet);
         }
+        Prerequisite::RoundAtLeast { minimum } if ctx.round < minimum => {
+            return Err(CardError::PrerequisiteNotMet);
+        }
         Prerequisite::OwnedImprovement { one_of }
         | Prerequisite::ReturnOwnedImprovement { one_of } => {
             if !ctx
@@ -11076,6 +11098,7 @@ pub fn plan_play(
         | Prerequisite::TotalAnimals { .. }
         | Prerequisite::HouseMaterial { .. }
         | Prerequisite::RoundAtMost { .. }
+        | Prerequisite::RoundAtLeast { .. }
         | Prerequisite::UnusedFarmCells { .. }
         | Prerequisite::UnbuiltFences { .. }
         | Prerequisite::OwnerFamilyOnFishing => None,
@@ -14445,6 +14468,7 @@ pub enum WorkerActionRepeat {
 
 #[derive(Clone, Default)]
 pub struct TriggerFacts<'a> {
+    pub remaining_full_harvests: u32,
     pub just_plowed_cells: &'a [crate::farm::CellId],
     pub village_school_offer: Option<(Vec<usize>, Vec<Good>, bool)>,
     pub village_school_funds_ability: bool,
@@ -17068,6 +17092,19 @@ pub fn trigger_effect(
             Effect::ChooseReceive {
                 source: id,
                 options,
+            }
+        }
+        AbilityEffect::PlowPerRemainingHarvest => {
+            let maximum_fields = ctx.card_facts.remaining_full_harvests;
+            if maximum_fields == 0 {
+                return Ok(None);
+            }
+            Effect::GrantAction {
+                source: id,
+                action: GrantedAction::Plow {
+                    maximum_fields,
+                    cost: Inventory::new(),
+                },
             }
         }
         AbilityEffect::SowVegetablesInPlowedFields => {

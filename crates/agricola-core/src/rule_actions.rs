@@ -4925,6 +4925,11 @@ impl Game {
                 u32::try_from(self.state.players[owner].workers.len())
                     .expect("a player cannot have more family members than u32"),
                 cards::TriggerFacts {
+                    remaining_full_harvests: if card == CardId::OxCart {
+                        self.remaining_full_harvests()
+                    } else {
+                        0
+                    },
                     just_plowed_cells: if card == CardId::SingleSidedPlow
                         && context.target() == Some(Target::FieldPlow)
                         && context.boundary == Boundary::After
@@ -6058,6 +6063,61 @@ impl Game {
     ) -> Result<(), RuleError> {
         self.enter_timing_source_pass(context, during_claim, SourcePass::Physical, only_binding)
     }
+    fn remaining_full_harvests(&self) -> u32 {
+        let started_harvest = matches!(
+            self.state.phase,
+            Phase::Harvest | Phase::Feeding | Phase::RoundEnd | Phase::GameComplete
+        );
+        (self.state.round..=14)
+            .filter(|&round| {
+                crate::rounds::is_harvest_round(round)
+                    && (round > self.state.round || !started_harvest)
+            })
+            .count() as u32
+    }
+
+    fn ox_cart_first_cattle(
+        &self,
+        source: crate::occupation_sources::RuleSource,
+        context: &TimingContext,
+    ) -> bool {
+        let owner = source.user();
+        if context.actor != Some(owner)
+            || context.boundary != Boundary::After
+            || self.source_uses(source.use_key()) != 0
+            || self.state.players[owner]
+                .inventory
+                .get(&Good::Cattle)
+                .copied()
+                .unwrap_or(0)
+                == 0
+            || self.state.timing_frames.iter().any(|frame| {
+                frame
+                    .bindings
+                    .iter()
+                    .any(|binding| binding.source == source)
+            })
+        {
+            return false;
+        }
+        match context.target() {
+            Some(Target::CardPlay) => context.played_card == Some(CardId::OxCart),
+            Some(Target::GoodsReceive) => context
+                .goods_receipt
+                .as_ref()
+                .is_some_and(|receipt| receipt.goods.get(&Good::Cattle).copied().unwrap_or(0) > 0),
+            Some(Target::GoodsConvert) => {
+                context
+                    .actual_conversion_output
+                    .get(&Good::Cattle)
+                    .copied()
+                    .unwrap_or(0)
+                    > 0
+            }
+            _ => false,
+        }
+    }
+
     fn enter_timing_source_pass(
         &mut self,
         mut context: TimingContext,
@@ -6273,6 +6333,9 @@ impl Game {
                     crate::occupation_sources::RuleSource::Borrowed { .. }
                 ) != (source_pass == SourcePass::Borrowed)
                 {
+                    continue;
+                }
+                if card == CardId::OxCart && !self.ox_cart_first_cattle(source, &context) {
                     continue;
                 }
                 let activation = self
@@ -7092,6 +7155,18 @@ impl Game {
             .timing_frames
             .pop()
             .expect("closing timing frame");
+        // The first qualifying cattle opportunity expires even if the owner
+        // declines or their farm has no place for another field.
+        for binding in frame
+            .bindings
+            .iter()
+            .filter(|binding| binding.card() == CardId::OxCart)
+        {
+            let activation = binding.source.use_key();
+            if self.source_uses(activation) == 0 {
+                self.record_source_use(activation, None)?;
+            }
+        }
         if frame.source_pass == SourcePass::Borrowed {
             self.close_occupation_lease_boundary(&frame.context);
         }
@@ -7325,6 +7400,7 @@ impl Game {
                                     )
                                     .expect("a player cannot have more family members than u32"),
                                     cards::TriggerFacts {
+                                        remaining_full_harvests: 0,
                                         just_plowed_cells: &[],
                                         owner_card_supply_food: 0,
                                         family_took_one_accumulated_building_resource: false,
@@ -23215,6 +23291,98 @@ mod tests {
                 .iter()
                 .all(|event| !matches!(event.result, Some(LifecycleResult::FamilyGrowth { .. })))
         );
+    }
+
+    #[test]
+    fn ox_cart_uses_the_first_owned_cattle_and_counts_only_remaining_full_harvests() {
+        let card = CardId::OxCart;
+        for (already_owned, round, expected_fields) in [(true, 11, 3), (false, 13, 2)] {
+            let mut game = fixture(0, [vec![card], vec![], vec![], vec![], vec![]]);
+            game.state.round = 10;
+            assert!(
+                game.card_choices_for_card_at(0, "starting_player", card)
+                    .is_empty()
+            );
+            game.state.round = round;
+            if already_owned {
+                game.state.players[0].inventory.insert(Good::Cattle, 1);
+            }
+            apply(
+                &mut game,
+                Command::Place {
+                    player: 0,
+                    worker: 0,
+                    space: "starting_player".into(),
+                },
+            );
+            extra_card_play_select(&mut game, card);
+            if !already_owned {
+                finish_retention_take(&mut game);
+                game.state.current_player = Some(0);
+                crate::set_current_round_space_for_test(&mut game, "cattle");
+                game.state
+                    .spaces
+                    .iter_mut()
+                    .find(|space| space.id == "cattle")
+                    .unwrap()
+                    .accumulation
+                    .insert(Good::Cattle, 1);
+                apply(
+                    &mut game,
+                    Command::Place {
+                        player: 0,
+                        worker: 1,
+                        space: "cattle".into(),
+                    },
+                );
+                while game.timing_observation().is_none() && game.state.pending.is_some() {
+                    let command = game.recommend().expect("cattle action continues");
+                    apply(&mut game, command);
+                }
+            }
+            let key = extra_card_play_offer(&mut game, card);
+            let timing = game.timing_observation().unwrap();
+            assert_eq!(
+                timing.operation.target,
+                if already_owned {
+                    "card-play"
+                } else {
+                    "goods-receive"
+                }
+            );
+            assert!(matches!(&timing.choices[0].effect,
+                TimingEffect::GrantAction { action: cards::GrantedAction::Plow { maximum_fields, cost } }
+                if *maximum_fields == expected_fields && cost.is_empty()));
+            if already_owned {
+                apply(&mut game, Command::ChooseEffect { player: 0, key });
+                until(&mut game, |game| {
+                    game.legal_actions()
+                        .iter()
+                        .any(|command| matches!(command, Command::ChooseFarm { .. }))
+                });
+                let plow = game
+                    .legal_actions()
+                    .into_iter()
+                    .find(|command| {
+                        matches!(command,
+                    Command::ChooseFarm { plan: farm::FarmPlan::Plow { cells, .. }, .. }
+                    if cells.len() == expected_fields as usize)
+                    })
+                    .unwrap();
+                apply(&mut game, plow);
+            }
+            finish_retention_take(&mut game);
+            let source = game.state.card_table.rule_source(0, card).unwrap();
+            assert_eq!(game.source_uses(source.use_key()), 1);
+            assert_eq!(
+                game.state.players[0].farm.empty_fields().len(),
+                if already_owned {
+                    expected_fields as usize
+                } else {
+                    0
+                }
+            );
+        }
     }
 
     #[test]

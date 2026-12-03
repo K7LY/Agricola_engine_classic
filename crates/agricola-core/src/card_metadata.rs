@@ -831,7 +831,9 @@ impl CardId {
     pub const ImpossibleCrate: Self = Self(111056);
     pub const SingleSidedPlow: Self = Self(111036);
     pub const GoldenEarring: Self = Self(111034);
-    pub const IMPLEMENTED: [Self; 672] = [
+    pub const OxCart: Self = Self(111040);
+    pub const IMPLEMENTED: [Self; 673] = [
+        Self::OxCart,
         Self::GoldenEarring,
         Self::SingleSidedPlow,
         Self::ImpossibleCrate,
