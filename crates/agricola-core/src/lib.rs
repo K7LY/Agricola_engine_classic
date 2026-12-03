@@ -2,7 +2,7 @@
 //!
 //! This is deliberately not a complete Agricola engine. Unsupported action
 //! branches remain visible and reject execution. The trace exposes extension
-//! points. Ten majors and 861 handcards execute through explicit effects;
+//! points. Ten majors and 884 handcards execute through explicit effects;
 //! the remaining physical cards are dealt but reject unsupported play.
 
 use serde::{Deserialize, Serialize};
@@ -290,6 +290,7 @@ pub enum ImmediateCardOption {
     ReserveStableDeliveries { rounds: Vec<u8> },
     HarvestCropRotatorField { source: CropStackRef },
     RetireFamily { worker: usize },
+    AcceptSpinningMillFood { accept: bool },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
@@ -3660,6 +3661,7 @@ impl Game {
                     pending.action_use.complete(ActionBranch::TravelingPlayers);
                 }
                 self.bank_taken_stone(&mut pending)?;
+                self.route_bielefeld_card_stock(&mut pending)?;
                 self.defer_mail_coach_goods(&mut pending)?;
                 pending.resource_lender_source = self.resource_lender_source(&pending);
                 let next = Self::receive_stage(&mut pending);
@@ -3740,6 +3742,9 @@ impl Game {
             Stage::ActionUseAfter => {
                 self.settle_foie_gras_action(&pending)?;
                 self.claim_deferred_starting_player(&mut pending);
+                if pending.space == "sow_and_bake" {
+                    self.mark_baking_powder_grain(pending.player)?;
+                }
                 if pending.completion.is_work_turn() {
                     Stage::ActionUseEnd
                 } else {
@@ -5191,10 +5196,15 @@ mod cz_jack_permission_tests;
 #[cfg(test)]
 mod cz_hero_tests;
 
+mod baking_powder;
 #[cfg(test)]
 mod beer_museum_tests;
+mod bielefeld_cards;
 #[cfg(test)]
 mod cz_individual_feeding_tests;
+mod home_zoo;
+mod spielwiese;
+mod spinning_mill;
 
 #[cfg(test)]
 mod cz_venus_tests;

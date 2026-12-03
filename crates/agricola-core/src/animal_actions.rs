@@ -115,6 +115,17 @@ impl Game {
         &self,
         player: usize,
     ) -> Vec<crate::farm::AnimalCapacity> {
+        let receipt_event_id = self.state.lifecycle.front()
+            .filter(|step| matches!(step.effect, LifecycleEffect::AwaitHousing { player: owner, .. } if owner == player))
+            .map(|step| step.event.operation.event_id);
+        self.animal_capacities_for_receipt(player, receipt_event_id)
+    }
+
+    fn animal_capacities_for_receipt(
+        &self,
+        player: usize,
+        receipt_event_id: Option<u64>,
+    ) -> Vec<crate::farm::AnimalCapacity> {
         let owned = self
             .state
             .card_table
@@ -123,8 +134,10 @@ impl Game {
             .iter()
             .copied()
             .collect::<Vec<_>>();
-        cards::animal_capacities(&self.state.players[player].farm, &owned)
-            .expect("owned supported cards")
+        let mut capacities = cards::animal_capacities(&self.state.players[player].farm, &owned)
+            .expect("owned supported cards");
+        self.restrict_home_zoo_capacity(player, receipt_event_id, &mut capacities);
+        capacities
     }
 
     pub(crate) fn populate_wild_animals(
@@ -601,6 +614,7 @@ impl Game {
         &mut self,
         player: usize,
         plan: HousingPlan,
+        receipt_event_id: Option<u64>,
     ) -> Result<LifecycleResult, RuleError> {
         if (self.resolving_birth_settlement() || self.early_newborn_budget(player).is_some())
             && plan.released.values().any(|amount| *amount > 0)
@@ -609,7 +623,7 @@ impl Game {
                 "birth settlement must retain every parent and offspring",
             ));
         }
-        let capacities = self.effective_animal_capacities(player);
+        let capacities = self.animal_capacities_for_receipt(player, receipt_event_id);
         let actor = &mut self.state.players[player];
         let validated = validate_housing(&capacities, &actor.inventory, &plan).map_err(invalid)?;
         let before = actor.housing.clone();
@@ -652,11 +666,31 @@ impl Game {
     }
 
     fn breeding_parent_count(&self, player: usize, animal: Good) -> u32 {
-        self.state.players[player]
+        let actor = &self.state.players[player];
+        let nonbreeding_farm_animals = actor
+            .housing
+            .iter()
+            .filter(|placement| {
+                placement.animal.good() == animal
+                    && matches!(
+                        placement.pen,
+                        crate::farm::AnimalPen::NonbreedingFarmCell { .. }
+                    )
+            })
+            .map(|placement| placement.count)
+            .sum();
+        actor
             .inventory
             .get(&animal)
             .copied()
             .unwrap_or(0)
+            .saturating_sub(
+                self.home_zoo_animals(player)
+                    .get(&animal)
+                    .copied()
+                    .unwrap_or(0),
+            )
+            .saturating_sub(nonbreeding_farm_animals)
             .saturating_add(u32::from(
                 animal == Good::Sheep
                     && self

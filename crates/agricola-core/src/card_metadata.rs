@@ -1030,7 +1030,53 @@ impl CardId {
     pub const SchoolDropout: Self = Self(112145);
     pub const Chaplain: Self = Self(112157);
     pub const VirtuousHero: Self = Self(112160);
-    pub const IMPLEMENTED: [Self; 871] = [
+    pub const SparrenCastle: Self = Self(114001);
+    pub const BielefeldCards: Self = Self(114002);
+    pub const BakingPowder: Self = Self(114003);
+    pub const Spielwiese: Self = Self(114004);
+    pub const HomeZoo: Self = Self(114005);
+    pub const Conspiracy: Self = Self(114006);
+    pub const RavensbergerSpinningMill: Self = Self(114007);
+    pub const Custard: Self = Self(114008);
+    pub const Alm: Self = Self(114009);
+    pub const The52ndLatitude: Self = Self(114010);
+    pub const SchlachterChurch: Self = Self(114011);
+    pub const Skybridge: Self = Self(114012);
+    pub const WoodenButtons: Self = Self(114013);
+    pub const LinenWeaver: Self = Self(114014);
+    pub const Vampire: Self = Self(114015);
+    pub const InstituteFounder: Self = Self(114016);
+    pub const WhiteBrazilian: Self = Self(114017);
+    pub const AppleMan: Self = Self(114018);
+    pub const Survivalist: Self = Self(114020);
+    pub const ChiefEditor: Self = Self(114021);
+    pub const ProtestSinger: Self = Self(114022);
+    pub const SystemsTheorist: Self = Self(114023);
+    pub const MemberOfCooperative: Self = Self(114024);
+    pub const IMPLEMENTED: [Self; 894] = [
+        Self::MemberOfCooperative,
+        Self::SystemsTheorist,
+        Self::ProtestSinger,
+        Self::ChiefEditor,
+        Self::Survivalist,
+        Self::AppleMan,
+        Self::WhiteBrazilian,
+        Self::InstituteFounder,
+        Self::Vampire,
+        Self::LinenWeaver,
+        Self::WoodenButtons,
+        Self::Skybridge,
+        Self::SchlachterChurch,
+        Self::The52ndLatitude,
+        Self::Alm,
+        Self::Custard,
+        Self::RavensbergerSpinningMill,
+        Self::Conspiracy,
+        Self::HomeZoo,
+        Self::Spielwiese,
+        Self::BakingPowder,
+        Self::BielefeldCards,
+        Self::SparrenCastle,
         Self::MotherOfTwo,
         Self::GermanByChoice,
         Self::Tinkerer,
@@ -2000,7 +2046,7 @@ mod tests {
         assert_eq!(counts, [(53, 73), (43, 48), (43, 48)]);
         assert_eq!(Deck::ALL_ACTIVE.len(), 18);
         assert_eq!(all_metadata().len(), 1033);
-        assert_eq!(CardId::IMPLEMENTED.len(), 871);
+        assert_eq!(CardId::IMPLEMENTED.len(), 894);
         assert_eq!(CardId::MAJORS.len(), 10);
         assert_eq!(
             CardId::IMPLEMENTED
@@ -2032,6 +2078,7 @@ mod tests {
             (Deck::Nl, 60, 60),
             (Deck::Wa, 30, 30),
             (Deck::Fl, 30, 31),
+            (Deck::Bi, 11, 13),
             (Deck::O, 12, 12),
             (Deck::Cz, 12, 12),
             (Deck::Z, 12, 12),
@@ -2072,16 +2119,16 @@ mod tests {
                 .iter()
                 .filter(|&&id| metadata(id).kind == CardKind::Occupation)
                 .count(),
-            444
+            454
         );
         assert_eq!(
             CardId::IMPLEMENTED
                 .iter()
                 .filter(|&&id| metadata(id).kind == CardKind::MinorImprovement)
                 .count(),
-            417
+            430
         );
-        assert_eq!(CardId::IMPLEMENTED.len() - CardId::MAJORS.len(), 861);
+        assert_eq!(CardId::IMPLEMENTED.len() - CardId::MAJORS.len(), 884);
         for id in CardId::MAJORS {
             assert_eq!(metadata(id).kind, CardKind::MajorImprovement);
         }

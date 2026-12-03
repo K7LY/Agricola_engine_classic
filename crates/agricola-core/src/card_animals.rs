@@ -23,6 +23,9 @@ pub enum CardAnimalHolding {
     HeldStables {
         count: std::num::NonZeroU8,
     },
+    GrainOnImprovements {
+        markers: BTreeMap<CardId, std::num::NonZeroU32>,
+    },
 }
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -51,6 +54,7 @@ pub enum CardAnimalMovement {
         animal: Good,
         amount: u32,
     },
+    RedeemConverted {},
     StoreGoods {
         good: Good,
         amount: u32,
@@ -100,6 +104,31 @@ pub(crate) fn free_converted_ranges(
     free
 }
 impl Game {
+    pub(crate) fn converted_animal_redemption(&self, player: usize) -> Option<u32> {
+        let source = self
+            .state
+            .card_table
+            .rule_source(player, CardId::SchlachterChurch)?;
+        let state = self
+            .state
+            .card_animal_states
+            .iter()
+            .find(|state| state.source == source)?;
+        let CardAnimalHolding::StoredConverted { animals } = &state.holding else {
+            return None;
+        };
+        let amount = animals
+            .values()
+            .copied()
+            .try_fold(0_u32, u32::checked_add)?;
+        let personal = self.state.players[player]
+            .inventory
+            .get(&Good::Food)
+            .copied()
+            .unwrap_or(0);
+        (amount > 0 && personal.checked_add(amount).is_some()).then_some(amount)
+    }
+
     pub(crate) fn queue_follow_up_receipt(
         &mut self,
         player: usize,
@@ -413,6 +442,11 @@ impl Game {
                     .iter()
                     .find(|s| s.source == source.source);
                 let mut animals = match old.map(|s| &s.holding) {
+                    Some(CardAnimalHolding::StoredConverted { animals })
+                        if source.card() == CardId::SchlachterChurch && animals.is_empty() =>
+                    {
+                        return Err(invalid());
+                    }
                     Some(CardAnimalHolding::StoredConverted { animals }) => animals.clone(),
                     None => Inventory::new(),
                     _ => return Err(invalid()),
@@ -429,6 +463,15 @@ impl Game {
                 self.allocate_converted_animals(source, *animal, *amount)?;
                 animals.insert(*animal, total);
                 CardAnimalHolding::StoredConverted { animals }
+            }
+            (
+                CardAnimalMovement::RedeemConverted {},
+                cards::AbilityEffect::RedeemConvertedAnimals,
+            ) if self.converted_animal_redemption(player).is_some() => {
+                // A previously filled but now empty conversion holding marks the spent Church.
+                CardAnimalHolding::StoredConverted {
+                    animals: Inventory::new(),
+                }
             }
             (
                 CardAnimalMovement::StoreGoods { good, amount },

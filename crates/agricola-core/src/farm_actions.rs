@@ -280,6 +280,12 @@ impl Game {
         plan: &FarmPlan,
     ) -> bool {
         match (action.base_action(), plan) {
+            (cards::GrantedAction::WhiteBrazilianStable, FarmPlan::Build { rooms, stables }) => {
+                rooms.is_empty() && matches!(stables.as_slice(), [cell] if self.white_brazilian_stable_sites(player).contains(cell))
+            }
+            (cards::GrantedAction::BuildStablesAtOrdinaryCost, FarmPlan::Build { rooms, stables }) => {
+                rooms.is_empty() && !stables.is_empty() && stables.len() <= self.available_stable_pieces(player, &self.state.players[player].farm, Some(action))
+            }
             (cards::GrantedAction::DevelopFarmCell { cell }, plan) => {
                 let farm = &self.state.players[player].farm;
                 match plan {
@@ -549,6 +555,14 @@ impl Game {
     ) -> Vec<FarmPlan> {
         let actor = &self.state.players[player];
         match action.base_action() {
+            cards::GrantedAction::WhiteBrazilianStable => self
+                .white_brazilian_stable_sites(player)
+                .into_iter()
+                .map(|cell| FarmPlan::Build {
+                    rooms: vec![],
+                    stables: vec![cell],
+                })
+                .collect(),
             cards::GrantedAction::DevelopFarmCell { cell } => [
                 FarmPlan::Plow {
                     source: crate::PlowSource::Ordinary,
@@ -1623,6 +1637,7 @@ impl Game {
                         | cards::GrantedAction::BuildBeeStable
                         | cards::GrantedAction::BuildFoundingFatherStable
                         | cards::GrantedAction::StableDelivery { .. }
+                        | cards::GrantedAction::BuildStablesAtOrdinaryCost
                         | cards::GrantedAction::BuildUpToTwoStables { .. }
                         | cards::GrantedAction::BuildRoom { .. }
                         | cards::GrantedAction::BuildRoomAtOrdinaryCost { .. }
@@ -1815,6 +1830,22 @@ impl Game {
             .count();
         crate::farm::STABLE_PIECE_LIMIT
             .saturating_sub(farm.used_stable_pieces() + held + held_founding_father)
+    }
+
+    pub(crate) fn white_brazilian_stable_sites(&self, player: usize) -> Vec<crate::farm::CellId> {
+        let farm = &self.state.players[player].farm;
+        if self.available_stable_pieces(player, farm, None) == 0 {
+            return vec![];
+        }
+        // The engine stores the initial hut at y=0. The printed top row lies opposite it.
+        let row = (0..5).map(|x| crate::farm::CellId::new(x, 2).expect("valid far row"));
+        let unused = farm.unused_cells();
+        if !row.clone().all(|cell| unused.contains(&cell)) {
+            return vec![];
+        }
+        let stable_cells = farm.legal_stable_cells();
+        row.filter(|cell| matches!(cell.x(), 0 | 4) && stable_cells.contains(cell))
+            .collect()
     }
 
     /// The reservation itself owns held pieces; no parallel stock ledger.
@@ -2981,6 +3012,14 @@ impl Game {
         {
             choices.extend(self.copy_extension_farm_choices_for_stock(player, action, &stock));
         }
+        if granted.is_some_and(|action| {
+            matches!(
+                action.base_action(),
+                cards::GrantedAction::BuildStablesAtOrdinaryCost
+            )
+        }) {
+            choices = self.build_choices(player, &actor.inventory, false, true);
+        }
         let choices: Vec<_> = choices
             .into_iter()
             .filter(|choice| {
@@ -3557,6 +3596,21 @@ impl Game {
         let step = pending.farm_steps[pending.farm_step_index].clone();
         match pending.stage {
             Stage::FarmBoundary | Stage::FarmAfter => {
+                if pending.stage == Stage::FarmAfter
+                    && pending.granted_action == Some(cards::GrantedAction::WhiteBrazilianStable)
+                    && let FarmStep::Operation {
+                        operation, fact, ..
+                    } = &step
+                    && let FarmPlan::Build { stables, .. } = &fact.plan
+                    && let [cell] = stables.as_slice()
+                {
+                    self.queue_white_brazilian_flip(
+                        pending.player,
+                        *cell,
+                        operation,
+                        pending.action_cause(),
+                    )?;
+                }
                 if pending.stage == Stage::FarmAfter
                     && matches!(
                         pending.granted_action,

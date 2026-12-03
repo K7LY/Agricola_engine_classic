@@ -116,6 +116,14 @@ impl EdgeId {
     }
 }
 
+fn room_edge(edge: EdgeId, farm: &[Cell; 15]) -> bool {
+    let cells = edge.cells();
+    cells.len() == 2
+        && cells
+            .iter()
+            .all(|cell| matches!(farm[cell.index()], Cell::Room))
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum HouseMaterial {
@@ -210,6 +218,7 @@ pub enum FarmSiteCard {
     FishPond,
     BackyardWell,
     Bonfire,
+    LatitudeStone,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -280,6 +289,13 @@ pub struct RoomMarker {
     pub room: CellId,
     pub source: crate::occupation_sources::PhysicalRuleSource,
 }
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SkybridgeMarker {
+    edge: EdgeId,
+    source: crate::occupation_sources::PhysicalRuleSource,
+}
 pub(crate) fn room_marker_material(card: crate::cards::CardId) -> Option<Good> {
     match card {
         crate::cards::CardId::Attic => Some(Good::Wood),
@@ -313,6 +329,8 @@ struct FarmState {
     cosmography: Option<CosmographyMarkers>,
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     room_markers: BTreeSet<RoomMarker>,
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    skybridges: BTreeSet<SkybridgeMarker>,
     fences: BTreeSet<EdgeId>,
     shared_wall_source: Option<crate::occupation_sources::RuleSource>,
     incomplete_fences: BTreeSet<EdgeId>,
@@ -512,10 +530,14 @@ pub enum AnimalPen {
     Card { card: crate::cards::CardId },
     FarmCell { cell: CellId },
     CowboyCell { cell: CellId },
+    NonbreedingFarmCell { cell: CellId },
 }
 impl AnimalPen {
     pub(crate) fn is_farm_cell(self) -> bool {
-        matches!(self, Self::FarmCell { .. } | Self::CowboyCell { .. })
+        matches!(
+            self,
+            Self::FarmCell { .. } | Self::CowboyCell { .. } | Self::NonbreedingFarmCell { .. }
+        )
     }
 }
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -768,6 +790,7 @@ impl Farm {
             poppy_fields: BTreeSet::new(),
             cosmography: None,
             room_markers: BTreeSet::new(),
+            skybridges: BTreeSet::new(),
             fences: BTreeSet::new(),
             shared_wall_source: None,
             detached_pastures: vec![],
@@ -1181,6 +1204,39 @@ impl Farm {
     pub fn room_markers(&self) -> &BTreeSet<RoomMarker> {
         &self.0.room_markers
     }
+    pub(crate) fn skybridge_count(
+        &self,
+        source: crate::occupation_sources::PhysicalRuleSource,
+    ) -> u32 {
+        self.0
+            .skybridges
+            .iter()
+            .filter(|marker| marker.source == source)
+            .count() as u32
+    }
+    pub(crate) fn available_skybridge_edges(&self) -> impl Iterator<Item = EdgeId> + '_ {
+        (0..EdgeId::COUNT).map(EdgeId).filter(|&edge| {
+            room_edge(edge, &self.0.cells)
+                && !self.0.skybridges.iter().any(|marker| marker.edge == edge)
+        })
+    }
+    pub(crate) fn place_skybridge(
+        &self,
+        edge: EdgeId,
+        source: crate::occupation_sources::PhysicalRuleSource,
+    ) -> Result<Self, FarmError> {
+        if source.card != crate::CardId::Skybridge
+            || source.validate().is_err()
+            || !self
+                .available_skybridge_edges()
+                .any(|candidate| candidate == edge)
+        {
+            return Err(invalid("Skybridge needs a new shared edge between rooms"));
+        }
+        let mut next = self.clone();
+        next.0.skybridges.insert(SkybridgeMarker { edge, source });
+        Ok(next)
+    }
     pub(crate) fn can_mark_room(&self, room: CellId, card: crate::cards::CardId) -> bool {
         matches!(self.cell(room), Cell::Room)
             && !self
@@ -1368,6 +1424,24 @@ impl Farm {
                 )
             })
             .collect()
+    }
+    pub(crate) fn largest_adjacent_stable_group(&self) -> u32 {
+        let mut remaining = self.stables();
+        let mut largest = 0;
+        while let Some(first) = remaining.pop_first() {
+            let mut group = 1;
+            let mut visit = vec![first];
+            while let Some(cell) = visit.pop() {
+                for neighbor in cell.neighbors() {
+                    if remaining.remove(&neighbor) {
+                        group += 1;
+                        visit.push(neighbor);
+                    }
+                }
+            }
+            largest = largest.max(group);
+        }
+        largest
     }
     pub fn shared_wall_source(&self) -> Option<crate::occupation_sources::RuleSource> {
         self.0.shared_wall_source
@@ -2233,6 +2307,9 @@ impl Farm {
         next.0
             .room_markers
             .retain(|marker| matches!(next.0.cells[marker.room.index()], Cell::Room));
+        next.0
+            .skybridges
+            .retain(|marker| room_edge(marker.edge, &next.0.cells));
         self.validate_poppy_transition(&mut next)?;
         Ok((next, cost))
     }
@@ -2620,6 +2697,15 @@ impl Farm {
                 || !marks.insert((marker.room, marker.source.card))
         }) {
             return Err(FarmError::InvalidState("invalid room marker".into()));
+        }
+        let mut bridge_edges = BTreeSet::new();
+        if self.0.skybridges.iter().any(|marker| {
+            marker.source.card != crate::CardId::Skybridge
+                || marker.source.validate().is_err()
+                || !bridge_edges.insert(marker.edge)
+                || !room_edge(marker.edge, &self.0.cells)
+        }) {
+            return Err(FarmError::InvalidState("invalid Skybridge marker".into()));
         }
         let mut sites = BTreeSet::new();
         for (&cell, marker) in &self.0.purpose_markers {

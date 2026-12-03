@@ -69,6 +69,7 @@ impl CardCost {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ImprovementGroup {
+    CookingImprovement,
     Fireplace,
     Oven,
     Well,
@@ -106,12 +107,18 @@ impl ImprovementGroup {
                 Self::Oven.contains(card) || Self::CookingHearth.contains(card)
             }
             Self::CookingHearth => Self::COOKING_HEARTHS.contains(&card),
+            Self::CookingImprovement => {
+                metadata(card).kind != CardKind::Occupation && has_pan_icon(card)
+            }
         }
     }
 }
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Prerequisite {
+    OwnedBielefeldCard,
+    RightNeighborUsedAccumulation,
+    UnusedTopFarmRowWithAvailableStable,
     OccupationsAndBakingImprovement {
         occupations: u32,
     },
@@ -160,6 +167,9 @@ pub enum Prerequisite {
         maximum: u32,
     },
     VacantFamilyRoom,
+    MinimumVacantFamilyRooms {
+        minimum: u32,
+    },
     OtherPlayerOccupationsBelow {
         maximum_exclusive: u32,
     },
@@ -442,6 +452,7 @@ pub enum Condition {
     FamilyGrowthFromActionSpace,
     FamilyGrowthAction,
     OwnerLastPersonPlacement,
+    PersonUsedActionSpace,
     OwnerFinalPlacementAction,
     OwnerFinalMovementAction,
     LoveGardenGrowth,
@@ -713,6 +724,7 @@ pub enum Duration {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Quantity {
+    ByOwnedBielefeldCardPairs,
     BySourceStock,
     ByOccupiedFishingNeighborhood,
     TakeMinimumShortfall {
@@ -787,6 +799,8 @@ pub enum Quantity {
         per_count: u32,
     },
     ByHarvestOrdinal,
+    ByRemainingFullHarvests,
+    BySkybridges,
     ByFarmCount {
         fact: FarmCountFact,
         thresholds: [QuantityThreshold; 4],
@@ -971,6 +985,8 @@ impl Quantity {
             Self::ByFarmCountTimes { fact, per_count } => {
                 ctx.owner_farm.count(fact).saturating_mul(per_count)
             }
+            Self::ByRemainingFullHarvests => ctx.card_facts.remaining_full_harvests,
+            Self::BySkybridges => ctx.card_facts.skybridges,
             Self::ByHarvestOrdinal => match ctx.round {
                 4 => 1,
                 7 => 2,
@@ -1007,6 +1023,9 @@ impl Quantity {
                         .checked_div(cattle_per)
                         .unwrap_or(0),
                 ),
+            Self::ByOwnedBielefeldCardPairs => {
+                ctx.owner_farm.owned_bielefeld_cards.unwrap_or(0) / 2
+            }
             Self::ByOwnedMajorPrintedPoints { minimum } => ctx
                 .card_facts
                 .owner_cards
@@ -1116,6 +1135,10 @@ pub enum StorehouseOperation {
     Seed,
     Replenish,
     Withdraw,
+    AccumulateWood,
+    AccumulateStone,
+    WithdrawForRenovation,
+    PayCooperativeGrowth,
 }
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -1269,6 +1292,10 @@ pub enum AbilityEffect {
     AwardPoints {
         points: u32,
     },
+    AwardPointsBySourceUses {
+        first: u32,
+        later: u32,
+    },
     PayPlayerFoodForPoints {
         payer: FoodPointsPayer,
         food: u32,
@@ -1362,6 +1389,7 @@ pub enum AbilityEffect {
     StoreConvertedAnimals {
         animal: Good,
     },
+    RedeemConvertedAnimals,
     GrowFamilyAfterRoomBuild,
     AdoptNewborns,
     StoreSheepConversionFood,
@@ -1385,6 +1413,7 @@ pub enum AbilityEffect {
     DiscardMinorForBuildingMaterial,
     ExchangeMinorForOccupation,
     RepeatWorkerAction,
+    ReceiveLastNeighborAccumulation,
     AdvanceActionStone,
     SettleActionAdvance,
     RetainTravelingFoodForMaterials,
@@ -1530,6 +1559,8 @@ pub enum GrantedAction {
     BuildStable {
         cost: Inventory,
     },
+    WhiteBrazilianStable,
+    BuildStablesAtOrdinaryCost,
     StableDelivery {
         cost: Inventory,
     },
@@ -1773,7 +1804,8 @@ impl GrantedAction {
         match self.base_action() {
             Self::BuildBeeStable
             | Self::BuildFoundingFatherStable
-            | Self::DevelopFarmCell { .. } => Some(&FREE),
+            | Self::DevelopFarmCell { .. }
+            | Self::WhiteBrazilianStable => Some(&FREE),
             Self::Plow { cost, .. }
             | Self::PlowOneOf { cost, .. }
             | Self::BuildStable { cost }
@@ -1907,6 +1939,9 @@ pub enum EndScoreRule {
         points: u32,
     },
     FieldsWithOneNeighbor,
+    EmptyFieldsAdjacentToSite {
+        site: crate::farm::FarmSiteCard,
+    },
     GovernorGeneral,
     UnusedRectangle,
     EmptyHomeRooms,
@@ -1925,6 +1960,8 @@ pub enum EndScoreRule {
     },
     SheepAndBoarPairsWithAllAnimals,
     RoomMarkers,
+    Skybridges,
+    LargestAdjacentStableGroup,
     OwnedCardBonus {
         any_of: &'static [CardId],
         points: u32,
@@ -2052,6 +2089,10 @@ pub enum EndScoreRule {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum EndScoreProviderRule {
+    PlayedDeckThresholds {
+        deck: Deck,
+        thresholds: [u32; 3],
+    },
     Most {
         category: EndScoreComparison,
         points: u32,
@@ -2256,6 +2297,7 @@ pub enum Modifier {
     },
     FeedAllButTwoAtOne,
     FryCookFeeding,
+    FeedFourthAndFifthFamilyAtOne,
     ReduceBeggingWhenFoodExhausted {
         amount: u32,
     },
@@ -2352,6 +2394,7 @@ pub enum CardAnimalPenRule {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum FarmCellAnimalPenRule {
+    UnusedOneAnimalNoBreeding,
     EmptyHouseAdjacentFields {
         capacity: u32,
     },
@@ -2441,6 +2484,17 @@ pub fn animal_capacities(
                 }
                 Modifier::FarmCellAnimalPen { rule } => {
                     let (cells, species_capacities, constraint) = match rule {
+                        FarmCellAnimalPenRule::UnusedOneAnimalNoBreeding => {
+                            capacities.extend(farm.empty_cells().into_iter().map(|cell| {
+                                AnimalCapacity {
+                                    pen: AnimalPen::NonbreedingFarmCell { cell },
+                                    capacities: [1; 3],
+                                    constraint: None,
+                                    sharing: AnimalSharing::SingleSpecies,
+                                }
+                            }));
+                            continue;
+                        }
                         FarmCellAnimalPenRule::EmptyHouseAdjacentFields { capacity } => {
                             (empty_house_adjacent_fields(farm), [capacity; 3], None)
                         }
@@ -3740,11 +3794,14 @@ pub fn quote_cost(
 
 /// Adult food before allocating individual discounts and alternate payments.
 pub fn feeding_food_required(mature: u32, newborns: u32, modifiers: &[Modifier]) -> u32 {
-    let mature_food = if modifiers.contains(&Modifier::FeedAllButTwoAtOne) {
-        2 * mature.min(2) + mature.saturating_sub(2)
+    let full_price = if modifiers.contains(&Modifier::FeedAllButTwoAtOne) {
+        mature.min(2)
+    } else if modifiers.contains(&Modifier::FeedFourthAndFifthFamilyAtOne) {
+        mature - mature.saturating_sub(3).min(2)
     } else {
-        2 * mature
+        mature
     };
+    let mature_food = mature + full_price;
     let mature_food = if modifiers.contains(&Modifier::FryCookFeeding) {
         mature_food - mature.min(2) + mature.saturating_sub(2)
     } else {
@@ -4087,6 +4144,49 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
         CardId::StuckCart => (CardKind::MinorImprovement, goods(&[(Food, 2)]), 0, 0),
         CardId::JeannekePis => (CardKind::MinorImprovement, goods(&[(Stone, 1)]), 0, 1),
         CardId::LoversTryst => (CardKind::MinorImprovement, Inventory::new(), 0, 0),
+        CardId::BielefeldCards => (CardKind::MinorImprovement, Inventory::new(), 0, 5),
+        CardId::BakingPowder => (CardKind::MinorImprovement, Inventory::new(), 0, 0),
+        CardId::Spielwiese => (CardKind::MinorImprovement, goods(&[(Food, 1)]), 0, 0),
+        CardId::Conspiracy => (CardKind::MinorImprovement, Inventory::new(), 0, 0),
+        CardId::Custard => (CardKind::MinorImprovement, Inventory::new(), 0, 0),
+        CardId::Alm => (CardKind::MinorImprovement, goods(&[(Sheep, 1)]), 0, 1),
+        CardId::Skybridge => (CardKind::MinorImprovement, Inventory::new(), 0, 0),
+        CardId::WoodenButtons => (CardKind::MinorImprovement, goods(&[(Wood, 1)]), 0, 0),
+        CardId::LinenWeaver => (CardKind::Occupation, Inventory::new(), 0, 0),
+        CardId::Vampire => (CardKind::Occupation, Inventory::new(), 0, 0),
+        CardId::InstituteFounder => (CardKind::Occupation, Inventory::new(), 0, 0),
+        CardId::WhiteBrazilian => (CardKind::Occupation, Inventory::new(), 0, 0),
+        CardId::AppleMan => (CardKind::Occupation, Inventory::new(), 0, 0),
+        CardId::Survivalist => (CardKind::Occupation, Inventory::new(), 0, 0),
+        CardId::ChiefEditor => (CardKind::Occupation, Inventory::new(), 0, 0),
+        CardId::ProtestSinger => (CardKind::Occupation, Inventory::new(), 0, 0),
+        CardId::SystemsTheorist => (CardKind::Occupation, Inventory::new(), 0, 0),
+        CardId::MemberOfCooperative => (CardKind::Occupation, Inventory::new(), 0, 0),
+        CardId::SchlachterChurch => (
+            CardKind::MinorImprovement,
+            goods(&[(Wood, 1), (Clay, 1), (Stone, 1)]),
+            0,
+            1,
+        ),
+        CardId::The52ndLatitude => (
+            CardKind::MinorImprovement,
+            goods(&[(Wood, 1), (Stone, 1)]),
+            0,
+            0,
+        ),
+        CardId::RavensbergerSpinningMill => (CardKind::MinorImprovement, Inventory::new(), 0, 0),
+        CardId::HomeZoo => (
+            CardKind::MinorImprovement,
+            goods(&[(Wood, 1), (Clay, 1)]),
+            0,
+            1,
+        ),
+        CardId::SparrenCastle => (
+            CardKind::MinorImprovement,
+            goods(&[(Wood, 1), (Clay, 1), (Stone, 2)]),
+            0,
+            2,
+        ),
         CardId::LoveGarden => (CardKind::MinorImprovement, goods(&[(Food, 2)]), 0, 0),
         CardId::LionsMound => (CardKind::MinorImprovement, goods(&[(Clay, 5)]), 0, 1),
         CardId::CornMaze => (CardKind::MinorImprovement, goods(&[(Food, 2)]), 0, 0),
@@ -5536,6 +5636,7 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
                 | CardId::CarriageTrip
                 | CardId::StuckCart
                 | CardId::LoversTryst
+                | CardId::Spielwiese
                 | CardId::PoppyField
                 | CardId::NoSonOfMan
                 | CardId::GreyMatter
@@ -12369,6 +12470,287 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
         | CardId::Towhead
         | CardId::JeannekePis => {}
         CardId::LoversTryst => d.prerequisite = Prerequisite::Occupations { minimum: 2 },
+        CardId::BielefeldCards => d.prerequisite = Prerequisite::NoOccupations,
+        CardId::Spielwiese => d.prerequisite = Prerequisite::AtMostOccupations { maximum: 1 },
+        CardId::WoodenButtons => {
+            d.prerequisite = Prerequisite::MinimumVacantFamilyRooms { minimum: 2 };
+            d.play_disposition = PlayDisposition::PassLeft;
+        }
+        CardId::LinenWeaver => d.modifiers.push(Modifier::CostReduction {
+            rule: CostReduction {
+                scope: CostReductionScope::AnyImprovement,
+                good: Wood,
+                amount: 1,
+            },
+        }),
+        CardId::Vampire => {
+            d.prerequisite = Prerequisite::RightNeighborUsedAccumulation;
+            let mut copy = ability(Target::CardPlay, Selector::OwnerSourcePlay, vec![]);
+            copy.effect = AbilityEffect::ReceiveLastNeighborAccumulation;
+            d.abilities.push(copy);
+        }
+        CardId::InstituteFounder => {
+            d.modifiers.push(Modifier::FeedFourthAndFifthFamilyAtOne);
+            let mut exchange = ability(Target::CardPlay, Selector::OwnerSourcePlay, vec![]);
+            exchange.execution = Execution::Optional;
+            exchange.effect = AbilityEffect::PayThenReceive {
+                cost: goods(&[(Food, 1)]),
+                gains: vec![gain(Grain, 1)],
+            };
+            d.abilities.push(exchange);
+        }
+        CardId::WhiteBrazilian => {
+            d.prerequisite = Prerequisite::UnusedTopFarmRowWithAvailableStable
+        }
+        CardId::AppleMan => {
+            let mut work = ability(Target::ReturnHome, Selector::Owner, vec![]);
+            work.trigger.boundary = Boundary::End;
+            work.execution = Execution::Optional;
+            work.limit = Limit::OncePerRound;
+            work.effect = AbilityEffect::ChooseGrantAction {
+                actions: [
+                    GrantedAction::Plow {
+                        maximum_fields: 1,
+                        cost: Inventory::new(),
+                    },
+                    GrantedAction::Fence,
+                    GrantedAction::BuildStablesAtOrdinaryCost,
+                ]
+                .into_iter()
+                .map(|action| GrantedAction::AfterPayingSupply {
+                    payment: goods(&[(Vegetable, 1)]),
+                    action: Box::new(action),
+                })
+                .collect(),
+            };
+            d.abilities.push(work);
+        }
+        CardId::Survivalist => d.conversions.extend(
+            [Wood, Clay, Reed, Stone]
+                .into_iter()
+                .map(|material| recipe(material, 2, Target::HarvestFeeding, Some(1))),
+        ),
+        CardId::ChiefEditor => {
+            let mut points = ability(
+                Target::ActionUse,
+                Selector::OwnerActionSpace { space: "fishing" },
+                vec![],
+            );
+            points.condition = Condition::PersonUsedActionSpace;
+            points.limit = Limit::TimesPerSource { maximum: u32::MAX };
+            points.effect = AbilityEffect::AwardPointsBySourceUses { first: 2, later: 1 };
+            d.abilities.push(points);
+        }
+        CardId::ProtestSinger => d.modifiers.push(Modifier::FarmCellAnimalPen {
+            rule: FarmCellAnimalPenRule::UnusedOneAnimalNoBreeding,
+        }),
+        CardId::SystemsTheorist => {
+            let mut reward = ability(Target::StableBuild, Selector::Owner, vec![gain(Food, 1)]);
+            reward.condition = Condition::ActualStablesBuiltAtLeast { amount: 1 };
+            d.abilities.push(reward);
+            d.modifiers.push(Modifier::EndScore {
+                rule: EndScoreRule::LargestAdjacentStableGroup,
+            });
+        }
+        CardId::MemberOfCooperative => {
+            let mut store = ability(Target::FamilyGrowth, Selector::OtherPlayer, vec![]);
+            store.condition = Condition::FamilyGrowthAction;
+            store.execution = Execution::Optional;
+            store.effect = AbilityEffect::StoreSupplyGood {
+                good: Food,
+                amount: std::num::NonZeroU32::MIN,
+            };
+            d.abilities.push(store);
+
+            let mut pay = ability(Target::Game, Selector::Owner, vec![]);
+            pay.trigger.boundary = Boundary::During;
+            pay.execution = Execution::Optional;
+            pay.limit = Limit::OncePerSource;
+            pay.effect = AbilityEffect::StorehouseStock {
+                operation: StorehouseOperation::PayCooperativeGrowth,
+            };
+            d.abilities.push(pay);
+        }
+        CardId::Alm => {
+            d.modifiers.push(Modifier::CardAnimalPen {
+                rule: CardAnimalPenRule::SingleSpecies {
+                    animal: Animal::Cattle,
+                    capacity: u32::MAX,
+                },
+            });
+            let mut exchange = ability(Target::CardPlay, Selector::OwnerSourcePlay, vec![]);
+            exchange.execution = Execution::Optional;
+            exchange.effect = AbilityEffect::FarmCardAction {
+                action: crate::z_animal_fences::FarmCardAction::ReturnAlmStable,
+            };
+            d.abilities.push(exchange);
+        }
+        CardId::Skybridge => {
+            d.prerequisite = Prerequisite::HouseMaterial {
+                material: HouseMaterial::Stone,
+            };
+            let mut place = ability(Target::CardPlay, Selector::OwnerSourcePlay, vec![]);
+            place.execution = Execution::Optional;
+            place.effect = AbilityEffect::FarmCardAction {
+                action: crate::z_animal_fences::FarmCardAction::PlaceSkybridge,
+            };
+            d.abilities.push(place);
+            let mut grain = ability(
+                Target::HarvestFeeding,
+                Selector::Owner,
+                vec![Gain {
+                    good: Grain,
+                    quantity: Quantity::BySkybridges,
+                }],
+            );
+            grain.trigger.boundary = Boundary::Start;
+            d.abilities.push(grain);
+            d.modifiers.push(Modifier::EndScore {
+                rule: EndScoreRule::Skybridges,
+            });
+        }
+        CardId::SchlachterChurch => {
+            d.prerequisite = Prerequisite::AnimalSpecies { minimum: 2 };
+            for animal in [Sheep, Boar, Cattle] {
+                let mut store = ability(
+                    Target::GoodsConvert,
+                    Selector::OtherPlayerAnimalToFoodConversion,
+                    vec![],
+                );
+                store.effect = AbilityEffect::StoreConvertedAnimals { animal };
+                d.abilities.push(store);
+            }
+            let mut redeem = ability(Target::Game, Selector::Owner, vec![]);
+            redeem.trigger.boundary = Boundary::During;
+            redeem.execution = Execution::Optional;
+            redeem.effect = AbilityEffect::RedeemConvertedAnimals;
+            d.abilities.push(redeem);
+        }
+        CardId::The52ndLatitude => {
+            d.prerequisite = Prerequisite::MinimumUnusedFarmCells { minimum: 1 };
+            let mut place = ability(Target::CardPlay, Selector::OwnerSourcePlay, vec![]);
+            place.effect = AbilityEffect::FarmCardAction {
+                action: crate::z_animal_fences::FarmCardAction::PlaceLatitudeStone,
+            };
+            d.abilities.push(place);
+            d.modifiers.push(Modifier::EndScore {
+                rule: EndScoreRule::EmptyFieldsAdjacentToSite {
+                    site: crate::farm::FarmSiteCard::LatitudeStone,
+                },
+            });
+        }
+        CardId::Custard => {
+            d.prerequisite = Prerequisite::OwnedImprovement {
+                one_of: ImprovementGroup::CookingImprovement,
+            };
+            d.abilities.push(ability(
+                Target::CardPlay,
+                Selector::OwnerSourcePlay,
+                vec![Gain {
+                    good: Food,
+                    quantity: Quantity::ByRemainingFullHarvests,
+                }],
+            ));
+            let mut retain = ability(
+                Target::GoodsTake,
+                Selector::OwnerTakeFromActionSpace { good: Stone },
+                vec![],
+            );
+            retain.trigger.boundary = Boundary::Before;
+            retain.condition = Condition::FromAccumulationSpace;
+            retain.effect = AbilityEffect::LeaveGoodsOnActionSpace {
+                left: goods(&[(Stone, 1)]),
+                reward: Inventory::new(),
+            };
+            d.abilities.push(retain);
+        }
+        CardId::RavensbergerSpinningMill => {
+            d.prerequisite = Prerequisite::InventoryGood {
+                good: Sheep,
+                minimum: 1,
+            };
+            for good in [Wood, Clay, Reed, Stone] {
+                let mut reward = ability(Target::CardPlay, Selector::OwnerSourcePlay, vec![]);
+                reward.execution = Execution::Optional;
+                reward.effect = AbilityEffect::PayForPointsWithGoods {
+                    costs: vec![goods(&[(good, 1)])],
+                    points: 1,
+                    other_receipt: Inventory::new(),
+                };
+                d.abilities.push(reward);
+            }
+        }
+        CardId::Conspiracy => {
+            d.prerequisite = Prerequisite::OwnedBielefeldCard;
+            let mut food = ability(
+                Target::HarvestField,
+                Selector::Owner,
+                vec![Gain {
+                    good: Food,
+                    quantity: Quantity::ByOwnedBielefeldCardPairs,
+                }],
+            );
+            food.trigger.boundary = Boundary::Start;
+            food.limit = Limit::OncePerFullHarvest;
+            d.abilities.push(food);
+            d.modifiers.push(Modifier::EndScoreProvider {
+                rule: EndScoreProviderRule::PlayedDeckThresholds {
+                    deck: Deck::Bi,
+                    thresholds: [1, 3, 5],
+                },
+            });
+        }
+        CardId::HomeZoo => {
+            d.modifiers.push(Modifier::CardAnimalPen {
+                rule: CardAnimalPenRule::SpeciesSeparated {
+                    capacity_per_species: 1,
+                },
+            });
+            for target in [
+                Target::HarvestField,
+                Target::HarvestFeeding,
+                Target::HarvestBreeding,
+            ] {
+                for animal in [Sheep, Boar, Cattle] {
+                    let mut trade = ability(target, Selector::Owner, vec![]);
+                    trade.trigger.boundary = Boundary::Start;
+                    trade.condition = Condition::RoundIn { rounds: vec![14] };
+                    trade.execution = Execution::Optional;
+                    trade.limit = Limit::OncePerFullHarvest;
+                    trade.effect = AbilityEffect::PayForPointsWithGoods {
+                        costs: vec![goods(&[(animal, 1)])],
+                        points: 1,
+                        other_receipt: Inventory::new(),
+                    };
+                    d.abilities.push(trade);
+                }
+            }
+        }
+        CardId::BakingPowder => {
+            d.prerequisite = Prerequisite::OccupationsAndBakingImprovement { occupations: 0 }
+        }
+        CardId::SparrenCastle => {
+            d.prerequisite = Prerequisite::Occupations { minimum: 2 };
+            for operation in [
+                StorehouseOperation::AccumulateWood,
+                StorehouseOperation::AccumulateStone,
+            ] {
+                let mut deposit = ability(Target::ActionUse, Selector::AnyPlayer, vec![]);
+                deposit.effect = AbilityEffect::StorehouseStock { operation };
+                d.abilities.push(deposit);
+            }
+            for space in ["renovate_then_improvement", "renovate_then_fences"] {
+                let mut withdraw = ability(
+                    Target::WorkerPlace,
+                    Selector::OwnerActionSpace { space },
+                    vec![],
+                );
+                withdraw.effect = AbilityEffect::StorehouseStock {
+                    operation: StorehouseOperation::WithdrawForRenovation,
+                };
+                d.abilities.push(withdraw);
+            }
+        }
         CardId::JackOfAllTrades => {
             for (target, boundary) in [
                 (Target::Game, Boundary::During),
@@ -13224,6 +13606,14 @@ pub struct FarmFacts {
     pub extra_person_placement_possible: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub placed_family_members: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub owned_bielefeld_cards: Option<u32>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub linen_weaver_original_holder: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub vampire_right_accumulation: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub white_brazilian_stable_available: bool,
     pub remodeling_possible: Option<bool>,
     pub built_stables: u32,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -13282,6 +13672,10 @@ impl Default for FarmFacts {
             pig_wallow_possible: false,
             extra_person_placement_possible: false,
             placed_family_members: None,
+            owned_bielefeld_cards: None,
+            linen_weaver_original_holder: false,
+            vampire_right_accumulation: false,
+            white_brazilian_stable_available: false,
             remodeling_possible: None,
             built_stables: 0,
             has_bee_stable: false,
@@ -13598,6 +13992,24 @@ pub fn plan_play(
         ))
         .ok_or(CardError::QuantityOverflow)?;
     let required_return = match d.prerequisite {
+        Prerequisite::UnusedTopFarmRowWithAvailableStable => {
+            if !ctx.farm.white_brazilian_stable_available {
+                return Err(CardError::PrerequisiteNotMet);
+            }
+            None
+        }
+        Prerequisite::RightNeighborUsedAccumulation => {
+            if !ctx.farm.vampire_right_accumulation {
+                return Err(CardError::PrerequisiteNotMet);
+            }
+            None
+        }
+        Prerequisite::OwnedBielefeldCard => {
+            if ctx.farm.owned_bielefeld_cards.unwrap_or(0) == 0 {
+                return Err(CardError::PrerequisiteNotMet);
+            }
+            None
+        }
         Prerequisite::ReturnOwnedImprovements { count } => {
             if ctx
                 .owned_cards
@@ -13657,6 +14069,12 @@ pub fn plan_play(
         Prerequisite::VacantFamilyRoom if ctx.farm.vacant_family_rooms == 0 => {
             return Err(CardError::PrerequisiteNotMet);
         }
+        Prerequisite::MinimumVacantFamilyRooms { minimum }
+            if ctx.farm.vacant_family_rooms < minimum =>
+        {
+            return Err(CardError::PrerequisiteNotMet);
+        }
+        Prerequisite::MinimumVacantFamilyRooms { .. } => None,
         Prerequisite::VacantFamilyRoom => None,
         Prerequisite::None => None,
         Prerequisite::NoInventoryGood { .. }
@@ -14106,6 +14524,14 @@ pub fn plan_play(
             CostOperation::Improvement { card: id },
             ctx.owned_cards,
         )?;
+        if ctx.farm.linen_weaver_original_holder && ctx.owned_cards.contains(&CardId::LinenWeaver) {
+            for material in [Good::Clay, Good::Reed, Good::Stone] {
+                if let Some(amount) = pay.get_mut(&material) {
+                    *amount = amount.saturating_sub(1);
+                }
+            }
+            pay.retain(|_, amount| *amount > 0);
+        }
         if ctx.owned_cards.contains(&CardId::StoneBank)
             && let Some(stone) = pay.get_mut(&Good::Stone)
         {
@@ -14779,6 +15205,20 @@ fn end_score_points(
                         .contains(&(source, marker.source.activation_event_id))
             })
             .count() as u32,
+        EndScoreRule::Skybridges => owner
+            .played_cards
+            .iter()
+            .filter(|&&(card, _)| card == source)
+            .map(|&(_, activation_event_id)| {
+                owner
+                    .farm
+                    .skybridge_count(crate::occupation_sources::PhysicalRuleSource {
+                        card: source,
+                        owner: player,
+                        activation_event_id,
+                    })
+            })
+            .sum(),
         EndScoreRule::SheepAndBoarPairsWithAllAnimals => {
             if missing_animal_count(ctx, player) == 0 {
                 u32::from(animal_count(owner.inventory, Animal::Sheep) >= 2)
@@ -14858,7 +15298,8 @@ fn end_score_points(
                                 AnimalPen::House {} => owner.farm.room_material(cell).is_some(),
                                 AnimalPen::UnfencedStable { cell: at }
                                 | AnimalPen::FarmCell { cell: at }
-                                | AnimalPen::CowboyCell { cell: at } => at == cell,
+                                | AnimalPen::CowboyCell { cell: at }
+                                | AnimalPen::NonbreedingFarmCell { cell: at } => at == cell,
                                 AnimalPen::Pasture { anchor } => pastures.iter().any(|pasture| {
                                     pasture.anchor() == anchor && pasture.cells.contains(&cell)
                                 }),
@@ -15058,6 +15499,17 @@ fn end_score_points(
             HouseMaterial::Clay => *clay,
             HouseMaterial::Stone => *stone,
         },
+        EndScoreRule::EmptyFieldsAdjacentToSite { site } => {
+            owner.farm.card_site(*site).map_or(0, |cell| {
+                let neighbors = cell.neighbors();
+                owner
+                    .farm
+                    .empty_fields()
+                    .into_iter()
+                    .filter(|field| neighbors.contains(field))
+                    .count() as u32
+            })
+        }
         EndScoreRule::FieldsWithOneNeighbor => {
             let fields = owner.farm.fields();
             let endpoints = fields
@@ -15111,6 +15563,9 @@ fn end_score_points(
         EndScoreRule::UnfencedStablePoints => owner.farm.unfenced_stable_count(),
         EndScoreRule::StableCountThresholds { thresholds } => {
             threshold_points(owner.farm.stables().len() as u32, thresholds)
+        }
+        EndScoreRule::LargestAdjacentStableGroup => {
+            owner.farm.largest_adjacent_stable_group().saturating_sub(1)
         }
         EndScoreRule::MostOfEveryAnimal {
             points_by_player_count,
@@ -15359,6 +15814,12 @@ fn has_negative_score_category(
     negative_farm_category || negative_animal_category || base.begging < 0
 }
 
+pub(crate) fn count_deck_cards(cards: impl Iterator<Item = CardId>, deck: Deck) -> u32 {
+    cards
+        .filter(|&card| metadata(card).deck == Some(deck))
+        .count() as u32
+}
+
 fn end_score_provider_points(
     rule: EndScoreProviderRule,
     ctx: &ScoreContext<'_>,
@@ -15371,6 +15832,7 @@ fn end_score_provider_points(
         .get(player)
         .ok_or(CardError::InvalidScoreContext)?;
     let qualifies = match rule {
+        EndScoreProviderRule::PlayedDeckThresholds { .. } => true,
         EndScoreProviderRule::Most { category, .. } => {
             let value = |candidate: &ScorePlayerContext<'_>| match category {
                 EndScoreComparison::Grain => [
@@ -15436,6 +15898,13 @@ fn end_score_provider_points(
         }
     };
     let points = match rule {
+        EndScoreProviderRule::PlayedDeckThresholds { deck, thresholds } => {
+            let count = count_deck_cards(owner.played_cards.iter().map(|&(id, _)| id), deck);
+            thresholds
+                .into_iter()
+                .filter(|&threshold| count >= threshold)
+                .count() as u32
+        }
         EndScoreProviderRule::Most { points, .. }
         | EndScoreProviderRule::FewestFamily { points }
         | EndScoreProviderRule::FewestPlayedCards { points }
@@ -15642,6 +16111,7 @@ pub fn evaluate_end_score(
                 | Modifier::FreeAdditionalFences { .. }
                 | Modifier::FeedAllButTwoAtOne
                 | Modifier::FryCookFeeding
+                | Modifier::FeedFourthAndFifthFamilyAtOne
                 | Modifier::ReduceBeggingWhenFoodExhausted { .. }
                 | Modifier::HouseReedExemption
                 | Modifier::ReplaceOriginalImprovementOpportunity
@@ -15963,6 +16433,8 @@ pub enum Effect {
     },
     RemovePlayingFamily,
     DrawGovernorOccupations,
+    DrawSpielwieseOccupations,
+    OfferSpinningMillFood,
     DrawFieldMessengerCell,
     BeggingLetterExchange,
     PlaceFrankiStones,
@@ -16163,6 +16635,7 @@ pub enum Effect {
         animal: Good,
         maximum: u32,
     },
+    RedeemConvertedAnimals,
     GrowFamily {
         source: CardId,
         maximum: u32,
@@ -16602,6 +17075,12 @@ pub fn on_play_with_facts(
     if id == CardId::Governor {
         return Ok(vec![Effect::DrawGovernorOccupations]);
     }
+    if id == CardId::Spielwiese {
+        return Ok(vec![Effect::DrawSpielwieseOccupations]);
+    }
+    if id == CardId::RavensbergerSpinningMill {
+        return Ok(vec![Effect::OfferSpinningMillFood]);
+    }
     if id == CardId::Hero {
         return Ok(vec![Effect::Receive {
             source: id,
@@ -16852,6 +17331,23 @@ pub fn on_play_with_facts(
         return Ok(vec![Effect::CreateRoomResidentGuest {
             source: id,
             round: round + 1,
+        }]);
+    }
+    if id == CardId::WoodenButtons {
+        return Ok(vec![
+            Effect::CreateGuest {
+                source: id,
+                round,
+                timing: crate::worker_availability::GuestPlacementTiming::Ordinary,
+            };
+            facts.farm.vacant_family_rooms as usize
+        ]);
+    }
+    if id == CardId::WhiteBrazilian {
+        return Ok(vec![Effect::ImmediateAction {
+            source: id,
+            action: GrantedAction::WhiteBrazilianStable,
+            optional: false,
         }]);
     }
     if id == CardId::EarlyGrain {
@@ -18004,15 +18500,58 @@ impl TriggerContext<'_> {
         }
     }
     pub fn unallocated_converted_animals(&self, source: CardId, animal: Good) -> u32 {
-        crate::card_animals::free_converted_ranges(
+        self.unallocated_converted_animal_ranges(source, animal)
+            .iter()
+            .map(|(start, end)| end - start)
+            .sum()
+    }
+
+    pub(crate) fn unallocated_converted_animal_ranges(
+        &self,
+        source: CardId,
+        animal: Good,
+    ) -> Vec<(u32, u32)> {
+        let free = crate::card_animals::free_converted_ranges(
             self.card_facts.converted_animal_claims.unwrap_or(&[]),
             source,
             animal,
             self.animal_to_food_input(animal),
-        )
-        .iter()
-        .map(|(start, end)| end - start)
-        .sum()
+        );
+        if source != CardId::SchlachterChurch {
+            return free;
+        }
+        if self.card_facts.conversion_contributions.is_empty() {
+            return if self
+                .conversion_source_card
+                .is_some_and(|card| ImprovementGroup::CookingImprovement.contains(card))
+            {
+                free
+            } else {
+                vec![]
+            };
+        }
+        let mut offset = 0;
+        self.card_facts
+            .conversion_contributions
+            .iter()
+            .filter(|contribution| {
+                contribution
+                    .output
+                    .get(&Good::Food)
+                    .is_some_and(|&amount| amount > 0)
+            })
+            .flat_map(|contribution| {
+                let start = offset;
+                offset += contribution.input.get(&animal).copied().unwrap_or(0);
+                let end = offset;
+                let cooking = ImprovementGroup::CookingImprovement.contains(contribution.card);
+                free.iter().filter_map(move |&(free_start, free_end)| {
+                    let low = start.max(free_start);
+                    let high = end.min(free_end);
+                    (cooking && low < high).then_some((low, high))
+                })
+            })
+            .collect()
     }
 }
 /// Completed receipt facts preserve physical provenance and causal card identity.
@@ -18045,6 +18584,9 @@ pub struct TriggerFacts<'a> {
     pub disaster_dues_due: bool,
     pub grain_matched_birth: Option<Animal>,
     pub remaining_full_harvests: u32,
+    pub skybridges: u32,
+    pub vampire_accumulation: Option<Inventory>,
+    pub person_used_action_space: bool,
     pub just_plowed_cells: &'a [crate::farm::CellId],
     pub round_card_players: [bool; crate::PLAYER_COUNT],
     pub card_worker_source: Option<crate::occupation_sources::RuleSource>,
@@ -18971,6 +19513,9 @@ pub fn trigger_effect(
         Condition::OwnerFinalMovementAction if !ctx.card_facts.owner_completed_movement_action => {
             return Ok(None);
         }
+        Condition::PersonUsedActionSpace if !ctx.card_facts.person_used_action_space => {
+            return Ok(None);
+        }
         Condition::OwnerLastPersonPlacement
             if !ctx
                 .card_facts
@@ -19604,6 +20149,7 @@ pub fn trigger_effect(
             return Ok(None);
         }
         Condition::OwnerFinalMovementAction
+        | Condition::PersonUsedActionSpace
         | Condition::OwnerFinalPlacementAction
         | Condition::OwnerLastPersonPlacement
         | Condition::OwnerActionStoneAdvanceAvailable
@@ -20005,7 +20551,12 @@ pub fn trigger_effect(
             }
         }
         AbilityEffect::LeaveGoodsOnActionSpace { left, reward } => {
-            if left.is_empty() || left.values().any(|amount| *amount == 0) || reward.is_empty() {
+            if left.is_empty()
+                || left
+                    .values()
+                    .chain(reward.values())
+                    .any(|amount| *amount == 0)
+            {
                 return Err(CardError::InvalidEffectOptions);
             }
             if affordable(ctx.taken_from_action_space, &left).is_err() {
@@ -20549,6 +21100,10 @@ pub fn trigger_effect(
             source: id,
             bonus_points: points,
         },
+        AbilityEffect::AwardPointsBySourceUses { first, later } => Effect::AwardPoints {
+            source: id,
+            bonus_points: Quantity::BySourceUses { first, later }.resolve(ctx),
+        },
         AbilityEffect::PayPlayerFoodForPoints {
             payer,
             food,
@@ -20646,7 +21201,10 @@ pub fn trigger_effect(
         } => {
             let costs = costs
                 .into_iter()
-                .filter(|cost| affordable(ctx.owner_inventory, cost).is_ok())
+                .filter(|cost| {
+                    affordable(ctx.owner_inventory, cost).is_ok()
+                        || ctx.card_facts.village_school_funds_ability
+                })
                 .collect::<Vec<_>>();
             if costs.is_empty() {
                 return Ok(None);
@@ -20879,6 +21437,14 @@ pub fn trigger_effect(
             Effect::StoreDistinctMarker { source: id, good }
         }
         AbilityEffect::StoreConvertedAnimals { animal } => {
+            if id == CardId::SchlachterChurch
+                && ctx
+                    .card_facts
+                    .stored_card_goods
+                    .is_some_and(Inventory::is_empty)
+            {
+                return Ok(None);
+            }
             let stored = ctx
                 .card_facts
                 .stored_card_goods
@@ -20902,6 +21468,7 @@ pub fn trigger_effect(
                 maximum,
             }
         }
+        AbilityEffect::RedeemConvertedAnimals => Effect::RedeemConvertedAnimals,
         AbilityEffect::PayUnusedCells => {
             let maximum = ctx
                 .card_facts
@@ -20972,6 +21539,15 @@ pub fn trigger_effect(
             Effect::DiscardMinorForBuildingMaterial { source: id }
         }
         AbilityEffect::ExchangeMinorForOccupation => Effect::ExchangeMinorForOccupation,
+        AbilityEffect::ReceiveLastNeighborAccumulation => {
+            let Some(goods) = &ctx.card_facts.vampire_accumulation else {
+                return Ok(None);
+            };
+            Effect::Receive {
+                source: id,
+                goods: goods.clone(),
+            }
+        }
         AbilityEffect::ArchiveHandCard => {
             let hand_size = ctx.card_facts.owner_hand_size;
             if hand_size == 0 || ctx.card_facts.owner_cards.contains(&CardId::LanternWonder) {

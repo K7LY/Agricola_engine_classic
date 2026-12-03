@@ -455,6 +455,13 @@ impl Game {
             pig_wallow_possible: false,
             extra_person_placement_possible: false,
             placed_family_members: None,
+            owned_bielefeld_cards: None,
+            linen_weaver_original_holder: self
+                .state
+                .card_table
+                .linen_weaver_original_holder(player.id),
+            vampire_right_accumulation: false,
+            white_brazilian_stable_available: false,
             remodeling_possible: None,
             built_stables: player.farm.stables().len() as u32,
             has_bee_stable: bee_keeper.is_some_and(|source| player.farm.has_bee_stable(source)),
@@ -600,6 +607,16 @@ impl Game {
                 .copied()
                 .unwrap_or(0);
         }
+        if card == CardId::Conspiracy {
+            farm.owned_bielefeld_cards = Some(self.state.card_table.owned_bielefeld_count(player));
+        }
+        if card == CardId::Vampire {
+            farm.vampire_right_accumulation = self.vampire_accumulation(player).is_some();
+        }
+        if card == CardId::WhiteBrazilian {
+            farm.white_brazilian_stable_available =
+                !self.white_brazilian_stable_sites(player).is_empty();
+        }
         if card == CardId::Remodeling {
             farm.remodeling_possible = Some(crate::remodeling::has_remodel_choice(
                 &self.state.players[player].farm,
@@ -618,6 +635,62 @@ impl Game {
             occupation_food_cost,
             self.state.pending.as_ref(),
         )
+    }
+
+    pub(crate) fn vampire_accumulation(&self, player: usize) -> Option<Inventory> {
+        let trace = self
+            .state
+            .trace
+            .get(self.state.round_context.work_trace_start..)?;
+        let active_turn = self
+            .state
+            .pending
+            .as_ref()
+            .and_then(Pending::worker_action)
+            .map(|pending| pending.work_turn_event_id);
+        let previous = trace.iter().rev().find(|entry| {
+            entry.stage == Stage::Handoff
+                && entry.work_turn.parent_event_id.is_none()
+                && active_turn != Some(entry.work_turn.event_id)
+        })?;
+        let right = (player + PLAYER_COUNT - 1) % PLAYER_COUNT;
+        if previous.actor != right
+            || self
+                .state
+                .lifecycle_trace
+                .iter()
+                .rev()
+                .take_while(|entry| entry.round == self.state.round)
+                .any(|entry| {
+                    matches!(entry.result, Some(LifecycleResult::WorkTurnSkipped { .. }))
+                        && entry
+                            .operation
+                            .parent_event_id
+                            .is_some_and(|turn| turn > previous.work_turn.event_id)
+                })
+        {
+            return None;
+        }
+        let cause = previous.action_cause?;
+        let space = self
+            .state
+            .spaces
+            .iter()
+            .find(|space| space.id == previous.space && !space.refill.is_empty())?;
+        let taken = trace.iter().rev().find(|entry| {
+            entry.stage == Stage::GoodsTakeAfter
+                && entry.action_cause == Some(cause)
+                && entry.actor == right
+        })?;
+        let mut goods = Inventory::new();
+        for bundle in &taken.goods {
+            if bundle.base
+                && matches!(&bundle.from, GoodsSource::ActionSpace { space: source } if source == &space.id)
+            {
+                add_goods(&mut goods, &bundle.goods);
+            }
+        }
+        Some(goods)
     }
     fn card_play_conditions_with_pending(
         &self,
@@ -758,7 +831,8 @@ impl Game {
                 | ImmediateCardOption::ScheduleGoods { .. }
                 | ImmediateCardOption::HarvestCropRotatorField { .. }
                 | ImmediateCardOption::PlaceMail { .. }
-                | ImmediateCardOption::RetireFamily { .. } => true,
+                | ImmediateCardOption::RetireFamily { .. }
+                | ImmediateCardOption::AcceptSpinningMillFood { .. } => true,
                 ImmediateCardOption::ReserveStableDeliveries { rounds } => {
                     available_stables.is_some_and(|pieces| rounds.len() <= pieces)
                 }
@@ -979,6 +1053,15 @@ impl Game {
             ImmediateCardOption::FinishFrankiStones => {}
             ImmediateCardOption::BeggingLetterCard { .. } => {
                 unreachable!("letter choice handled above")
+            }
+            ImmediateCardOption::AcceptSpinningMillFood { accept } => {
+                self.resolve_spinning_mill_food(
+                    player,
+                    source_card,
+                    activation_event_id,
+                    action_cause,
+                    accept,
+                )?;
             }
             ImmediateCardOption::PlaceMail { good, space } => {
                 let source = self
@@ -2981,6 +3064,7 @@ impl Game {
                         .map_err(card_error)?;
                 }
                 for &returned in &outcome.quote.return_cards {
+                    self.clear_returned_improvement_grain(returned);
                     let actor = &mut self.state.players[pending.player];
                     actor.card_crops.remove(returned);
                     let site = match returned {
@@ -3050,6 +3134,13 @@ impl Game {
                     outcome.quote.card,
                     source_activation_event_id,
                 )?;
+                if cards::metadata(outcome.quote.card).kind == cards::CardKind::Occupation {
+                    self.collect_baking_powder_grain(
+                        pending.player,
+                        source_activation_event_id,
+                        pending.action_cause(),
+                    )?;
+                }
                 let qualifying_improvement_built = match outcome.quote.card {
                     CardId::KitchenMaid => self.state.card_table.successful_plays().any(|play| {
                         play.owner == pending.player
@@ -3274,6 +3365,10 @@ impl Game {
                             pending.player, source_activation_event_id, pending.action_event_id, pending.action_cause(),
                         ),
                         cards::Effect::BeggingLetterExchange => self.queue_begging_letter(pending)?,
+                        cards::Effect::OfferSpinningMillFood => self.offer_spinning_mill_food(pending),
+                        cards::Effect::DrawSpielwieseOccupations => {
+                            self.queue_spielwiese_draw(pending)?;
+                        }
                         cards::Effect::DrawGovernorOccupations => {
                             self.queue_governor_draw(
                                 pending.player,

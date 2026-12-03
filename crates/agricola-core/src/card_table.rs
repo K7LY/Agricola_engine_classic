@@ -201,6 +201,7 @@ pub struct CardTable {
     pawned_improvements: BTreeSet<CardId>,
     /// Retained only for currently owned cards; validates reservation origins.
     activations: BTreeMap<CardId, CardActivation>,
+    linen_weaver_rotations: Option<std::num::NonZeroU8>,
     play_history: Vec<CardPlayHistory>,
     fence_markers: BTreeMap<CardId, String>,
     baking_marker: Option<crate::marked_baking::BakingActionMarker>,
@@ -242,6 +243,8 @@ struct TableWire {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pawned_improvements: Vec<CardId>,
     activations: Vec<PlayedActivation>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    linen_weaver_rotations: Option<std::num::NonZeroU8>,
     play_history: Vec<CardPlayHistory>,
     fence_markers: Vec<FenceActionMarker>,
     baking_marker: Option<crate::marked_baking::BakingActionMarker>,
@@ -301,6 +304,7 @@ impl TryFrom<TableWire> for CardTable {
             discarded: unique_cards(wire.discarded)?,
             pawned_improvements: unique_cards(wire.pawned_improvements)?,
             activations,
+            linen_weaver_rotations: wire.linen_weaver_rotations,
             play_history: wire.play_history,
             reservations,
             next_reservation_id: wire.next_reservation_id,
@@ -327,6 +331,7 @@ impl From<CardTable> for TableWire {
                 .into_iter()
                 .map(|(card, activation)| PlayedActivation { card, activation })
                 .collect(),
+            linen_weaver_rotations: table.linen_weaver_rotations,
             play_history: table.play_history,
             baking_marker: table.baking_marker,
             fence_markers: table
@@ -380,6 +385,7 @@ impl CardTable {
             discarded: BTreeSet::new(),
             pawned_improvements: BTreeSet::new(),
             activations: BTreeMap::new(),
+            linen_weaver_rotations: None,
             play_history: Vec::new(),
             fence_markers: BTreeMap::new(),
             baking_marker: None,
@@ -434,6 +440,26 @@ impl CardTable {
         self.dealt.insert(occupation);
         Ok(())
     }
+    pub(crate) fn draw_occupations_into_hand(
+        &mut self,
+        player: usize,
+        count: usize,
+    ) -> Result<Vec<CardId>, TableError> {
+        check_player(player)?;
+        if self.occupation_draw.is_some() {
+            return Err(TableError::InvalidState(
+                "an occupation draw is already active",
+            ));
+        }
+        let cards: Vec<_> = self
+            .occupation_pile
+            .drain(..count.min(self.occupation_pile.len()))
+            .collect();
+        self.hands[player].extend(cards.iter().copied());
+        self.dealt.extend(cards.iter().copied());
+        Ok(cards)
+    }
+
     pub(crate) fn occupation_draw(&self) -> Option<&crate::governor::OccupationDraw> {
         self.occupation_draw.as_ref()
     }
@@ -569,6 +595,55 @@ impl CardTable {
     }
     pub fn activation(&self, card: CardId) -> Option<CardActivation> {
         self.activations.get(&card).copied()
+    }
+
+    pub(crate) fn linen_weaver_holder(&self) -> Option<usize> {
+        self.owned
+            .iter()
+            .position(|cards| cards.contains(&CardId::LinenWeaver))
+    }
+
+    pub(crate) fn linen_weaver_original_holder(&self, player: usize) -> bool {
+        self.linen_weaver_holder() == Some(player)
+            && self
+                .physical_rule_source(player, CardId::LinenWeaver)
+                .is_some_and(|source| {
+                    self.play_history.iter().any(|play| {
+                        play.event_id == source.activation_event_id && play.owner == player
+                    })
+                })
+    }
+
+    pub(crate) fn pass_linen_weaver(
+        &mut self,
+        round: u8,
+    ) -> Result<Option<(crate::occupation_sources::PhysicalRuleSource, usize)>, TableError> {
+        let card = CardId::LinenWeaver;
+        let Some(owner) = self.linen_weaver_holder() else {
+            return Ok(None);
+        };
+        let Some(source) = self.physical_rule_source(owner, card) else {
+            return Ok(None);
+        };
+        let activation = self.activation(card).expect("live Linen Weaver");
+        let rotations = self
+            .linen_weaver_rotations
+            .map_or(0, std::num::NonZeroU8::get);
+        let due = round.saturating_sub(activation.round);
+        if due <= rotations {
+            return Ok(None);
+        }
+        if due != rotations + 1 {
+            return Err(TableError::InvalidState(
+                "Linen Weaver missed a round rotation",
+            ));
+        }
+        let recipient = (owner + 1) % PLAYER_COUNT;
+        self.owned[owner].remove(&card);
+        self.owned[recipient].insert(card);
+        self.linen_weaver_rotations = std::num::NonZeroU8::new(due);
+        self.clear_invalid_occupation_lease();
+        Ok(Some((source, recipient)))
     }
     pub fn major_supply(&self) -> &BTreeSet<CardId> {
         &self.major_supply
@@ -724,6 +799,9 @@ impl CardTable {
 
     pub(crate) fn discard_owned_card(&mut self, owner: usize, card: CardId) {
         self.owned[owner].remove(&card);
+        if card == CardId::LinenWeaver {
+            self.linen_weaver_rotations = None;
+        }
         let activation = self
             .activations
             .remove(&card)
@@ -787,6 +865,13 @@ impl CardTable {
         }
         Ok(())
     }
+    pub(crate) fn owned_bielefeld_count(&self, player: usize) -> u32 {
+        cards::count_deck_cards(
+            self.owned(player).expect("known player").iter().copied(),
+            cards::Deck::Bi,
+        )
+    }
+
     pub fn owned(&self, player: usize) -> Result<&BTreeSet<CardId>, TableError> {
         check_player(player)?;
         Ok(&self.owned[player])
@@ -1060,6 +1145,13 @@ impl CardTable {
     pub(crate) fn successful_plays(&self) -> impl Iterator<Item = CardPlayHistory> + '_ {
         self.play_history.iter().copied()
     }
+    pub(crate) fn played_in_round(&self, owner: usize, card: CardId, round: u8) -> bool {
+        self.play_history
+            .iter()
+            .rev()
+            .take_while(|play| play.round == round)
+            .any(|play| play.owner == owner && play.card == card)
+    }
     pub fn played_cards(&self) -> impl Iterator<Item = CardId> + '_ {
         self.play_history.iter().map(|played| played.card)
     }
@@ -1261,7 +1353,10 @@ impl CardTable {
                 owned_cards: &owned_cards,
                 occupations: self.occupation_count(player)?,
                 other_player_occupations: &other_player_occupations,
-                farm,
+                farm: FarmFacts {
+                    linen_weaver_original_holder: self.linen_weaver_original_holder(player),
+                    ..farm
+                },
                 occupation_food_cost,
                 round,
             },
@@ -1549,7 +1644,10 @@ impl CardTable {
                 owned_cards: &owned_cards,
                 occupations: self.occupation_count(player)?,
                 other_player_occupations: &other_player_occupations,
-                farm,
+                farm: FarmFacts {
+                    linen_weaver_original_holder: self.linen_weaver_original_holder(player),
+                    ..farm
+                },
                 occupation_food_cost,
                 round,
             },
@@ -2190,6 +2288,18 @@ impl CardTable {
                 "played round metadata must match ownership",
             ));
         }
+        let rotations = self
+            .linen_weaver_rotations
+            .map_or(0, std::num::NonZeroU8::get);
+        if rotations > 0
+            && self
+                .activation(CardId::LinenWeaver)
+                .is_none_or(|activation| rotations > 14_u8.saturating_sub(activation.round))
+        {
+            return Err(TableError::InvalidState(
+                "invalid Linen Weaver rotation count",
+            ));
+        }
         let mut activation_ids = BTreeSet::new();
         for activation in self.activations.values() {
             check_round(activation.round)?;
@@ -2220,8 +2330,13 @@ impl CardTable {
                 }
                 if self.owned[player].contains(&card)
                     && !self.play_history.iter().any(|played| {
+                        let expected_owner = if card == CardId::LinenWeaver {
+                            (played.owner + usize::from(rotations)) % PLAYER_COUNT
+                        } else {
+                            played.owner
+                        };
                         played.card == card
-                            && played.owner == player
+                            && expected_owner == player
                             && played.event_id == activation.event_id
                             && played.round == activation.round
                     })
