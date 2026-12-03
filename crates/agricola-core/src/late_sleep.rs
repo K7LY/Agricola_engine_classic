@@ -140,16 +140,30 @@ impl Game {
             && !self.opportunist_final_action_taken(player)
             && !self.state.lifecycle_trace.iter().any(|e|e.round==self.state.round && matches!(e.result,Some(LifecycleResult::OptionalGuestTurnPassed{player:p}) if p==player))
     }
-    pub(crate) fn only_late_guest_remains(&self, player: usize) -> bool {
-        let available: Vec<_> = self.state.players[player]
+    pub(crate) fn only_optional_round_guests_remain(&self, player: usize) -> bool {
+        let actor = &self.state.players[player];
+        let mut available = actor
             .people()
             .into_iter()
-            .filter(|&p| {
-                self.base_person_availability(player, p)
-                    .is_ok_and(|a| a.is_available())
+            .filter(|&person| {
+                self.base_person_availability(player, person)
+                    .is_ok_and(|availability| availability.is_available())
             })
-            .collect();
-        available.len() == 1
-            && matches!(available[0],WorkerRef::Guest{index} if matches!(self.state.players[player].guest_workers[index].timing,worker_availability::GuestPlacementTiming::RoundGranted{source} if source.card()==CardId::LateSleeper))
+            .peekable();
+        available.peek().is_some()
+            && available.all(|person| {
+                let WorkerRef::Guest { index } = person else {
+                    return false;
+                };
+                match actor.guest_workers[index].timing {
+                    worker_availability::GuestPlacementTiming::RoundGranted { source } => {
+                        source.card() == CardId::LateSleeper
+                    }
+                    worker_availability::GuestPlacementTiming::CardGranted { source } => {
+                        source.card() == CardId::Caregiver
+                    }
+                    _ => false,
+                }
+            })
     }
 }

@@ -73,13 +73,9 @@ impl Game {
             .placement
             .map(|placement| placement.worker)
             .or_else(|| {
-                pending
-                    .action_use
-                    .movement
-                    .as_ref()
-                    .map(|movement| WorkerRef::Family {
-                        index: movement.worker,
-                    })
+                pending.action_use.movement.as_ref().and_then(|movement| {
+                    self.resolve_worker_identity(source.owner, movement.worker.identity())
+                })
             })?;
         if !matches!(worker, WorkerRef::Family { .. }) || pending.worker != worker {
             return None;

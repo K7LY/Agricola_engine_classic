@@ -205,7 +205,7 @@ impl Game {
         pending.action_use.movement = Some(work_movements::WorkerMovementFact {
             source,
             work_phase_event_id: self.state.round_context.work_id,
-            worker: tour.worker,
+            worker: work_movements::MovementPerson::Family(tour.worker),
             from,
             to: pending.space.clone(),
         });

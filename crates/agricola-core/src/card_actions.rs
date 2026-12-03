@@ -70,6 +70,7 @@ impl ConversionUsageScope {
             | Limit::OncePerSource
             | Limit::TimesPerSource { .. }
             | Limit::OncePerWorkTurn
+            | Limit::OncePerBoundary
             | Limit::OncePerFeedingOpportunity
             | Limit::OncePerFullHarvest
             | Limit::OncePerRound => None,
@@ -407,6 +408,7 @@ impl Game {
             owned_sheep: 0,
             opponent_owns_well: false,
             back_door_possible: false,
+            saxophone_possible: false,
             pig_wallow_possible: false,
             extra_person_placement_possible: false,
             remodeling_possible: None,
@@ -506,6 +508,9 @@ impl Game {
         if card == CardId::GardenWood {
             farm.unused_house_neighbors = self.state.players[player].farm.unused_house_neighbors();
         }
+        if card == CardId::Saxophone {
+            farm.saxophone_possible = self.saxophone_first_person_board(player).is_some();
+        }
         if card == CardId::BackDoor {
             farm.back_door_possible = !self.back_door_people(player).is_empty();
         }
@@ -550,7 +555,7 @@ impl Game {
             ));
         }
     }
-    fn card_play_conditions_for(
+    pub(crate) fn card_play_conditions_for(
         &self,
         player: usize,
         card: CardId,
@@ -1914,6 +1919,14 @@ impl Game {
         let player = plan.player();
         let mut error = RuleError::InsufficientGoods;
         for plan in self.village_school_card_quotes(plan, pending) {
+            if plan
+                .quote()
+                .card_materials
+                .iter()
+                .any(|payment| !self.material_payment_valid(player, payment))
+            {
+                continue;
+            }
             let willow = self.willow_stock(player, pending);
             let personal = crate::cut_willows::personal_card_quote(&plan, willow > 0);
             let willow_spent = u32::from(personal.quote().pay != plan.quote().pay);
@@ -1939,6 +1952,20 @@ impl Game {
                         willow.saturating_sub(willow_spent),
                     ) =>
                 {
+                    if plan.card() == CardId::JourneymanThatcher {
+                        let mut after_play = stock.clone();
+                        crate::farm_actions::pay_inventory(&mut after_play, payment)?;
+                        if self
+                            .granted_farm_choices_for_stock(
+                                player,
+                                &cards::GrantedAction::BuildRoomWithReedDiscount { discount: 1 },
+                                &after_play,
+                            )
+                            .is_empty()
+                        {
+                            continue;
+                        }
+                    }
                     return Ok(());
                 }
                 Ok(()) => {}
@@ -2082,17 +2109,26 @@ impl Game {
             }
         }
         let before_inventory = self.card_play_before_inventory(player, card, &available);
+        let mut costs = self.card_cost_choices(player, card, &owned);
+        if matches!(space, "major_or_minor" | "renovate_then_improvement") {
+            self.extend_surrealist_choices(player, card, &before_inventory, &mut costs);
+        }
         let costs = self.occupation_card_food_choices(
             player,
             card,
-            self.card_cost_choices(player, card, &owned),
+            costs,
             occupation_food_cost,
             &Inventory::new(),
         );
         costs
             .into_iter()
             .filter(|cost| {
-                let conditions = self.card_play_conditions_for(player, card, occupation_food_cost);
+                let mut conditions =
+                    self.card_play_conditions_for(player, card, occupation_food_cost);
+                if card == CardId::Saxophone && self.state.pending.is_none() {
+                    conditions.farm.saxophone_possible |=
+                        self.saxophone_can_forecast_play(player, space);
+                }
                 self.state
                     .card_table
                     .plan_play_with_conditions_and_cost(
@@ -2203,10 +2239,14 @@ impl Game {
                 continue;
             };
             let before_inventory = self.card_play_before_inventory(player, card, stock);
+            let mut costs = self.granted_card_cost_choices(player, action, card, &owned);
+            if crate::surrealist::grant_allows_major(action) {
+                self.extend_surrealist_choices(player, card, &before_inventory, &mut costs);
+            }
             for cost in self.occupation_card_food_choices(
                 player,
                 card,
-                self.granted_card_cost_choices(player, action, card, &owned),
+                costs,
                 occupation_food_cost,
                 &contextual_play_cost,
             ) {
@@ -2384,6 +2424,21 @@ impl Game {
                 Inventory::new(),
             )
         });
+        if cost.uses_surrealist()
+            && !pending.granted_action.as_ref().map_or_else(
+                || {
+                    matches!(
+                        pending.space.as_str(),
+                        "major_or_minor" | "renovate_then_improvement"
+                    ) && pending.school_replacement.is_none()
+                },
+                crate::surrealist::grant_allows_major,
+            )
+        {
+            return Err(RuleError::InvalidDecision(
+                "Surrealist requires a major improvement opportunity".into(),
+            ));
+        }
         self.validate_wood_carver_choice(player, &cost)?;
         pending.wood_carver_activation = cost
             .uses_wood_carver()
@@ -2414,12 +2469,11 @@ impl Game {
             Some(&pending),
         )?;
         pending.card_event_id = Some(self.allocate_id()?);
-        pending.card_payment_event_id =
-            if prepared.quote().pay.is_empty() && prepared.quote().card_food.is_none() {
-                None
-            } else {
-                Some(self.allocate_id()?)
-            };
+        pending.card_payment_event_id = if !prepared.quote().has_payment() {
+            None
+        } else {
+            Some(self.allocate_id()?)
+        };
         pending.card_play = Some(prepared);
         pending.stage = Stage::CardBefore;
         self.state.pending = Some(pending);
@@ -2660,6 +2714,9 @@ impl Game {
                     pending.card_payment_event_id,
                     prepared.quote().pay.clone(),
                 )?;
+                for payment in &prepared.quote().card_materials {
+                    self.pay_card_materials(pending.player, payment)?;
+                }
                 farm_actions::pay_inventory(
                     &mut self.state.players[pending.player].inventory,
                     &personal,
@@ -2722,12 +2779,7 @@ impl Game {
                             contextual_cost,
                             self.state.round,
                         ) {
-                            Ok(prepared)
-                                if prepared.quote().pay.is_empty()
-                                    && prepared.quote().card_food.is_none() =>
-                            {
-                                Some(prepared)
-                            }
+                            Ok(prepared) if !prepared.quote().has_payment() => Some(prepared),
                             Ok(_) | Err(_) => {
                                 Self::return_to_card_choice(pending);
                                 return Ok(Stage::ActionChoice);
@@ -2983,6 +3035,13 @@ impl Game {
                                 pending.action_cause(),
                             )?;
                         }
+                        cards::Effect::RevealDetectiveRound { source } => {
+                            self.queue_detective_reveal(crate::action_spaces::CardActionSpaceRef {
+                                card: source,
+                                owner: pending.player,
+                                activation_event_id: source_activation_event_id,
+                            })?;
+                        }
                         cards::Effect::RevealFutureRoundActions { source } => {
                             self.request_future_rounds(
                                 crate::action_spaces::CardActionSpaceRef {
@@ -3107,6 +3166,15 @@ impl Game {
                                 use_decision: worker_availability::GuestUseDecision::Accepted,
                                 round,
                                 space: None,
+                            });
+                        }
+                        cards::Effect::ReserveConstructionMaterials { source, ref goods } => {
+                            let source = self.state.card_table.physical_rule_source(pending.player, source)
+                                .filter(|source| source.activation_event_id == source_activation_event_id)
+                                .ok_or_else(|| RuleError::InvalidDecision("stored materials lost their play".into()))?;
+                            self.state.card_animal_states.push(crate::card_animals::CardAnimalState {
+                                source: crate::occupation_sources::RuleSource::Physical { source },
+                                holding: crate::card_animals::CardAnimalHolding::StoredGoods { goods: goods.clone() },
                             });
                         }
                         cards::Effect::ReserveGuests { source, ref rounds } => {
@@ -3540,8 +3608,10 @@ impl Game {
                     returned_to_own_hand: false,
                 });
                 Ok(
-                    if outcome.play_disposition != cards::PlayDisposition::Keep
-                        && !passes_after_card_reactions(outcome.quote.card)
+                    if !matches!(
+                        outcome.play_disposition,
+                        cards::PlayDisposition::Keep | cards::PlayDisposition::PassLeftAfterUse
+                    ) && !passes_after_card_reactions(outcome.quote.card)
                         && !(outcome.play_disposition == cards::PlayDisposition::ReturnOwnHand
                             && self.job_seeker_keeps_occupation(pending))
                     {
@@ -3596,8 +3666,8 @@ impl Game {
                             .map_err(card_error)?;
                         result.returned_to_own_hand = true;
                     }
-                    cards::PlayDisposition::Keep => {
-                        unreachable!("kept cards have no disposition step")
+                    cards::PlayDisposition::Keep | cards::PlayDisposition::PassLeftAfterUse => {
+                        unreachable!("cards kept after play have no disposition step")
                     }
                 }
                 let passed_after_reactions = passes_after_card_reactions(result.card);
@@ -3762,6 +3832,14 @@ impl Game {
             self.validate_barbecue_quantity(player, opportunity_id, used_input, units)?;
         }
         self.validate_forced_baking_conversion(player, target, opportunity_id, &quote.input)?;
+        if self.forced_baking_remaining(player).is_none() {
+            self.require_academy_conversion(
+                player,
+                &quote.input,
+                &quote.output,
+                &quote.deferred_output,
+            )?;
+        }
         self.quote_pieceworker_conversion(player, &quote.input)?;
         self.quote_action_advance_conversion(player, &quote.input, &quote.output)?;
         Ok((quote, target, opportunity_id))
@@ -4012,11 +4090,19 @@ impl Game {
             ));
         }
         self.validate_forced_baking_conversion(player, target, opportunity_id, &quote.input)?;
+        if self.forced_baking_remaining(player).is_none() {
+            self.require_academy_conversion(
+                player,
+                &quote.input,
+                &quote.output,
+                &quote.deferred_output,
+            )?;
+        }
         self.quote_pieceworker_conversion(player, &quote.input)?;
         self.quote_action_advance_conversion(player, &quote.input, &quote.output)?;
         self.record_pieceworker_conversion(player, &quote.input, &quote.output)?;
         // This inventory debit is the convert body, never a goods-pay operation.
-        farm_actions::pay_inventory(&mut self.state.players[player].inventory, &quote.input)?;
+        self.pay_with_fraudster_materials(player, &quote.input)?;
         add_goods(&mut self.state.players[player].inventory, &quote.output);
         self.record_conversion_usage(source, recipe_index, quote.limit, opportunity_id, units)?;
         Ok(quote)
@@ -4042,7 +4128,7 @@ impl Game {
     }
 }
 fn passes_after_card_reactions(card: CardId) -> bool {
-    card == CardId::NoSonOfMan
+    matches!(card, CardId::NoSonOfMan | CardId::Saxophone)
 }
 
 pub(crate) fn card_error(error: impl std::fmt::Display) -> RuleError {

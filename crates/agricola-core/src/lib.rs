@@ -2,7 +2,7 @@
 //!
 //! This is deliberately not a complete Agricola engine. Unsupported action
 //! branches remain visible and reject execution. The trace exposes extension
-//! points. Ten majors and 780 handcards execute through explicit effects;
+//! points. Ten majors and 807 handcards execute through explicit effects;
 //! the remaining physical cards are dealt but reject unsupported play.
 
 use serde::{Deserialize, Serialize};
@@ -98,14 +98,19 @@ mod fishing_purchases;
 pub mod grain_sales;
 mod harvest_order;
 mod headmaster;
+mod master_detective;
 pub mod matched_accumulation;
 mod minimum_wage;
+mod mother_of_two;
 mod neutrality;
 mod pelt_roof;
 mod resource_lender;
 mod spittoon;
 mod stone_bank;
+mod stored_materials;
+mod street_chansonnier;
 pub mod styrian_oak;
+mod surrealist;
 pub mod table_conversions;
 mod wood_worker;
 pub mod work_movements;
@@ -114,6 +119,7 @@ pub mod worker_availability;
 pub use crop_fields::{
     CardCropState, CropStackRef, HarvestObservation, HarvestReceiptRef, HarvestUse, SowSite,
 };
+pub use saxophone::SaxophonePlacement;
 pub use worker_availability::{GuestWorker, ReedHutResident, WorkerIdentity, WorkerRef};
 pub mod crop_withdrawals;
 mod cypress;
@@ -200,9 +206,12 @@ mod o_family_singers_interaction_tests;
 #[cfg(test)]
 mod o_waltzer_interaction_tests;
 
+mod foie_gras;
+mod hovering_stone;
 #[cfg(test)]
 mod o_animal_conversion_interaction_tests;
 mod rules_revision;
+mod saxophone;
 mod schoolhouse;
 mod sow_domain;
 pub use schoolhouse::SchoolReplacement;
@@ -377,9 +386,21 @@ pub enum Command {
         worker: usize,
         space: String,
     },
+    PlaceBetweenRounds {
+        player: usize,
+        worker: WorkerRef,
+        first: String,
+        second: String,
+    },
     MoveFamily {
         player: usize,
         worker: usize,
+        source: CardId,
+        space: String,
+    },
+    MovePerson {
+        player: usize,
+        worker: WorkerRef,
         source: CardId,
         space: String,
     },
@@ -664,9 +685,21 @@ impl<'de> Deserialize<'de> for Command {
                 worker: usize,
                 space: String,
             },
+            PlaceBetweenRounds {
+                player: usize,
+                worker: WorkerRef,
+                first: String,
+                second: String,
+            },
             MoveFamily {
                 player: usize,
                 worker: usize,
+                source: CardId,
+                space: String,
+            },
+            MovePerson {
+                player: usize,
+                worker: WorkerRef,
                 source: CardId,
                 space: String,
             },
@@ -968,12 +1001,34 @@ impl<'de> Deserialize<'de> for Command {
                 guest,
                 use_guest,
             },
+            Input::PlaceBetweenRounds {
+                player,
+                worker,
+                first,
+                second,
+            } => Self::PlaceBetweenRounds {
+                player,
+                worker,
+                first,
+                second,
+            },
             Input::MoveFamily {
                 player,
                 worker,
                 source,
                 space,
             } => Self::MoveFamily {
+                player,
+                worker,
+                source,
+                space,
+            },
+            Input::MovePerson {
+                player,
+                worker,
+                source,
+                space,
+            } => Self::MovePerson {
                 player,
                 worker,
                 source,
@@ -1578,6 +1633,10 @@ enum PendingCompletion {
         turn_event_id: u64,
     },
     WorkHandoff,
+    DetectiveRoundMove {
+        source: action_spaces::CardActionSpaceRef,
+        turn_event_id: u64,
+    },
     WorkMovement {
         source: crate::occupation_sources::RuleSource,
     },
@@ -1626,9 +1685,9 @@ enum PendingCompletion {
 impl PendingCompletion {
     fn enclosing_work_turn(self) -> Option<u64> {
         match self {
-            Self::BackDoor { turn_event_id, .. } | Self::CarriagePlacement { turn_event_id } => {
-                Some(turn_event_id)
-            }
+            Self::BackDoor { turn_event_id, .. }
+            | Self::CarriagePlacement { turn_event_id }
+            | Self::DetectiveRoundMove { turn_event_id, .. } => Some(turn_event_id),
             _ => None,
         }
     }
@@ -1641,6 +1700,7 @@ impl PendingCompletion {
                 | Self::CarriagePlacement { .. }
                 | Self::PersonPairSecond { .. }
                 | Self::WorkMovement { .. }
+                | Self::DetectiveRoundMove { .. }
                 | Self::RepeatedAction { .. }
                 | Self::PhaseGuestAction { .. }
                 | Self::MovedAction { .. }
@@ -2547,13 +2607,36 @@ impl Game {
                 self.choose_delayed_guest(*player, *guest, *use_guest)?;
                 Vec::new()
             }
+            Command::PlaceBetweenRounds {
+                player,
+                worker,
+                first,
+                second,
+            } => {
+                self.place_mother_pair(*player, *worker, first, second)?;
+                Vec::new()
+            }
             Command::MoveFamily {
                 player,
                 worker,
                 source,
                 space,
             } => {
-                self.move_family(*player, *worker, *source, space)?;
+                self.move_person(
+                    *player,
+                    WorkerRef::Family { index: *worker },
+                    *source,
+                    space,
+                )?;
+                Vec::new()
+            }
+            Command::MovePerson {
+                player,
+                worker,
+                source,
+                space,
+            } => {
+                self.move_person(*player, *worker, *source, space)?;
                 Vec::new()
             }
             Command::FinishWorkMovements { player } => {
@@ -2911,6 +2994,7 @@ impl Game {
             }
             self.refresh_delayed_guest_eligibility();
             self.settle_minimum_wage()?;
+            self.resolve_docker_work_deferrals()?;
         }
         self.preserve_action_advance_backing()?;
         self.cap_pieceworker_funding();
@@ -3001,7 +3085,14 @@ impl Game {
                 "the early turn requires its authorized person".into(),
             ));
         }
-        let placement = self.quote_board_placement(player, worker, space_id)?;
+        let first_turn = match completion {
+            PendingCompletion::PersonPairSecond {
+                first_work_turn_event_id,
+                ..
+            } => Some(first_work_turn_event_id),
+            _ => None,
+        };
+        let placement = self.quote_board_placement(player, worker, space_id, first_turn)?;
         if self.repeat_projection.is_none()
             && !self.golem_placement_is_legal(player, worker, space_id)
         {
@@ -3022,6 +3113,7 @@ impl Game {
         player: usize,
         worker: WorkerRef,
         space_id: &str,
+        first_turn: Option<u64>,
     ) -> Result<BoardPlacement, RuleError> {
         let space = self
             .state
@@ -3029,7 +3121,8 @@ impl Game {
             .iter()
             .find(|s| s.id == space_id)
             .ok_or_else(|| RuleError::UnknownSpace(space_id.into()))?;
-        let placement_permission = self.placement_permission(player, worker, space_id)?;
+        let placement_permission =
+            self.placement_permission_after_pair_origin(player, worker, space_id, first_turn)?;
         let action_space_fee = self.action_space_fee(player, space_id)?;
         if self.marked_empty_accumulation(player, space)
             && !self.marked_space_bake_available(player, space_id)
@@ -3060,9 +3153,12 @@ impl Game {
         action_space_fee: Option<action_spaces::ActionSpaceFee>,
         completion: PendingCompletion,
     ) -> Result<(), RuleError> {
-        let repeat = (!matches!(completion, PendingCompletion::WorkMovement { .. }))
-            .then(|| self.golem_first_repeat(player, worker))
-            .flatten();
+        let repeat = (!matches!(
+            completion,
+            PendingCompletion::WorkMovement { .. } | PendingCompletion::DetectiveRoundMove { .. }
+        ))
+        .then(|| self.golem_first_repeat(player, worker))
+        .flatten();
         self.begin_action_resolution(
             WorkerPlacement { player, worker },
             space,
@@ -3189,7 +3285,11 @@ impl Game {
             action_space_fee,
             stage: if existing_placement.is_some() {
                 Stage::ActionUseBefore
-            } else if matches!(completion, PendingCompletion::WorkMovement { .. }) {
+            } else if matches!(
+                completion,
+                PendingCompletion::WorkMovement { .. }
+                    | PendingCompletion::DetectiveRoundMove { .. }
+            ) {
                 Stage::WorkerMoveBody
             } else {
                 Stage::WorkerPlaceBefore
@@ -3262,7 +3362,11 @@ impl Game {
         let mut event = pending.trace();
         let next = match pending.stage {
             Stage::WorkerMoveBody => {
-                self.move_family_body(&mut pending)?;
+                if let PendingCompletion::DetectiveRoundMove { source, .. } = pending.completion {
+                    self.move_detective_body(&mut pending, source)?;
+                } else {
+                    self.move_person_body(&mut pending)?;
+                }
                 self.record_diplomat_entry(&pending)?;
                 event = pending.trace();
                 Stage::ActionUseBefore
@@ -3274,8 +3378,17 @@ impl Game {
             }
             Stage::WorkerPlaceBody => {
                 self.require_available_person(pending.player, pending.worker)?;
-                if let PendingCompletion::PersonPairSecond { source, .. } = pending.completion {
-                    if source.user() != pending.player {
+                if let PendingCompletion::PersonPairSecond {
+                    source,
+                    first_work_turn_event_id,
+                    ..
+                } = pending.completion
+                {
+                    if source.user() != pending.player
+                        || matches!(source, board_layout::PersonPairSource::CardRule(rule)
+                            if rule.card() == CardId::ObedientBrother
+                                && self.obedient_brother_source(pending.player, pending.worker, first_work_turn_event_id) != Some(rule))
+                    {
                         return Err(RuleError::InvalidDecision(
                             "person pair source owner changed".into(),
                         ));
@@ -3309,6 +3422,8 @@ impl Game {
             }
             Stage::WorkerPlaceAfter => Stage::ActionUseBefore,
             Stage::ActionUseBefore => {
+                pending.action_use.round_stock_matches =
+                    self.action_round_stock_matches(pending.player, &pending.space);
                 self.queue_next_visitor_food(&pending)?;
                 self.queue_action_space_fee(&mut pending)?;
                 self.queue_marked_action_choice(&pending)?;
@@ -3543,6 +3658,7 @@ impl Game {
             }
             Stage::AnimalSettlementEnd => Self::next_receive_stage(&mut pending),
             Stage::ActionUseAfter => {
+                self.settle_foie_gras_action(&pending)?;
                 if pending.completion.is_work_turn() {
                     Stage::ActionUseEnd
                 } else {
@@ -3554,6 +3670,10 @@ impl Game {
                 Stage::Handoff
             }
             Stage::Handoff => {
+                if self.begin_mother_second_action(&pending)? {
+                    self.state.trace.push(event.clone());
+                    return Ok(event);
+                }
                 if pending
                     .golem_repeat
                     .is_some_and(|repeat| repeat.stage == golem::RepeatStage::First)
@@ -3604,6 +3724,7 @@ impl Game {
                     }
                     PendingCompletion::BackDoor { .. }
                     | PendingCompletion::CarriagePlacement { .. }
+                    | PendingCompletion::DetectiveRoundMove { .. }
                     | PendingCompletion::ImmediateCardEffect { .. } => {
                         self.state
                             .lifecycle
@@ -3626,14 +3747,14 @@ impl Game {
                         }
                         return Ok(event);
                     }
-                    PendingCompletion::WorkMovement { .. } => {
+                    PendingCompletion::WorkMovement { source } => {
                         self.state.card_table.expire_occupation_lease(
                             crate::occupation_sources::LeaseExpiry::WorkTurnEnd {
                                 event_id: pending.work_turn_event_id,
                             },
                         );
                         self.state.trace.push(event.clone());
-                        self.resume_work_movements();
+                        self.finish_work_movement_action(source);
                         return Ok(event);
                     }
                     PendingCompletion::WorkHandoff => {}
@@ -3999,6 +4120,14 @@ impl Game {
     }
 
     fn placement_actions(&self, player: usize) -> Vec<Command> {
+        self.placement_actions_after_pair_origin(player, None)
+    }
+
+    fn placement_actions_after_pair_origin(
+        &self,
+        player: usize,
+        first_turn: Option<u64>,
+    ) -> Vec<Command> {
         let available_workers: Vec<_> = self.state.players[player]
             .people()
             .into_iter()
@@ -4046,7 +4175,10 @@ impl Game {
                     .iter()
                     .copied()
                     .filter(move |&worker| {
-                        self.placement_permission(player, worker, &space.id).is_ok()
+                        self.placement_permission_after_pair_origin(
+                            player, worker, &space.id, first_turn,
+                        )
+                        .is_ok()
                             && (!Self::family_space(&space.id)
                                 || self.can_grow_family_with_person(player, &space.id, worker)
                                 || (space.id == "p5_occupation_or_family_growth"
@@ -4077,8 +4209,11 @@ impl Game {
     }
 
     fn normal_placement_actions(&self, player: usize) -> Vec<Command> {
-        self.placement_actions(player)
+        let placements = self.placement_actions(player);
+        let mother_pairs = self.mother_pair_commands(player, &placements);
+        placements
             .into_iter()
+            .chain(mother_pairs)
             .chain(self.card_worker_placement_actions(player))
             .chain(self.skip_work_turn_choices(player))
             .chain(
@@ -4095,24 +4230,34 @@ impl Game {
         let Some((player, first)) = self.person_pair_origin() else {
             return vec![];
         };
-        self.placement_actions(player)
+        let first_turn = self
+            .person_pair_first_turn()
+            .expect("live first person turn");
+        let mut placements: Vec<_> = self
+            .placement_actions_after_pair_origin(player, Some(first_turn))
             .into_iter()
             .chain(self.card_worker_placement_actions(player))
             .filter(|command| {
-                let second = match command {
-                    Command::Place { space, .. }
-                    | Command::PlaceGuest { space, .. }
-                    | Command::PlaceReedHut { space, .. } => {
-                        cards::PersonPlacementDestination::ActionSpace(space)
+                use cards::PersonPlacementDestination::{ActionSpace, Card};
+                let (second, worker) = match command {
+                    Command::Place { space, worker, .. } => {
+                        (ActionSpace(space), WorkerRef::Family { index: *worker })
                     }
-                    Command::PlacePersonOnCard { card, .. } => {
-                        cards::PersonPlacementDestination::Card(*card)
+                    Command::PlaceGuest { space, guest, .. } => {
+                        (ActionSpace(space), WorkerRef::Guest { index: *guest })
                     }
+                    Command::PlaceReedHut { space, .. } => (ActionSpace(space), WorkerRef::ReedHut),
+                    Command::PlacePersonOnCard { card, worker, .. } => (Card(*card), *worker),
                     _ => return false,
                 };
-                self.person_pair_source(player, first, second).is_some()
+                self.obedient_brother_source(player, worker, first_turn)
+                    .map(board_layout::PersonPairSource::CardRule)
+                    .or_else(|| self.person_pair_source(player, first, second))
+                    .is_some()
             })
-            .collect()
+            .collect();
+        placements.extend(self.mother_pair_commands(player, &placements));
+        placements
     }
 
     fn place_person_pair(
@@ -4149,22 +4294,15 @@ impl Game {
             ));
         }
         let (_, first) = self.person_pair_origin().expect("first person turn");
+        let first_work_turn_event_id = self
+            .person_pair_first_turn()
+            .expect("live first person turn");
         let source = self
-            .person_pair_source(player, first, destination)
+            .obedient_brother_source(player, worker, first_work_turn_event_id)
+            .map(board_layout::PersonPairSource::CardRule)
+            .or_else(|| self.person_pair_source(player, first, destination))
             .expect("legal person pair source");
         let checkpoint = self.undo.clone();
-        let first_work_turn_event_id = self
-            .state
-            .pending
-            .as_ref()
-            .map(|pending| pending.work_turn_event_id)
-            .or_else(|| {
-                self.state
-                    .lifecycle
-                    .front()
-                    .map(|step| step.event.operation.event_id)
-            })
-            .expect("first person turn has its work operation");
         let early_turn = self.early_work_turn_player() == Some(player);
         if self.state.pending.is_some() {
             self.advance()?;

@@ -20,6 +20,9 @@ pub enum CardAnimalHolding {
     StoredGoods {
         goods: Inventory,
     },
+    HeldStables {
+        count: std::num::NonZeroU8,
+    },
 }
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -30,6 +33,7 @@ pub struct CardAnimalState {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum CardAnimalMovement {
+    HoldStablePiece,
     StoreDistinctMarker {
         good: Good,
     },
@@ -140,6 +144,52 @@ impl Game {
         }
         Ok(())
     }
+    pub(crate) fn held_founding_father_stables(&self, player: usize) -> usize {
+        let Some(source) = self
+            .state
+            .card_table
+            .rule_source(player, CardId::FoundingFather)
+        else {
+            return 0;
+        };
+        self.state
+            .card_animal_states
+            .iter()
+            .find_map(|state| match state.holding {
+                CardAnimalHolding::HeldStables { count } if state.source == source => {
+                    Some(usize::from(count.get()))
+                }
+                _ => None,
+            })
+            .unwrap_or(0)
+    }
+
+    pub(crate) fn use_founding_father_stable(&mut self, player: usize) -> Result<(), RuleError> {
+        let source = self
+            .state
+            .card_table
+            .rule_source(player, CardId::FoundingFather)
+            .ok_or_else(|| RuleError::InvalidDecision("stable holder is inactive".into()))?;
+        let position = self
+            .state
+            .card_animal_states
+            .iter()
+            .position(|state| state.source == source)
+            .ok_or_else(|| RuleError::InvalidDecision("Founding Father holds no stable".into()))?;
+        let CardAnimalHolding::HeldStables { count } =
+            self.state.card_animal_states[position].holding
+        else {
+            return Err(RuleError::InvalidDecision("wrong stable holding".into()));
+        };
+        if let Some(count) = std::num::NonZeroU8::new(count.get() - 1) {
+            self.state.card_animal_states[position].holding =
+                CardAnimalHolding::HeldStables { count };
+        } else {
+            self.state.card_animal_states.remove(position);
+        }
+        Ok(())
+    }
+
     pub(crate) fn clear_expired_borrowed_goods(&mut self) {
         let table = &self.state.card_table;
         self.state.card_animal_states.retain(|state| {
@@ -217,6 +267,22 @@ impl Game {
             .get(usize::from(ability_index))
             .ok_or_else(invalid)?;
         let holding = match (movement, &ability.effect) {
+            (CardAnimalMovement::HoldStablePiece, cards::AbilityEffect::HoldStablePiece) => {
+                let frame = self.state.timing_frames.last().ok_or_else(invalid)?;
+                if !matches!(
+                    self.timing_effect(frame, source.key)?,
+                    Some(cards::Effect::HoldStablePiece {
+                        source: CardId::FoundingFather
+                    })
+                ) {
+                    return Err(invalid());
+                }
+                let count = self.held_founding_father_stables(player) + 1;
+                CardAnimalHolding::HeldStables {
+                    count: std::num::NonZeroU8::new(u8::try_from(count).map_err(|_| invalid())?)
+                        .ok_or_else(invalid)?,
+                }
+            }
             (
                 CardAnimalMovement::MoveStorehouseGoods { operation, goods },
                 cards::AbilityEffect::StorehouseStock {

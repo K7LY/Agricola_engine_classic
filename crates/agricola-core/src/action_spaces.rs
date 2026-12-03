@@ -6,12 +6,14 @@ use crate::{
 };
 use serde::{Deserialize, Serialize};
 
+pub const ARCHWAY_SPACE: &str = "archway";
 pub const CHAPEL_SPACE: &str = "chapel";
 pub const COMIC_SHOP_SPACE: &str = "comic_shop";
 
 pub const CLAY_DIGGER_SPACE: &str = "clay_digger";
 pub const MASTER_FORESTER_SPACE: &str = "master_forester";
 pub const CLAY_DEPOSIT_SPACE: &str = "clay_deposit";
+pub const TINKERER_SPACE: &str = "tinkerer";
 pub const TAVERN_SPACE: &str = "tavern";
 pub const NIGHT_WATCH_SPACE: &str = "night_watch";
 pub const SPIELEFEST_SPACE: &str = "spielefest";
@@ -549,7 +551,9 @@ impl crate::Game {
             }
             ActionSpaceSource::Card { source } => {
                 self.validate_owned_action_source(source)?;
-                if source.card == CardId::HomoLudens && source.owner != player {
+                if matches!(source.card, CardId::HomoLudens | CardId::Tinkerer)
+                    && source.owner != player
+                {
                     return Err(crate::RuleError::NoLegalAction(space_id.into()));
                 }
                 let definition = crate::cards::card(source.card)
@@ -750,6 +754,23 @@ impl crate::Game {
         Ok(())
     }
 
+    pub(crate) fn largest_action_space_goods(&self) -> Vec<Good> {
+        let piles = self
+            .state
+            .spaces
+            .iter()
+            .flat_map(|space| &space.accumulation);
+        let largest = piles.clone().map(|(_, &amount)| amount).max().unwrap_or(0);
+        if largest == 0 {
+            return vec![];
+        }
+        piles
+            .filter_map(|(&good, &amount)| (amount == largest).then_some(good))
+            .collect::<std::collections::BTreeSet<_>>()
+            .into_iter()
+            .collect()
+    }
+
     pub(crate) fn space_occupants(&self, space: &str) -> Vec<crate::WorkerPlacement> {
         self.state
             .players
@@ -767,6 +788,7 @@ impl crate::Game {
                 })
             })
             .chain(self.joy_house_upper_occupant(space))
+            .chain(self.mother_second_occupants(space))
             .collect()
     }
 
@@ -961,6 +983,11 @@ impl crate::Game {
             return Err(crate::RuleError::InvalidDecision(
                 "Comic Shop requires the entire family to be away from home after placement".into(),
             ));
+        }
+        if self.caregiver_restricts_space(player, worker, space)
+            || (space == TINKERER_SPACE && self.has_placed_person_this_round(player))
+        {
+            return Err(crate::RuleError::NoLegalAction(space.into()));
         }
         let first_person_rule = self
             .state

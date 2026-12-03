@@ -949,7 +949,61 @@ impl CardId {
     pub const JoyHouse: Self = Self(111057);
     pub const PoppyField: Self = Self(111037);
     pub const GoldenHelmet: Self = Self(111055);
-    pub const IMPLEMENTED: [Self; 790] = [
+    pub const MotherOfTwo: Self = Self(112060);
+    pub const GermanByChoice: Self = Self(112059);
+    pub const Tinkerer: Self = Self(112057);
+    pub const Surrealist: Self = Self(112056);
+    pub const StreetChansonnier: Self = Self(112055);
+    pub const GoodsFraudster: Self = Self(112054);
+    pub const SodaProducer: Self = Self(112053);
+    pub const SeedScatterer: Self = Self(112052);
+    pub const TravelAgent: Self = Self(112051);
+    pub const Caregiver: Self = Self(112049);
+    pub const PatternMaker: Self = Self(112047);
+    pub const MasterDetective: Self = Self(112046);
+    pub const Songwriter: Self = Self(112045);
+    pub const MilitaryLeader: Self = Self(112039);
+    pub const NeedleworkTeacher: Self = Self(112038);
+    pub const FoundingFather: Self = Self(112037);
+    pub const FrescoPainter: Self = Self(112035);
+    pub const ObedientBrother: Self = Self(112034);
+    pub const Docker: Self = Self(112033);
+    pub const JourneymanThatcher: Self = Self(112032);
+    pub const RiverPort: Self = Self(112030);
+    pub const Archway: Self = Self(112029);
+    pub const FoieGras: Self = Self(112028);
+    pub const SixthSenseAcademy: Self = Self(112027);
+    pub const HoveringStone: Self = Self(112026);
+    pub const Saxophone: Self = Self(112025);
+    pub const SmokingMantlepiece: Self = Self(112024);
+    pub const IMPLEMENTED: [Self; 817] = [
+        Self::MotherOfTwo,
+        Self::GermanByChoice,
+        Self::Tinkerer,
+        Self::Surrealist,
+        Self::StreetChansonnier,
+        Self::GoodsFraudster,
+        Self::SodaProducer,
+        Self::SeedScatterer,
+        Self::TravelAgent,
+        Self::Caregiver,
+        Self::PatternMaker,
+        Self::MasterDetective,
+        Self::Songwriter,
+        Self::MilitaryLeader,
+        Self::NeedleworkTeacher,
+        Self::FoundingFather,
+        Self::FrescoPainter,
+        Self::ObedientBrother,
+        Self::Docker,
+        Self::JourneymanThatcher,
+        Self::RiverPort,
+        Self::Archway,
+        Self::FoieGras,
+        Self::SixthSenseAcademy,
+        Self::HoveringStone,
+        Self::Saxophone,
+        Self::SmokingMantlepiece,
         Self::GoldenHelmet,
         Self::PoppyField,
         Self::JoyHouse,
@@ -1838,7 +1892,7 @@ mod tests {
         assert_eq!(counts, [(53, 73), (43, 48), (43, 48)]);
         assert_eq!(Deck::ALL_ACTIVE.len(), 18);
         assert_eq!(all_metadata().len(), 1033);
-        assert_eq!(CardId::IMPLEMENTED.len(), 790);
+        assert_eq!(CardId::IMPLEMENTED.len(), 817);
         assert_eq!(CardId::MAJORS.len(), 10);
         assert_eq!(
             CardId::IMPLEMENTED
@@ -1908,16 +1962,16 @@ mod tests {
                 .iter()
                 .filter(|&&id| metadata(id).kind == CardKind::Occupation)
                 .count(),
-            399
+            419
         );
         assert_eq!(
             CardId::IMPLEMENTED
                 .iter()
                 .filter(|&&id| metadata(id).kind == CardKind::MinorImprovement)
                 .count(),
-            381
+            388
         );
-        assert_eq!(CardId::IMPLEMENTED.len() - CardId::MAJORS.len(), 780);
+        assert_eq!(CardId::IMPLEMENTED.len() - CardId::MAJORS.len(), 807);
         for id in CardId::MAJORS {
             assert_eq!(metadata(id).kind, CardKind::MajorImprovement);
         }

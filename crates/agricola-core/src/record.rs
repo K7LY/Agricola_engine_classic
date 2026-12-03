@@ -234,6 +234,12 @@ pub enum RecordDecision {
         worker: WorkerRef,
         card: CardId,
     },
+    PlaceBetweenRounds {
+        player: usize,
+        worker: WorkerRef,
+        first: String,
+        second: String,
+    },
     Place {
         player: usize,
         worker: usize,
@@ -250,6 +256,12 @@ pub enum RecordDecision {
     MoveFamily {
         player: usize,
         worker: usize,
+        source: CardId,
+        space: String,
+    },
+    MovePerson {
+        player: usize,
+        worker: crate::WorkerRef,
         source: CardId,
         space: String,
     },
@@ -550,6 +562,12 @@ impl<'de> Deserialize<'de> for RecordDecision {
                 worker: WorkerRef,
                 card: CardId,
             },
+            PlaceBetweenRounds {
+                player: usize,
+                worker: WorkerRef,
+                first: String,
+                second: String,
+            },
             Place {
                 player: usize,
                 worker: usize,
@@ -566,6 +584,12 @@ impl<'de> Deserialize<'de> for RecordDecision {
             MoveFamily {
                 player: usize,
                 worker: usize,
+                source: CardId,
+                space: String,
+            },
+            MovePerson {
+                player: usize,
+                worker: crate::WorkerRef,
                 source: CardId,
                 space: String,
             },
@@ -928,6 +952,17 @@ impl<'de> Deserialize<'de> for RecordDecision {
                 source,
                 space,
             },
+            Input::MovePerson {
+                player,
+                worker,
+                source,
+                space,
+            } => Self::MovePerson {
+                player,
+                worker,
+                source,
+                space,
+            },
             Input::FinishWorkMovements { player } => Self::FinishWorkMovements { player },
             Input::DeclineCoffeePriority { player } => Self::DeclineCoffeePriority { player },
             Input::PlaceGuest {
@@ -947,6 +982,17 @@ impl<'de> Deserialize<'de> for RecordDecision {
                 player,
                 guest,
                 use_guest,
+            },
+            Input::PlaceBetweenRounds {
+                player,
+                worker,
+                first,
+                second,
+            } => Self::PlaceBetweenRounds {
+                player,
+                worker,
+                first,
+                second,
             },
             Input::Place {
                 player,
@@ -1641,6 +1687,17 @@ impl Game {
                 source: *source,
                 space: space.clone(),
             },
+            Command::MovePerson {
+                player,
+                worker,
+                source,
+                space,
+            } => RecordDecision::MovePerson {
+                player: *player,
+                worker: *worker,
+                source: *source,
+                space: space.clone(),
+            },
             Command::FinishWorkMovements { player } => {
                 RecordDecision::FinishWorkMovements { player: *player }
             }
@@ -1664,6 +1721,17 @@ impl Game {
                 player: *player,
                 guest: *guest,
                 use_guest: *use_guest,
+            },
+            Command::PlaceBetweenRounds {
+                player,
+                worker,
+                first,
+                second,
+            } => RecordDecision::PlaceBetweenRounds {
+                player: *player,
+                worker: *worker,
+                first: first.clone(),
+                second: second.clone(),
             },
             Command::Place {
                 player,
@@ -2213,6 +2281,17 @@ impl RecordDecision {
                 source: *source,
                 space: space.clone(),
             },
+            Self::MovePerson {
+                player,
+                worker,
+                source,
+                space,
+            } => Command::MovePerson {
+                player: *player,
+                worker: *worker,
+                source: *source,
+                space: space.clone(),
+            },
             Self::FinishWorkMovements { player } => {
                 Command::FinishWorkMovements { player: *player }
             }
@@ -2236,6 +2315,17 @@ impl RecordDecision {
                 player: *player,
                 guest: *guest,
                 use_guest: *use_guest,
+            },
+            Self::PlaceBetweenRounds {
+                player,
+                worker,
+                first,
+                second,
+            } => Command::PlaceBetweenRounds {
+                player: *player,
+                worker: *worker,
+                first: first.clone(),
+                second: second.clone(),
             },
             Self::Place {
                 player,

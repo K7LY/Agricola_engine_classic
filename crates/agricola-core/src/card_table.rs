@@ -1570,6 +1570,18 @@ impl CardTable {
             None,
         )
     }
+    pub(crate) fn pass_left_after_use(
+        &mut self,
+        source: crate::occupation_sources::PhysicalRuleSource,
+    ) -> Result<usize, TableError> {
+        self.return_active_to_hand(
+            source.owner,
+            source.card,
+            source.activation_event_id,
+            PlayDisposition::PassLeftAfterUse,
+            None,
+        )
+    }
     pub fn return_own_hand(
         &mut self,
         player: usize,
@@ -1595,7 +1607,9 @@ impl CardTable {
     ) -> Result<usize, TableError> {
         check_player(player)?;
         let recipient = match disposition {
-            PlayDisposition::PassLeft => (player + 1) % PLAYER_COUNT,
+            PlayDisposition::PassLeft | PlayDisposition::PassLeftAfterUse => {
+                (player + 1) % PLAYER_COUNT
+            }
             PlayDisposition::PassToChosenNeighbor => chosen_neighbor
                 .filter(|seat| crate::spittoon::neighbors(player).contains(seat))
                 .ok_or(TableError::InvalidState(

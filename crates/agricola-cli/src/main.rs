@@ -209,6 +209,22 @@ enum Action {
         #[arg(long)]
         id: String,
     },
+    /// Move an eligible guest or Reed Hut resident after ordinary placements finish.
+    #[command(group(ArgGroup::new("person").required(true).args(["guest", "reed_hut"])))]
+    MovePerson {
+        #[arg(long)]
+        player: usize,
+        #[arg(long)]
+        guest: Option<usize>,
+        #[arg(long)]
+        reed_hut: bool,
+        #[arg(long)]
+        source: CardId,
+        #[arg(long)]
+        space: String,
+        #[arg(long)]
+        id: String,
+    },
     /// Decline the remaining end-work movement opportunities.
     FinishWorkMovements {
         #[arg(long)]
@@ -1136,6 +1152,28 @@ fn run(cli: Cli) -> Result<Option<Value>> {
             Command::MoveFamily {
                 player,
                 worker,
+                source,
+                space,
+            },
+            cli.viewer,
+        )?,
+        Action::MovePerson {
+            player,
+            guest,
+            reed_hut,
+            source,
+            space,
+            id,
+        } => session.apply(
+            &store,
+            &id,
+            Command::MovePerson {
+                player,
+                worker: match (guest, reed_hut) {
+                    (Some(index), false) => agricola_core::WorkerRef::Guest { index },
+                    (None, true) => agricola_core::WorkerRef::ReedHut,
+                    _ => unreachable!("clap requires exactly one person selector"),
+                },
                 source,
                 space,
             },

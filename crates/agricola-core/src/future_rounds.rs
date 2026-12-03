@@ -161,7 +161,15 @@ impl Game {
             opening_round,
             source: self
                 .wooden_shoes_access(space)
-                .or_else(|| self.early_round_source())?,
+                .or_else(|| self.early_round_source())
+                .or_else(|| {
+                    self.state
+                        .round_context
+                        .detective_reveal
+                        .as_ref()
+                        .filter(|reveal| reveal.space == space)
+                        .map(|reveal| reveal.source)
+                })?,
         })
     }
 
@@ -231,7 +239,15 @@ impl Game {
             .iter()
             .enumerate()
             .skip(usize::from(self.state.round))
-            .filter(|(_, id)| !self.state.spaces.iter().any(|space| space.id == **id))
+            .filter(|(_, id)| {
+                !self.state.spaces.iter().any(|space| space.id == **id)
+                    || self
+                        .state
+                        .round_context
+                        .detective_reveal
+                        .as_ref()
+                        .is_some_and(|reveal| reveal.hide_when_done && reveal.space == **id)
+            })
             .map(|(index, id)| RoundCardSchedule {
                 round: index as u8 + 1,
                 space: id.clone(),
@@ -373,6 +389,16 @@ impl Game {
         self.undo = None;
         for card in &reveal.schedule {
             self.round_order[usize::from(card.round - 1)] = card.space.clone();
+            if let Some(reveal) = self
+                .state
+                .round_context
+                .detective_reveal
+                .as_mut()
+                .filter(|reveal| reveal.space == card.space && reveal.hide_when_done)
+            {
+                reveal.hide_when_done = false;
+                continue;
+            }
             let mut space = round_space(&card.space);
             space.accumulation.clear();
             self.state.spaces.push(space);

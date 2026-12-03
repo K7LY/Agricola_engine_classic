@@ -55,6 +55,7 @@ pub(crate) struct PreparedCardConversion {
 }
 
 pub(crate) struct ConversionBatchQuote {
+    material_payment: Option<crate::cards::CardMaterialPayment>,
     pub(crate) input: Inventory,
     pub(crate) output: Inventory,
     pub(crate) contributions: Vec<ConversionContribution>,
@@ -425,7 +426,8 @@ impl Game {
         let mut available_after = self.conversion_input_stock(player);
         farm_actions::pay_inventory(&mut available_after, &input)?;
         let mut after = before.clone();
-        farm_actions::pay_inventory(&mut after, &input)?;
+        let (personal, material_payment) = self.split_fraudster_materials(player, &input);
+        farm_actions::pay_inventory(&mut after, &personal)?;
         let mut output = Inventory::new();
         let mut contributions = Vec::new();
         let mut usage = self.state.conversion_usage.clone();
@@ -470,6 +472,14 @@ impl Game {
                 check_headroom,
             )
             .map_err(|e| invalid(&format!("card: {e}")))?;
+            if self.forced_baking_remaining(player).is_none() {
+                self.require_academy_conversion(
+                    player,
+                    &quote.input,
+                    &quote.output,
+                    &quote.deferred_output,
+                )?;
+            }
             if crate::animal_actions::has_animals(&quote.input)
                 && self.early_newborn_budget(player).is_some()
                 && quote.output.get(&Good::Food).copied().unwrap_or(0) == 0
@@ -514,6 +524,7 @@ impl Game {
             add_checked(&mut after, &output)?;
         }
         Ok(ConversionBatchQuote {
+            material_payment,
             input,
             output,
             contributions,
@@ -529,6 +540,9 @@ impl Game {
     ) -> Result<ConversionBatchQuote, RuleError> {
         let quote = self.quote_conversion_batch(player, prepared)?;
         self.record_pieceworker_conversion(player, &quote.input, &quote.output)?;
+        if let Some(payment) = &quote.material_payment {
+            self.pay_card_materials(player, payment)?;
+        }
         self.state.players[player].inventory = quote.after.clone();
         self.state.conversion_usage = quote.usage.clone();
         Ok(quote)

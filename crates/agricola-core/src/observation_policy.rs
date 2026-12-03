@@ -23,8 +23,10 @@ pub fn command_player(command: &Command) -> Option<usize> {
         | Command::SkipWorkTurn { player, .. }
         | Command::PlacePersonOnCard { player, .. }
         | Command::Place { player, .. }
+        | Command::PlaceBetweenRounds { player, .. }
         | Command::ChooseTableConversion { player, .. }
         | Command::MoveFamily { player, .. }
+        | Command::MovePerson { player, .. }
         | Command::FinishWorkMovements { player }
         | Command::DeclineCoffeePriority { player }
         | Command::PlaceGuest { player, .. }

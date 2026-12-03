@@ -239,6 +239,13 @@ impl Game {
         .then_some(source)
     }
     pub(crate) fn guest_turn_deadline_open(&self, player: usize) -> bool {
+        if self.state.card_table.rule_cards(player).is_ok_and(|cards| cards.iter().any(|&card| {
+            cards::card(card).is_ok_and(|definition| definition.modifiers.iter().any(|modifier| {
+                matches!(modifier, cards::Modifier::OwnerPeopleRestriction { rounds } if rounds.contains(&self.state.round))
+            }))
+        })) {
+            return false;
+        }
         let ordinary_left = self.state.players[player]
             .people()
             .into_iter()
@@ -371,7 +378,7 @@ impl Game {
             self.state.phase == Phase::Work
                 && self.state.pending.is_none()
                 && self.state.lifecycle.is_empty()
-                && self.only_late_guest_remains(player)
+                && self.only_optional_round_guests_remain(player)
                 && !self.late_placement_waits(player)
         }) {
             choices.push(Command::PassOptionalGuestTurn { player });
@@ -541,6 +548,14 @@ impl Game {
         .event;
         event.result = Some(LifecycleResult::OptionalGuestTurnPassed { player });
         self.state.lifecycle_trace.push(event);
+        for guest in &mut self.state.players[player].guest_workers {
+            if guest.round == self.state.round
+                && guest.space.is_none()
+                && matches!(guest.timing, worker_availability::GuestPlacementTiming::CardGranted { source } if source.card() == CardId::Caregiver)
+            {
+                guest.use_decision = worker_availability::GuestUseDecision::Declined;
+            }
+        }
         self.handoff_person_turn(player);
         if self.state.current_player.is_none() {
             self.open_work_movements();

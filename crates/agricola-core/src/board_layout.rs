@@ -229,11 +229,12 @@ impl Game {
         if self.state.lifecycle.is_empty() {
             let pending = self.state.pending.as_ref()?;
             return (pending.stage == Stage::Handoff
-                && pending.completion == PendingCompletion::WorkHandoff)
-                .then_some((
-                    pending.player,
-                    PersonPlacementDestination::ActionSpace(&pending.space),
-                ));
+                && pending.completion == PendingCompletion::WorkHandoff
+                && self.mother_second_destination(pending).is_none())
+            .then_some((
+                pending.player,
+                PersonPlacementDestination::ActionSpace(&pending.space),
+            ));
         }
         match self.state.lifecycle.front()?.effect {
             LifecycleEffect::EndCardWorkTurn {
@@ -563,6 +564,123 @@ impl Game {
                     && matches!(&event.result, Some(LifecycleResult::Payment { goods }) if goods.get(&Good::Food) == Some(&Self::suffragette_food_cost()))
             })
     }
+    pub(crate) fn person_pair_first_turn(&self) -> Option<u64> {
+        self.state
+            .pending
+            .as_ref()
+            .map(|pending| pending.work_turn_event_id)
+            .or_else(|| {
+                self.state
+                    .lifecycle
+                    .front()
+                    .map(|step| step.event.operation.event_id)
+            })
+    }
+
+    pub(crate) fn obedient_brother_source(
+        &self,
+        player: usize,
+        worker: WorkerRef,
+        first_turn: u64,
+    ) -> Option<crate::occupation_sources::RuleSource> {
+        let WorkerRef::Family { index } = worker else {
+            return None;
+        };
+        if self.state.players[player].workers.len() != 4 {
+            return None;
+        }
+        let source = self
+            .state
+            .card_table
+            .rule_source(player, CardId::ObedientBrother)?;
+        let board_placements = self.state.trace[self.state.round_context.work_trace_start..]
+            .iter()
+            .filter_map(|entry| {
+                if entry.actor != player || entry.stage != Stage::WorkerPlaceBody {
+                    return None;
+                }
+                let WorkerRef::Family { index } = entry.action_use.as_ref()?.placement?.worker
+                else {
+                    return None;
+                };
+                Some((index, entry.work_turn.event_id))
+            });
+        let card_placements = self
+            .state
+            .lifecycle_trace
+            .iter()
+            .rev()
+            .take_while(|event| event.round == self.state.round)
+            .filter_map(|event| {
+                if event.actor != Some(player) || event.boundary.is_some() {
+                    return None;
+                }
+                let LifecycleResult::CardWorkerPlacement {
+                    person: WorkerIdentity::Family { index },
+                    ..
+                } = event.result.as_ref()?
+                else {
+                    return None;
+                };
+                Some((*index, event.operation.parent_event_id?))
+            });
+        let mut first_placements = std::collections::BTreeMap::new();
+        for (person, turn) in board_placements.chain(card_placements) {
+            if turn <= first_turn {
+                first_placements
+                    .entry(person)
+                    .and_modify(|existing: &mut u64| *existing = (*existing).min(turn))
+                    .or_insert(turn);
+            }
+        }
+        (first_placements.len() == 3
+            && first_placements.values().any(|&turn| turn == first_turn)
+            && !first_placements.contains_key(&index))
+        .then_some(source)
+    }
+
+    pub(crate) fn placement_permission_after_pair_origin(
+        &self,
+        player: usize,
+        worker: WorkerRef,
+        destination: &str,
+        first_turn: Option<u64>,
+    ) -> Result<Option<crate::stored_goods::PlacementPermission>, RuleError> {
+        let ordinary = self.placement_permission(player, worker, destination);
+        let Some(first_turn) =
+            first_turn.filter(|_| matches!(ordinary, Err(RuleError::OccupiedSpace(_))))
+        else {
+            return ordinary;
+        };
+        let Some(source) = self.obedient_brother_source(player, worker, first_turn) else {
+            return ordinary;
+        };
+        let used_same_space = self.state.trace[self.state.round_context.work_trace_start..]
+            .iter()
+            .any(|entry| {
+                entry.actor == player
+                    && entry.stage == Stage::WorkerPlaceBody
+                    && entry.work_turn.event_id == first_turn
+                    && entry.space == destination
+            });
+        if used_same_space
+            && self.state.spaces.iter().any(|space| {
+                space.id == destination
+                    && (space.refill.is_empty()
+                        || !space.accumulation.is_empty()
+                        || !space.immediate.is_empty()
+                        || destination == "p5_build_room_or_traveling_players"
+                        || self.marked_space_bake_available(player, destination))
+            })
+        {
+            Ok(Some(
+                crate::stored_goods::PlacementPermission::SourceAccess(source),
+            ))
+        } else {
+            ordinary
+        }
+    }
+
     pub(crate) fn validate_person_pair_source(
         &self,
         source: PersonPairSource,

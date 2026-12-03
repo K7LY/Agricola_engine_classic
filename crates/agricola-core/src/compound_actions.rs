@@ -17,6 +17,8 @@ pub enum ActionBranch {
 pub struct ActionUseFact {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fish_pond_food: Option<std::num::NonZeroU32>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub round_stock_matches: Vec<occupation_sources::PhysicalRuleSource>,
     /// Successful regular placement, captured before its action effects.
     pub placement: Option<WorkerPlacementFact>,
     pub movement: Option<crate::work_movements::WorkerMovementFact>,
@@ -34,6 +36,31 @@ pub struct ActionUseFact {
 pub struct WorkerPlacementFact {
     pub worker: WorkerRef,
     pub last_person: bool,
+}
+
+impl Game {
+    pub(crate) fn action_round_stock_matches(
+        &self,
+        player: usize,
+        space: &str,
+    ) -> Vec<occupation_sources::PhysicalRuleSource> {
+        let Some(round) = self.scheduled_space_round(space) else {
+            return vec![];
+        };
+        let inventory = &self.state.players[player].inventory;
+        [
+            (CardId::ClutchDrive, Good::Wood),
+            (CardId::HoveringStone, Good::Stone),
+        ]
+        .into_iter()
+        .filter_map(|(card, good)| {
+            // This snapshot precedes the action's payout or other live stock changes.
+            (inventory.get(&good) == Some(&u32::from(round)))
+                .then(|| self.state.card_table.physical_rule_source(player, card))
+                .flatten()
+        })
+        .collect()
+    }
 }
 
 impl ActionUseFact {
@@ -268,6 +295,7 @@ impl Game {
             return true;
         }
         let actor = &self.state.players[player];
+        let stock = self.fraudster_materials_stock(player, &actor.inventory);
         let progress = self.initial_action_progress(player, space);
         let has_simple_plan = self
             .simple_farm_plans(player)
@@ -277,17 +305,15 @@ impl Game {
             .any(|plan| {
                 self.farm_cost_choices(player, &actor.farm, plan, None)
                     .iter()
-                    .any(|choice| {
-                        self.farm_choice_affordable(player, &actor.inventory, choice, None)
-                    })
+                    .any(|choice| self.farm_choice_affordable(player, &stock, choice, None))
             });
         has_simple_plan
             || (matches!(space, "sow_and_bake" | "plow_and_sow")
-                && self.has_legal_sow_plan(player, &actor.inventory, None))
+                && self.has_legal_sow_plan(player, &stock, None))
             || (space == "fences"
                 && actor.farm.has_legal_fence_plan(self.fence_piece_budget(
                     player,
-                    &actor.inventory,
+                    &stock,
                     None,
                     self.farm_work_turn(),
                 )))

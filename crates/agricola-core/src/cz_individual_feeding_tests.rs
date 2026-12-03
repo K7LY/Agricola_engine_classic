@@ -844,8 +844,12 @@ fn cz_individual_feeding_bible_counts_the_acrobats_actual_end_work_move() {
         .as_ref()
         .unwrap();
     assert_eq!(
-        (fact.source.card(), fact.worker, fact.to.as_str()),
-        (CardId::Acrobat, 1, "grain_seeds")
+        (fact.source.card(), fact.worker.identity(), fact.to.as_str()),
+        (
+            CardId::Acrobat,
+            WorkerIdentity::Family { index: 1 },
+            "grain_seeds"
+        )
     );
     feeding(&mut game, 0);
     assert_eq!(game.feeding_observation().unwrap().required, 3);

@@ -431,12 +431,14 @@ mod tests {
             [cards.to_vec(), vec![], vec![], vec![], vec![]],
             stone,
             immediate,
+            Inventory::new(),
         )
     }
     fn fixture_with_owned_hands(
         hands: [Vec<CardId>; PLAYER_COUNT],
         stone: u32,
         immediate: Inventory,
+        initial_stock: Inventory,
     ) -> Game {
         let mut game = Game::new(9137, 0).unwrap();
         game.state.card_table = CardTable::new(hands.clone().map(|cards| {
@@ -475,7 +477,7 @@ mod tests {
             }
             game.state.players[player].inventory.clear();
         }
-        game.state.players[0].inventory.clear();
+        game.state.players[0].inventory = initial_stock;
         crate::schedule_round_space_for_test(&mut game, "stone_1");
         let mut space = crate::space(
             "stone_1",
@@ -704,6 +706,7 @@ mod tests {
                 vec![],
             ],
             1,
+            Inventory::new(),
             Inventory::new(),
         );
         claim(&mut game);
@@ -1196,9 +1199,18 @@ mod tests {
 
     #[test]
     fn stone_carrier_current_round_action_wood_is_charged_once() {
-        let mut game = fixture(&[CardId::ClassicStoneCarrier, CardId::ClutchDrive], 1);
-        game.round_order[0] = "stone_1".into();
-        game.state.players[0].inventory.insert(Good::Wood, 1);
+        let mut game = fixture_with_owned_hands(
+            [
+                vec![CardId::ClassicStoneCarrier, CardId::ClutchDrive],
+                vec![],
+                vec![],
+                vec![],
+                vec![],
+            ],
+            1,
+            Inventory::new(),
+            goods(&[(Good::Wood, 1)]),
+        );
         claim(&mut game);
         choose(&mut game, CardId::ClutchDrive, 0);
         assert!(

@@ -399,16 +399,14 @@ fn g_pond_watchman_normal_deal_payment_move_save_retry_undo_public_record() {
     });
     assert_eq!(game, saved);
     assert_eq!(game.state.players[0].inventory[&Good::Food], food - 1);
-    assert!(
-        game.state
-            .trace
-            .iter()
-            .any(|e| e.stage == Stage::WorkerMoveBody
-                && e.action_use.as_ref().is_some_and(|a| a
-                    .movement
-                    .as_ref()
-                    .is_some_and(|m| m.to == "forest" && m.worker == 1)))
-    );
+    assert!(game.state.trace.iter().any(|e| {
+        e.stage == Stage::WorkerMoveBody
+            && e.action_use.as_ref().is_some_and(|a| {
+                a.movement.as_ref().is_some_and(|m| {
+                    m.to == "forest" && m.worker.identity() == WorkerIdentity::Family { index: 1 }
+                })
+            })
+    }));
     game.validate().unwrap();
     assert!(game.record().replay().unwrap().game().state == game.state);
 }
