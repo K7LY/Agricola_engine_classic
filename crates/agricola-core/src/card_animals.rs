@@ -201,7 +201,10 @@ impl Game {
         }
     }
     pub(crate) fn additional_scoring_animals(&self, player: usize) -> Inventory {
-        let mut animals = Inventory::new();
+        let mut animals = goods(&[(
+            Good::Sheep,
+            self.state.players[player].gift_sheep.len() as u32,
+        )]);
         if self
             .state
             .card_table

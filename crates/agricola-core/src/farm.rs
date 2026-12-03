@@ -142,6 +142,13 @@ pub enum Crop {
     Reed,
 }
 impl Crop {
+    pub(crate) fn companion(self) -> Option<Self> {
+        match self {
+            Self::Grain => Some(Self::Vegetable),
+            Self::Vegetable => Some(Self::Grain),
+            _ => None,
+        }
+    }
     pub fn good(self) -> Good {
         match self {
             Self::Grain => Good::Grain,
@@ -281,6 +288,13 @@ pub(crate) fn room_marker_material(card: crate::cards::CardId) -> Option<Good> {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CosmographyMarkers {
+    pub reed: Option<CellId>,
+    pub stone: Option<CellId>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct FarmState {
@@ -295,6 +309,8 @@ struct FarmState {
     purpose_markers: BTreeMap<CellId, FarmPurposeMarker>,
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     poppy_fields: BTreeSet<CellId>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    cosmography: Option<CosmographyMarkers>,
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     room_markers: BTreeSet<RoomMarker>,
     fences: BTreeSet<EdgeId>,
@@ -440,6 +456,14 @@ impl FarmPlan {
         )
     }
 
+    pub(crate) fn sow_plantings_mut(&mut self) -> Option<&mut Vec<Planting>> {
+        match self {
+            Self::Sow { plantings }
+            | Self::SowWithSmallholder { plantings }
+            | Self::SowWithScarecrow { plantings, .. } => Some(plantings),
+            _ => None,
+        }
+    }
     pub(crate) fn sow_plantings(&self) -> Option<&[Planting]> {
         match self {
             Self::Sow { plantings }
@@ -528,8 +552,11 @@ pub enum AnimalCapacityConstraint {
         animal: Animal,
         maximum: u32,
     },
-    OneSheepHerderCell {
+    #[serde(rename = "one_sheep_herder_cell")]
+    DesignatedSheepCells {
         shared: Option<SharedAnimalCapacity>,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        second_cell: bool,
     },
 }
 impl AnimalCapacityConstraint {
@@ -544,7 +571,7 @@ impl AnimalCapacityConstraint {
                 animal,
                 maximum,
             }),
-            Self::OneSheepHerderCell { shared } => shared,
+            Self::DesignatedSheepCells { shared, .. } => shared,
             Self::OneUnfencedStable { .. } | Self::AtMostTwoSpecies => None,
         }
     }
@@ -583,11 +610,11 @@ impl AnimalCapacity {
         self.constraint
             .and_then(AnimalCapacityConstraint::shared_species_capacity)
     }
-    pub(crate) fn sheep_herder_cell(&self) -> Option<CellId> {
+    pub(crate) fn designated_sheep_cell(&self) -> Option<CellId> {
         match (self.pen, self.constraint) {
             (
                 AnimalPen::FarmCell { cell },
-                Some(AnimalCapacityConstraint::OneSheepHerderCell { .. }),
+                Some(AnimalCapacityConstraint::DesignatedSheepCells { .. }),
             ) => Some(cell),
             _ => None,
         }
@@ -739,6 +766,7 @@ impl Farm {
             stable_family_room: None,
             purpose_markers: BTreeMap::new(),
             poppy_fields: BTreeSet::new(),
+            cosmography: None,
             room_markers: BTreeSet::new(),
             fences: BTreeSet::new(),
             shared_wall_source: None,
@@ -763,6 +791,51 @@ impl Farm {
             (marker == FarmPurposeMarker::CardSite { card }).then_some(cell)
         })
     }
+    pub fn cosmography(&self) -> Option<CosmographyMarkers> {
+        self.0.cosmography
+    }
+
+    pub(crate) fn place_cosmography(&self, markers: CosmographyMarkers) -> Result<Self, FarmError> {
+        let cells = self.empty_cells();
+        if self.0.cosmography.is_some()
+            || markers
+                .reed
+                .is_some_and(|cell| !cells.contains(&cell) || Some(cell) == markers.stone)
+            || markers.stone.is_some_and(|cell| !cells.contains(&cell))
+            || usize::from(markers.reed.is_some()) + usize::from(markers.stone.is_some())
+                != cells.len().min(2)
+            || cells.is_empty()
+        {
+            return Err(invalid(
+                "Cosmographer requires distinct unused farmyard spaces",
+            ));
+        }
+        let mut next = self.clone();
+        next.0.cosmography = Some(markers);
+        Ok(next)
+    }
+
+    pub(crate) fn take_cosmography_good(&self, good: Good) -> Result<Self, FarmError> {
+        let mut next = self.clone();
+        let markers = next
+            .0
+            .cosmography
+            .as_mut()
+            .ok_or_else(|| invalid("no Cosmographer markers"))?;
+        let cell = match good {
+            Good::Reed => markers.reed.take(),
+            Good::Stone => markers.stone.take(),
+            _ => None,
+        };
+        if cell.is_none() {
+            return Err(invalid("no Cosmographer good on the farm"));
+        }
+        if markers.reed.is_none() && markers.stone.is_none() {
+            next.0.cosmography = None;
+        }
+        Ok(next)
+    }
+
     pub fn poppy_fields(&self) -> &BTreeSet<CellId> {
         &self.0.poppy_fields
     }
@@ -1191,6 +1264,20 @@ impl Farm {
             _ => &[],
         }
     }
+    pub(crate) fn has_grain_square(&self) -> bool {
+        (0..4).any(|x| {
+            (0..2).any(|y| {
+                [(x, y), (x + 1, y), (x, y + 1), (x + 1, y + 1)]
+                    .into_iter()
+                    .all(|(x, y)| {
+                        self.field_stacks(CellId::new(x, y).expect("square within the farm"))
+                            .iter()
+                            .any(|stack| stack.crop == Crop::Grain)
+                    })
+            })
+        })
+    }
+
     pub fn planted_field_count(&self, crop: Crop) -> u32 {
         self.fields()
             .iter()
@@ -1211,7 +1298,10 @@ impl Farm {
     pub(crate) fn crop_field_equivalent_count(&self) -> u32 {
         self.fields()
             .iter()
-            .map(|&cell| self.field_stacks(cell).len().max(1) as u32)
+            .map(|&cell| {
+                let paired_grain = matches!(self.field_stacks(cell), [a,b] if a.crop == Crop::Grain && b.crop == Crop::Grain);
+                1 + u32::from(paired_grain)
+            })
             .sum()
     }
     pub(crate) fn return_empty_field(&self, field: CellId) -> Result<Self, FarmError> {
@@ -1259,6 +1349,12 @@ impl Farm {
                 self.field_stacks(cell).is_empty() && !self.0.purpose_markers.contains_key(&cell)
             })
             .collect()
+    }
+    pub(crate) fn unfenced_stable_count(&self) -> u32 {
+        self.stables()
+            .into_iter()
+            .filter(|&cell| Some(cell) != self.stable_family_room() && !self.is_pasture_cell(cell))
+            .count() as u32
     }
     pub fn stables(&self) -> BTreeSet<CellId> {
         self.0
@@ -1388,15 +1484,20 @@ impl Farm {
     pub fn fences(&self) -> &BTreeSet<EdgeId> {
         &self.0.fences
     }
+    fn empty_cell_iter(&self) -> impl Iterator<Item = CellId> + '_ {
+        let pastures = self.pastures();
+        CellId::all().filter(move |cell| {
+            matches!(self.cell(*cell), Cell::Empty)
+                && !self.0.stables.contains(cell)
+                && !self.0.purpose_markers.contains_key(cell)
+                && !pastures.iter().any(|pasture| pasture.cells.contains(cell))
+        })
+    }
+    pub(crate) fn fully_used(&self) -> bool {
+        self.unused_cell_iter().next().is_none()
+    }
     pub fn empty_cells(&self) -> Vec<CellId> {
-        CellId::all()
-            .filter(|c| {
-                matches!(self.cell(*c), Cell::Empty)
-                    && !self.0.stables.contains(c)
-                    && !self.0.purpose_markers.contains_key(c)
-                    && !self.is_pasture_cell(*c)
-            })
-            .collect()
+        self.empty_cell_iter().collect()
     }
     pub(crate) fn construction_empty_cells(&self) -> Vec<CellId> {
         let mut cells = self.empty_cells();
@@ -2091,6 +2192,7 @@ impl Farm {
                     crate::crop_fields::SowBase::Ordinary,
                     None,
                     false,
+                    None,
                 );
             }
             FarmPlan::SowWithScarecrow {
@@ -2101,6 +2203,7 @@ impl Farm {
                     crate::crop_fields::SowBase::Ordinary,
                     Some(cell),
                     false,
+                    None,
                 );
             }
             FarmPlan::Fence { edges } => {
@@ -2139,6 +2242,7 @@ impl Farm {
         base: crate::crop_fields::SowBase,
         scarecrow: Option<CellId>,
         resow: bool,
+        mixed_field: Option<CellId>,
     ) -> Result<(Self, Inventory), FarmError> {
         let mut next = self.clone();
         let mut cost = Inventory::new();
@@ -2183,7 +2287,11 @@ impl Farm {
                 ));
             }
             match &mut next.0.cells[cell.index()] {
-                Cell::Field { stacks, .. } if stacks.is_empty() => {
+                Cell::Field { stacks, .. }
+                    if stacks.is_empty()
+                        || (mixed_field == Some(cell)
+                            && matches!(stacks.as_slice(), [stack] if stack.crop.companion() == Some(planting.crop))) =>
+                {
                     let id = CropStackId(next.0.next_stack_id);
                     next.0.next_stack_id = next
                         .0
@@ -2203,12 +2311,10 @@ impl Farm {
                         _ if stacks.len() == 1 => 0,
                         _ => return Err(invalid("multiple planted stacks require a chosen stack")),
                     };
-                    if stacks.iter().any(|stack| stack.crop != planting.crop) {
-                        return Err(invalid("resowing cannot mix resources on a field"));
-                    }
                     let stack = stacks
                         .get_mut(stack_index)
-                        .ok_or_else(|| invalid("resow stack index is absent"))?;
+                        .filter(|stack| stack.crop == planting.crop)
+                        .ok_or_else(|| invalid("resowing requires a stack of the selected crop"))?;
                     stack.count = stack
                         .count
                         .checked_add(base.initial_count(planting.crop))
@@ -2321,6 +2427,9 @@ impl Farm {
         result
     }
     pub fn pastures(&self) -> Vec<Pasture> {
+        if self.0.fences.is_empty() && self.0.shared_wall_source.is_none() {
+            return Vec::new();
+        }
         let ordinary_stables = self.stables();
         let mut unseen: BTreeSet<_> = CellId::all()
             .filter(|cell| {
@@ -2411,13 +2520,14 @@ impl Farm {
     pub fn is_pasture_cell(&self, cell: CellId) -> bool {
         self.pastures().iter().any(|p| p.cells.contains(&cell))
     }
-    pub fn unused_cells(&self) -> BTreeSet<CellId> {
-        self.empty_cells()
-            .into_iter()
+    fn unused_cell_iter(&self) -> impl Iterator<Item = CellId> + '_ {
+        self.empty_cell_iter()
             .chain(self.0.purpose_markers.iter().filter_map(|(&cell, marker)| {
                 matches!(marker, FarmPurposeMarker::FrankiStone { .. }).then_some(cell)
             }))
-            .collect()
+    }
+    pub fn unused_cells(&self) -> BTreeSet<CellId> {
+        self.unused_cell_iter().collect()
     }
     pub fn pasture_change(&self, after: &Farm) -> PastureChange {
         let before = self.pastures();
@@ -2477,6 +2587,13 @@ impl Farm {
         }
     }
     pub fn validate(&self) -> Result<(), FarmError> {
+        if self
+            .0
+            .cosmography
+            .is_some_and(|markers| markers.reed == markers.stone)
+        {
+            return Err(invalid("invalid Cosmographer marker sites"));
+        }
         if !self.0.poppy_fields.is_empty() && !self.0.poppy_fields.is_subset(&self.unused_cells()) {
             return Err(FarmError::InvalidState(
                 "Poppy Field markers require unused cells".into(),
@@ -2653,10 +2770,10 @@ impl Farm {
                     ));
                 }
                 if stacks.len() > 2
-                    || (stacks.len() == 2 && stacks.iter().any(|stack| stack.crop != Crop::Grain))
+                    || matches!(stacks.as_slice(), [a,b] if !(a.crop == Crop::Grain && b.crop == Crop::Grain || a.crop.companion() == Some(b.crop)))
                 {
                     return Err(FarmError::InvalidState(
-                        "only two independent grain stacks may share a field".into(),
+                        "invalid pair of field crops".into(),
                     ));
                 }
                 for stack in stacks {

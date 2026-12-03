@@ -165,8 +165,10 @@ impl Game {
         event_id: u64,
         owner: usize,
     ) -> Result<(), RuleError> {
-        if !matches!(card, CardId::Waltzer | CardId::Astronomer)
-            || self.green_action_layout().is_some()
+        if !matches!(
+            card,
+            CardId::Waltzer | CardId::Astronomer | CardId::WoodenDraisine
+        ) || self.green_action_layout().is_some()
             || self
                 .state
                 .lifecycle
@@ -206,7 +208,7 @@ impl Game {
             self.validate_person_pair_source(PersonPairSource::CardRule(RuleSource::Physical {
                 source: qualified,
             }))?;
-        } else if source.card != CardId::Astronomer {
+        } else if !matches!(source.card, CardId::Astronomer | CardId::WoodenDraisine) {
             return Err(RuleError::InvalidDecision(
                 "invalid board layout source".into(),
             ));
@@ -229,12 +231,13 @@ impl Game {
         if self.state.lifecycle.is_empty() {
             let pending = self.state.pending.as_ref()?;
             return (pending.stage == Stage::Handoff
-                && pending.completion == PendingCompletion::WorkHandoff
-                && self.mother_second_destination(pending).is_none())
-            .then_some((
-                pending.player,
-                PersonPlacementDestination::ActionSpace(&pending.space),
-            ));
+                && self.mother_second_destination(pending).is_none()
+                && self.draisine_continuation(pending).is_none()
+                && pending.completion == PendingCompletion::WorkHandoff)
+                .then_some((
+                    pending.player,
+                    PersonPlacementDestination::ActionSpace(&pending.space),
+                ));
         }
         match self.state.lifecycle.front()?.effect {
             LifecycleEffect::EndCardWorkTurn {

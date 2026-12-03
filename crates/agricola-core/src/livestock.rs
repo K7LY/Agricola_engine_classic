@@ -119,19 +119,18 @@ pub fn validate_animal_layout(
             ));
         }
     }
-    let sheep_herder_sites = capacities
+    let sheep_sites = capacities
         .iter()
         .filter(|capacity| {
-            capacity.sheep_herder_cell().is_some()
+            capacity.designated_sheep_cell().is_some()
                 && occupied
                     .get(&capacity.pen)
                     .is_some_and(|counts| counts[0] > 0)
         })
-        .take(2)
         .count();
-    if sheep_herder_sites > 1 {
+    if sheep_sites > 1 && !((sheep_sites == 2) && has_second_sheep_cell(capacities)) {
         return Err(HousingError::InvalidLayout(
-            "Sheep Herder must keep the sheep on one unused cell".into(),
+            "sheep occupy more designated unused cells than the family can use".into(),
         ));
     }
     if !shared_species_capacities_fit(capacities, placements) {
@@ -434,17 +433,31 @@ fn cowboy_cells(capacities: &[AnimalCapacity]) -> impl Iterator<Item = CellId> +
     })
 }
 
+fn has_second_sheep_cell(capacities: &[AnimalCapacity]) -> bool {
+    capacities.iter().any(|capacity| {
+        matches!(
+            capacity.constraint,
+            Some(
+                crate::farm::AnimalCapacityConstraint::DesignatedSheepCells {
+                    second_cell: true,
+                    ..
+                }
+            )
+        )
+    })
+}
+
 pub(crate) fn has_single_cell_designations(capacities: &[AnimalCapacity]) -> bool {
     cowboy_cells(capacities).next().is_some()
         || capacities
             .iter()
-            .any(|capacity| capacity.sheep_herder_cell().is_some())
+            .any(|capacity| capacity.designated_sheep_cell().is_some())
 }
 
 fn project_designated_cells(
     capacities: &[AnimalCapacity],
     cowboy: Option<CellId>,
-    sheep_herder: Option<CellId>,
+    sheep_cells: &[CellId],
 ) -> Vec<AnimalCapacity> {
     capacities
         .iter()
@@ -455,8 +468,8 @@ fn project_designated_cells(
                 _ => {}
             }
             let mut projected = capacity.clone();
-            if let Some(cell) = capacity.sheep_herder_cell()
-                && sheep_herder != Some(cell)
+            if let Some(cell) = capacity.designated_sheep_cell()
+                && !sheep_cells.contains(&cell)
             {
                 projected.capacities[0] = 0;
             }
@@ -468,22 +481,38 @@ fn project_designated_cells(
 pub(crate) fn project_single_cell_designations(
     capacities: &[AnimalCapacity],
 ) -> impl Iterator<Item = Vec<AnimalCapacity>> + '_ {
-    let sheep_cells = std::iter::once(None)
-        .chain(
-            capacities
-                .iter()
-                .filter_map(AnimalCapacity::sheep_herder_cell)
-                .map(Some),
-        )
-        .collect::<Vec<_>>();
+    let sheep_cells: Vec<_> = capacities
+        .iter()
+        .filter_map(AnimalCapacity::designated_sheep_cell)
+        .collect();
+    let maximum = 1 + usize::from(has_second_sheep_cell(capacities));
     std::iter::once(None)
         .chain(cowboy_cells(capacities).map(Some))
         .flat_map(move |cowboy| {
-            sheep_cells
-                .clone()
+            let available: Vec<_> = sheep_cells
+                .iter()
+                .copied()
+                .filter(|&cell| cowboy != Some(cell))
+                .collect();
+            // A designated cell can stay empty; every smaller assignment fits a maximal choice.
+            let choices = if available.len() <= maximum {
+                vec![available]
+            } else if maximum == 1 {
+                available.iter().map(|&cell| vec![cell]).collect()
+            } else {
+                available
+                    .iter()
+                    .enumerate()
+                    .flat_map(|(i, &first)| {
+                        available[i + 1..]
+                            .iter()
+                            .map(move |&second| vec![first, second])
+                    })
+                    .collect()
+            };
+            choices
                 .into_iter()
-                .filter(move |&sheep| cowboy.is_none() || sheep != cowboy)
-                .map(move |sheep| project_designated_cells(capacities, cowboy, sheep))
+                .map(move |sheep| project_designated_cells(capacities, cowboy, &sheep))
         })
 }
 
@@ -499,6 +528,9 @@ fn recommend_housing_internal(
     for projected in project_single_cell_designations(capacities) {
         let plan = recommend_projected_housing(&projected, owned, receipt)?;
         let released = plan.released.values().copied().map(u64::from).sum::<u64>();
+        if released == 0 {
+            return Ok(plan);
+        }
         if best.as_ref().is_none_or(|(fewest, _)| released < *fewest) {
             best = Some((released, plan));
         }

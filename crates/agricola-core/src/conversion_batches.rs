@@ -435,6 +435,7 @@ impl Game {
             let s = &item.selection;
             let source = item.source;
             self.validate_conversion_source(player, s.card, s.recipe_index, source)?;
+            crate::baking::validate_oven_mode(source, s.recipe_index, item.opportunity_id, &usage)?;
             // Other inputs are reserved; outputs from siblings are unavailable.
             let mut reserved = available_after.clone();
             add_checked(&mut reserved, &recipe_input)?;

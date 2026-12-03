@@ -43,7 +43,9 @@ impl Game {
         let mut steps = VecDeque::new();
         for offset in 0..PLAYER_COUNT {
             let player = (self.state.round_starting_player + offset) % PLAYER_COUNT;
-            if !self.harvest_participates(player, harvest) {
+            if self.harvest_phases_skipped(player, harvest.event_id)
+                || !self.harvest_participates(player, harvest)
+            {
                 continue;
             }
             let source = self

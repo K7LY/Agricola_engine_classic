@@ -1,5 +1,9 @@
 //! Earned card points follow successful bodies even after cards leave ownership.
-use crate::{LifecycleEvent, LifecycleResult, Stage, TraceEntry};
+use crate::{
+    CardId, Game, LifecycleEvent, LifecycleResult, PLAYER_COUNT, RuleError, Stage, TraceEntry,
+    occupation_sources::AbilityUseKey,
+    rounds::{LifecycleEffect, LifecycleStep},
+};
 use std::collections::BTreeSet;
 
 pub(crate) fn earned_card_points(
@@ -62,4 +66,78 @@ pub(crate) fn earned_card_points(
             .expect("accepted card points fit the score domain");
     }
     total
+}
+
+impl Game {
+    pub(crate) fn ebony_shoe_contenders(&self) -> Option<[bool; PLAYER_COUNT]> {
+        let activation = self.state.card_table.activation(CardId::EbonyShoe)?;
+        let key = AbilityUseKey::Physical {
+            activation_event_id: activation.event_id,
+        };
+        if !self.state.card_table.effect_is_active(CardId::EbonyShoe) || self.source_uses(key) > 0 {
+            return None;
+        }
+        Some(std::array::from_fn(|player| {
+            !self.state.players[player].farm.fully_used()
+        }))
+    }
+
+    pub(crate) fn award_ebony_shoe(
+        &mut self,
+        contenders: [bool; PLAYER_COUNT],
+        events: &[TraceEntry],
+        lifecycle_start: usize,
+    ) -> Result<(), RuleError> {
+        let Some(winner) = contenders
+            .iter()
+            .enumerate()
+            .find_map(|(i, &was_incomplete)| {
+                (was_incomplete && self.state.players[i].farm.fully_used()).then_some(i)
+            })
+        else {
+            return Ok(());
+        };
+        let Some(source) = self.state.card_table.successful_plays().find(|play| {
+            play.card == CardId::EbonyShoe
+                && self
+                    .state
+                    .card_table
+                    .activation(play.card)
+                    .is_some_and(|a| a.event_id == play.event_id)
+        }) else {
+            return Ok(());
+        };
+        let (parent, cause) = events
+            .iter()
+            .rev()
+            .find_map(|event| Some((event.operation.as_ref()?.event_id, event.action_cause)))
+            .or_else(|| {
+                self.state.lifecycle_trace[lifecycle_start..]
+                    .last()
+                    .map(|event| (event.operation.event_id, event.action_cause))
+            })
+            .unwrap_or((source.event_id, None));
+        self.record_source_use(
+            AbilityUseKey::Physical {
+                activation_event_id: source.event_id,
+            },
+            None,
+        )?;
+        let points = self.operation("card-points", Some(parent))?;
+        let mut step = LifecycleStep::new(
+            self.state.phase,
+            self.state.round,
+            &points,
+            None,
+            Some(winner),
+            LifecycleEffect::AwardCardPoints {
+                source,
+                bonus_points: 3,
+            },
+        );
+        step.event.action_cause = cause;
+        self.state.lifecycle.push_front(step);
+        self.refresh_lifecycle_state();
+        Ok(())
+    }
 }

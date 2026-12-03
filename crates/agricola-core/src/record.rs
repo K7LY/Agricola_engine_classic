@@ -183,6 +183,11 @@ pub enum RecordDecision {
         action: crate::stored_goods::StoredGoodAction,
         progress: ReplayProgress,
     },
+    VegetableSellerLoan {
+        player: usize,
+        action: crate::vegetable_loans::VegetableLoanAction,
+        progress: ReplayProgress,
+    },
     SkipOysterTurn {
         player: usize,
     },
@@ -443,6 +448,11 @@ pub enum RecordDecision {
         effect: EffectReference,
         crops: Vec<CropSelection>,
     },
+    ChooseHarvestOwnField {
+        player: usize,
+        effect: EffectReference,
+        crop: CropSelection,
+    },
     ChooseHarvestOtherGrainField {
         player: usize,
         effect: EffectReference,
@@ -509,6 +519,11 @@ impl<'de> Deserialize<'de> for RecordDecision {
                 player: usize,
                 source_card: CardId,
                 action: crate::stored_goods::StoredGoodAction,
+                progress: ReplayProgress,
+            },
+            VegetableSellerLoan {
+                player: usize,
+                action: crate::vegetable_loans::VegetableLoanAction,
                 progress: ReplayProgress,
             },
             SkipOysterTurn {
@@ -773,6 +788,11 @@ impl<'de> Deserialize<'de> for RecordDecision {
                 effect: EffectReference,
                 crops: Vec<CropSelection>,
             },
+            ChooseHarvestOwnField {
+                player: usize,
+                effect: EffectReference,
+                crop: CropSelection,
+            },
             ChooseHarvestOtherGrainField {
                 player: usize,
                 effect: EffectReference,
@@ -848,6 +868,15 @@ impl<'de> Deserialize<'de> for RecordDecision {
                 source_card,
                 good,
                 amount,
+            },
+            Input::VegetableSellerLoan {
+                player,
+                action,
+                progress,
+            } => Self::VegetableSellerLoan {
+                player,
+                action,
+                progress,
             },
             Input::UseStoredGood {
                 player,
@@ -1189,11 +1218,12 @@ impl<'de> Deserialize<'de> for RecordDecision {
                 ));
             }
             Input::ChooseEffectOption {
-                option: EffectOption::HarvestOtherGrainField { .. },
+                option:
+                    EffectOption::HarvestOtherGrainField { .. } | EffectOption::HarvestOwnField { .. },
                 ..
             } => {
                 return Err(serde::de::Error::custom(
-                    "public grain-field selection requires a cultivation site",
+                    "public field selection requires a cultivation site",
                 ));
             }
             Input::ChooseEffectOption {
@@ -1240,6 +1270,15 @@ impl<'de> Deserialize<'de> for RecordDecision {
                 player,
                 effect,
                 crops,
+            },
+            Input::ChooseHarvestOwnField {
+                player,
+                effect,
+                crop,
+            } => Self::ChooseHarvestOwnField {
+                player,
+                effect,
+                crop,
             },
             Input::ChooseHarvestOtherGrainField {
                 player,
@@ -1406,10 +1445,9 @@ impl Game {
             OccupationFeeReference::Physical { source } => source.card,
             OccupationFeeReference::Borrowed { copied, .. } => copied.card,
         };
-        if !matches!(
-            card,
-            CardId::TeacherOfNations | CardId::Headmaster | CardId::Investor
-        ) {
+        if !matches!(card, CardId::TeacherOfNations | CardId::Investor)
+            && !crate::headmaster::is_occupation_food_source(card)
+        {
             return Err(invalid_record("unsupported occupation payment source"));
         }
         let mut sources = (0..PLAYER_COUNT)
@@ -1634,6 +1672,13 @@ impl Game {
                 good: *good,
                 amount: *amount,
             },
+            Command::VegetableSellerLoan { player, action } => {
+                RecordDecision::VegetableSellerLoan {
+                    player: *player,
+                    action: *action,
+                    progress: self.replay_progress(),
+                }
+            }
             Command::UseStoredGood {
                 player,
                 source,
@@ -2054,6 +2099,15 @@ impl Game {
             Command::ChooseEffectOption {
                 player,
                 key,
+                option: EffectOption::HarvestOwnField { source },
+            } => RecordDecision::ChooseHarvestOwnField {
+                player: *player,
+                effect: self.effect_reference(*player, *key)?,
+                crop: CropSelection::capture(self, *player, *source)?,
+            },
+            Command::ChooseEffectOption {
+                player,
+                key,
                 option:
                     EffectOption::HarvestOtherGrainField {
                         player: source_player,
@@ -2211,6 +2265,22 @@ impl RecordDecision {
                 good: *good,
                 amount: *amount,
             },
+            Self::VegetableSellerLoan {
+                player,
+                action,
+                progress,
+            } => {
+                let command = Command::VegetableSellerLoan {
+                    player: *player,
+                    action: *action,
+                };
+                if game.replay_progress() != *progress
+                    || !game.vegetable_loan_choices(*player).contains(&command)
+                {
+                    return Err(invalid_record("vegetable loan choice is unavailable"));
+                }
+                command
+            }
             Self::UseStoredGood {
                 player,
                 source_card,
@@ -2672,6 +2742,17 @@ impl RecordDecision {
                         .collect::<Result<_, _>>()?,
                 },
             },
+            Self::ChooseHarvestOwnField {
+                player,
+                effect,
+                crop,
+            } => Command::ChooseEffectOption {
+                player: *player,
+                key: game.resolve_effect_reference(*player, effect)?,
+                option: EffectOption::HarvestOwnField {
+                    source: crop.resolve(game, *player)?,
+                },
+            },
             Self::ChooseHarvestOtherGrainField {
                 player,
                 effect,
@@ -2700,6 +2781,7 @@ impl RecordDecision {
                 option:
                     EffectOption::PlaceCrops { .. }
                     | EffectOption::HarvestOtherGrainField { .. }
+                    | EffectOption::HarvestOwnField { .. }
                     | EffectOption::ConvertStoredCrop { .. }
                     | EffectOption::OccupationGrantCardFood { .. },
                 ..
@@ -2744,7 +2826,9 @@ impl RecordDecision {
                 amount,
             } => {
                 let source = game.resolve_occupation_source(*source)?;
-                if source.card() != CardId::Headmaster || source.user() != *player {
+                if !crate::headmaster::is_occupation_food_source(source.card())
+                    || source.user() != *player
+                {
                     return Err(invalid_record("occupation card Food source is unavailable"));
                 }
                 Command::ChooseEffectOption {
@@ -3259,6 +3343,7 @@ fn advance_automatically(
         // Anytime decisions preserve their actual boundary without recording runtime IDs.
         if let Some(
             RecordDecision::UseStoredGood { progress, .. }
+            | RecordDecision::VegetableSellerLoan { progress, .. }
             | RecordDecision::InspectFutureRounds { progress, .. }
             | RecordDecision::ReorderFutureRounds { progress, .. },
         ) = next_decision

@@ -67,6 +67,7 @@ fn g_corral_tracks_current_physical_empty_fields_and_scores_each_occupied_field(
     let score = cards::evaluate_end_score(
         &cards::ScoreContext {
             players: &[cards::ScorePlayerContext {
+                hand_size: 0,
                 family_members: 2,
                 external_crops: Inventory::new(),
                 worked_people_in_round14: 0,

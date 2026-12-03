@@ -273,7 +273,7 @@ impl Game {
             _ => false,
         }
     }
-    fn granted_farm_plan_matches(
+    pub(crate) fn granted_farm_plan_matches(
         &self,
         player: usize,
         action: &cards::GrantedAction,
@@ -489,6 +489,10 @@ impl Game {
                 | cards::GrantedAction::FenceDelivery { .. },
                 FarmPlan::Fence { edges },
             ) => !edges.is_empty(),
+            (
+                cards::GrantedAction::FenceWithDiscount { minimum, maximum, .. },
+                FarmPlan::Fence { edges },
+            ) => (*minimum..=*maximum).contains(&(edges.len() as u32)),
             (cards::GrantedAction::SplitPastures { .. }, FarmPlan::Fence { edges }) => {
                 !edges.is_empty()
                     && Self::paddocks_interior_edges(&self.state.players[player].farm, edges)
@@ -674,6 +678,7 @@ impl Game {
             cards::GrantedAction::Fence
             | cards::GrantedAction::FenceAfterAction
             | cards::GrantedAction::FenceAfterCrate
+            | cards::GrantedAction::FenceWithDiscount { .. }
             | cards::GrantedAction::FenceDelivery { .. }
             | cards::GrantedAction::FenceSingleSpace
             | cards::GrantedAction::FenceNewStable { .. } => actor.farm.legal_fence_plans(
@@ -1629,6 +1634,7 @@ impl Game {
                         | cards::GrantedAction::Fence
                         | cards::GrantedAction::FenceAfterAction
                         | cards::GrantedAction::FenceAfterCrate
+                        | cards::GrantedAction::FenceWithDiscount { .. }
                         | cards::GrantedAction::FenceDelivery { .. }
                         | cards::GrantedAction::FenceNewStable { .. }
                         | cards::GrantedAction::FenceSingleSpace
@@ -1846,6 +1852,7 @@ impl Game {
         15_u32
             .saturating_sub(self.state.players[player].farm.used_fence_pieces() as u32)
             .saturating_sub(held)
+            .saturating_sub(self.held_virtuous_fences(player))
             .saturating_sub(u32::from(
                 self.state.card_table.fence_marker(player).is_some(),
             ))
@@ -1951,10 +1958,18 @@ impl Game {
             .rule_cards(player)
             .is_ok_and(|cards| cards.contains(&CardId::Sawhorse));
         let existing = self.state.players[player].farm.fences().len() as u32;
-        (0..=self.available_fence_builds(player, grant))
+        let (minimum, maximum, discount) = match grant.map(cards::GrantedAction::base_action) {
+            Some(cards::GrantedAction::FenceWithDiscount {
+                minimum,
+                maximum,
+                wood_discount,
+            }) => (*minimum, *maximum, *wood_discount),
+            _ => (0, 15, 0),
+        };
+        (minimum..=self.available_fence_builds(player, grant).min(maximum))
             .rev()
             .find(|&new| {
-                let base = delivery.unwrap_or(if mini { 4 } else { 0 }).min(new);
+                let base = delivery.unwrap_or(if mini { 4 } else { discount }).min(new);
                 let payment = cards::fence_payment(
                     new,
                     base,
@@ -2148,6 +2163,18 @@ impl Game {
                     "free pasture requires a newly enclosed eligible single space".into(),
                 )
             })?
+        } else if let Some(cards::GrantedAction::FenceWithDiscount {
+            minimum,
+            maximum,
+            wood_discount,
+        }) = grant.map(cards::GrantedAction::base_action)
+        {
+            if !(*minimum..=*maximum).contains(&(edges.len() as u32)) {
+                return Err(RuleError::InvalidFarmPlan(
+                    "fence count falls outside the granted action".into(),
+                ));
+            }
+            *wood_discount
         } else {
             0
         };
@@ -2891,6 +2918,7 @@ impl Game {
                 cards::GrantedAction::Fence
                 | cards::GrantedAction::FenceAfterAction
                 | cards::GrantedAction::FenceAfterCrate
+                | cards::GrantedAction::FenceWithDiscount { .. }
                 | cards::GrantedAction::FenceDelivery { .. }
                 | cards::GrantedAction::FenceSingleSpace
                 | cards::GrantedAction::FenceNewStable { .. } => {

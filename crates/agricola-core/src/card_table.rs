@@ -98,6 +98,8 @@ pub struct PreparedPlay {
     occupation_food_cost: Option<u32>,
     #[serde(default)]
     contextual_play_cost: Inventory,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    gold_weigher_sources: Vec<crate::occupation_sources::RuleSource>,
     quote: PlayQuote,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     village_school_discount: Option<crate::Good>,
@@ -118,6 +120,9 @@ impl PreparedPlay {
     }
     pub fn occupation_food_cost(&self) -> Option<u32> {
         self.occupation_food_cost
+    }
+    pub(crate) fn gold_weigher_sources(&self) -> &[crate::occupation_sources::RuleSource] {
+        &self.gold_weigher_sources
     }
     pub fn contextual_play_cost(&self) -> &Inventory {
         &self.contextual_play_cost
@@ -188,6 +193,7 @@ pub struct CardTable {
     major_supply: BTreeSet<CardId>,
     hands: [BTreeSet<CardId>; PLAYER_COUNT],
     owned: [BTreeSet<CardId>; PLAYER_COUNT],
+    occupation_markers: Vec<OccupationMarker>,
     /// All physical minor/occupation cards dealt at setup or by a card effect.
     dealt: BTreeSet<CardId>,
     /// Dealt improvements discarded or returned as a prerequisite leave circulation.
@@ -201,6 +207,13 @@ pub struct CardTable {
     reservations: BTreeMap<u64, Reservation>,
     next_reservation_id: u64,
 }
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct OccupationMarker {
+    play: CardPlayHistory,
+    face_down: Option<CardId>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct PlayedActivation {
@@ -222,6 +235,8 @@ struct TableWire {
     major_supply: Vec<CardId>,
     hands: [Vec<CardId>; PLAYER_COUNT],
     owned: [Vec<CardId>; PLAYER_COUNT],
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    occupation_markers: Vec<OccupationMarker>,
     dealt: Vec<CardId>,
     discarded: Vec<CardId>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -273,6 +288,7 @@ impl TryFrom<TableWire> for CardTable {
             }
         }
         let table = Self {
+            occupation_markers: wire.occupation_markers,
             occupation_pile: wire.occupation_pile,
             occupation_draw: wire.occupation_draw,
             occupation_lease: wire.occupation_lease,
@@ -296,6 +312,7 @@ impl TryFrom<TableWire> for CardTable {
 impl From<CardTable> for TableWire {
     fn from(table: CardTable) -> Self {
         Self {
+            occupation_markers: table.occupation_markers,
             occupation_pile: table.occupation_pile,
             occupation_draw: table.occupation_draw,
             occupation_lease: table.occupation_lease,
@@ -353,6 +370,7 @@ impl CardTable {
         let dealt = hands.iter().flatten().copied().collect();
         let table = Self {
             occupation_pile: vec![],
+            occupation_markers: vec![],
             occupation_draw: None,
             occupation_lease: None,
             major_supply: majors(),
@@ -379,6 +397,42 @@ impl CardTable {
     }
     pub(crate) fn occupation_pile(&self) -> &[CardId] {
         &self.occupation_pile
+    }
+    pub(crate) fn minor_occupation_exchange_positions(&self, player: usize) -> Vec<usize> {
+        if self.occupation_pile.is_empty()
+            || self.occupation_draw.is_some()
+            || !self.may_discard_hand_cards(player)
+        {
+            return vec![];
+        }
+        self.hands[player]
+            .iter()
+            .enumerate()
+            .filter_map(|(position, &card)| {
+                (cards::metadata(card).kind == CardKind::MinorImprovement).then_some(position)
+            })
+            .collect()
+    }
+    pub(crate) fn exchange_minor_for_occupation(
+        &mut self,
+        player: usize,
+        minor: CardId,
+    ) -> Result<(), TableError> {
+        check_player(player)?;
+        self.require_hand_discard(player)?;
+        if self.occupation_draw.is_some()
+            || self.occupation_pile.is_empty()
+            || cards::metadata(minor).kind != CardKind::MinorImprovement
+            || !self.hands[player].contains(&minor)
+        {
+            return Err(TableError::InvalidState("minor or occupation pile changed"));
+        }
+        let occupation = self.occupation_pile.remove(0);
+        self.hands[player].remove(&minor);
+        self.discarded.insert(minor);
+        self.hands[player].insert(occupation);
+        self.dealt.insert(occupation);
+        Ok(())
     }
     pub(crate) fn occupation_draw(&self) -> Option<&crate::governor::OccupationDraw> {
         self.occupation_draw.as_ref()
@@ -747,8 +801,23 @@ impl CardTable {
         check_player(player)?;
         Ok(&self.hands[player])
     }
+    pub(crate) fn may_discard_hand_cards(&self, player: usize) -> bool {
+        !self.effect_is_active(CardId::LanternWonder)
+            || !self.owned[player].contains(&CardId::LanternWonder)
+    }
+    fn require_hand_discard(&self, player: usize) -> Result<(), TableError> {
+        if !self.may_discard_hand_cards(player) {
+            return Err(TableError::InvalidState(
+                "Lantern Wonder requires hand cards to be played",
+            ));
+        }
+        Ok(())
+    }
     pub(crate) fn archive_hand(&mut self, player: usize) -> Result<(), TableError> {
         check_player(player)?;
+        if !self.hands[player].is_empty() {
+            self.require_hand_discard(player)?;
+        }
         self.discarded.append(&mut self.hands[player]);
         Ok(())
     }
@@ -839,11 +908,21 @@ impl CardTable {
         card: CardId,
     ) -> Result<(), TableError> {
         check_player(player)?;
+        self.require_hand_discard(player)?;
         if !self.hands[player].remove(&card) {
             return Err(TableError::InvalidState("discarded card is not in hand"));
         }
         self.discarded.insert(card);
         Ok(())
+    }
+
+    pub(crate) fn project_carriage_play(&mut self, player: usize, card: CardId) {
+        self.move_hand_card_to_archive(player, card);
+    }
+    fn move_hand_card_to_archive(&mut self, player: usize, card: CardId) {
+        if self.hands[player].remove(&card) {
+            self.discarded.insert(card);
+        }
     }
 
     pub(crate) fn undealt_minors(&self, decks: &[cards::Deck]) -> Vec<CardId> {
@@ -880,6 +959,9 @@ impl CardTable {
             .filter(|&&id| cards::metadata(id).kind == CardKind::MinorImprovement)
             .copied()
             .collect();
+        if !discarded.is_empty() {
+            self.require_hand_discard(player)?;
+        }
         let mut next = self.clone();
         for id in &discarded {
             next.hands[player].remove(id);
@@ -892,12 +974,23 @@ impl CardTable {
         Ok(discarded)
     }
 
+    pub(crate) fn marked_occupation_plays(
+        &self,
+        player: usize,
+    ) -> impl Iterator<Item = CardPlayHistory> + '_ {
+        self.occupation_markers
+            .iter()
+            .map(|marker| marker.play)
+            .filter(move |play| play.owner == player)
+    }
+
     pub fn occupation_count(&self, player: usize) -> Result<u32, TableError> {
-        Ok(self
+        let active_and_face_down = self
             .owned(player)?
             .iter()
             .filter(|&&id| cards::counts_as_occupation(id))
-            .count() as u32)
+            .count();
+        Ok((active_and_face_down + self.marked_occupation_plays(player).count()) as u32)
     }
     fn other_player_minor_occupation_counts(&self, player: usize) -> [u32; PLAYER_COUNT - 1] {
         std::array::from_fn(|offset| {
@@ -972,6 +1065,14 @@ impl CardTable {
     }
     fn validate_play_source(&self, player: usize, id: CardId) -> Result<(), TableError> {
         check_player(player)?;
+        if id == CardId::Broom
+            && !self.may_discard_hand_cards(player)
+            && self.hands[player].iter().any(|&other| {
+                other != id && cards::metadata(other).kind == CardKind::MinorImprovement
+            })
+        {
+            return Err(CardError::PrerequisiteNotMet.into());
+        }
         if cards::metadata(id).kind == CardKind::MajorImprovement {
             if !self.major_supply.contains(&id) {
                 return Err(TableError::MajorUnavailable(id));
@@ -1003,7 +1104,9 @@ impl CardTable {
         choice: &CostChoice,
     ) -> Result<(), TableError> {
         if let CostChoice::OccupationCardFood { budget, base } = choice {
-            if budget.source.card() != CardId::Headmaster || !self.rule_source_live(budget.source) {
+            if !crate::headmaster::is_occupation_food_source(budget.source.card())
+                || !self.rule_source_live(budget.source)
+            {
                 return Err(TableError::InvalidState(
                     "occupation card Food source is no longer active",
                 ));
@@ -1038,19 +1141,43 @@ impl CardTable {
         Ok(quote)
     }
 
+    fn gold_weigher_sources(
+        &self,
+        player: usize,
+        card: CardId,
+    ) -> Vec<crate::occupation_sources::RuleSource> {
+        if self.activation(CardId::GoldWeigher).is_none()
+            || !cards::card(card).is_ok_and(|definition| {
+                definition.kind != cards::CardKind::Occupation && definition.printed_points >= 2
+            })
+        {
+            return Vec::new();
+        }
+        (0..PLAYER_COUNT)
+            .filter(|&owner| owner != player)
+            .filter_map(|owner| self.rule_source(owner, CardId::GoldWeigher))
+            .collect()
+    }
+
     fn quote_with_context(
         &self,
         id: CardId,
         ctx: &PlayPlanContext<'_>,
         choice: CostChoice,
         contextual_cost: &Inventory,
+        improvement_fee: u32,
     ) -> Result<PlayQuote, TableError> {
-        let (base, payment) = match choice {
-            CostChoice::OccupationCardFood { budget, base } => (*base, Some(budget)),
-            choice => (choice, None),
-        };
+        let (base, budgets) = choice.into_occupation_food_budgets();
         let quote =
             Self::with_contextual_play_cost(cards::plan_play(id, ctx, base)?, contextual_cost)?;
+        let quote = if improvement_fee > 0 {
+            Self::with_contextual_play_cost(
+                quote,
+                &crate::goods(&[(crate::Good::Food, improvement_fee)]),
+            )?
+        } else {
+            quote
+        };
         if quote
             .return_cards
             .iter()
@@ -1060,13 +1187,7 @@ impl CardTable {
                 "a pawned improvement cannot leave play",
             ));
         }
-        match payment {
-            Some(payment) if ctx.owned_cards.contains(&CardId::Headmaster) => {
-                cards::split_card_food_budget(quote, payment).map_err(TableError::Card)
-            }
-            Some(_) => Err(TableError::Card(CardError::InvalidCostChoice)),
-            None => Ok(quote),
-        }
+        cards::split_card_food_budgets(quote, budgets, ctx.owned_cards).map_err(TableError::Card)
     }
     #[cfg(test)]
     pub fn plan_play(
@@ -1133,6 +1254,7 @@ impl CardTable {
         }
         let owned_cards: Vec<_> = self.rule_cards(player)?.into_iter().collect();
         let other_player_occupations = self.other_player_minor_occupation_counts(player);
+        let gold_weigher_sources = self.gold_weigher_sources(player, id);
         let quote = self.quote_with_context(
             id,
             &PlayPlanContext {
@@ -1145,6 +1267,7 @@ impl CardTable {
             },
             choice.clone(),
             &contextual_play_cost,
+            gold_weigher_sources.len() as u32,
         )?;
         let resource_reduction_sources =
             self.chosen_resource_reduction_sources(player, id, &choice, farm)?;
@@ -1156,6 +1279,7 @@ impl CardTable {
             cost_choice: choice,
             occupation_food_cost,
             contextual_play_cost,
+            gold_weigher_sources,
             quote,
             village_school_discount: None,
         })
@@ -1321,6 +1445,7 @@ impl CardTable {
                 },
                 prepared.cost_choice.clone(),
                 &prepared.contextual_play_cost,
+                prepared.gold_weigher_sources.len() as u32,
             );
             let used = match other_payment {
                 Ok(mut quote) => {
@@ -1393,6 +1518,7 @@ impl CardTable {
             cost_choice,
             occupation_food_cost,
             contextual_play_cost,
+            gold_weigher_sources,
             quote,
             village_school_discount,
         } = prepared;
@@ -1429,6 +1555,7 @@ impl CardTable {
             },
             cost_choice,
             &contextual_play_cost,
+            gold_weigher_sources.len() as u32,
         )?;
         if let Some(resource) = village_school_discount
             && !crate::village_school::reduce(&mut current.pay, resource)
@@ -1603,17 +1730,22 @@ impl CardTable {
         id: CardId,
         activation_event_id: u64,
         disposition: PlayDisposition,
-        chosen_neighbor: Option<usize>,
+        chosen_player: Option<usize>,
     ) -> Result<usize, TableError> {
         check_player(player)?;
         let recipient = match disposition {
             PlayDisposition::PassLeft | PlayDisposition::PassLeftAfterUse => {
                 (player + 1) % PLAYER_COUNT
             }
-            PlayDisposition::PassToChosenNeighbor => chosen_neighbor
+            PlayDisposition::PassToChosenNeighbor => chosen_player
                 .filter(|seat| crate::spittoon::neighbors(player).contains(seat))
                 .ok_or(TableError::InvalidState(
                     "card recipient must be a neighbor",
+                ))?,
+            PlayDisposition::PassToChosenPlayerWithOccupationMarker => chosen_player
+                .filter(|&seat| seat < PLAYER_COUNT && seat != player)
+                .ok_or(TableError::InvalidState(
+                    "card recipient must be another player",
                 ))?,
             PlayDisposition::ReturnOwnHand => player,
             PlayDisposition::Keep => {
@@ -1637,6 +1769,23 @@ impl CardTable {
         next.owned[player].remove(&id);
         next.activations.remove(&id);
         next.hands[recipient].insert(id);
+        if disposition == PlayDisposition::PassToChosenPlayerWithOccupationMarker {
+            let play = next
+                .play_history
+                .iter()
+                .find(|play| {
+                    play.card == id && play.owner == player && play.event_id == activation_event_id
+                })
+                .copied()
+                .ok_or(TableError::InvalidState(
+                    "occupation marker lost its played card",
+                ))?;
+            let face_down =
+                (!next.occupation_pile.is_empty()).then(|| next.occupation_pile.remove(0));
+            next.dealt.extend(face_down);
+            next.occupation_markers
+                .push(OccupationMarker { play, face_down });
+        }
         next.validate()?;
         *self = next;
         Ok(recipient)
@@ -1961,6 +2110,28 @@ impl CardTable {
         located.extend(self.discarded.iter().copied());
         let mut owned_all = BTreeSet::new();
         let mut nonmajor_all = self.discarded.clone();
+        let mut marked_plays = BTreeSet::new();
+        for marker in &self.occupation_markers {
+            if marker.play.card != CardId::FarmLawyer
+                || !self.play_history.contains(&marker.play)
+                || !marked_plays.insert(marker.play.event_id)
+                || self
+                    .activation(marker.play.card)
+                    .is_some_and(|activation| activation.event_id == marker.play.event_id)
+            {
+                return Err(TableError::InvalidState(
+                    "invalid occupation marker provenance",
+                ));
+            }
+            if let Some(card) = marker.face_down {
+                if cards::metadata(card).kind != CardKind::Occupation || !located.insert(card) {
+                    return Err(TableError::InvalidState(
+                        "invalid face-down occupation marker",
+                    ));
+                }
+                nonmajor_all.insert(card);
+            }
+        }
         for &card in &self.occupation_pile {
             if cards::metadata(card).kind != CardKind::Occupation
                 || self.dealt.contains(&card)

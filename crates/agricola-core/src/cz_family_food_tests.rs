@@ -32,6 +32,7 @@ fn cz_only_child_scores_exactly_three_real_family_members() {
     let owned = [only_child()];
     for family_members in 2..=5 {
         let players = [cards::ScorePlayerContext {
+            hand_size: 0,
             family_members,
             external_crops: Inventory::new(),
             worked_people_in_round14: 0,

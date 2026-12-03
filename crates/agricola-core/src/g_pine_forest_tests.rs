@@ -313,7 +313,8 @@ fn g_pine_forest_zero_wood_live_source_decline_and_round_use_are_enforced() {
             1,
             stored_goods::StoredGoodChange::SupplyDeposit {
                 round_event_id: game.state.round_context.round_id
-            }
+            },
+            0
         )
         .is_err()
     );

@@ -25,6 +25,76 @@ impl Game {
                     }),
             )
     }
+    pub(crate) fn occupied_beguine_courtyard(&self) -> Option<RuleSource> {
+        let card = CardId::BeguineCourtyard;
+        if !self.state.card_table.effect_is_active(card) {
+            return None;
+        }
+        self.state.players.iter().find_map(|actor| {
+            if !self.state.card_table.owned(actor.id).ok()?.contains(&card)
+                || actor.farm.room_count() != 5
+                || ![(0, 0), (1, 0), (0, 1), (0, 2), (1, 2)]
+                    .into_iter()
+                    .all(|(x, y)| {
+                        matches!(
+                            actor
+                                .farm
+                                .cell(farm::CellId::new(x, y).expect("courtyard is on the farm")),
+                            farm::Cell::Room
+                        )
+                    })
+            {
+                return None;
+            }
+            self.state.card_table.rule_source(actor.id, card)
+        })
+    }
+
+    pub(crate) fn queue_courtyard_adults(
+        &mut self,
+        previous: Option<RuleSource>,
+        events: &[TraceEntry],
+        lifecycle_start: usize,
+    ) -> Result<(), RuleError> {
+        let Some(source) = self.occupied_beguine_courtyard() else {
+            return Ok(());
+        };
+        let player = source.user();
+        if Some(source) == previous || self.free_family_pieces(player) == 0 {
+            return Ok(());
+        }
+        let event = events
+            .iter()
+            .rev()
+            .find_map(|e| Some((e.operation.as_ref()?.event_id, e.action_cause)))
+            .or_else(|| {
+                self.state.lifecycle_trace[lifecycle_start..]
+                    .last()
+                    .map(|e| (e.operation.event_id, e.action_cause))
+            });
+        let (parent, cause) = event.unwrap_or((source.activation_event_id(), None));
+        let operation = self.operation("family-growth", Some(parent))?;
+        let mut queue = VecDeque::new();
+        Self::queue_operation(
+            &mut queue,
+            self.state.phase,
+            self.state.round,
+            &operation,
+            Some(player),
+            LifecycleEffect::GrowAdultFamily {
+                player,
+                source,
+                backyard_corner: None,
+            },
+        );
+        for step in &mut queue {
+            step.event.action_cause = cause;
+        }
+        queue.append(&mut self.state.lifecycle);
+        self.state.lifecycle = queue;
+        self.refresh_lifecycle_state();
+        Ok(())
+    }
     fn adult_family_growth_source(&self, player: usize, source: RuleSource) -> bool {
         source.user() == player
             && source.card() == CardId::LateBloomer
@@ -172,15 +242,30 @@ impl Game {
         source: RuleSource,
         backyard_corner: Option<farm::CellId>,
     ) -> Result<FamilyGrowthFact, RuleError> {
-        if !self.adult_family_growth_eligible(player, source)
-            || !self
-                .adult_family_growth_rooms(player)
-                .contains(&backyard_corner)
-        {
-            return Err(RuleError::InvalidDecision(
-                "adult growth source, size or room changed".into(),
-            ));
-        }
+        let available = self.free_family_pieces(player) as usize;
+        let count = if source.card() == CardId::BeguineCourtyard {
+            if backyard_corner.is_some()
+                || available == 0
+                || self.occupied_beguine_courtyard() != Some(source)
+            {
+                return Err(RuleError::InvalidDecision(
+                    "courtyard growth requires its completed five-room house and family supply"
+                        .into(),
+                ));
+            }
+            available
+        } else {
+            if !self.adult_family_growth_eligible(player, source)
+                || !self
+                    .adult_family_growth_rooms(player)
+                    .contains(&backyard_corner)
+            {
+                return Err(RuleError::InvalidDecision(
+                    "adult growth source, size or room changed".into(),
+                ));
+            }
+            1
+        };
         if let Some(instructor) = self
             .state
             .card_table
@@ -192,13 +277,13 @@ impl Game {
         let actor = &mut self.state.players[player];
         let before_count = actor.family_count();
         let worker = actor.workers.len();
-        actor.workers.push(None);
+        actor.workers.resize(worker + count, None);
         if let Some(corner) = backyard_corner {
             self.admit_backyard_resident(player, worker, corner)?;
         }
         Ok(FamilyGrowthFact {
             before_count,
-            after_count: before_count + 1,
+            after_count: before_count + count,
             newborn_workers: vec![],
             reed_hut_admission: None,
             origin: FamilyGrowthOrigin::ImmediateAdult {

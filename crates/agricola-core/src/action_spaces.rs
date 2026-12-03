@@ -14,12 +14,16 @@ pub const CLAY_DIGGER_SPACE: &str = "clay_digger";
 pub const MASTER_FORESTER_SPACE: &str = "master_forester";
 pub const CLAY_DEPOSIT_SPACE: &str = "clay_deposit";
 pub const TINKERER_SPACE: &str = "tinkerer";
+pub const BOBBIN_TABLE_SPACE: &str = "bobbin_table";
+pub const EDUCATIONAL_BUILDING_SPACE: &str = "educational_building";
 pub const TAVERN_SPACE: &str = "tavern";
 pub const NIGHT_WATCH_SPACE: &str = "night_watch";
 pub const SPIELEFEST_SPACE: &str = "spielefest";
 pub const COFFEE_HOUSE_SPACE: &str = "coffee_house";
 pub const PRIVATE_SCHOOL_SPACE: &str = "private_school";
 pub const PILGRIMAGE_SITE_SPACE: &str = "pilgrimage_site";
+
+pub(crate) const SHEPHERD_FLOCK_SPACE: &str = "shepherd_with_flock";
 
 pub(crate) const HOMO_LUDENS_ACTIONS: [AdditionalActionSpaceRule; 6] = [
     homo_ludens_accumulation("homo_ludens_wood_1", "Wood accumulation", Good::Wood, 1),
@@ -41,6 +45,22 @@ pub(crate) const HOMO_LUDENS_ACTIONS: [AdditionalActionSpaceRule; 6] = [
         other_player_food_fee: 0,
     },
 ];
+
+fn well_visit_rule(card: CardId) -> Option<AdditionalActionSpaceRule> {
+    let id = match card {
+        CardId::Well => "visit_well",
+        CardId::VillageWell => "visit_village_well",
+        CardId::BackyardWell => "visit_backyard_well",
+        CardId::PulleyWell => "visit_pulley_well",
+        _ => return None,
+    };
+    Some(AdditionalActionSpaceRule {
+        id,
+        name: "Well",
+        reward: AdditionalActionSpaceReward::RepeatWell,
+        other_player_food_fee: 0,
+    })
+}
 
 const fn homo_ludens_accumulation(
     id: &'static str,
@@ -71,6 +91,12 @@ pub struct AdditionalActionSpaceRule {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum AdditionalActionSpaceReward {
+    OccupiedAccessUntilHarvest,
+    RepeatWell,
+    ScheduleAlternatingMaterials,
+    DuplicateAnimalsUpToUnusedFarm {
+        animal: Good,
+    },
     PlayOccupationWithStandardFee,
     ReceiveBundle {
         goods: &'static [(Good, u32)],
@@ -240,7 +266,7 @@ impl crate::Game {
         used.into_iter().filter(|used| *used).count() >= 2
     }
 
-    pub(crate) fn validate_grand_pensionary_access(
+    pub(crate) fn validate_board_action_access(
         &self,
         player: usize,
         space: &str,
@@ -256,6 +282,18 @@ impl crate::Game {
                 "the remaining marked action space is reserved for Grand Pensionary".into(),
             ));
         }
+        let hunt = CardId::WildBoarHunt;
+        if space == "wild_boar"
+            && self.state.card_table.effect_is_active(hunt)
+            && self
+                .state
+                .card_table
+                .physical_rule_source(player, hunt)
+                .is_none()
+            && self.has_placed_person_this_round(player)
+        {
+            return Err(crate::RuleError::NoLegalAction(space.into()));
+        }
         Ok(())
     }
 
@@ -267,6 +305,9 @@ impl crate::Game {
     ) -> Result<(), crate::RuleError> {
         if card == CardId::HomoLudens {
             return Ok(());
+        }
+        if card == CardId::JeannekePis || crate::cards::is_well_improvement(card) {
+            self.create_jeanneke_well_spaces(owner)?;
         }
         let definition = crate::cards::card(card)
             .map_err(|error| crate::RuleError::InvalidDecision(format!("card: {error}")))?;
@@ -301,7 +342,11 @@ impl crate::Game {
             return Ok(());
         }
         let (accumulation, refill, immediate) = match rule.reward {
-            AdditionalActionSpaceReward::ReturnBegging
+            AdditionalActionSpaceReward::OccupiedAccessUntilHarvest
+            | AdditionalActionSpaceReward::RepeatWell
+            | AdditionalActionSpaceReward::ScheduleAlternatingMaterials
+            | AdditionalActionSpaceReward::ReturnBegging
+            | AdditionalActionSpaceReward::DuplicateAnimalsUpToUnusedFarm { .. }
             | AdditionalActionSpaceReward::PlayOccupationWithStandardFee
             | AdditionalActionSpaceReward::PlayOccupation { .. }
             | AdditionalActionSpaceReward::ComicShop
@@ -346,6 +391,111 @@ impl crate::Game {
             source: ActionSpaceSource::Card { source },
             implementation: crate::ImplementationStatus::Supported,
         });
+        Ok(())
+    }
+
+    fn create_jeanneke_well_spaces(&mut self, owner: usize) -> Result<(), crate::RuleError> {
+        let table = &self.state.card_table;
+        if table.rule_source(owner, CardId::JeannekePis).is_none() {
+            return Ok(());
+        }
+        let wells: Vec<_> = table
+            .active_owned(owner)
+            .map_err(crate::card_actions::card_error)?
+            .into_iter()
+            .filter_map(|card| {
+                let rule = well_visit_rule(card)?;
+                let source = table.rule_source(owner, card)?.physical();
+                Some((
+                    CardActionSpaceRef {
+                        card,
+                        owner,
+                        activation_event_id: source.activation_event_id,
+                    },
+                    rule,
+                ))
+            })
+            .collect();
+        for (source, rule) in wells {
+            if let Some(space) = self
+                .state
+                .spaces
+                .iter_mut()
+                .find(|space| space.id == rule.id)
+            {
+                space.source = ActionSpaceSource::Card { source };
+            } else {
+                self.add_card_action_space(source, rule)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn jeanneke_well_active(&self, source: CardActionSpaceRef) -> bool {
+        self.validate_owned_action_source(source).is_ok()
+            && self
+                .state
+                .card_table
+                .rule_source(source.owner, CardId::JeannekePis)
+                .is_some()
+    }
+
+    pub(crate) fn repeat_well_on_visit(
+        &mut self,
+        pending: &crate::Pending,
+    ) -> Result<(), crate::RuleError> {
+        let Some(source) = pending
+            .action_use
+            .card_space_visit
+            .map(|visit| visit.source)
+        else {
+            return Ok(());
+        };
+        if !well_visit_rule(source.card).is_some_and(|rule| rule.id == pending.space) {
+            return Ok(());
+        }
+        self.action_space_fee(pending.player, &pending.space)?;
+        let created_round = self.state.round;
+        let receipts = if source.card == CardId::BackyardWell {
+            crate::cards::backyard_well_receipts(created_round)
+        } else {
+            crate::cards::on_play_with_facts(
+                source.card,
+                created_round,
+                crate::cards::OnPlayFacts {
+                    farm: self.card_farm_facts(pending.player),
+                    ..Default::default()
+                },
+            )
+            .map_err(crate::card_actions::card_error)?
+            .into_iter()
+            .filter_map(|effect| match effect {
+                crate::cards::Effect::ScheduleReceive {
+                    round,
+                    goods,
+                    resolution,
+                    ..
+                } => Some(crate::cards::ScheduledReceipt {
+                    round,
+                    goods,
+                    resolution,
+                }),
+                _ => None,
+            })
+            .collect()
+        };
+        self.state
+            .card_table
+            .create_reservations(crate::card_table::ReservationBatch {
+                owner: pending.player,
+                source: source.card,
+                source_activation_event_id: source.activation_event_id,
+                cause_event_id: pending.action_event_id,
+                created_round,
+                receipts,
+                repeat: crate::cards::ScheduleRepeat::PerTrigger,
+            })
+            .map_err(crate::card_actions::card_error)?;
         Ok(())
     }
 
@@ -551,8 +701,26 @@ impl crate::Game {
             }
             ActionSpaceSource::Card { source } => {
                 self.validate_owned_action_source(source)?;
-                if matches!(source.card, CardId::HomoLudens | CardId::Tinkerer)
-                    && source.owner != player
+                if well_visit_rule(source.card).is_some_and(|rule| rule.id == space_id) {
+                    if source.owner != player
+                        || !self.jeanneke_well_active(source)
+                        || source.card == CardId::BackyardWell
+                            && self.state.players[player]
+                                .farm
+                                .card_site(crate::farm::FarmSiteCard::BackyardWell)
+                                .is_none()
+                    {
+                        return Err(crate::RuleError::NoLegalAction(space_id.into()));
+                    }
+                    return Ok(None);
+                }
+                if matches!(
+                    source.card,
+                    CardId::HomoLudens
+                        | CardId::EducationalBuilding
+                        | CardId::BobbinTable
+                        | CardId::Tinkerer
+                ) && source.owner != player
                 {
                     return Err(crate::RuleError::NoLegalAction(space_id.into()));
                 }
@@ -574,6 +742,15 @@ impl crate::Game {
                             "additional space does not match its card".into(),
                         )
                     })?;
+                if matches!(
+                    rule.reward,
+                    AdditionalActionSpaceReward::DuplicateAnimalsUpToUnusedFarm { .. }
+                ) && self
+                    .additional_space_owner_rule_source(player, space_id)
+                    .is_none()
+                {
+                    return Err(crate::RuleError::NoLegalAction(space_id.into()));
+                }
                 if matches!(
                     rule.reward,
                     AdditionalActionSpaceReward::Accumulate { .. }
@@ -789,6 +966,7 @@ impl crate::Game {
             })
             .chain(self.joy_house_upper_occupant(space))
             .chain(self.mother_second_occupants(space))
+            .chain(self.draisine_occupants(space))
             .collect()
     }
 
@@ -966,17 +1144,155 @@ impl crate::Game {
         Ok(())
     }
 
+    pub(crate) fn bobbin_table_access(&self, player: usize, space: &str) -> Option<RuleSource> {
+        let activation = self.state.card_table.activation(CardId::BobbinTable)?;
+        if !self.state.card_table.effect_is_active(CardId::BobbinTable)
+            || !self
+                .state
+                .card_table
+                .owned(player)
+                .ok()?
+                .contains(&CardId::BobbinTable)
+        {
+            return None;
+        }
+        let (visit, index) = self.state.trace.iter().rev().find_map(|entry| {
+            if entry.actor != player
+                || entry.stage != crate::Stage::ActionUseBody
+                || entry.space != BOBBIN_TABLE_SPACE
+            {
+                return None;
+            }
+            let action = entry.action_use.as_ref()?;
+            let visit = action.card_space_visit?;
+            (visit.source.activation_event_id == activation.event_id)
+                .then_some((visit, action.bobbin_table_lifecycle_index?))
+        })?;
+        if self
+            .state
+            .lifecycle_trace
+            .get(index..)?
+            .iter()
+            .any(|e| e.operation.target == "harvest" && e.boundary == Some(crate::Boundary::Before))
+        {
+            return None;
+        }
+        let action = self.state.spaces.iter().find(|a| a.id == space)?;
+        if !action.refill.is_empty()
+            && action.accumulation.values().all(|&n| n == 0)
+            && action.immediate.is_empty()
+            && space != "p5_build_room_or_traveling_players"
+            && !self.marked_space_bake_available(player, space)
+        {
+            return None;
+        }
+        Some(visit.source.physical_rule_source())
+    }
+    fn first_educational_visit(&self, player: usize, worker: crate::WorkerRef) -> bool {
+        let crate::WorkerRef::Family {
+            index: index @ (2 | 3),
+        } = worker
+        else {
+            return false;
+        };
+        self.state.round < 14 &&
+        !self.state.trace.iter().any(|entry|entry.actor==player && entry.action_use.as_ref().is_some_and(|action|
+            (entry.stage==crate::Stage::WorkerPlaceBody && action.placement.is_some_and(|p|p.worker==worker))
+            || (entry.stage==crate::Stage::WorkerMoveBody && action.movement.as_ref().is_some_and(|m|m.worker==crate::work_movements::MovementPerson::Family(index)))))
+        && !self.state.lifecycle_trace.iter().any(|event|event.actor==Some(player) && event.boundary.is_none()
+            && matches!(event.result,Some(crate::LifecycleResult::CardWorkerPlacement{person:crate::WorkerIdentity::Family{index:acted},..}) if acted==index))
+    }
+    pub(crate) fn schedule_educational_materials(
+        &mut self,
+        pending: &crate::Pending,
+    ) -> Result<(), crate::RuleError> {
+        if pending.space != EDUCATIONAL_BUILDING_SPACE || pending.action_use.placement.is_none() {
+            return Ok(());
+        }
+        let source = pending
+            .action_use
+            .card_space_visit
+            .ok_or_else(|| {
+                crate::RuleError::InvalidDecision("missing educational placement".into())
+            })?
+            .source;
+        let receipts = ((self.state.round + 1)..=14)
+            .enumerate()
+            .map(|(i, round)| crate::cards::ScheduledReceipt {
+                round,
+                goods: crate::goods(&[(if i % 2 == 0 { Good::Wood } else { Good::Stone }, 1)]),
+                resolution: crate::cards::ReservationResolution::Receive,
+            })
+            .collect();
+        self.state
+            .card_table
+            .create_reservations(crate::card_table::ReservationBatch {
+                owner: source.owner,
+                source: source.card,
+                source_activation_event_id: source.activation_event_id,
+                cause_event_id: pending.action_event_id,
+                created_round: self.state.round,
+                receipts,
+                repeat: crate::cards::ScheduleRepeat::PerTrigger,
+            })
+            .map_err(|error| crate::RuleError::InvalidDecision(error.to_string()))?;
+        Ok(())
+    }
+
     pub(crate) fn placement_permission(
         &self,
         player: usize,
         worker: crate::WorkerRef,
         space: &str,
     ) -> Result<Option<crate::stored_goods::PlacementPermission>, crate::RuleError> {
-        self.validate_grand_pensionary_access(player, space)?;
+        self.validate_board_action_access(player, space)?;
+        if space == EDUCATIONAL_BUILDING_SPACE && !self.first_educational_visit(player, worker) {
+            return Err(crate::RuleError::NoLegalAction(space.into()));
+        }
+        if self.state.card_table.effect_is_active(CardId::Cart)
+            && !self
+                .state
+                .card_table
+                .owned(player)
+                .is_ok_and(|owned| owned.contains(&CardId::Cart))
+            && self
+                .state
+                .spaces
+                .iter()
+                .find(|action| action.id == space)
+                .is_some_and(|action| {
+                    !action.refill.is_empty()
+                        && [
+                            (Good::Wood, 6),
+                            (Good::Clay, 5),
+                            (Good::Reed, 4),
+                            (Good::Stone, 3),
+                        ]
+                        .into_iter()
+                        .any(|(good, minimum)| {
+                            action
+                                .accumulation
+                                .get(&good)
+                                .is_some_and(|&stock| stock >= minimum)
+                        })
+                })
+            && !self.has_placed_person_this_round(player)
+        {
+            return Err(crate::RuleError::NoLegalAction(space.into()));
+        }
         if self.oyster_requires_skip_before(player, worker) {
             return Err(crate::RuleError::InvalidDecision(
                 "a work turn must be skipped before placing the last family member".into(),
             ));
+        }
+        if self.anatomist_guest_source(player, worker).is_some()
+            && !self
+                .state
+                .spaces
+                .iter()
+                .any(|action| action.id == space && !action.refill.is_empty())
+        {
+            return Err(crate::RuleError::NoLegalAction(space.into()));
         }
         self.validate_mink_breeder_food(player, worker, space)?;
         if space == COMIC_SHOP_SPACE && !self.can_visit_comic_shop(player, worker) {
@@ -1124,6 +1440,13 @@ impl crate::Game {
             return Err(crate::RuleError::OccupiedSpace(space.into()));
         }
         if !occupants.is_empty()
+            && let Some(source) = self.bobbin_table_access(player, space)
+        {
+            return Ok(Some(
+                crate::stored_goods::PlacementPermission::SourceAccess(source),
+            ));
+        }
+        if !occupants.is_empty()
             && let Some(source) = self.companion_occupied_access(player, space, &occupants)
         {
             return Ok(Some(
@@ -1247,6 +1570,56 @@ impl crate::Game {
             crate::add_goods(&mut goods, &space.immediate);
         }
         goods
+    }
+
+    fn flock_duplication_reward(&self, player: usize, animal: Good) -> u32 {
+        let state = &self.state.players[player];
+        state
+            .inventory
+            .get(&animal)
+            .copied()
+            .unwrap_or(0)
+            .min(state.farm.unused_cells().len() as u32)
+    }
+
+    pub(crate) fn queue_card_space_dynamic_receipt(
+        &mut self,
+        pending: &crate::Pending,
+    ) -> Result<(), crate::RuleError> {
+        let Some(rule_source) = pending.action_use.additional_space_owner_rule else {
+            return Ok(());
+        };
+        let definition = crate::cards::card(rule_source.card())
+            .map_err(|error| crate::RuleError::InvalidDecision(format!("card: {error}")))?;
+        let Some(animal) = definition
+            .modifiers
+            .iter()
+            .find_map(|modifier| match modifier {
+                crate::cards::Modifier::AdditionalActionSpace { rule }
+                    if rule.id == pending.space =>
+                {
+                    match rule.reward {
+                        AdditionalActionSpaceReward::DuplicateAnimalsUpToUnusedFarm { animal } => {
+                            Some(animal)
+                        }
+                        _ => None,
+                    }
+                }
+                _ => None,
+            })
+        else {
+            return Ok(());
+        };
+        let quantity = self.flock_duplication_reward(pending.player, animal);
+        if quantity > 0 {
+            self.queue_rule_card_receipts(
+                rule_source,
+                pending.action_event_id,
+                vec![(pending.player, crate::goods(&[(animal, quantity)]))],
+                pending.action_cause(),
+            )?;
+        }
+        Ok(())
     }
 
     pub(crate) fn queue_card_space_owner_receipt(
@@ -1450,8 +1823,14 @@ impl crate::Game {
         self.state
             .spaces
             .iter()
+            .filter(|space| {
+                !matches!(space.source, ActionSpaceSource::Card { source }
+                    if well_visit_rule(source.card).is_some_and(|rule| rule.id == space.id)
+                        && !self.jeanneke_well_active(source))
+            })
             .map(|space| crate::ActionSpaceObservation {
                 wood_worker_food: self.state.next_visitor_food.get(&space.id).copied(),
+                returnee_grain: self.returnee_grain_observations(space),
                 early_access: self.early_round_access(&space.id),
                 grand_pensionary_marked_by: self
                     .state

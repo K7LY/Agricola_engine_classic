@@ -976,7 +976,61 @@ impl CardId {
     pub const HoveringStone: Self = Self(112026);
     pub const Saxophone: Self = Self(112025);
     pub const SmokingMantlepiece: Self = Self(112024);
-    pub const IMPLEMENTED: [Self; 817] = [
+    pub const Brabant: Self = Self(112105);
+    pub const EndiveField: Self = Self(112106);
+    pub const FarmCart: Self = Self(112101);
+    pub const BelgianShepherd: Self = Self(112103);
+    pub const BeguineCourtyard: Self = Self(112102);
+    pub const CourtyardGarden: Self = Self(112115);
+    pub const CornMaze: Self = Self(112122);
+    pub const LionsMound: Self = Self(112121);
+    pub const Cart: Self = Self(112112);
+    pub const EbonyShoe: Self = Self(112109);
+    pub const LanternWonder: Self = Self(112119);
+    pub const EducationalBuilding: Self = Self(112104);
+    pub const BobbinTable: Self = Self(112117);
+    pub const LoveGarden: Self = Self(112120);
+    pub const Towhead: Self = Self(112111);
+    pub const JeneverDistillery: Self = Self(112114);
+    pub const DiamondTradingPost: Self = Self(112107);
+    pub const GiftTable: Self = Self(112113);
+    pub const WoodenDraisine: Self = Self(112108);
+    pub const StuckCart: Self = Self(112110);
+    pub const JeannekePis: Self = Self(112116);
+    pub const LoversTryst: Self = Self(112124);
+    pub const StableArchitect: Self = Self(112146);
+    pub const HashWithFries: Self = Self(112128);
+    pub const FryCook: Self = Self(112141);
+    pub const Rainmaker: Self = Self(112142);
+    pub const MeatSupplier: Self = Self(112150);
+    pub const BirdTrap: Self = Self(112129);
+    pub const RoughBaker: Self = Self(112137);
+    pub const Brakelhuhner: Self = Self(112161);
+    pub const NorthSeaFisherman: Self = Self(112151);
+    pub const WildBoarHunt: Self = Self(112130);
+    pub const RubenesqueWoman: Self = Self(112143);
+    pub const CafeSinger: Self = Self(112153);
+    pub const ShepherdWithFlock: Self = Self(112138);
+    pub const ChansonSinger: Self = Self(112154);
+    pub const Cockaigne: Self = Self(112125);
+    pub const PillarBiter: Self = Self(112159);
+    pub const Anatomist: Self = Self(112140);
+    pub const Returnee: Self = Self(112144);
+    pub const SpeculoosBakery: Self = Self(112126);
+    pub const GoldWeigher: Self = Self(112158);
+    pub const FlemishPatriot: Self = Self(112156);
+    pub const Accountant: Self = Self(112149);
+    pub const Scribbler: Self = Self(112152);
+    pub const FranciscanMonk: Self = Self(112134);
+    pub const Elder: Self = Self(112132);
+    pub const VegetableSeller: Self = Self(112136);
+    pub const TrappistBeer: Self = Self(112127);
+    pub const Cosmographer: Self = Self(112139);
+    pub const FarmLawyer: Self = Self(112147);
+    pub const SchoolDropout: Self = Self(112145);
+    pub const Chaplain: Self = Self(112157);
+    pub const VirtuousHero: Self = Self(112160);
+    pub const IMPLEMENTED: [Self; 871] = [
         Self::MotherOfTwo,
         Self::GermanByChoice,
         Self::Tinkerer,
@@ -1004,7 +1058,61 @@ impl CardId {
         Self::HoveringStone,
         Self::Saxophone,
         Self::SmokingMantlepiece,
+        Self::LoversTryst,
+        Self::JeannekePis,
+        Self::StuckCart,
+        Self::WoodenDraisine,
+        Self::GiftTable,
+        Self::DiamondTradingPost,
+        Self::JeneverDistillery,
+        Self::Towhead,
+        Self::LoveGarden,
+        Self::BobbinTable,
+        Self::EducationalBuilding,
+        Self::LanternWonder,
+        Self::EbonyShoe,
+        Self::Cart,
+        Self::LionsMound,
+        Self::CornMaze,
+        Self::CourtyardGarden,
+        Self::BeguineCourtyard,
+        Self::BelgianShepherd,
+        Self::FarmCart,
+        Self::EndiveField,
+        Self::Brabant,
         Self::GoldenHelmet,
+        Self::VirtuousHero,
+        Self::Chaplain,
+        Self::SchoolDropout,
+        Self::FarmLawyer,
+        Self::Cosmographer,
+        Self::TrappistBeer,
+        Self::VegetableSeller,
+        Self::Elder,
+        Self::FranciscanMonk,
+        Self::Scribbler,
+        Self::Accountant,
+        Self::FlemishPatriot,
+        Self::GoldWeigher,
+        Self::SpeculoosBakery,
+        Self::Returnee,
+        Self::Anatomist,
+        Self::PillarBiter,
+        Self::Cockaigne,
+        Self::ChansonSinger,
+        Self::ShepherdWithFlock,
+        Self::CafeSinger,
+        Self::RubenesqueWoman,
+        Self::WildBoarHunt,
+        Self::NorthSeaFisherman,
+        Self::Brakelhuhner,
+        Self::RoughBaker,
+        Self::BirdTrap,
+        Self::MeatSupplier,
+        Self::Rainmaker,
+        Self::FryCook,
+        Self::HashWithFries,
+        Self::StableArchitect,
         Self::PoppyField,
         Self::JoyHouse,
         Self::Backyard,
@@ -1892,7 +2000,7 @@ mod tests {
         assert_eq!(counts, [(53, 73), (43, 48), (43, 48)]);
         assert_eq!(Deck::ALL_ACTIVE.len(), 18);
         assert_eq!(all_metadata().len(), 1033);
-        assert_eq!(CardId::IMPLEMENTED.len(), 817);
+        assert_eq!(CardId::IMPLEMENTED.len(), 871);
         assert_eq!(CardId::MAJORS.len(), 10);
         assert_eq!(
             CardId::IMPLEMENTED
@@ -1922,6 +2030,8 @@ mod tests {
             (Deck::Gamma, 11, 12),
             (Deck::Epsilon, 11, 12),
             (Deck::Nl, 60, 60),
+            (Deck::Wa, 30, 30),
+            (Deck::Fl, 30, 31),
             (Deck::O, 12, 12),
             (Deck::Cz, 12, 12),
             (Deck::Z, 12, 12),
@@ -1962,16 +2072,16 @@ mod tests {
                 .iter()
                 .filter(|&&id| metadata(id).kind == CardKind::Occupation)
                 .count(),
-            419
+            444
         );
         assert_eq!(
             CardId::IMPLEMENTED
                 .iter()
                 .filter(|&&id| metadata(id).kind == CardKind::MinorImprovement)
                 .count(),
-            388
+            417
         );
-        assert_eq!(CardId::IMPLEMENTED.len() - CardId::MAJORS.len(), 807);
+        assert_eq!(CardId::IMPLEMENTED.len() - CardId::MAJORS.len(), 861);
         for id in CardId::MAJORS {
             assert_eq!(metadata(id).kind, CardKind::MajorImprovement);
         }

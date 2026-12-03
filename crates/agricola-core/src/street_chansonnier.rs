@@ -74,6 +74,11 @@ impl Game {
             action_use: Some(ActionUseFact {
                 placement: Some(WorkerPlacementFact {
                     worker,
+                    work_placement_ordinal: std::num::NonZeroU32::new(
+                        u32::try_from(self.current_round_placements(player).count())
+                            .expect("bounded work placements")
+                            + 1,
+                    ),
                     last_person: !self.has_remaining_placement_person(player),
                 }),
                 ..ActionUseFact::default()
