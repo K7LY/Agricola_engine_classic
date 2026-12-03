@@ -29,6 +29,9 @@ fn same_crop_bonus_target(a: CropStackRef, b: CropStackRef) -> bool {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum EffectOption {
+    RowToFishing {
+        worker: WorkerRef,
+    },
     VillageSchoolDiscount {
         position: usize,
         resource: Good,
@@ -149,6 +152,9 @@ pub enum EffectOption {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum TimingEffect {
+    RowToFishing {
+        people: Vec<WorkerRef>,
+    },
     CollectDisasterDues,
     ReceiveForPlayer {
         player: usize,
@@ -1211,6 +1217,9 @@ impl HandBinding {
 }
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum TimingChildEffect {
+    RowToFishing {
+        worker: WorkerRef,
+    },
     BuyMail {
         lot: MailLot,
     },
@@ -5550,6 +5559,7 @@ impl Game {
                             .is_some()
                         })
                     }
+                    Effect::RowToFishing => !self.row_boat_people(owner).is_empty(),
                     Effect::Irrigate { .. } => self.has_irrigation_choice(owner, &timing_operation),
                     Effect::HarvestWinterRoom { .. } => self.winter_room_source(owner).is_some(),
                     Effect::ClaimMinerStone { .. } => {
@@ -7011,6 +7021,9 @@ impl Game {
                         food: self
                             .fishing_claim_food(candidate.owner, source, source_activation_event_id)
                             .expect("applicable Fishing claim"),
+                    },
+                    Effect::RowToFishing => TimingEffect::RowToFishing {
+                        people: self.row_boat_people(candidate.owner),
                     },
                     Effect::ExtraFieldHarvest { .. } => TimingEffect::ExtraFieldHarvest,
                     Effect::HarvestOtherGrainField { .. } => TimingEffect::HarvestOtherGrainField {
@@ -10271,6 +10284,18 @@ impl Game {
                 None,
             ),
             (Effect::PlaceRoomMarker { .. }, _) => return Err(invalid("select an eligible room")),
+            (Effect::RowToFishing, Some(EffectOption::RowToFishing { worker }))
+                if self.row_boat_people(player).contains(worker) =>
+            {
+                (
+                    vec![(player, goods(&[(Good::Food, 1)]))],
+                    None,
+                    None,
+                    Some(TimingChildEffect::RowToFishing { worker: *worker }),
+                    None,
+                )
+            }
+            (Effect::RowToFishing, _) => return Err(invalid("select a placed person to row")),
             (Effect::AwardPoints { bonus_points, .. }, None) => (
                 vec![],
                 None,
@@ -10844,7 +10869,11 @@ impl Game {
         // The committed improvement change or placement comes before its reward.
         let child_rewards = matches!(
             &child_effect,
-            Some(TimingChildEffect::Place { .. } | TimingChildEffect::PawnImprovement { .. })
+            Some(
+                TimingChildEffect::Place { .. }
+                    | TimingChildEffect::PawnImprovement { .. }
+                    | TimingChildEffect::RowToFishing { .. }
+            )
         )
         .then(|| steps.split_off(receipts_start));
         if let Some(child_effect) = child_effect {
@@ -10868,6 +10897,7 @@ impl Game {
                     TimingChildEffect::MatureWine { .. } => "goods-convert",
                     TimingChildEffect::VillageSchoolDiscount { .. } => "discard-hand-card",
                     TimingChildEffect::SelectMoochPeer { .. } => "mooch-selection",
+                    TimingChildEffect::RowToFishing { .. } => "worker-move",
                     TimingChildEffect::PlaceRoomMarker { .. } => "room-marker-place",
                     TimingChildEffect::AwardPoints { .. } => "bonus-points",
                     TimingChildEffect::ExchangeNurseryReed { .. } => "reed-nursery-exchange",
@@ -11010,6 +11040,14 @@ impl Game {
                         trigger_event_id: trigger.event_id,
                     },
                     lot: lot.clone(),
+                },
+                TimingChildEffect::RowToFishing { worker } => LifecycleEffect::RowToFishing {
+                    source: AbilityReceiptSource {
+                        key,
+                        source: binding.source,
+                        trigger_event_id: trigger.event_id,
+                    },
+                    worker: *worker,
                 },
                 TimingChildEffect::PlaceRoomMarker { room } => LifecycleEffect::PlaceRoomMarker {
                     source: AbilityReceiptSource {
@@ -11496,6 +11534,14 @@ impl Game {
                     continue;
                 }
                 step.event.subject = Some(match &child_effect {
+                    TimingChildEffect::RowToFishing { worker } => LifecycleSubject::Worker {
+                        worker: *worker,
+                        from: self.state.players[player]
+                            .person_location(*worker)
+                            .and_then(Clone::clone)
+                            .ok_or_else(|| invalid("rower lost its place"))?,
+                        to: "fishing".into(),
+                    },
                     TimingChildEffect::PlaceRoomMarker { room } => {
                         LifecycleSubject::RoomMarkerPlacement {
                             source: AbilityReceiptSource {
@@ -12102,6 +12148,13 @@ impl Game {
                         player: timing.player,
                         key: choice.key,
                         option: EffectOption::RemodelBeforeRenovation { choice: *remodel },
+                    }));
+                }
+                TimingEffect::RowToFishing { people } => {
+                    actions.extend(people.iter().map(|&worker| Command::ChooseEffectOption {
+                        player: timing.player,
+                        key: choice.key,
+                        option: EffectOption::RowToFishing { worker },
                     }));
                 }
                 TimingEffect::PlaceRoomMarker { rooms, .. } => {
@@ -20347,6 +20400,81 @@ mod tests {
             );
             assert!(game.work_resource_stock_before(&Command::Advance).is_none());
         }
+    }
+
+    #[test]
+    fn row_boat_frees_a_workers_space_without_repeating_fishing() {
+        let card = CardId::RowBoat;
+        let mut game = fixture(
+            0,
+            [
+                vec![CardId::Tutor, card, CardId::FishingRod],
+                vec![],
+                vec![],
+                vec![],
+                vec![],
+            ],
+        );
+        for held in [CardId::Tutor, card, CardId::FishingRod] {
+            activate(&mut game, 0, held);
+        }
+        for player in &mut game.state.players {
+            player.inventory.clear();
+        }
+        begin_retention_take(&mut game, "forest");
+        finish_retention_take(&mut game);
+        apply(
+            &mut game,
+            Command::Place {
+                player: 1,
+                worker: 0,
+                space: "fishing".into(),
+            },
+        );
+        until(&mut game, |g| {
+            g.timing_observation()
+                .is_some_and(|o| o.choices.iter().any(|c| c.source_card == card))
+        });
+        let choice = game
+            .timing_observation()
+            .unwrap()
+            .choices
+            .into_iter()
+            .find(|c| c.source_card == card)
+            .unwrap();
+        let worker = WorkerRef::Family { index: 0 };
+        assert_eq!(
+            choice.effect,
+            TimingEffect::RowToFishing {
+                people: vec![worker]
+            }
+        );
+        let mut decline = game.clone();
+        finish_retention_take(&mut decline);
+        assert_eq!(
+            decline.state.players[0].workers[0].as_deref(),
+            Some("forest")
+        );
+        apply(
+            &mut game,
+            Command::ChooseEffectOption {
+                player: 0,
+                key: choice.key,
+                option: EffectOption::RowToFishing { worker },
+            },
+        );
+        finish_retention_take(&mut game);
+        assert_eq!(game.state.players[0].inventory.get(&Good::Food), Some(&1));
+        assert_eq!(game.state.players[1].inventory.get(&Good::Food), Some(&1));
+        assert_eq!(game.space_occupants("fishing").len(), 2);
+        assert!(game.space_occupants("forest").is_empty());
+        assert!(
+            !game
+                .state
+                .trace
+                .iter()
+                .any(|e| e.actor == 0 && e.space == "fishing" && e.stage == Stage::WorkerPlaceBody)
+        );
     }
 
     #[test]

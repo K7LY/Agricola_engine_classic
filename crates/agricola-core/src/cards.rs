@@ -1037,6 +1037,7 @@ pub enum CropBonusRule {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum AbilityEffect {
+    RowToFishing,
     CollectDisasterDues,
     ExtraOffspringFromPlantedGrain,
     RewardDairyAnimalLeader,
@@ -3871,6 +3872,7 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
         CardId::DutchClaypipe => (CardKind::MinorImprovement, goods(&[(Clay, 1)]), 0, 0),
         CardId::Spittoon => (CardKind::MinorImprovement, goods(&[(Wood, 1)]), 0, 0),
         CardId::MinimumWage => (CardKind::MinorImprovement, Inventory::new(), 0, 0),
+        CardId::RowBoat => (CardKind::MinorImprovement, goods(&[(Wood, 1)]), 1, 1),
         CardId::WaterHouse => (
             CardKind::MinorImprovement,
             goods(&[(Stone, 1), (Clay, 1)]),
@@ -5985,6 +5987,17 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
             d.abilities.push(a);
         }
         CardId::MinimumWage => d.modifiers.push(Modifier::FoodWhenEmptyOncePerRound),
+        CardId::RowBoat => {
+            let mut rowing = ability(
+                Target::ActionUse,
+                Selector::OtherPlayerActionSpace { space: "fishing" },
+                vec![],
+            );
+            rowing.trigger.boundary = Boundary::After;
+            rowing.execution = Execution::Optional;
+            rowing.effect = AbilityEffect::RowToFishing;
+            d.abilities.push(rowing);
+        }
         CardId::DutchClaypipe => {
             let mut reward = ability(Target::ReturnHome, Selector::Owner, vec![gain(Food, 2)]);
             reward.trigger.boundary = Boundary::Start;
@@ -12826,6 +12839,7 @@ pub fn evaluate_end_score(
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Effect {
+    RowToFishing,
     CollectDisasterDues,
     ChooseSpittoonNeighbor,
     ChooseUnusedCellByLeftNeighbor {
@@ -16278,6 +16292,7 @@ pub fn trigger_effect(
                 amount,
             }
         }
+        AbilityEffect::RowToFishing => Effect::RowToFishing,
         AbilityEffect::Irrigate => Effect::Irrigate { source: id },
         AbilityEffect::HarvestWinterRoom => Effect::HarvestWinterRoom { source: id },
         AbilityEffect::ExtraFieldHarvest => Effect::ExtraFieldHarvest { source: id },

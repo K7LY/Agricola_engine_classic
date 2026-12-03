@@ -129,6 +129,22 @@ pub struct WorkerMovementFact {
 }
 
 impl Game {
+    pub(crate) fn row_boat_people(&self, owner: usize) -> Vec<WorkerRef> {
+        let player = &self.state.players[owner];
+        player.people().into_iter().filter(|&worker| {
+            let Some(space) = player.person_location(worker).and_then(|place| place.as_deref()) else {
+                return false;
+            };
+            if space == "fishing" { return false; }
+            self.state.trace.iter().skip(self.state.round_context.work_trace_start).any(|e| {
+                e.actor == owner && e.stage == Stage::WorkerPlaceBody &&
+                    e.action_use.as_ref().and_then(|a| a.placement).is_some_and(|placement| placement.worker == worker)
+            }) || self.worker_identity(owner, worker).is_some_and(|identity| self.state.lifecycle_trace.iter().rev()
+                .take_while(|event| event.round == self.state.round).any(|event| event.actor == Some(owner) &&
+                event.boundary.is_none() && matches!(event.result,Some(crate::LifecycleResult::CardWorkerPlacement { person, .. }) if person == identity)))
+        }).collect()
+    }
+
     pub(crate) fn capture_regular_placement(&mut self, player: usize) {
         let occupants = self
             .state

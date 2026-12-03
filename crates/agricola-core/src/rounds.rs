@@ -50,6 +50,11 @@ impl FamilyGrowthFact {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum LifecycleResult {
+    RowedToFishing {
+        source: AbilityReceiptSource,
+        worker: WorkerRef,
+        from: String,
+    },
     DisasterDues {
         source: crate::occupation_sources::PhysicalRuleSource,
         outcome: crate::year_of_disaster::DisasterPayment,
@@ -895,6 +900,10 @@ pub(crate) struct PastureReceiptPlacement {
 }
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) enum LifecycleEffect {
+    RowToFishing {
+        source: AbilityReceiptSource,
+        worker: WorkerRef,
+    },
     BuyMail {
         player: usize,
         source: AbilityReceiptSource,
@@ -3721,6 +3730,34 @@ impl Game {
                 self.reveal_future_rounds(&reveal)?;
                 step.event.result = Some(LifecycleResult::FutureRoundCards {
                     schedule: reveal.schedule,
+                });
+            }
+            LifecycleEffect::RowToFishing { source, worker } => {
+                let owner = source.source.user();
+                if source.card() != CardId::RowBoat
+                    || !self.ability_payment_active(owner, &source)
+                    || !self.row_boat_people(owner).contains(&worker)
+                {
+                    return Err(RuleError::InvalidDecision(
+                        "rower is no longer eligible".into(),
+                    ));
+                }
+                let place = self.state.players[owner]
+                    .person_location_mut(worker)
+                    .expect("eligible rower has a position");
+                let from = place
+                    .replace("fishing".into())
+                    .expect("eligible rower has been placed");
+                if !matches!(&step.event.subject,Some(LifecycleSubject::Worker { from: original, .. }) if *original == from)
+                {
+                    return Err(RuleError::InvalidDecision(
+                        "rower moved away from its original space".into(),
+                    ));
+                }
+                step.event.result = Some(LifecycleResult::RowedToFishing {
+                    source,
+                    worker,
+                    from,
                 });
             }
             LifecycleEffect::PlaceRoomMarker { source, room } => {
