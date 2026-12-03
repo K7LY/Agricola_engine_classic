@@ -9269,6 +9269,25 @@ impl Game {
         counts
     }
 
+    pub(crate) fn mastermind_bonus_icon_plays(&self, player: usize) -> u32 {
+        let Some(source) = self
+            .state
+            .card_table
+            .physical_rule_source(player, CardId::Mastermind)
+        else {
+            return 0;
+        };
+        self.state
+            .card_table
+            .successful_plays()
+            .skip_while(|play| play.event_id != source.activation_event_id)
+            .skip(1)
+            .filter(|play| {
+                play.owner == player && crate::card_metadata::has_bonus_point_icon(play.card)
+            })
+            .count() as u32
+    }
+
     pub(crate) fn calculate_outcome(&self) -> GameOutcome {
         let final_harvest_goods = self.goods_harvested_in_final_round();
         let final_work_has_ended = self.state.round == 14
@@ -9368,6 +9387,7 @@ impl Game {
                     goods
                 },
                 goods_harvested_in_round14: final_harvest_goods[player],
+                mastermind_bonus_icon_plays: self.mastermind_bonus_icon_plays(player),
                 worked_people_in_round14: if final_work_has_ended {
                     self.state.work_phase_facts.players[player].worked_people
                 } else {

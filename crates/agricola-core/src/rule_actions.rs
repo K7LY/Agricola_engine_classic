@@ -30833,6 +30833,75 @@ mod tests {
     }
 
     #[test]
+    fn fr_mastermind_counts_printed_icons_for_each_successful_later_play() {
+        let card = CardId::Mastermind;
+        let mut game = fixture(
+            0,
+            [
+                vec![card, CardId::Sawmill, CardId::GardeningEnthusiast],
+                vec![],
+                vec![],
+                vec![],
+                vec![],
+            ],
+        );
+        activate(&mut game, 0, CardId::Pottery);
+        activate(&mut game, 0, card);
+        assert_eq!(game.mastermind_bonus_icon_plays(0), 0);
+        activate(&mut game, 0, CardId::Joinery);
+        activate(&mut game, 0, CardId::GardeningEnthusiast);
+        let prepared = game
+            .state
+            .card_table
+            .prepare_play_with_conditions(
+                0,
+                CardId::Sawmill,
+                &game.state.players[0].inventory,
+                CostChoice::ReturnImprovement {
+                    card: CardId::Joinery,
+                },
+                game.card_play_conditions(0, None),
+                game.state.round,
+            )
+            .unwrap();
+        let event = game.allocate_id().unwrap();
+        game.state.card_table.commit_play(prepared, event).unwrap();
+        assert_eq!(game.mastermind_bonus_icon_plays(0), 3);
+        assert!(
+            !game
+                .state
+                .card_table
+                .owned(0)
+                .unwrap()
+                .contains(&CardId::Joinery)
+        );
+        activate(&mut game, 0, CardId::Joinery);
+        activate(&mut game, 1, CardId::BasketmakersWorkshop);
+        activate(&mut game, 0, CardId::Well);
+        assert_eq!(game.mastermind_bonus_icon_plays(0), 4);
+        let stock = &game.state.players[0].inventory;
+        let other_points: i32 = [
+            CardId::Joinery,
+            CardId::Pottery,
+            CardId::Sawmill,
+            CardId::Well,
+        ]
+        .into_iter()
+        .map(|card| cards::score(card, stock).unwrap())
+        .sum();
+        assert_eq!(
+            game.calculate_outcome().scores[0].cards,
+            i64::from(other_points + 4 - 2)
+        );
+
+        assert!(crate::card_metadata::has_bonus_point_icon(CardId::Tavern));
+        assert!(crate::card_metadata::has_bonus_point_icon(
+            CardId::ClayDeposit
+        ));
+        assert!(!crate::card_metadata::has_bonus_point_icon(CardId::Well));
+    }
+
+    #[test]
     fn fr_gardening_enthusiast_partial_repayment_closes_the_loan_and_scores_one_penalty() {
         let card = CardId::GardeningEnthusiast;
         let yeoman = CardId::YeomanFarmer;

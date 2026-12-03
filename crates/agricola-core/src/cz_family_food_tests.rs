@@ -37,6 +37,7 @@ fn cz_only_child_scores_exactly_three_real_family_members() {
             external_crops: Inventory::new(),
             worked_people_in_round14: 0,
             goods_harvested_in_round14: 0,
+            mastermind_bonus_icon_plays: 0,
             farm: &farm,
             inventory: &inventory,
             housing: &[],

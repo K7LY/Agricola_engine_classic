@@ -6557,6 +6557,7 @@ fn g_headmaster_score_counts_only_physical_card_food_with_four_and_five_player_d
                 external_crops: Inventory::new(),
                 worked_people_in_round14: 0,
                 goods_harvested_in_round14: 0,
+                mastermind_bonus_icon_plays: 0,
                 farm: &game.state.players[player].farm,
                 inventory: &empty,
                 housing: &[],

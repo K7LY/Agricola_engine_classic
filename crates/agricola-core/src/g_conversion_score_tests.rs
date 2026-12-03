@@ -1085,6 +1085,7 @@ fn score(farm: &Farm, stock: &Inventory, external: Inventory, owned: &[CardId]) 
         external_crops: external,
         worked_people_in_round14: 0,
         goods_harvested_in_round14: 0,
+        mastermind_bonus_icon_plays: 0,
         farm,
         inventory: stock,
         housing: &[],
