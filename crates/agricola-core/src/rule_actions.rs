@@ -30624,6 +30624,78 @@ mod tests {
     }
 
     #[test]
+    fn fr_pear_peeler_and_mushroom_collector_can_leave_the_whole_take_for_berry_picker() {
+        let pear = CardId::PearPeeler;
+        let mushroom = CardId::MushroomCollector;
+        let berry = CardId::BerryPicker;
+        let mut game = fixture(
+            0,
+            [vec![pear, mushroom, berry], vec![], vec![], vec![], vec![]],
+        );
+        for card in [pear, mushroom, berry] {
+            activate(&mut game, 0, card);
+        }
+        let before = game.state.players[0].inventory.clone();
+        game.state
+            .spaces
+            .iter_mut()
+            .find(|space| space.id == "forest")
+            .unwrap()
+            .accumulation = goods(&[(Good::Wood, 3)]);
+        apply(
+            &mut game,
+            Command::Place {
+                player: 0,
+                worker: 0,
+                space: "forest".into(),
+            },
+        );
+        let key = extra_card_play_offer(&mut game, mushroom);
+        apply(&mut game, Command::ChooseEffect { player: 0, key });
+        extra_card_play_offer(&mut game, pear);
+        let offers: Vec<_> = game
+            .timing_observation()
+            .unwrap()
+            .choices
+            .into_iter()
+            .filter(|choice| choice.source_card == pear)
+            .collect();
+        assert_eq!(offers.len(), 2);
+        let vegetables = offers
+            .into_iter()
+            .find(|choice| {
+                matches!(&choice.effect, TimingEffect::LeaveGoodsOnActionSpace { left, .. }
+                if left.get(&Good::Wood) == Some(&2))
+            })
+            .unwrap();
+        apply(
+            &mut game,
+            Command::ChooseEffect {
+                player: 0,
+                key: vegetables.key,
+            },
+        );
+        finish_retention_take(&mut game);
+
+        assert_eq!(
+            game.state.players[0].inventory[&Good::Wood],
+            before[&Good::Wood]
+        );
+        assert_eq!(
+            game.state.players[0].inventory[&Good::Food],
+            before[&Good::Food] + 3
+        );
+        assert_eq!(game.state.players[0].inventory[&Good::Vegetable], 1);
+        let forest = game
+            .state
+            .spaces
+            .iter()
+            .find(|space| space.id == "forest")
+            .unwrap();
+        assert_eq!(forest.accumulation[&Good::Wood], 3);
+    }
+
+    #[test]
     fn fr_drawing_genius_buys_an_improvement_at_normal_cost_after_the_latest_round_space() {
         let card = CardId::DrawingGenius;
         let minor = CardId::CornSheaf;

@@ -5105,7 +5105,8 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
         | CardId::Oceanographer
         | CardId::ChildCareWorker
         | CardId::CattleDealer
-        | CardId::DrawingGenius => (CardKind::Occupation, Inventory::new(), 0, 0),
+        | CardId::DrawingGenius
+        | CardId::PearPeeler => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::DoveHunter
         | CardId::HeadOfTheRevolution
         | CardId::ParquetSetter
@@ -7313,6 +7314,27 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
             a.trigger.boundary = Boundary::Before;
             a.effect = AbilityEffect::DivertActionSpaceGoods { good, amount };
             d.abilities.push(a);
+        }
+        CardId::PearPeeler => {
+            for (wood, reward) in [
+                (1, goods(&[(Grain, 1)])),
+                (2, goods(&[(Vegetable, 1)])),
+                (3, goods(&[(Grain, 1), (Vegetable, 1)])),
+            ] {
+                let mut trade = ability(
+                    Target::GoodsTake,
+                    Selector::OwnerTakeFromActionSpace { good: Wood },
+                    vec![],
+                );
+                trade.trigger.boundary = Boundary::Before;
+                trade.execution = Execution::Optional;
+                trade.limit = Limit::OncePerBoundary;
+                trade.effect = AbilityEffect::LeaveGoodsOnActionSpace {
+                    left: goods(&[(Wood, wood)]),
+                    reward,
+                };
+                d.abilities.push(trade);
+            }
         }
         CardId::Basket | CardId::MushroomCollector | CardId::Storyteller | CardId::PigCatcher => {
             let (selector, left, reward) = match id {
