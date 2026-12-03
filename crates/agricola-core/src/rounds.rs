@@ -216,6 +216,10 @@ pub enum LifecycleResult {
         source: crate::card_table::CardPlayHistory,
         green_actions: [String; 6],
     },
+    HomoLudensSpace {
+        source: crate::action_spaces::CardActionSpaceRef,
+        space: String,
+    },
     CardWorkerPlacement {
         source: crate::occupation_sources::RuleSource,
         person: WorkerIdentity,
@@ -1101,6 +1105,9 @@ pub(crate) enum LifecycleEffect {
     },
     ArrangeBoardActions {
         source: crate::card_table::CardPlayHistory,
+    },
+    DrawHomoLudensSpace {
+        source: crate::action_spaces::CardActionSpaceRef,
     },
     PaySuffragettePair {
         source: RuleSource,
@@ -3113,6 +3120,17 @@ impl Game {
             LifecycleEffect::RevealRound,
         ));
         Self::queue_boundary(&mut queue, Phase::RoundStart, r, &start, Boundary::End);
+        if let Some(source) = self.homo_ludens_source() {
+            let draw = self.operation("card-random-draw", Some(round.event_id))?;
+            queue.push_back(LifecycleStep::new(
+                Phase::RoundStart,
+                r,
+                &draw,
+                None,
+                Some(source.owner),
+                LifecycleEffect::DrawHomoLudensSpace { source },
+            ));
+        }
         Self::queue_boundary(&mut queue, Phase::Replenish, r, &refill, Boundary::Start);
         queue.push_back(LifecycleStep::new(
             Phase::Replenish,
@@ -3461,6 +3479,14 @@ impl Game {
             }
             LifecycleEffect::ArrangeBoardActions { source } => {
                 step.event.result = Some(self.draw_green_action_layout(source)?);
+            }
+            LifecycleEffect::DrawHomoLudensSpace { source } => {
+                if self.homo_ludens_source() == Some(source) {
+                    let space = self.draw_homo_ludens_space(source)?;
+                    step.event.result = Some(LifecycleResult::HomoLudensSpace { source, space });
+                } else {
+                    emit = false;
+                }
             }
             LifecycleEffect::PaySuffragettePair { source, placement } => {
                 step.event.result = Some(LifecycleResult::Payment {
@@ -5895,6 +5921,7 @@ impl Game {
                     Some(LifecycleResult::ActionSpaceGoodsPlacement { goods, space });
             }
             LifecycleEffect::EndRound => {
+                self.expire_homo_ludens_space();
                 for (index, player) in self.state.players.iter_mut().enumerate() {
                     let skipped = self.state.round_context.harvest_skips.iter().any(|fact| {
                         fact.player == index

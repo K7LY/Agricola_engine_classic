@@ -24665,6 +24665,95 @@ mod tests {
     }
 
     #[test]
+    fn homo_ludens_draws_one_owner_only_action_for_each_new_round() {
+        let card = CardId::HomoLudens;
+        let mut game = fixture(0, [vec![card], vec![], vec![], vec![], vec![]]);
+        apply(
+            &mut game,
+            Command::Place {
+                player: 0,
+                worker: 0,
+                space: "occupation".into(),
+            },
+        );
+        let play = Command::ChooseCard {
+            player: 0,
+            card,
+            cost: CostChoice::Resources,
+        };
+        until(&mut game, |game| game.legal_actions().contains(&play));
+        apply(&mut game, play);
+        finish_retention_take(&mut game);
+        let extra_spaces =
+            |game: &Game| {
+                game.state.spaces.iter().filter_map(|space| {
+                matches!(space.source, crate::action_spaces::ActionSpaceSource::Card { source }
+                    if source.card == card).then_some(space.id.clone())
+            }).collect::<Vec<_>>()
+            };
+        assert!(extra_spaces(&game).is_empty());
+        let seed = (0..1000)
+            .find(|&seed| {
+                let mut stream = crate::card_random::CardRandomStream::new(seed);
+                stream.draw_indices(6, 1).unwrap() == [1]
+                    && stream.draw_indices(6, 1).unwrap() == [4]
+            })
+            .unwrap();
+        game.state.card_random = crate::card_random::CardRandomStream::new(seed);
+        let next_round = |game: &mut Game, round| {
+            game.state.phase = Phase::WorkPhaseComplete;
+            game.state.current_player = None;
+            for player in &mut game.state.players {
+                player.workers.fill(Some("forest".into()));
+            }
+            until(game, |game| {
+                game.state.round == round
+                    && game.state.phase == Phase::Work
+                    && game.state.lifecycle.is_empty()
+            });
+        };
+        next_round(&mut game, 2);
+        let generated = "homo_ludens_wood_2";
+        assert_eq!(extra_spaces(&game), [generated]);
+        assert_eq!(
+            game.state
+                .spaces
+                .iter()
+                .find(|space| space.id == generated)
+                .unwrap()
+                .accumulation,
+            goods(&[(Good::Wood, 2)])
+        );
+        let visit = |player| Command::Place {
+            player,
+            worker: 0,
+            space: generated.into(),
+        };
+        game.state.current_player = Some(1);
+        assert!(!game.legal_actions().contains(&visit(1)));
+        assert!(game.apply("undealt-extra-space", visit(1)).is_err());
+        game.state.current_player = Some(0);
+        let wood = game.state.players[0].inventory[&Good::Wood];
+        apply(&mut game, visit(0));
+        finish_retention_take(&mut game);
+        assert_eq!(game.state.players[0].inventory[&Good::Wood], wood + 2);
+
+        next_round(&mut game, 3);
+        assert_eq!(extra_spaces(&game), ["homo_ludens_market"]);
+        let market = game
+            .state
+            .spaces
+            .iter()
+            .find(|space| space.id == "homo_ludens_market")
+            .unwrap();
+        assert!(market.refill.is_empty());
+        assert_eq!(
+            market.immediate,
+            goods(&[(Good::Reed, 1), (Good::Stone, 1), (Good::Food, 1)])
+        );
+    }
+
+    #[test]
     fn glasses_maker_swaps_main_building_actions_and_keeps_their_followups() {
         use crate::farm::{FarmPlan, HouseMaterial};
         let card = CardId::GlassesMaker;

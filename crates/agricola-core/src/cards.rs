@@ -3563,7 +3563,8 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
         | CardId::Suffragette
         | CardId::FlyingHousewife
         | CardId::IceSkateSharpener
-        | CardId::GlassesMaker => (CardKind::Occupation, Inventory::new(), 0, 0),
+        | CardId::GlassesMaker
+        | CardId::HomoLudens => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::ClearCutting => (CardKind::MinorImprovement, goods(&[(Wood, 1)]), 1, 0),
         CardId::DebrisDealer => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::HillFarmer
@@ -7564,6 +7565,10 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
             movement.effect = AbilityEffect::MoveAfterFamilyGrowth;
             d.abilities.push(movement);
         }
+        CardId::HomoLudens => d.modifiers.extend(
+            crate::action_spaces::HOMO_LUDENS_ACTIONS
+                .map(|rule| Modifier::AdditionalActionSpace { rule }),
+        ),
         CardId::CanalBoatman => {
             d.modifiers.push(Modifier::CardWorkerPlacement {
                 points: 0,
