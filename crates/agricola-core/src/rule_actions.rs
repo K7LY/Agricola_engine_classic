@@ -50785,7 +50785,7 @@ mod record_regression_tests {
 
     #[test]
     fn tenant_brush_tenant_receives_three_animals_through_normal_card_play() {
-        let card = CardId::try_from(101215).unwrap();
+        let card = CardId::TenantFarmer;
         let mut game = fixture(0, [vec![card], vec![], vec![], vec![], vec![]]);
         apply(
             &mut game,
@@ -50809,10 +50809,43 @@ mod record_regression_tests {
                 cost: CostChoice::Resources,
             },
         );
-        until(&mut game, |g| g.state.players[0].housing_pending);
-        for animal in [Good::Sheep, Good::Boar, Good::Cattle] {
-            assert_eq!(game.state.players[0].inventory[&animal], 1);
+        for (index, animal) in [Good::Cattle, Good::Boar, Good::Sheep]
+            .into_iter()
+            .enumerate()
+        {
+            let received = goods(&[(animal, 1)]);
+            if index < 2 {
+                until(&mut game, |g| {
+                    g.immediate_card_choice_observation().is_some()
+                });
+                apply(
+                    &mut game,
+                    Command::ChooseImmediateCardEffect {
+                        player: 0,
+                        source_card: card,
+                        option: ImmediateCardOption::Receive {
+                            goods: received.clone(),
+                        },
+                    },
+                );
+            }
+            until(&mut game, |g| g.housing_observation().is_some());
+            let housing = game.housing_observation().unwrap();
+            assert_eq!(housing.owned, received);
+            let plan = if index < 2 {
+                crate::livestock::HousingPlan {
+                    placements: vec![],
+                    released: received,
+                }
+            } else {
+                housing.recommended
+            };
+            apply(&mut game, Command::ChooseHousing { player: 0, plan });
         }
+        until(&mut game, |g| g.state.pending.is_none());
+        assert_eq!(game.state.players[0].inventory.get(&Good::Sheep), Some(&1));
+        assert!(!game.state.players[0].inventory.contains_key(&Good::Boar));
+        assert!(!game.state.players[0].inventory.contains_key(&Good::Cattle));
         assert!(game.state.card_table.owned(0).unwrap().contains(&card));
     }
 
