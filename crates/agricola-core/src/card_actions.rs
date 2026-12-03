@@ -8875,6 +8875,112 @@ mod tests {
     }
 
     #[test]
+    fn fr_unicycle_driver_spends_real_fences_and_shares_the_work_end_movement_window() {
+        use crate::board_layout::RoadChoice;
+        let card = CardId::UnicycleDriver;
+        let watchman = CardId::PondWatchman;
+        let mut game = fixture();
+        game.state.card_table =
+            CardTable::new([vec![card, watchman], vec![], vec![], vec![], vec![]]).unwrap();
+        setup_owned(&mut game, card);
+        setup_owned(&mut game, watchman);
+        game.state.players[0].inventory = goods(&[(Good::Stone, 2), (Good::Food, 1)]);
+        let road = |first: &str, second: &str| RoadChoice {
+            first: first.into(),
+            second: second.into(),
+        };
+        let fishing_road = road("fishing", "reed_bank");
+        let forest_road = road("clay_pit", "forest");
+        for (round, selected) in [(2, &fishing_road), (3, &forest_road)] {
+            game.state.phase = Phase::WorkPhaseComplete;
+            game.state.current_player = None;
+            let find_choice = |game: &Game, wanted: &RoadChoice| {
+                game.legal_actions().into_iter().find(|action| matches!(action,
+                    Command::ChooseEffectOption { player: 0, option: crate::rule_actions::EffectOption::BuildUnicycleRoad { road }, .. }
+                        if road == wanted))
+            };
+            run_until(&mut game, |g| find_choice(g, selected).is_some());
+            assert!(find_choice(&game, &road("forest", "reed_bank")).is_none());
+            if round == 3 {
+                assert!(find_choice(&game, &fishing_road).is_none());
+            }
+            let build = find_choice(&game, selected).unwrap();
+            apply(&mut game, build);
+            run_until(&mut game, |g| {
+                g.state.phase == Phase::Work && g.state.lifecycle.is_empty()
+            });
+            assert_eq!(game.state.round, round);
+            assert_eq!(game.available_fence_pieces(0, None), 16 - u32::from(round));
+            assert_eq!(
+                game.state.players[0]
+                    .inventory
+                    .get(&Good::Stone)
+                    .copied()
+                    .unwrap_or(0),
+                3 - u32::from(round)
+            );
+            assert!(
+                game.observe(1)
+                    .unwrap()
+                    .unicycle_roads
+                    .iter()
+                    .any(|entry| entry.owner == 0 && entry.road == *selected)
+            );
+        }
+        for player in &mut game.state.players[1..] {
+            player.workers.fill(Some("p5_wood_4".into()));
+        }
+        for (worker, space) in [(0, "fishing"), (1, "day_laborer")] {
+            let place = Command::Place {
+                player: 0,
+                worker,
+                space: space.into(),
+            };
+            run_until(&mut game, |g| g.legal_actions().contains(&place));
+            apply(&mut game, place);
+        }
+        run_until(&mut game, |g| {
+            g.active_work_movement_window().is_some() && g.state.pending.is_none()
+        });
+        for sequence in [
+            [(card, "reed_bank"), (watchman, "forest")],
+            [(watchman, "forest"), (card, "clay_pit")],
+        ] {
+            let mut branch = game.clone();
+            let mut from = "fishing";
+            for (source, space) in sequence {
+                let move_person = Command::MoveFamily {
+                    player: 0,
+                    worker: 0,
+                    source,
+                    space: space.into(),
+                };
+                assert!(branch.legal_actions().contains(&move_person));
+                apply(&mut branch, move_person);
+                run_until(&mut branch, |g| {
+                    g.state.pending.is_none() && g.state.lifecycle.is_empty()
+                });
+                assert!(branch.state.trace.iter().any(|entry| {
+                    entry.stage == Stage::WorkerMoveBody
+                        && entry
+                            .action_use
+                            .as_ref()
+                            .and_then(|use_fact| use_fact.movement.as_ref())
+                            .is_some_and(|fact| {
+                                fact.source.card() == source
+                                    && fact.from == from
+                                    && fact.to == space
+                            })
+                }));
+                assert_eq!(branch.state.players[0].workers[0].as_deref(), Some(space));
+                assert!(branch.space_occupants(from).is_empty());
+                from = space;
+            }
+            assert!(branch.work_movement_actions().is_empty());
+        }
+    }
+
+    #[test]
     fn fr_musketeer_counts_distinct_family_occupied_spaces_at_the_marked_intersection() {
         let card = CardId::Musketeer;
         let mut game = fixture();

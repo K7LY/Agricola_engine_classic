@@ -36,6 +36,9 @@ pub enum PhaseGuestDestination {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum EffectOption {
+    BuildUnicycleRoad {
+        road: crate::board_layout::RoadChoice,
+    },
     RowToFishing {
         worker: WorkerRef,
     },
@@ -202,6 +205,9 @@ pub enum EffectOption {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum TimingEffect {
+    BuildUnicycleRoad {
+        roads: Vec<crate::board_layout::RoadChoice>,
+    },
     RevealNextRoundForOwner,
     RowToFishing {
         people: Vec<WorkerRef>,
@@ -1382,6 +1388,9 @@ impl HandBinding {
 }
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum TimingChildEffect {
+    BuildUnicycleRoad {
+        road: crate::board_layout::RoadChoice,
+    },
     OfferPaidBake {
         cost: Inventory,
     },
@@ -6257,6 +6266,7 @@ impl Game {
                     Effect::Irrigate { .. } => self.has_irrigation_choice(owner, &timing_operation),
                     Effect::HarvestOneField => self.garden_harvest_crops(owner).next().is_some(),
                     Effect::MoveBadgerMarker => !self.badger_move_spaces(owner).is_empty(),
+                    Effect::BuildUnicycleRoad => !self.unicycle_road_choices(owner).is_empty(),
                     Effect::HarvestWinterRoom { .. } => self.winter_room_source(owner).is_some(),
                     Effect::ClaimMinerStone { .. } => {
                         source.is_some_and(|source| !self.miner_stone_spaces(source).is_empty())
@@ -8056,6 +8066,9 @@ impl Game {
                     }
                     Effect::HarvestOneField => TimingEffect::HarvestOneField {
                         crops: self.garden_harvest_crops(candidate.owner).collect(),
+                    },
+                    Effect::BuildUnicycleRoad => TimingEffect::BuildUnicycleRoad {
+                        roads: self.unicycle_road_choices(candidate.owner),
                     },
                     Effect::MoveBadgerMarker => TimingEffect::MoveBadgerMarker {
                         spaces: self.badger_move_spaces(candidate.owner),
@@ -11456,6 +11469,17 @@ impl Game {
                     None,
                 )
             }
+            (Effect::BuildUnicycleRoad, Some(EffectOption::BuildUnicycleRoad { road }))
+                if self.unicycle_road_choices(player).contains(road) =>
+            {
+                (
+                    vec![],
+                    Some(crate::board_layout::unicycle_road_cost()),
+                    None,
+                    Some(TimingChildEffect::BuildUnicycleRoad { road: road.clone() }),
+                    None,
+                )
+            }
             (Effect::MoveBadgerMarker, Some(EffectOption::ActionSpace { space }))
                 if self.badger_move_spaces(player).contains(space) =>
             {
@@ -13482,6 +13506,7 @@ impl Game {
                     TimingChildEffect::TakeFirstWorkTurn { .. } => "goods-transfer",
                     TimingChildEffect::HarvestOneField { .. } => "harvest-one-field",
                     TimingChildEffect::MoveBadgerMarker { .. } => "action-space-marker-move",
+                    TimingChildEffect::BuildUnicycleRoad { .. } => "action-road-build",
                     TimingChildEffect::OfferPaidBake { .. } => "paid-bake-offer",
                     TimingChildEffect::RevealNextRoundForOwner => "round-card-reveal",
                     TimingChildEffect::RevealFutureRounds => "round-cards-request",
@@ -13862,6 +13887,16 @@ impl Game {
                     },
                     crop: *crop,
                 },
+                TimingChildEffect::BuildUnicycleRoad { road } => {
+                    LifecycleEffect::BuildUnicycleRoad {
+                        source: AbilityReceiptSource {
+                            key,
+                            source: binding.source,
+                            trigger_event_id: trigger.event_id,
+                        },
+                        road: road.clone(),
+                    }
+                }
                 TimingChildEffect::MoveBadgerMarker { space } => {
                     LifecycleEffect::MoveBadgerMarker {
                         source: AbilityReceiptSource {
@@ -14519,6 +14554,16 @@ impl Game {
                     },
                     TimingChildEffect::HarvestOneField { crop } => {
                         LifecycleSubject::CropStack { source: *crop }
+                    }
+                    TimingChildEffect::BuildUnicycleRoad { road } => {
+                        LifecycleSubject::UnicycleRoad {
+                            source: AbilityReceiptSource {
+                                key,
+                                source: binding.source,
+                                trigger_event_id: trigger.event_id,
+                            },
+                            road: road.clone(),
+                        }
                     }
                     TimingChildEffect::MoveBadgerMarker { space } => {
                         LifecycleSubject::MarkedActionSpace {
@@ -15490,6 +15535,18 @@ impl Game {
                         player: timing.player,
                         key: choice.key,
                     });
+                }
+                TimingEffect::BuildUnicycleRoad { roads } => {
+                    actions.extend(
+                        roads
+                            .iter()
+                            .cloned()
+                            .map(|road| Command::ChooseEffectOption {
+                                player: timing.player,
+                                key: choice.key,
+                                option: EffectOption::BuildUnicycleRoad { road },
+                            }),
+                    );
                 }
                 TimingEffect::MarkGrandPensionarySpaces { spaces, .. }
                 | TimingEffect::ClaimMinerStone { spaces }

@@ -78,6 +78,10 @@ impl FamilyGrowthFact {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum LifecycleResult {
+    UnicycleRoadBuilt {
+        source: AbilityReceiptSource,
+        road: crate::board_layout::RoadChoice,
+    },
     MoveBadgerMarker {
         source: occupation_sources::PhysicalRuleSource,
         space: String,
@@ -670,6 +674,10 @@ pub enum LifecycleResult {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum LifecycleSubject {
+    UnicycleRoad {
+        source: AbilityReceiptSource,
+        road: crate::board_layout::RoadChoice,
+    },
     MarkedActionSpace {
         source: occupation_sources::PhysicalRuleSource,
         space: String,
@@ -1089,6 +1097,10 @@ pub(crate) struct PastureReceiptPlacement {
 }
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) enum LifecycleEffect {
+    BuildUnicycleRoad {
+        source: AbilityReceiptSource,
+        road: crate::board_layout::RoadChoice,
+    },
     RevealNextRoundForOwner {
         source: AbilityReceiptSource,
     },
@@ -5598,6 +5610,10 @@ impl Game {
             } => {
                 self.take_next_visitor_food(player, &space, food, step.event.action_cause)?;
                 step.event.result = Some(LifecycleResult::WoodWorkerFood { space, food });
+            }
+            LifecycleEffect::BuildUnicycleRoad { source, road } => {
+                self.build_unicycle_road(&source, &road)?;
+                step.event.result = Some(LifecycleResult::UnicycleRoadBuilt { source, road });
             }
             LifecycleEffect::MoveBadgerMarker { source, space } => {
                 let owner = source.source.user();

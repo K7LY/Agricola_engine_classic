@@ -81,7 +81,7 @@ pub(crate) fn adjacent_to_occupied_family_growth(
 
 /// Equal dimensions and contiguous coordinates model the classic printed layout.
 /// Board seams do not break a line; a differently sized intervening space does.
-#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 struct ActionRectangle {
     left: u8,
     top: u8,
@@ -116,6 +116,28 @@ fn line_rectangle(space: &str, rounds: &[String], green: &[String; 6]) -> Option
 pub struct ActionIntersection {
     pub column: u8,
     pub row: u8,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(transparent)]
+pub(crate) struct ActionRoad([ActionRectangle; 2]);
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RoadChoice {
+    pub first: String,
+    pub second: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct UnicycleRoadObservation {
+    pub owner: usize,
+    pub road: RoadChoice,
+}
+
+pub(crate) fn unicycle_road_cost() -> Inventory {
+    goods(&[(Good::Stone, 1)])
 }
 
 pub(crate) fn intersection_spaces<'a>(
@@ -194,6 +216,136 @@ pub fn equal_size_line_points(
     }
 }
 impl Game {
+    fn board_road(&self, first: &str, second: &str, green: &[String; 6]) -> Option<ActionRoad> {
+        if !cards::topology_edge(first, second, &self.round_order, Some(green)) {
+            return None;
+        }
+        let mut endpoints = [
+            line_rectangle(first, &self.round_order, green)?,
+            line_rectangle(second, &self.round_order, green)?,
+        ];
+        endpoints.sort_unstable();
+        Some(ActionRoad(endpoints))
+    }
+
+    fn visible_board_roads(&self) -> Vec<(RoadChoice, ActionRoad)> {
+        let default = GREEN_ACTIONS.map(str::to_owned);
+        let green = self.green_action_layout().unwrap_or(&default);
+        let mut spaces: Vec<_> = self
+            .state
+            .spaces
+            .iter()
+            .filter(|space| matches!(space.source, action_spaces::ActionSpaceSource::Board))
+            .map(|space| space.id.as_str())
+            .collect();
+        spaces.sort_unstable();
+        spaces
+            .iter()
+            .enumerate()
+            .flat_map(|(index, &first)| {
+                spaces[index + 1..].iter().filter_map(move |&second| {
+                    let road = self.board_road(first, second, green)?;
+                    Some((
+                        RoadChoice {
+                            first: first.to_owned(),
+                            second: second.to_owned(),
+                        },
+                        road,
+                    ))
+                })
+            })
+            .collect()
+    }
+
+    pub(crate) fn unicycle_road_choices(&self, player: usize) -> Vec<RoadChoice> {
+        let personal = &self.state.players[player].inventory;
+        if self.available_fence_pieces(player, None) == 0
+            || self
+                .fraudster_materials_stock(player, personal)
+                .get(&Good::Stone)
+                .copied()
+                .unwrap_or(0)
+                == 0
+        {
+            return vec![];
+        }
+        self.visible_board_roads()
+            .into_iter()
+            .filter_map(|(choice, road)| {
+                (!self.state.players[player].unicycle_roads.contains(&road)).then_some(choice)
+            })
+            .collect()
+    }
+
+    pub(crate) fn unicycle_road_observations(&self) -> Vec<UnicycleRoadObservation> {
+        if self
+            .state
+            .players
+            .iter()
+            .all(|player| player.unicycle_roads.is_empty())
+        {
+            return vec![];
+        }
+        let roads = self.visible_board_roads();
+        self.state
+            .players
+            .iter()
+            .flat_map(|player| {
+                roads
+                    .iter()
+                    .filter(|(_, road)| player.unicycle_roads.contains(road))
+                    .map(|(choice, _)| UnicycleRoadObservation {
+                        owner: player.id,
+                        road: choice.clone(),
+                    })
+            })
+            .collect()
+    }
+
+    pub(crate) fn has_unicycle_road(&self, player: usize, first: &str, second: &str) -> bool {
+        let default = GREEN_ACTIONS.map(str::to_owned);
+        let green = self.green_action_layout().unwrap_or(&default);
+        self.board_road(first, second, green)
+            .is_some_and(|road| self.state.players[player].unicycle_roads.contains(&road))
+    }
+
+    pub(crate) fn build_unicycle_road(
+        &mut self,
+        source: &rule_actions::AbilityReceiptSource,
+        choice: &RoadChoice,
+    ) -> Result<(), RuleError> {
+        let player = source.source.user();
+        if source.card() != CardId::UnicycleDriver
+            || self
+                .in_flight_ability_operation(source)
+                .is_none_or(|operation| operation.target != "round-start-phase")
+            || self.available_fence_pieces(player, None) == 0
+        {
+            return Err(RuleError::InvalidDecision(
+                "Unicycle Driver has no fence available".into(),
+            ));
+        }
+        let cost = unicycle_road_cost();
+        let paid = self.state.lifecycle_trace.iter().rev().take_while(|event| event.round == self.state.round).any(|event| {
+            event.boundary.is_none() && event.actor == Some(player)
+                && event.operation.parent_event_id == Some(source.trigger_event_id)
+                && matches!(&event.subject, Some(rounds::LifecycleSubject::AbilityPayment { source: actual, goods })
+                    if actual == source && goods == &cost)
+                && matches!(&event.result, Some(LifecycleResult::Payment { goods }) if goods == &cost)
+        });
+        let road = self
+            .visible_board_roads()
+            .into_iter()
+            .find_map(|(candidate, road)| (&candidate == choice).then_some(road));
+        if !paid || road.is_none_or(|road| !self.state.players[player].unicycle_roads.insert(road))
+        {
+            return Err(RuleError::InvalidDecision(
+                "Unicycle Driver road payment or location changed".into(),
+            ));
+        }
+        Ok(())
+    }
+
     pub(crate) fn musketeer_marker_choices(&self) -> Vec<ImmediateCardOption> {
         let default = GREEN_ACTIONS.map(str::to_owned);
         let green = self.green_action_layout().unwrap_or(&default);

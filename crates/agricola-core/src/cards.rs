@@ -1259,6 +1259,7 @@ pub enum AbilityEffect {
     CollectTravelingFood,
     ClaimActionSpace,
     MoveBadgerMarker,
+    BuildUnicycleRoad,
     AwardEqualSizeLinePoints,
     PlaceRoomMarker {
         material: Good,
@@ -5101,7 +5102,9 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
         CardId::Priest => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::Recluse => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::Necklace => (CardKind::MinorImprovement, goods(&[(Stone, 1)]), 1, 0),
-        CardId::Musketeer => (CardKind::Occupation, Inventory::new(), 0, 0),
+        CardId::Musketeer | CardId::UnicycleDriver => {
+            (CardKind::Occupation, Inventory::new(), 0, 0)
+        }
         CardId::AnimalWelfarist => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::ParquetSetter => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::OldMaster => (CardKind::Occupation, Inventory::new(), 0, 0),
@@ -7659,6 +7662,17 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
             a.execution = Execution::Optional;
             a.effect = AbilityEffect::TakeFirstWorkTurn { fee: 1 };
             d.abilities.push(a);
+        }
+        CardId::UnicycleDriver => {
+            let mut road = ability(Target::RoundStartPhase, Selector::Owner, vec![]);
+            road.trigger.boundary = Boundary::End;
+            road.execution = Execution::Optional;
+            road.limit = Limit::OncePerRound;
+            road.effect = AbilityEffect::BuildUnicycleRoad;
+            d.abilities.push(road);
+            d.modifiers.push(Modifier::EndWorkMovement {
+                rule: crate::work_movements::movement_rule(id).expect("movement card"),
+            });
         }
         CardId::Acrobat | CardId::Countryman | CardId::PondWatchman => {
             d.modifiers.push(Modifier::EndWorkMovement {
@@ -15866,6 +15880,7 @@ pub enum Effect {
     PlaceFiveRingsMarker,
     DistributeVisitorFood,
     MoveBadgerMarker,
+    BuildUnicycleRoad,
     OfferTableConversion {
         source: CardId,
         input: Inventory,
@@ -19688,6 +19703,7 @@ pub fn trigger_effect(
         }
         AbilityEffect::HarvestOneField => Effect::HarvestOneField,
         AbilityEffect::MoveBadgerMarker => Effect::MoveBadgerMarker,
+        AbilityEffect::BuildUnicycleRoad => Effect::BuildUnicycleRoad,
         AbilityEffect::HarvestWinterRoom => Effect::HarvestWinterRoom { source: id },
         AbilityEffect::ExtraFieldHarvest => Effect::ExtraFieldHarvest { source: id },
         AbilityEffect::HarvestOtherGrainField => Effect::HarvestOtherGrainField { source: id },
