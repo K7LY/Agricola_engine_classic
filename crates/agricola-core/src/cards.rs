@@ -347,6 +347,9 @@ pub enum Selector {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Condition {
+    OriginalAccumulationReceipt {
+        good: Good,
+    },
     ActorRoundPosition {
         position: u8,
     },
@@ -3674,6 +3677,7 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
         CardId::KitchenMaid => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::Plumber => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::FarmersDaughter => (CardKind::Occupation, Inventory::new(), 0, 0),
+        CardId::WitchOfHaarlem => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::FreedomFighter => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::Knight => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::BasketmakersSon => (CardKind::Occupation, Inventory::new(), 0, 0),
@@ -8094,6 +8098,26 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
         CardId::Butcher => {
             for (animal, rate) in [(Sheep, 1), (Boar, 2), (Cattle, 3)] {
                 d.conversions.push(recipe(animal, rate, Target::Game, None));
+            }
+        }
+        CardId::WitchOfHaarlem => {
+            for (from, to) in [
+                (Wood, Clay),
+                (Clay, Reed),
+                (Reed, Stone),
+                (Sheep, Boar),
+                (Boar, Cattle),
+                (Food, Grain),
+            ] {
+                let mut exchange = ability(Target::GoodsReceive, Selector::Owner, vec![]);
+                exchange.condition = Condition::OriginalAccumulationReceipt { good: from };
+                exchange.execution = Execution::Optional;
+                exchange.effect = AbilityEffect::Convert {
+                    bonus_points: 0,
+                    input: goods(&[(from, 1)]),
+                    output: goods(&[(to, 1)]),
+                };
+                d.abilities.push(exchange);
             }
         }
         CardId::Knight => {
@@ -14546,6 +14570,7 @@ pub struct TriggerFacts<'a> {
     pub actor_round_position: Option<u8>,
     pub action_actor: Option<usize>,
     pub owner_family_feeding_food: u32,
+    pub original_accumulation_receipt: bool,
     pub occupied_fishing_neighborhood: u32,
     pub owner_has_available_family: bool,
     /// Evidence only for the current regular action-use operation.
@@ -15550,6 +15575,17 @@ pub fn trigger_effect(
                 && ctx.farm_change.stables_after >= *count) =>
         {
             return Ok(None);
+        }
+        Condition::OriginalAccumulationReceipt { good } => {
+            if !ctx.card_facts.original_accumulation_receipt
+                || ctx.card_facts.source_resolved_this_window
+                || ctx
+                    .card_facts
+                    .goods_receipt
+                    .is_none_or(|receipt| receipt.goods.get(good).copied().unwrap_or(0) == 0)
+            {
+                return Ok(None);
+            }
         }
         Condition::ActorRoundPosition { position }
             if ctx.card_facts.actor_round_position != Some(*position) =>

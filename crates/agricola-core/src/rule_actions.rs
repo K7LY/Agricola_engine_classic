@@ -3269,6 +3269,21 @@ impl Game {
         self.animal_purchase_physical_budget(player, &self.state.timing_frames.last()?.context)
     }
 
+    pub(crate) fn triggering_receipt_has_housing(
+        &self,
+        player: usize,
+        trigger_event_id: u64,
+    ) -> bool {
+        self.state.timing_frames.last().is_some_and(|frame| {
+            frame.context.operation.event_id == trigger_event_id
+                && frame.context.target() == Some(Target::GoodsReceive)
+                && frame.suspended_lifecycle.iter().any(|step| {
+                    step.event.operation.event_id == trigger_event_id
+                        && matches!(step.effect, LifecycleEffect::AwaitHousing { player: owner, .. } if owner == player)
+                })
+        })
+    }
+
     pub(crate) fn active_player_food_for_points(
         &self,
         payer: usize,
@@ -5058,6 +5073,12 @@ impl Game {
                     round_starting_player: Some(self.state.round_starting_player),
                     actor_round_position: None,
                     action_actor: None,
+                    original_accumulation_receipt: card == CardId::WitchOfHaarlem
+                        && context.goods_receipt.as_ref().is_some_and(|receipt| {
+                            receipt.cause == cards::GoodsReceiptCause::Action
+                                && matches!(&receipt.from, GoodsSource::ActionSpace { space }
+                                    if self.state.spaces.iter().any(|candidate| candidate.id == *space && !candidate.refill.is_empty()))
+                        }),
                     owner_family_feeding_food: if card == CardId::Knight {
                         self.feeding_required(owner)
                     } else {
@@ -6251,6 +6272,7 @@ impl Game {
                     actor_round_position: None,
                     action_actor: None,
                     owner_family_feeding_food: 0,
+                    original_accumulation_receipt: false,
                     occupied_fishing_neighborhood: 0,
                     owner_has_available_family: self.has_available_family(owner),
                     normal_family_feed_completed: self
@@ -7467,6 +7489,7 @@ impl Game {
                                         actor_round_position: None,
                                         action_actor: None,
                                         owner_family_feeding_food: 0,
+                                        original_accumulation_receipt: false,
                                         occupied_fishing_neighborhood: 0,
                                         owner_has_available_family: self
                                             .has_available_family(binding.owner()),
@@ -31042,6 +31065,86 @@ mod record_regression_tests {
         );
         until(&mut game, |game| game.state.pending.is_none());
         assert_eq!(game.state.players[0].inventory[&Good::Food], 20);
+    }
+
+    #[test]
+    fn nl_witch_of_haarlem_converts_one_actual_accumulated_good_before_housing() {
+        let card = CardId::WitchOfHaarlem;
+        let mut game = fixture(0, [vec![card], vec![], vec![], vec![], vec![]]);
+        activate(&mut game, 0, card);
+        game.state.round = 4;
+        crate::set_current_round_space_for_test(&mut game, "sheep");
+        game.state
+            .spaces
+            .iter_mut()
+            .find(|space| space.id == "sheep")
+            .unwrap()
+            .accumulation = goods(&[(Good::Sheep, 1)]);
+        for (space, expected) in [
+            ("forest", Some((Good::Wood, Good::Clay))),
+            ("p5_reed_stone_wood", Some((Good::Reed, Good::Stone))),
+            ("day_laborer", None),
+            ("sheep", Some((Good::Sheep, Good::Boar))),
+        ] {
+            let mut branch = game.clone();
+            apply(
+                &mut branch,
+                Command::Place {
+                    player: 0,
+                    worker: 0,
+                    space: space.into(),
+                },
+            );
+            until(&mut branch, |game| {
+                game.timing_observation().is_some() || game.state.pending.is_none()
+            });
+            if let Some((from, to)) = expected {
+                let timing = branch.timing_observation().unwrap();
+                assert_eq!(timing.choices.len(), 1);
+                assert_eq!(timing.choices[0].source_card, card);
+                assert_eq!(
+                    timing.choices[0].effect,
+                    TimingEffect::Convert {
+                        bonus_points: 0,
+                        input: goods(&[(from, 1)]),
+                        output: goods(&[(to, 1)]),
+                    }
+                );
+                apply(
+                    &mut branch,
+                    Command::ChooseEffect {
+                        player: 0,
+                        key: timing.choices[0].key,
+                    },
+                );
+                if to == Good::Boar {
+                    until(&mut branch, |game| game.housing_observation().is_some());
+                    let housing = branch.housing_observation().unwrap();
+                    assert_eq!(housing.owned, goods(&[(Good::Boar, 1)]));
+                    apply(
+                        &mut branch,
+                        Command::ChooseHousing {
+                            player: 0,
+                            plan: housing.recommended,
+                        },
+                    );
+                }
+                until(&mut branch, |game| game.state.pending.is_none());
+                let before = game.state.players[0]
+                    .inventory
+                    .get(&to)
+                    .copied()
+                    .unwrap_or(0);
+                let fixed_receipt = u32::from(space == "p5_reed_stone_wood");
+                assert_eq!(
+                    branch.state.players[0].inventory[&to],
+                    before + fixed_receipt + 1
+                );
+            } else {
+                assert!(branch.timing_observation().is_none());
+                assert_eq!(branch.state.players[0].inventory.get(&Good::Grain), None);
+            }
+        }
     }
 
     #[test]

@@ -5762,7 +5762,10 @@ impl Game {
                 if animal_input {
                     self.state.players[player].housing_pending = true;
                 }
-                if animal_input || animal_output {
+                if (animal_input || animal_output)
+                    && !(source.card() == CardId::WitchOfHaarlem
+                        && self.triggering_receipt_has_housing(player, source.trigger_event_id))
+                {
                     self.open_housing(
                         player,
                         step.event.operation.clone(),
