@@ -1,8 +1,42 @@
 //! Printed board geometry and the actual placement of player-count action cards.
 use crate::card_table::CardPlayHistory;
 use crate::cards::PersonPlacementDestination;
+use crate::occupation_sources::RuleSource;
 use crate::rounds::LifecycleEffect;
 use crate::*;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub(crate) enum PersonPairSource {
+    CardRule(RuleSource),
+    Visit {
+        comic_shop: crate::action_spaces::ComicShopPass,
+    },
+}
+impl PersonPairSource {
+    pub(crate) fn user(self) -> usize {
+        match self {
+            Self::CardRule(source) => source.user(),
+            Self::Visit { comic_shop } => comic_shop.user,
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn card(self) -> CardId {
+        match self {
+            Self::CardRule(source) => source.card(),
+            Self::Visit { comic_shop } => comic_shop.source.card,
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn activation_event_id(self) -> u64 {
+        match self {
+            Self::CardRule(source) => source.activation_event_id(),
+            Self::Visit { comic_shop } => comic_shop.source.activation_event_id,
+        }
+    }
+}
 
 pub const GREEN_ACTIONS: [&str; 6] = [
     "p5_reed_stone_wood",
@@ -168,9 +202,9 @@ impl Game {
             .filter(|live| live.activation_event_id == source.event_id)
             .ok_or_else(|| RuleError::InvalidDecision("board layout source changed".into()))?;
         if source.card == CardId::Waltzer {
-            self.validate_person_pair_source(crate::occupation_sources::RuleSource::Physical {
+            self.validate_person_pair_source(PersonPairSource::CardRule(RuleSource::Physical {
                 source: qualified,
-            })?;
+            }))?;
         } else if source.card != CardId::Astronomer {
             return Err(RuleError::InvalidDecision(
                 "invalid board layout source".into(),
@@ -216,7 +250,7 @@ impl Game {
         player: usize,
         first: PersonPlacementDestination<'_>,
         second: PersonPlacementDestination<'_>,
-    ) -> Option<crate::occupation_sources::RuleSource> {
+    ) -> Option<PersonPairSource> {
         if [first, second].contains(&PersonPlacementDestination::Card(CardId::Chef)) {
             return None;
         }
@@ -227,8 +261,8 @@ impl Game {
             second,
             &self.round_order,
             self.green_action_layout(),
-        )?;
-        if card == CardId::Waltzer
+        );
+        if card == Some(CardId::Waltzer)
             && [first, second].iter().any(|destination| match destination {
                 PersonPlacementDestination::ActionSpace(id) => {
                     !self.state.spaces.iter().any(|space| {
@@ -240,13 +274,35 @@ impl Game {
         {
             return None;
         }
-        self.state.card_table.rule_source(player, card)
+        card.and_then(|card| self.state.card_table.rule_source(player, card))
+            .map(PersonPairSource::CardRule)
+            .or_else(|| {
+                self.state
+                    .round_context
+                    .comic_shop_visits
+                    .iter()
+                    .rev()
+                    .find(|pass| pass.user == player && pass.active(self.state.round))
+                    .copied()
+                    .map(|comic_shop| PersonPairSource::Visit { comic_shop })
+            })
     }
     pub(crate) fn validate_person_pair_source(
         &self,
-        source: crate::occupation_sources::RuleSource,
+        source: PersonPairSource,
     ) -> Result<(), RuleError> {
-        if !self.state.card_table.rule_source_live(source) {
+        let live = match source {
+            PersonPairSource::CardRule(source) => self.state.card_table.rule_source_live(source),
+            PersonPairSource::Visit { comic_shop } => {
+                comic_shop.active(self.state.round)
+                    && self
+                        .state
+                        .round_context
+                        .comic_shop_visits
+                        .contains(&comic_shop)
+            }
+        };
+        if !live {
             return Err(RuleError::InvalidDecision(
                 "person pair source is no longer active".into(),
             ));

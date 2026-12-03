@@ -856,6 +856,8 @@ pub(crate) struct HarvestSkipFact {
 pub(crate) struct RoundContext {
     pub(crate) late_sleep: Vec<crate::late_sleep::LateSleepDecision>,
     pub(crate) action_space_claim: Option<crate::action_space_claims::ActionSpaceClaim>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(crate) comic_shop_visits: Vec<crate::action_spaces::ComicShopPass>,
     pub(crate) deferred_action_receipts: Vec<crate::mail_coach::DeferredActionReceipt>,
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub(crate) deferred_resource_loans: BTreeSet<u64>,
@@ -1137,7 +1139,7 @@ pub(crate) enum LifecycleEffect {
         source: RuleSource,
         person: WorkerIdentity,
         bonus_points: u32,
-        pair_source: Option<crate::occupation_sources::RuleSource>,
+        pair_source: Option<crate::board_layout::PersonPairSource>,
     },
     EndCardWorkTurn {
         source: RuleSource,
@@ -3173,6 +3175,14 @@ impl Game {
         self.state.round_context = RoundContext {
             late_sleep: vec![],
             action_space_claim: None,
+            comic_shop_visits: self
+                .state
+                .round_context
+                .comic_shop_visits
+                .iter()
+                .copied()
+                .filter(|pass| pass.active(r))
+                .collect(),
             deferred_action_receipts: vec![],
             deferred_resource_loans: BTreeSet::new(),
             early_work_turns: coffee.into_iter().collect(),

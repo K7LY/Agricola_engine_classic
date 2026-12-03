@@ -189,6 +189,10 @@ pub enum Prerequisite {
     RoundAtMost {
         maximum: u8,
     },
+    RoundRange {
+        first: u8,
+        last: u8,
+    },
     OwnedImprovement {
         one_of: ImprovementGroup,
     },
@@ -3663,6 +3667,12 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
         CardId::AnimalHolder => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::BeerTable => (CardKind::MinorImprovement, goods(&[(Wood, 2)]), 0, 0),
         CardId::BeerParlor => (CardKind::MinorImprovement, goods(&[(Clay, 2)]), 0, 0),
+        CardId::ComicShop => (
+            CardKind::MinorImprovement,
+            goods(&[(Wood, 1), (Clay, 1)]),
+            0,
+            3,
+        ),
         CardId::BeerMuseum => (
             CardKind::MinorImprovement,
             goods(&[(Wood, 2), (Clay, 2)]),
@@ -4607,6 +4617,7 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
             },
             CardId::Brook => Prerequisite::OwnerFamilyOnFishing,
             CardId::Maypole => Prerequisite::RoundAtMost { maximum: 4 },
+            CardId::ComicShop => Prerequisite::RoundRange { first: 8, last: 9 },
             CardId::Honeymoon | CardId::HolidayHouse => Prerequisite::RoundAtMost { maximum: 13 },
             CardId::Ratcatcher => Prerequisite::RoundAtMost { maximum: 9 },
             CardId::GoldMedal | CardId::CarrotMuseum => Prerequisite::RoundAtMost { maximum: 7 },
@@ -9507,6 +9518,14 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
             };
             d.abilities.push(a);
         }
+        CardId::ComicShop => d.modifiers.push(Modifier::AdditionalActionSpace {
+            rule: crate::action_spaces::AdditionalActionSpaceRule {
+                id: crate::action_spaces::COMIC_SHOP_SPACE,
+                name: "Comic Shop",
+                reward: crate::action_spaces::AdditionalActionSpaceReward::ComicShop,
+                other_player_food_fee: 0,
+            },
+        }),
         CardId::BeerParlor => {
             let mut a = ability(Target::ReturnHome, Selector::Owner, vec![]);
             a.trigger.boundary = Boundary::Start;
@@ -11150,6 +11169,9 @@ pub fn plan_play(
         Prerequisite::HouseMaterial { material } if ctx.farm.house_material != material => {
             return Err(CardError::PrerequisiteNotMet);
         }
+        Prerequisite::RoundRange { first, last } if !(first..=last).contains(&ctx.round) => {
+            return Err(CardError::PrerequisiteNotMet);
+        }
         Prerequisite::RoundAtMost { maximum } if ctx.round > maximum => {
             return Err(CardError::PrerequisiteNotMet);
         }
@@ -11189,6 +11211,7 @@ pub fn plan_play(
         | Prerequisite::TotalAnimals { .. }
         | Prerequisite::HouseMaterial { .. }
         | Prerequisite::RoundAtMost { .. }
+        | Prerequisite::RoundRange { .. }
         | Prerequisite::UnusedFarmCells { .. }
         | Prerequisite::MinimumUnusedFarmCells { .. }
         | Prerequisite::OwnerFamilyOnFishing => None,

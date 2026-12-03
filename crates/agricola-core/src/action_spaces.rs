@@ -7,6 +7,7 @@ use crate::{
 use serde::{Deserialize, Serialize};
 
 pub const CHAPEL_SPACE: &str = "chapel";
+pub const COMIC_SHOP_SPACE: &str = "comic_shop";
 
 pub const CLAY_DIGGER_SPACE: &str = "clay_digger";
 pub const MASTER_FORESTER_SPACE: &str = "master_forester";
@@ -31,6 +32,7 @@ pub enum AdditionalActionSpaceReward {
         occupation_food_cost: u32,
     },
     ReturnBegging,
+    ComicShop,
     ReceiveForUserAndOwner {
         good: Good,
         amount: u32,
@@ -71,6 +73,20 @@ pub struct CardActionSpaceBonus {
 pub struct CardActionSpaceVisit {
     pub source: CardActionSpaceRef,
     pub visitor: crate::WorkerIdentity,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct ComicShopPass {
+    pub(crate) source: CardActionSpaceRef,
+    pub(crate) user: usize,
+    pub(crate) action_event_id: u64,
+    pub(crate) visit_round: u8,
+}
+impl ComicShopPass {
+    pub(crate) fn active(self, round: u8) -> bool {
+        round > self.visit_round && round <= self.visit_round.saturating_add(2)
+    }
 }
 
 /// Successful bodies are the single source of earned action-space points.
@@ -155,6 +171,7 @@ impl crate::Game {
             }
             let (accumulation, refill, immediate) = match rule.reward {
                 AdditionalActionSpaceReward::ReturnBegging
+                | AdditionalActionSpaceReward::ComicShop
                 | AdditionalActionSpaceReward::PlayOccupation { .. }
                 | AdditionalActionSpaceReward::BonusPoints { .. } => {
                     (Inventory::new(), Inventory::new(), Inventory::new())
@@ -601,12 +618,61 @@ impl crate::Game {
         (self.source_uses(source.use_key()) < 1 + u32::from(early)).then_some(source)
     }
 
+    pub(crate) fn can_visit_comic_shop(&self, player: usize, worker: crate::WorkerRef) -> bool {
+        self.state.players[player]
+            .workers
+            .iter()
+            .enumerate()
+            .all(|(index, space)| space.is_some() || worker == crate::WorkerRef::Family { index })
+    }
+
+    pub(crate) fn record_comic_shop_visit(
+        &mut self,
+        pending: &crate::Pending,
+    ) -> Result<(), crate::RuleError> {
+        if pending.space != COMIC_SHOP_SPACE {
+            return Ok(());
+        }
+        let visit = pending
+            .action_use
+            .card_space_visit
+            .filter(|visit| visit.source.card == CardId::ComicShop)
+            .ok_or_else(|| {
+                crate::RuleError::InvalidDecision("Comic Shop visit lost its source".into())
+            })?;
+        if self.state.players[pending.player]
+            .workers
+            .iter()
+            .any(Option::is_none)
+        {
+            return Err(crate::RuleError::InvalidDecision(
+                "Comic Shop requires the entire family to be away from home".into(),
+            ));
+        }
+        let pass = ComicShopPass {
+            source: visit.source,
+            user: pending.player,
+            action_event_id: pending.action_event_id,
+            visit_round: self.state.round,
+        };
+        let visits = &mut self.state.round_context.comic_shop_visits;
+        if !visits.contains(&pass) {
+            visits.push(pass);
+        }
+        Ok(())
+    }
+
     pub(crate) fn placement_permission(
         &self,
         player: usize,
         worker: crate::WorkerRef,
         space: &str,
     ) -> Result<Option<crate::stored_goods::PlacementPermission>, crate::RuleError> {
+        if space == COMIC_SHOP_SPACE && !self.can_visit_comic_shop(player, worker) {
+            return Err(crate::RuleError::InvalidDecision(
+                "Comic Shop requires the entire family to be away from home after placement".into(),
+            ));
+        }
         let first_person_rule = self
             .state
             .card_table

@@ -5487,6 +5487,80 @@ mod tests {
     }
 
     #[test]
+    fn wa_comic_shop_grants_its_foreign_last_family_visitor_two_rounds_of_paired_turns() {
+        let card = CardId::ComicShop;
+        let shop = crate::action_spaces::COMIC_SHOP_SPACE;
+        let mut game = fixture();
+        game.state.round = 8;
+        game.state.card_table =
+            CardTable::new([vec![card], vec![], vec![], vec![], vec![]]).unwrap();
+        game.state.players[0].inventory = goods(&[(Good::Wood, 1), (Good::Clay, 1)]);
+        assert!(
+            game.state
+                .card_table
+                .prepare_play(
+                    0,
+                    card,
+                    &game.state.players[0].inventory,
+                    CostChoice::Resources,
+                    None,
+                    7
+                )
+                .is_err()
+        );
+        acquire_at(&mut game, "starting_player", card, CostChoice::Resources);
+        let place = |worker, space: &str| Command::Place {
+            player: 1,
+            worker,
+            space: space.into(),
+        };
+        assert!(!game.legal_actions().contains(&place(0, shop)));
+        assert!(
+            game.apply("comic-shop-family-at-home", place(0, shop))
+                .is_err()
+        );
+        apply(&mut game, place(0, "day_laborer"));
+        run_until(&mut game, |game| game.state.pending.is_none());
+        game.state.current_player = Some(1);
+        assert!(game.legal_actions().contains(&place(1, shop)));
+        apply(&mut game, place(1, shop));
+        run_until(&mut game, |game| game.state.pending.is_none());
+        let pass = game.state.round_context.comic_shop_visits[0];
+        assert_eq!((pass.source.owner, pass.user), (0, 1));
+        assert!(!pass.active(8));
+        assert!(pass.active(9) && pass.active(10));
+        assert!(!pass.active(11));
+
+        game.state.phase = Phase::WorkPhaseComplete;
+        game.state.current_player = None;
+        run_until(&mut game, |game| {
+            game.state.round == 9
+                && game.state.phase == Phase::Work
+                && game.state.lifecycle.is_empty()
+        });
+        game.state.current_player = Some(1);
+        apply(&mut game, place(0, "forest"));
+        run_until(&mut game, |game| {
+            game.state
+                .pending
+                .as_ref()
+                .is_some_and(|pending| pending.stage == Stage::Handoff)
+        });
+        let second = place(1, "grain_seeds");
+        assert!(game.legal_actions().contains(&second));
+        apply(&mut game, second);
+        let mut restored: Game =
+            serde_json::from_str(&serde_json::to_string(&game).unwrap()).unwrap();
+        run_until(&mut restored, |game| game.state.pending.is_none());
+        assert_eq!(
+            restored.state.players[1].workers[1].as_deref(),
+            Some("grain_seeds")
+        );
+        assert_eq!(restored.state.current_player, Some(2));
+        assert_eq!(restored.state.round_context.comic_shop_visits, vec![pass]);
+    }
+
+    #[test]
     fn wa_beer_parlor_gains_grain_and_checks_the_entire_family_before_worker_return() {
         let card = CardId::BeerParlor;
         let mut game = fixture();

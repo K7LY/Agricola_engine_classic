@@ -2,7 +2,7 @@
 //!
 //! This is deliberately not a complete Agricola engine. Unsupported action
 //! branches remain visible and reject execution. The trace exposes extension
-//! points. Ten majors and 672 handcards execute through explicit effects;
+//! points. Ten majors and 673 handcards execute through explicit effects;
 //! the remaining physical cards are dealt but reject unsupported play.
 
 use serde::{Deserialize, Serialize};
@@ -1498,7 +1498,7 @@ enum PendingCompletion {
     },
     PersonPairSecond {
         resume_player: usize,
-        source: crate::occupation_sources::RuleSource,
+        source: crate::board_layout::PersonPairSource,
         first_work_turn_event_id: u64,
     },
     TimingEffect {
@@ -3197,6 +3197,7 @@ impl Game {
             }
             Stage::ActionUseBody => {
                 self.validate_additional_space_owner_rule(&pending)?;
+                self.record_comic_shop_visit(&pending)?;
                 if pending.space == "starting_player"
                     && !self
                         .state
