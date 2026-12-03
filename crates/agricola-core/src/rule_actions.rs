@@ -5468,6 +5468,15 @@ impl Game {
                     | Effect::RevealFutureRoundActions { .. }
             )) && self.terminal_effect_available(owner, effect)
                 && match effect {
+                    Effect::Receive {
+                        source: CardId::HoveringStone,
+                        ..
+                    } => source.is_some_and(|source| {
+                        self.action_receipt_facts().is_some_and(|facts| {
+                            facts.cause.action_event_id == operation_event_id
+                                && facts.goods.hovering_stone == Some(source.physical())
+                        })
+                    }),
                     Effect::PlaceSaxophoneFamily { .. } => {
                         let current = self
                             .state
@@ -11900,11 +11909,17 @@ impl Game {
             .last()
             .filter(|frame| frame.id == frame_id)
             .ok_or_else(|| invalid("wrong timing completion frame"))?;
-        let card = frame
-            .bindings
-            .iter()
-            .find(|binding| binding.key == key)
-            .map(Binding::card);
+        let binding = frame.bindings.iter().find(|binding| binding.key == key);
+        let card = binding.map(Binding::card);
+        let hovering = binding
+            .filter(|binding| binding.card() == CardId::HoveringStone)
+            .map(|binding| {
+                (
+                    binding.source.physical(),
+                    frame.context.operation.event_id,
+                    frame.context.action_cause,
+                )
+            });
         let remaining = match card {
             Some(CardId::Saxophone) => frame.saxophone.as_ref().is_some_and(|sequence| {
                 self.has_saxophone_placement(sequence.player, Some(sequence))
@@ -11935,6 +11950,9 @@ impl Game {
             .window
             .complete(key, completion)
             .map_err(invalid)?;
+        if let Some((source, trigger, cause)) = hovering {
+            self.pass_hovering_stone_after_receipt(source, key, trigger, cause)?;
+        }
         self.advance_empty_timing_owners()
     }
     fn return_animal_choices(
@@ -13462,6 +13480,104 @@ mod tests {
                     })
                     .collect(),
             },
+        }
+    }
+
+    #[test]
+    fn hovering_stone_uses_the_numbered_space_and_passes_only_after_its_reward() {
+        let card = CardId::HoveringStone;
+        let mut game = fixture(0, [vec![card], vec![], vec![], vec![], vec![]]);
+        game.state.players[0].inventory = goods(&[(Good::Stone, 6)]);
+        game.state.round = 8;
+        let index = game
+            .round_order
+            .iter()
+            .position(|space| space == "stone_1")
+            .unwrap();
+        game.round_order.swap(5, index);
+        game.state.spaces.push(crate::round_space("stone_1"));
+        apply(
+            &mut game,
+            Command::Place {
+                player: 0,
+                worker: 0,
+                space: "starting_player".into(),
+            },
+        );
+        let play = Command::ChooseCard {
+            player: 0,
+            card,
+            cost: CostChoice::Resources,
+        };
+        until(&mut game, |g| g.legal_actions().contains(&play));
+        apply(&mut game, play);
+        until(&mut game, |g| g.state.pending.is_none());
+        assert!(
+            game.state
+                .card_table
+                .active_owned(0)
+                .unwrap()
+                .contains(&card)
+        );
+        assert!(!game.state.card_table.hand(1).unwrap().contains(&card));
+        game.state.current_player = Some(0);
+
+        for stone_at_start in [5, 6] {
+            let mut branch = game.clone();
+            branch.state.players[0]
+                .inventory
+                .insert(Good::Stone, stone_at_start);
+            apply(
+                &mut branch,
+                Command::Place {
+                    player: 0,
+                    worker: 1,
+                    space: "stone_1".into(),
+                },
+            );
+            until(&mut branch, |g| {
+                g.state.pending.is_none() || g.timing_observation().is_some()
+            });
+            let awarded = stone_at_start == 6;
+            assert_eq!(branch.timing_observation().is_some(), awarded);
+            if let Some(timing) = branch.timing_observation() {
+                let offer = timing
+                    .choices
+                    .iter()
+                    .find(|choice| choice.source_card == card)
+                    .unwrap();
+                assert_eq!(timing.operation.target, "action-use");
+                assert_eq!(timing.boundary, Boundary::After);
+                assert_eq!(branch.state.players[0].inventory[&Good::Stone], 7);
+                apply(
+                    &mut branch,
+                    Command::ChooseEffect {
+                        player: 0,
+                        key: offer.key,
+                    },
+                );
+                until(&mut branch, |g| g.state.pending.is_none());
+                assert!(branch.state.lifecycle_trace.iter().any(|e| matches!(e.result,
+                    Some(LifecycleResult::CardPassedAfterUse { source, recipient: 1 }) if source.card == card
+                )));
+            }
+            assert_eq!(
+                branch.state.players[0].inventory[&Good::Stone],
+                if awarded { 8 } else { 6 }
+            );
+            assert_eq!(
+                branch.state.card_table.hand(1).unwrap().contains(&card),
+                awarded
+            );
+            assert_eq!(
+                branch
+                    .state
+                    .card_table
+                    .active_owned(0)
+                    .unwrap()
+                    .contains(&card),
+                !awarded
+            );
         }
     }
 

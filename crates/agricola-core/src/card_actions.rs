@@ -3051,8 +3051,10 @@ impl Game {
                     returned_to_own_hand: false,
                 });
                 Ok(
-                    if outcome.play_disposition != cards::PlayDisposition::Keep
-                        && outcome.quote.card != CardId::Saxophone
+                    if !matches!(
+                        outcome.play_disposition,
+                        cards::PlayDisposition::Keep | cards::PlayDisposition::PassLeftAfterUse
+                    ) && outcome.quote.card != CardId::Saxophone
                         && !(outcome.play_disposition == cards::PlayDisposition::ReturnOwnHand
                             && self.job_seeker_keeps_occupation(pending))
                     {
@@ -3091,8 +3093,8 @@ impl Game {
                             .map_err(card_error)?;
                         result.returned_to_own_hand = true;
                     }
-                    cards::PlayDisposition::Keep => {
-                        unreachable!("kept cards have no disposition step")
+                    cards::PlayDisposition::Keep | cards::PlayDisposition::PassLeftAfterUse => {
+                        unreachable!("cards kept after play have no disposition step")
                     }
                 }
                 let passed_after_reactions = result.card == CardId::Saxophone;

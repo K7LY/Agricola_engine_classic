@@ -50,6 +50,10 @@ impl FamilyGrowthFact {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum LifecycleResult {
+    CardPassedAfterUse {
+        source: occupation_sources::PhysicalRuleSource,
+        recipient: usize,
+    },
     MailPurchase {
         lot: MailLot,
     },

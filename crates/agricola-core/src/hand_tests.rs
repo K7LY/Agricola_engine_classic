@@ -5078,7 +5078,7 @@ fn all_supported_handcards_activate_and_keep_scores_and_reservations() {
                 assert!(!game.state.card_table.owned(0).unwrap().contains(&card));
                 assert!(game.state.card_table.activation(card).is_none());
             }
-            cards::PlayDisposition::Keep => {
+            cards::PlayDisposition::Keep | cards::PlayDisposition::PassLeftAfterUse => {
                 assert!(game.state.card_table.owned(0).unwrap().contains(&card));
                 score += cards::score(card, &game.state.players[0].inventory).unwrap();
             }

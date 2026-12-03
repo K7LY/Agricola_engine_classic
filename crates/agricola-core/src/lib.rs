@@ -2,7 +2,7 @@
 //!
 //! This is deliberately not a complete Agricola engine. Unsupported action
 //! branches remain visible and reject execution. The trace exposes extension
-//! points. Ten majors and 671 handcards execute through explicit effects;
+//! points. Ten majors and 672 handcards execute through explicit effects;
 //! the remaining physical cards are dealt but reject unsupported play.
 
 use serde::{Deserialize, Serialize};
@@ -181,6 +181,7 @@ mod o_family_singers_interaction_tests;
 #[cfg(test)]
 mod o_waltzer_interaction_tests;
 
+mod hovering_stone;
 #[cfg(test)]
 mod o_animal_conversion_interaction_tests;
 mod rules_revision;
@@ -3118,6 +3119,8 @@ impl Game {
             }
             Stage::WorkerPlaceAfter => Stage::ActionUseBefore,
             Stage::ActionUseBefore => {
+                pending.action_use.hovering_stone =
+                    self.hovering_stone_source(pending.player, &pending.space);
                 self.queue_wood_worker_food(&pending)?;
                 self.queue_action_space_fee(&mut pending)?;
                 self.queue_marked_action_choice(&pending)?;

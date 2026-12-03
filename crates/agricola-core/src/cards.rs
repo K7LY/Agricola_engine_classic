@@ -3296,6 +3296,7 @@ pub enum PlayDisposition {
     ReturnOwnHand,
     Keep,
     PassLeft,
+    PassLeftAfterUse,
 }
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -4184,6 +4185,7 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
         CardId::MilkingHand => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::Greenhouse => (CardKind::MinorImprovement, goods(&[(Wood, 2)]), 1, 1),
         CardId::Maid => (CardKind::Occupation, Inventory::new(), 0, 0),
+        CardId::HoveringStone => (CardKind::MinorImprovement, Inventory::new(), 0, 0),
         CardId::Saxophone => (CardKind::MinorImprovement, goods(&[(Food, 1)]), 0, 0),
         CardId::SmokingMantlepiece => (CardKind::MinorImprovement, goods(&[(Stone, 1)]), 0, -3),
         CardId::Honeymoon => (CardKind::MinorImprovement, goods(&[(Food, 2)]), 0, 5),
@@ -6772,6 +6774,14 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
                 amount: 2,
                 house_materials,
             });
+        }
+        CardId::HoveringStone => {
+            d.play_disposition = PlayDisposition::PassLeftAfterUse;
+            d.abilities.push(ability(
+                Target::ActionUse,
+                Selector::Owner,
+                vec![gain(Stone, 1)],
+            ));
         }
         CardId::Saxophone => {
             d.play_disposition = PlayDisposition::PassLeft;
