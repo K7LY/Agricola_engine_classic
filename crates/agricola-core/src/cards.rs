@@ -2309,6 +2309,7 @@ pub enum ResourceReductionEligibility {
 pub enum HouseAnimalPenRule {
     NoAnimals,
     OnePerRoom,
+    OneExtra,
 }
 /// A card container has interchangeable slots, species quotas, or one species.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -2371,9 +2372,13 @@ pub fn animal_capacities(
     }
 
     let mut house_rule = None;
+    let mut house_extra = 0;
     for &id in owned_cards {
         for modifier in card(id)?.modifiers {
             match modifier {
+                Modifier::HouseAnimalPen {
+                    rule: HouseAnimalPenRule::OneExtra,
+                } => house_extra += 1,
                 Modifier::HouseAnimalPen { rule } => {
                     if house_rule != Some(HouseAnimalPenRule::NoAnimals) {
                         house_rule = Some(rule);
@@ -2468,16 +2473,17 @@ pub fn animal_capacities(
             }
         }
     }
-    if let Some(rule) = house_rule {
+    if house_rule.is_some() || house_extra > 0 {
         let house = capacities
             .iter_mut()
             .find(|p| matches!(p.pen, AnimalPen::House {}))
             .expect("farm has a house pen");
-        let capacity = match rule {
-            HouseAnimalPenRule::NoAnimals => 0,
-            HouseAnimalPenRule::OnePerRoom => {
-                u32::try_from(farm.room_count()).expect("farm room count fits u32")
+        let capacity = match house_rule {
+            Some(HouseAnimalPenRule::NoAnimals) => 0,
+            Some(HouseAnimalPenRule::OnePerRoom) => {
+                u32::try_from(farm.room_count()).expect("farm room count fits u32") + house_extra
             }
+            _ => house.capacities[0] + house_extra,
         };
         house.capacities = [capacity; 3];
         house.sharing = AnimalSharing::Mixed {
@@ -4576,6 +4582,7 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
         CardId::Goblet => (CardKind::MinorImprovement, goods(&[(Wood, 1)]), 0, 0),
         CardId::GoldenRose => (CardKind::MinorImprovement, Inventory::new(), 0, 1),
         CardId::Grotto => (CardKind::MinorImprovement, Inventory::new(), 2, 0),
+        CardId::KidsCorner => (CardKind::MinorImprovement, goods(&[(Reed, 1)]), 0, 1),
         CardId::Homework => (
             CardKind::MinorImprovement,
             goods(&[(Reed, 2), (Food, 2)]),
@@ -8159,6 +8166,9 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
         }
         CardId::AnimalTamer => d.modifiers.push(Modifier::HouseAnimalPen {
             rule: HouseAnimalPenRule::OnePerRoom,
+        }),
+        CardId::KidsCorner => d.modifiers.push(Modifier::HouseAnimalPen {
+            rule: HouseAnimalPenRule::OneExtra,
         }),
         CardId::ForestPasture => d.modifiers.push(Modifier::CardAnimalPen {
             rule: CardAnimalPenRule::SingleSpecies {

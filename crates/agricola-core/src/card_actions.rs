@@ -8380,6 +8380,32 @@ mod tests {
     }
 
     #[test]
+    fn fr_kids_corner_accepts_mixed_livestock_and_preserves_explicit_house_limits() {
+        use crate::farm::AnimalPen;
+        let mut game = fixture();
+        let card = CardId::KidsCorner;
+        game.state.card_table =
+            CardTable::new([vec![card], vec![], vec![], vec![], vec![]]).unwrap();
+        game.state.players[0].inventory = goods(&[(Good::Reed, 1)]);
+        acquire_at(&mut game, "starting_player", card, CostChoice::Resources);
+        assert!(game.state.players[0].inventory.is_empty());
+        let farm = &game.state.players[0].farm;
+        let house = |owned: &[CardId]| {
+            cards::animal_capacities(farm, owned)
+                .unwrap()
+                .into_iter()
+                .find(|capacity| capacity.pen == AnimalPen::House {})
+                .unwrap()
+        };
+        assert!(house(&[card]).fits([1, 1, 0]));
+        assert!(!house(&[card]).fits([1, 1, 1]));
+        assert!(house(&[CardId::AnimalTamer, card]).fits([1, 1, 1]));
+        assert!(!house(&[card, CardId::HouseGoat]).fits([1, 0, 0]));
+        assert!(house(&[CardId::Sheepdog, card]).fits([2, 0, 0]));
+        assert!(!house(&[CardId::Sheepdog, card]).fits([1, 1, 0]));
+    }
+
+    #[test]
     fn fr_homework_grants_two_optional_occupations_while_preserving_a_printed_fee() {
         let mut game = fixture();
         let card = CardId::Homework;
