@@ -1482,7 +1482,7 @@ impl Game {
                     stable_stone_payment: self.construction_payment_source(player).is_some(),
                     stable_wood_costs: Some(&stable_wood_costs),
                     maximum_rooms: if allow_rooms {
-                        farm.empty_cells().len()
+                        farm.construction_empty_cells().len()
                     } else {
                         0
                     },
@@ -1630,7 +1630,7 @@ impl Game {
                         .collect()
                     })
                     .collect(),
-                farm.empty_cells().len(),
+                farm.construction_empty_cells().len(),
             ),
         };
         Farm::payment_enumeration_may_be_large(stock, &costs, &stable_costs, maximum_rooms)

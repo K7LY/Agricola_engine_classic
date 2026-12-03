@@ -877,6 +877,7 @@ impl Game {
                 let farm = &mut self.state.players[owner].farm;
                 *farm = match source_card {
                     CardId::ParkBench => farm.place_card_site(farm::FarmSiteCard::ParkBench, cell),
+                    CardId::PoppyField => farm.mark_poppy_field(cell),
                     _ => {
                         return Err(RuleError::InvalidDecision(
                             "card cannot mark a neighbor's farm".into(),
@@ -3166,7 +3167,9 @@ impl Game {
                         }
                         cards::Effect::ChooseUnusedCellByLeftNeighbor { source } => {
                             let owner = pending.player;
-                            let options = self.state.players[owner].farm.empty_cells().into_iter()
+                            let farm = &self.state.players[owner].farm;
+                            let cells = if source == CardId::PoppyField { farm.empty_cells() } else { farm.construction_empty_cells() };
+                            let options = cells.into_iter()
                                 .map(|cell| ImmediateCardOption::MarkNeighborCell { owner, cell })
                                 .collect();
                             self.queue_immediate_card_choice(
@@ -3175,7 +3178,7 @@ impl Game {
                             );
                         }
                         cards::Effect::PlaceFishPond => {
-                            let options=self.state.players[pending.player].farm.empty_cells().into_iter().map(|cell|ImmediateCardOption::FishPondSite{cell}).collect();
+                            let options=self.state.players[pending.player].farm.construction_empty_cells().into_iter().map(|cell|ImmediateCardOption::FishPondSite{cell}).collect();
                             self.queue_immediate_card_choice(pending.player,CardId::FishPond,source_activation_event_id,options,pending.action_event_id,pending.action_cause());
                         }
                         cards::Effect::ReturnEmptyField => {
@@ -6181,6 +6184,102 @@ mod tests {
             );
             assert_eq!(paid > 0, branch.state.lifecycle_trace.iter().any(|e| e.boundary.is_none() && matches!(&e.result,Some(LifecycleResult::ImmediateCardReceipt {card: CardId::Spittoon, from: GoodsSource::PlayerStock {player}, goods, .. }) if *player==neighbor && goods.get(&Good::Food)==Some(&paid))));
         }
+    }
+
+    #[test]
+    fn poppy_field_passes_after_the_neighbor_marks_the_last_unused_cell() {
+        let mut game = fixture();
+        let card = CardId::PoppyField;
+        game.state.card_table =
+            CardTable::new([vec![card], vec![], vec![], vec![], vec![]]).unwrap();
+        let start = game.state.players[0].inventory.clone();
+        apply(
+            &mut game,
+            Command::Place {
+                player: 0,
+                worker: 0,
+                space: "starting_player".into(),
+            },
+        );
+        let play = Command::ChooseCard {
+            player: 0,
+            card,
+            cost: CostChoice::Resources,
+        };
+        run_until(&mut game, |game| game.legal_actions().contains(&play));
+        apply(&mut game, play);
+        run_until(&mut game, |game| {
+            game.immediate_card_choice_observation().is_some()
+        });
+        let pending = game.immediate_card_choice_observation().unwrap();
+        for good in [Good::Grain, Good::Vegetable] {
+            assert_eq!(
+                game.state.players[0].inventory[&good],
+                start.get(&good).copied().unwrap_or(0) + 1
+            );
+        }
+        assert_eq!(
+            (pending.player, pending.source_card, pending.options.len()),
+            (1, card, 13)
+        );
+        let target = c(2, 0);
+        apply(
+            &mut game,
+            Command::ChooseImmediateCardEffect {
+                player: 1,
+                source_card: card,
+                option: ImmediateCardOption::MarkNeighborCell {
+                    owner: 0,
+                    cell: target,
+                },
+            },
+        );
+        run_until(&mut game, |game| {
+            game.state.pending.is_none() && game.state.lifecycle.is_empty()
+        });
+        assert!(game.state.card_table.hand(1).unwrap().contains(&card));
+        let farm = &game.state.players[0].farm;
+        let farm: farm::Farm = serde_json::from_value(serde_json::to_value(farm).unwrap()).unwrap();
+        assert_eq!(farm.poppy_fields(), &[target].into_iter().collect());
+        assert!(farm.unused_cells().contains(&target));
+        assert_eq!(farm.unused_cells().len(), 13);
+        let plow = farm::FarmPlan::Plow {
+            cells: vec![target],
+            source: crate::PlowSource::Ordinary,
+        };
+        assert!(farm.plan(plow.clone()).is_err());
+        assert!(
+            farm.plan(farm::FarmPlan::Build {
+                rooms: vec![],
+                stables: vec![target]
+            })
+            .is_err()
+        );
+        assert!(
+            farm.plan(farm::FarmPlan::Fence {
+                edges: target.edges().to_vec()
+            })
+            .is_err()
+        );
+        assert!(
+            farm.plan(farm::FarmPlan::Build {
+                rooms: farm.empty_cells(),
+                stables: vec![]
+            })
+            .is_err()
+        );
+        let rooms = farm.construction_empty_cells();
+        let farm = farm
+            .plan(farm::FarmPlan::Build {
+                rooms,
+                stables: vec![],
+            })
+            .unwrap()
+            .0;
+        assert_eq!(farm.construction_empty_cells(), [target]);
+        let farm = farm.plan(plow).unwrap().0;
+        assert!(farm.poppy_fields().is_empty());
+        assert!(farm.unused_cells().is_empty());
     }
 
     #[test]

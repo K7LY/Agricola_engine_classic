@@ -1535,7 +1535,7 @@ mod tests {
                 cells: vec![CellId::new(4, 2).unwrap()],
             })
             .unwrap();
-        let remaining = field_farm.empty_cells();
+        let remaining = field_farm.construction_empty_cells();
         let (full_farm, _) = field_farm
             .plan(FarmPlan::Build {
                 rooms: remaining,
