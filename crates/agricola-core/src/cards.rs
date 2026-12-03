@@ -1817,6 +1817,7 @@ pub enum Modifier {
     NoRenovation,
     BibleFeedingDiscount,
     ProtectSoleFoodInputs,
+    FoieGrasPairedActions,
     StoredResourceEndBonus {
         good: Good,
         resources_per_point: u32,
@@ -4194,7 +4195,9 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
         CardId::Greenhouse => (CardKind::MinorImprovement, goods(&[(Wood, 2)]), 1, 1),
         CardId::Maid => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::SixthSenseAcademy => (CardKind::MinorImprovement, goods(&[(Food, 2)]), 1, 0),
-        CardId::HoveringStone => (CardKind::MinorImprovement, Inventory::new(), 0, 0),
+        CardId::FoieGras | CardId::HoveringStone => {
+            (CardKind::MinorImprovement, Inventory::new(), 0, 0)
+        }
         CardId::Saxophone => (CardKind::MinorImprovement, goods(&[(Food, 1)]), 0, 0),
         CardId::SmokingMantlepiece => (CardKind::MinorImprovement, goods(&[(Stone, 1)]), 0, -3),
         CardId::Honeymoon => (CardKind::MinorImprovement, goods(&[(Food, 2)]), 0, 5),
@@ -6787,6 +6790,7 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
             replenish.effect = AbilityEffect::ReceiveMissingFarmGood;
             d.abilities.push(replenish);
         }
+        CardId::FoieGras => d.modifiers.push(Modifier::FoieGrasPairedActions),
         CardId::HoveringStone => {
             d.play_disposition = PlayDisposition::PassLeftAfterUse;
             d.abilities.push(ability(
@@ -12617,6 +12621,7 @@ pub fn evaluate_end_score(
                 | Modifier::NoRenovation
                 | Modifier::BibleFeedingDiscount
                 | Modifier::ProtectSoleFoodInputs
+                | Modifier::FoieGrasPairedActions
                 | Modifier::StoredResourceEndBonus { .. }
                 | Modifier::StoredCropEndBonus { .. }
                 | Modifier::EndWorkMovement { .. }

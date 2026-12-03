@@ -13484,6 +13484,60 @@ mod tests {
     }
 
     #[test]
+    fn foie_gras_rewards_a_later_distinct_person_on_the_other_middle_space() {
+        let card = CardId::FoieGras;
+        let mut game = fixture(0, [vec![card], vec![], vec![], vec![], vec![]]);
+        activate(&mut game, 0, card);
+        game.state.players[0].inventory.clear();
+        let fishing = Command::Place {
+            player: 0,
+            worker: 0,
+            space: "fishing".into(),
+        };
+        let reed = |player| Command::Place {
+            player,
+            worker: usize::from(player == 0),
+            space: "reed_bank".into(),
+        };
+        let settle = |game: &mut Game| {
+            until(game, |g| {
+                g.state.pending.is_none() && g.state.lifecycle.is_empty()
+            })
+        };
+
+        let mut too_late = game.clone();
+        too_late.state.current_player = Some(4);
+        apply(&mut too_late, reed(4));
+        settle(&mut too_late);
+        apply(&mut too_late, fishing.clone());
+        settle(&mut too_late);
+        assert!(too_late.state.round_context.foie_gras_claims.is_empty());
+
+        apply(&mut game, fishing);
+        settle(&mut game);
+        let fishing_food = game.state.players[0].inventory[&Good::Food];
+        assert_eq!(game.state.round_context.foie_gras_claims.len(), 1);
+        for player in [0, 1] {
+            let mut branch = game.clone();
+            branch.state.current_player = Some(player);
+            apply(&mut branch, reed(player));
+            settle(&mut branch);
+            assert_eq!(
+                branch.state.players[0].inventory[&Good::Food],
+                fishing_food + 2
+            );
+            assert!(branch.state.round_context.foie_gras_claims.is_empty());
+            assert!(branch.state.lifecycle_trace.iter().any(|event| {
+                event.boundary.is_none()
+                    && matches!(&event.result,
+                        Some(LifecycleResult::ImmediateCardReceipt { card: source, goods: received, .. })
+                            if *source == card && *received == goods(&[(Good::Food, 2)])
+                    )
+            }));
+        }
+    }
+
+    #[test]
     fn clutch_drive_checks_wood_against_the_numbered_action_before_spending_it() {
         let card = CardId::ClutchDrive;
         let mut game = fixture(

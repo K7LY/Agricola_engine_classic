@@ -856,6 +856,8 @@ pub(crate) struct RoundContext {
     pub(crate) late_sleep: Vec<crate::late_sleep::LateSleepDecision>,
     pub(crate) action_space_claim: Option<crate::action_space_claims::ActionSpaceClaim>,
     pub(crate) deferred_action_receipts: Vec<crate::mail_coach::DeferredActionReceipt>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(crate) foie_gras_claims: Vec<crate::foie_gras::FoieGrasClaim>,
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub(crate) deferred_resource_loans: BTreeSet<u64>,
     pub(crate) early_work_turns: VecDeque<crate::early_work_turns::EarlyWorkTurn>,
@@ -3166,6 +3168,7 @@ impl Game {
             late_sleep: vec![],
             action_space_claim: None,
             deferred_action_receipts: vec![],
+            foie_gras_claims: vec![],
             deferred_resource_loans: BTreeSet::new(),
             early_work_turns: coffee.into_iter().collect(),
             round_id: round.event_id,
