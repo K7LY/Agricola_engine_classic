@@ -2404,6 +2404,12 @@ impl Game {
                                 | cards::AbilityEffect::ReceiveGoodsSequence { top_first } => {
                                     Some(top_first.iter().copied().skip(used).collect())
                                 }
+                                cards::AbilityEffect::ReceiveStrollerMaterial => Some(
+                                    self.stroller_stock(owner, source.activation_event_id())
+                                        .into_iter()
+                                        .skip(used)
+                                        .collect(),
+                                ),
                                 cards::AbilityEffect::TakeOrderedCardGoods {
                                     top_first, ..
                                 } => Some(
@@ -6224,6 +6230,9 @@ impl Game {
                     owner_occupation_play_ordinal: (card == CardId::ImmigrantsSon)
                         .then(|| self.occupation_play_ordinal(owner, context.operation.event_id))
                         .flatten(),
+                    stroller_material: source.filter(|_| card == CardId::Stroller)
+                        .and_then(|source| self.stroller_stock(owner, source.activation_event_id())
+                            .get(self.source_uses(source.use_key()) as usize).copied()),
                     owner_construction_wood_paid: if card == CardId::WoodGatherers {
                         self.round_construction_wood_paid(owner)
                     } else {
@@ -9305,6 +9314,7 @@ impl Game {
                                         largest_action_space_goods: vec![],
                                         only_round_building_material: None,
                                         owner_construction_wood_paid: 0,
+                                        stroller_material: None,
                                         owner_occupation_play_ordinal: (binding.card() == CardId::ImmigrantsSon)
                                             .then(|| self.occupation_play_ordinal(binding.owner(), frame.context.operation.event_id))
                                             .flatten(),
@@ -14024,7 +14034,8 @@ impl Game {
                 | BoundaryKey::BorrowedAbility { ability_index, .. } => cards::card(binding.card())
                     .is_ok_and(|definition| {
                         match &definition.abilities[usize::from(ability_index)].effect {
-                            cards::AbilityEffect::BuyCardStock { .. } => true,
+                            cards::AbilityEffect::BuyCardStock { .. }
+                            | cards::AbilityEffect::ReceiveStrollerMaterial => true,
                             cards::AbilityEffect::TakeOrderedCardGoods { top_first, .. } => {
                                 self.source_uses(binding.source.use_key()) as usize
                                     <= top_first.len()
@@ -30784,6 +30795,77 @@ mod tests {
             !last_minor
                 .card_choices_for_card_at(0, "starting_player", broom)
                 .is_empty()
+        );
+    }
+
+    #[test]
+    fn fr_stroller_fills_all_four_material_types_and_withdraws_the_top_in_the_field_phase() {
+        let card = CardId::Stroller;
+        let mut game = fixture(0, [vec![card], vec![], vec![], vec![], vec![]]);
+        game.state.round = 4;
+        let before = game.state.players[0].inventory.clone();
+        apply(
+            &mut game,
+            Command::Place {
+                player: 0,
+                worker: 0,
+                space: "occupation".into(),
+            },
+        );
+        extra_card_play_select(&mut game, card);
+        until(&mut game, |game| {
+            game.immediate_card_choice_observation().is_some()
+        });
+        let choose = |game: &mut Game, good| {
+            apply(
+                game,
+                Command::ChooseImmediateCardEffect {
+                    player: 0,
+                    source_card: card,
+                    option: ImmediateCardOption::StrollerMaterial { good },
+                },
+            );
+        };
+        for _ in 0..3 {
+            choose(&mut game, Good::Wood);
+        }
+        let restored: Game = serde_json::from_str(&serde_json::to_string(&game).unwrap()).unwrap();
+        assert_eq!(game, restored);
+        let options = game.immediate_card_choice_observation().unwrap().options;
+        assert_eq!(
+            options,
+            [Good::Clay, Good::Reed, Good::Stone]
+                .map(|good| { ImmediateCardOption::StrollerMaterial { good } })
+        );
+        for good in [Good::Stone, Good::Clay, Good::Reed] {
+            choose(&mut game, good);
+        }
+        finish_retention_take(&mut game);
+        assert_eq!(
+            game.state.players[0].inventory[&Good::Wood],
+            before[&Good::Wood]
+        );
+
+        game.state.phase = Phase::WorkPhaseComplete;
+        game.state.current_player = None;
+        apply(&mut game, Command::Advance);
+        let key = extra_card_play_offer(&mut game, card);
+        apply(&mut game, Command::ChooseEffect { player: 0, key });
+        until(&mut game, |game| {
+            game.state.players[0].inventory[&Good::Wood] > before[&Good::Wood]
+        });
+        assert_eq!(
+            game.state.players[0].inventory[&Good::Wood],
+            before[&Good::Wood] + 1
+        );
+        let stock = game
+            .card_stock_observations()
+            .into_iter()
+            .find(|stock| stock.card == card)
+            .unwrap();
+        assert_eq!(
+            stock.goods,
+            [Good::Wood, Good::Wood, Good::Stone, Good::Clay, Good::Reed]
         );
     }
 

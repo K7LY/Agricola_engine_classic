@@ -13,6 +13,7 @@ use std::collections::BTreeSet;
 use std::fmt;
 
 pub(crate) const DISTANT_PRINCESS_POINTS: u32 = 2;
+pub(crate) const STROLLER_STOCK_SIZE: u32 = 6;
 pub(crate) const MINK_BREEDER_FIRST_ROUND: u8 = 5;
 pub(crate) const FISHING_NEIGHBORHOOD: [&str; 3] = ["fishing", "day_laborer", "reed_bank"];
 
@@ -1446,6 +1447,7 @@ pub enum AbilityEffect {
     BuyGoodsSequence {
         top_first: &'static [Good],
     },
+    ReceiveStrollerMaterial,
     TakeOrderedCardGoods {
         top_first: &'static [(Good, u32)],
         after_depleted: Option<(Good, u32)>,
@@ -5116,7 +5118,8 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
         | CardId::PearPeeler
         | CardId::WoodGatherers
         | CardId::LandscapeGardener
-        | CardId::MartialArtist => (CardKind::Occupation, Inventory::new(), 0, 0),
+        | CardId::MartialArtist
+        | CardId::Stroller => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::DoveHunter
         | CardId::HeadOfTheRevolution
         | CardId::ParquetSetter
@@ -8228,6 +8231,15 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
                 other_player_food_fee: 0,
             },
         }),
+        CardId::Stroller => {
+            let mut receipt = ability(Target::HarvestField, Selector::Owner, vec![]);
+            receipt.trigger.boundary = Boundary::Start;
+            receipt.limit = Limit::TimesPerSource {
+                maximum: STROLLER_STOCK_SIZE,
+            };
+            receipt.effect = AbilityEffect::ReceiveStrollerMaterial;
+            d.abilities.push(receipt);
+        }
         CardId::MartialArtist => {
             let mut discard = ability(Target::Harvest, Selector::Owner, vec![]);
             discard.trigger.boundary = Boundary::Start;
@@ -16472,6 +16484,7 @@ pub enum Effect {
     ChooseParlorRoom,
     PlaceFishPond,
     PlaceCosmography,
+    PrepareStrollerStock,
     ReturnEmptyField,
     DiscountNextFamilyFeeding,
     PlaceBackDoorFamily,
@@ -16861,6 +16874,9 @@ pub fn on_play_with_facts(
     }
     if id == CardId::ParkBench {
         return Ok(vec![Effect::ChooseUnusedCellByLeftNeighbor { source: id }]);
+    }
+    if id == CardId::Stroller {
+        return Ok(vec![Effect::PrepareStrollerStock]);
     }
     if id == CardId::Cosmographer {
         return Ok(vec![Effect::PlaceCosmography]);
@@ -18315,6 +18331,7 @@ pub struct TriggerFacts<'a> {
     pub largest_action_space_goods: Vec<Good>,
     pub only_round_building_material: Option<Good>,
     pub owner_construction_wood_paid: u32,
+    pub stroller_material: Option<Good>,
     /// Actual Food retained on cards whose stock is part of personal supply.
     pub owner_card_supply_food: u32,
     pub bountiful_harvest: Option<crate::bountiful_harvest::BountifulHarvestFacts>,
@@ -20770,6 +20787,15 @@ pub fn trigger_effect(
                     cost,
                     goods: withdrawal,
                 }
+            }
+        }
+        AbilityEffect::ReceiveStrollerMaterial => {
+            let Some(good) = ctx.card_facts.stroller_material else {
+                return Ok(None);
+            };
+            Effect::Receive {
+                source: id,
+                goods: goods(&[(good, 1)]),
             }
         }
         AbilityEffect::TakeOrderedCardGoods {

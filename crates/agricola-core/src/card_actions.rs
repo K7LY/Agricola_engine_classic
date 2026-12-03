@@ -717,6 +717,56 @@ impl Game {
         );
     }
 
+    pub(crate) fn stroller_stock(&self, player: usize, activation_event_id: u64) -> Vec<Good> {
+        self.state
+            .lifecycle_trace
+            .iter()
+            .filter_map(|event| match event.result.as_ref()? {
+                LifecycleResult::ImmediateCardChoice {
+                    source_card: CardId::Stroller,
+                    option: ImmediateCardOption::StrollerMaterial { good },
+                } if event.actor == Some(player)
+                    && event.operation.event_id == activation_event_id =>
+                {
+                    Some(*good)
+                }
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn queue_stroller_stock(
+        &mut self,
+        player: usize,
+        activation_event_id: u64,
+        parent_event_id: u64,
+        action_cause: Option<ActionUseCause>,
+    ) {
+        let materials = [Good::Wood, Good::Clay, Good::Reed, Good::Stone];
+        let chosen = self.stroller_stock(player, activation_event_id);
+        let remaining = (cards::STROLLER_STOCK_SIZE as usize).saturating_sub(chosen.len());
+        if remaining == 0 {
+            return;
+        }
+        let missing = materials
+            .iter()
+            .filter(|good| !chosen.contains(good))
+            .count();
+        let options = materials
+            .into_iter()
+            .filter(|good| remaining > missing || !chosen.contains(good))
+            .map(|good| ImmediateCardOption::StrollerMaterial { good })
+            .collect();
+        self.queue_immediate_card_choice(
+            player,
+            CardId::Stroller,
+            activation_event_id,
+            options,
+            parent_event_id,
+            action_cause,
+        );
+    }
+
     pub(crate) fn queue_immediate_card_choice(
         &mut self,
         player: usize,
@@ -756,6 +806,7 @@ impl Game {
                 | ImmediateCardOption::MedalCategory { .. }
                 | ImmediateCardOption::Receive { .. }
                 | ImmediateCardOption::ScheduleGoods { .. }
+                | ImmediateCardOption::StrollerMaterial { .. }
                 | ImmediateCardOption::HarvestCropRotatorField { .. }
                 | ImmediateCardOption::PlaceMail { .. }
                 | ImmediateCardOption::RetireFamily { .. } => true,
@@ -1178,6 +1229,25 @@ impl Game {
                     .map_err(|error| RuleError::InvalidFarmPlan(error.to_string()))?;
             }
             ImmediateCardOption::MedalCategory { .. } => {}
+            ImmediateCardOption::StrollerMaterial { .. } => {
+                if source_card != CardId::Stroller
+                    || !self
+                        .state
+                        .card_table
+                        .physical_rule_source(player, source_card)
+                        .is_some_and(|source| source.activation_event_id == activation_event_id)
+                {
+                    return Err(RuleError::InvalidDecision(
+                        "Stroller stock lost its active play".into(),
+                    ));
+                }
+                self.queue_stroller_stock(
+                    player,
+                    activation_event_id,
+                    parent_event_id.expect("card action"),
+                    action_cause,
+                );
+            }
             ImmediateCardOption::HarvestCropRotatorField { source } => {
                 self.choose_crop_rotator_harvest(
                     player,
@@ -3544,6 +3614,12 @@ impl Game {
                                 options, pending.action_event_id, pending.action_cause(),
                             );
                         }
+                        cards::Effect::PrepareStrollerStock => self.queue_stroller_stock(
+                            pending.player,
+                            source_activation_event_id,
+                            pending.action_event_id,
+                            pending.action_cause(),
+                        ),
                         cards::Effect::PlaceCosmography => {
                             let cells = self.state.players[pending.player].farm.empty_cells();
                             let choices = match cells.as_slice() {
