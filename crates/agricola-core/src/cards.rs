@@ -1417,6 +1417,10 @@ pub enum AbilityEffect {
         cost: Inventory,
         gains: Vec<Gain>,
     },
+    ChoosePayThenReceive {
+        cost: Inventory,
+        options: Vec<Inventory>,
+    },
     ReceiveGoodsSequence {
         top_first: &'static [Good],
     },
@@ -5081,9 +5085,10 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
         CardId::Priest => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::Recluse => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::Necklace => (CardKind::MinorImprovement, goods(&[(Stone, 1)]), 1, 0),
-        CardId::AnimalWelfarist | CardId::DrinkerOfAbsinthe | CardId::LemonTrader => {
-            (CardKind::Occupation, Inventory::new(), 0, 0)
-        }
+        CardId::AnimalWelfarist
+        | CardId::DrinkerOfAbsinthe
+        | CardId::LemonTrader
+        | CardId::Journeyman => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::DoveHunter
         | CardId::HeadOfTheRevolution
         | CardId::ParquetSetter
@@ -6532,6 +6537,22 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
                 rounds: vec![5, 8, 10, 12, 14],
             };
             d.abilities.push(a);
+        }
+        CardId::Journeyman => {
+            let mut purchase = ability(Target::Round, Selector::Owner, vec![]);
+            purchase.trigger.boundary = Boundary::Start;
+            purchase.execution = Execution::Optional;
+            purchase.condition = Condition::OwnerHouseMaterial {
+                material: HouseMaterial::Stone,
+            };
+            purchase.effect = AbilityEffect::ChoosePayThenReceive {
+                cost: goods(&[(Food, 1)]),
+                options: [Sheep, Boar, Cattle]
+                    .into_iter()
+                    .map(|animal| goods(&[(animal, 1)]))
+                    .collect(),
+            };
+            d.abilities.push(purchase);
         }
         CardId::DoveHunter => {
             for (animal, food) in [(Sheep, 4), (Cattle, 6)] {
@@ -20450,6 +20471,16 @@ pub fn trigger_effect(
                 source: id,
                 cost,
                 goods: goods(&[(Good::Wood, 6)]),
+            }
+        }
+        AbilityEffect::ChoosePayThenReceive { cost, options } => {
+            if affordable(ctx.owner_inventory, &cost).is_err() {
+                return Ok(None);
+            }
+            Effect::ChoosePayThenReceive {
+                source: id,
+                cost,
+                options,
             }
         }
         AbilityEffect::PayThenReceive { cost, gains } => {

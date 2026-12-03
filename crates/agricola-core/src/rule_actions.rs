@@ -30503,6 +30503,55 @@ mod tests {
     }
 
     #[test]
+    fn fr_journeyman_offers_one_paid_animal_choice_after_stone_renovation() {
+        let card = CardId::Journeyman;
+        let mut game = fixture(0, [vec![card], vec![], vec![], vec![], vec![]]);
+        activate(&mut game, 0, card);
+        let choice = |game: &Game| {
+            game.timing_observation()?
+                .choices
+                .into_iter()
+                .find(|choice| choice.source_card == card)
+        };
+        let mut wood = game.clone();
+        enter_round_start(&mut wood, 5);
+        assert!(choice(&wood).is_none());
+
+        game.state.players[0].farm = game.state.players[0]
+            .farm
+            .plan(farm::FarmPlan::Renovate {
+                route: farm::RenovationRoute::DirectToStone,
+            })
+            .unwrap()
+            .0;
+        game.state.players[0].inventory = goods(&[(Good::Food, 1)]);
+        enter_round_start(&mut game, 5);
+        let offered = choice(&game).unwrap();
+        let TimingEffect::ChoosePayThenReceive { cost, options } = offered.effect else {
+            panic!("expected one animal purchase");
+        };
+        assert_eq!(cost, goods(&[(Good::Food, 1)]));
+        assert_eq!(
+            options,
+            [Good::Sheep, Good::Boar, Good::Cattle].map(|animal| goods(&[(animal, 1)]))
+        );
+        apply(
+            &mut game,
+            Command::ChooseEffectOption {
+                player: 0,
+                key: offered.key,
+                option: EffectOption::PayThenReceive {
+                    cost,
+                    goods: goods(&[(Good::Cattle, 1)]),
+                },
+            },
+        );
+        finish_retention_take(&mut game);
+        assert_eq!(game.state.players[0].inventory, goods(&[(Good::Cattle, 1)]));
+        assert!(choice(&game).is_none());
+    }
+
+    #[test]
     fn fr_wealthiest_european_offers_mixed_resources_only_for_the_first_occupation_play() {
         let card = CardId::WealthiestEuropean;
         let earlier = CardId::Woodcutter;
