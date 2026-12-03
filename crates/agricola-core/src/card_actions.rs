@@ -791,6 +791,15 @@ impl Game {
                 ImmediateCardOption::ReserveStableDeliveries { rounds } => {
                     available_stables.is_some_and(|pieces| rounds.len() <= pieces)
                 }
+                ImmediateCardOption::WinterDeadwood { keep } => {
+                    !keep
+                        || self.state.players[player]
+                            .inventory
+                            .get(&Good::Wood)
+                            .copied()
+                            .unwrap_or(0)
+                            > 0
+                }
                 ImmediateCardOption::DiscardBegging { amount } => {
                     *amount > 0 && *amount <= self.state.players[player].begging
                 }
@@ -1006,6 +1015,59 @@ impl Game {
                 );
             }
             ImmediateCardOption::FinishFrankiStones => {}
+            ImmediateCardOption::WinterDeadwood { keep } => {
+                let source = self
+                    .state
+                    .card_table
+                    .physical_rule_source(player, CardId::WinterDeadwood)
+                    .filter(|source| {
+                        source.card == source_card
+                            && source.activation_event_id == activation_event_id
+                    })
+                    .ok_or_else(|| {
+                        RuleError::InvalidDecision("Winter Deadwood lost its card play".into())
+                    })?;
+                if keep {
+                    let pending = self
+                        .state
+                        .pending
+                        .as_mut()
+                        .filter(|pending| {
+                            pending.player == player
+                                && pending.card_event_id == Some(activation_event_id)
+                                && pending.stage == Stage::CardDisposition
+                        })
+                        .ok_or_else(|| {
+                            RuleError::InvalidDecision(
+                                "Winter Deadwood lost its disposition".into(),
+                            )
+                        })?;
+                    pending.stage = Stage::CardAfter;
+                    let offer = crate::table_conversions::TableConversionObservation {
+                        player,
+                        offer: crate::table_conversions::TableConversionRef {
+                            opportunity_event_id: activation_event_id,
+                            source: action_spaces::CardActionSpaceRef {
+                                card: source.card,
+                                owner: source.owner,
+                                activation_event_id,
+                            },
+                        },
+                        input: goods(&[(Good::Wood, 1)]),
+                        output: Inventory::new(),
+                        bonus_points: 1,
+                    };
+                    self.queue_selected_table_conversion(offer, action_cause)?;
+                } else {
+                    self.queue_card_receipts(
+                        source.card,
+                        activation_event_id,
+                        activation_event_id,
+                        vec![(player, goods(&[(Good::Wood, 1)]))],
+                        action_cause,
+                    )?;
+                }
+            }
             ImmediateCardOption::BeggingLetterCard { .. } => {
                 unreachable!("letter choice handled above")
             }
@@ -8643,6 +8705,70 @@ mod tests {
         assert_eq!(game.state.players[0].farm.material(), HouseMaterial::Stone);
         assert_eq!(game.state.players[0].workers, workers);
         assert!(game.state.players[0].inventory.is_empty());
+    }
+
+    #[test]
+    fn fr_winter_deadwood_pays_for_a_point_or_receives_wood_then_passes() {
+        for keep in [false, true] {
+            let mut game = fixture();
+            let card = CardId::WinterDeadwood;
+            game.state.card_table =
+                CardTable::new([vec![card], vec![], vec![], vec![], vec![]]).unwrap();
+            game.state.players[0].inventory = goods(&[(Good::Wood, u32::from(keep))]);
+            apply(
+                &mut game,
+                Command::Place {
+                    player: 0,
+                    worker: 0,
+                    space: "starting_player".into(),
+                },
+            );
+            let play = Command::ChooseCard {
+                player: 0,
+                card,
+                cost: CostChoice::Resources,
+            };
+            run_until(&mut game, |g| g.legal_actions().contains(&play));
+            apply(&mut game, play);
+            let select = Command::ChooseImmediateCardEffect {
+                player: 0,
+                source_card: card,
+                option: ImmediateCardOption::WinterDeadwood { keep },
+            };
+            run_until(&mut game, |g| g.legal_actions().contains(&select));
+            if !keep {
+                assert!(
+                    !game
+                        .legal_actions()
+                        .contains(&Command::ChooseImmediateCardEffect {
+                            player: 0,
+                            source_card: card,
+                            option: ImmediateCardOption::WinterDeadwood { keep: true },
+                        })
+                );
+            }
+            apply(&mut game, select);
+            run_until(&mut game, |g| {
+                g.state.pending.is_none() && g.state.lifecycle.is_empty()
+            });
+            assert_eq!(
+                game.state.players[0]
+                    .inventory
+                    .get(&Good::Wood)
+                    .copied()
+                    .unwrap_or(0),
+                u32::from(!keep)
+            );
+            assert_eq!(game.calculate_outcome().scores[0].cards, i64::from(keep));
+            assert_eq!(
+                game.state.card_table.owned(0).unwrap().contains(&card),
+                keep
+            );
+            assert_eq!(
+                game.state.card_table.hand(1).unwrap().contains(&card),
+                !keep
+            );
+        }
     }
 
     #[test]

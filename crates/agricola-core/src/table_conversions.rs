@@ -104,6 +104,37 @@ impl Game {
         Ok(())
     }
 
+    pub(crate) fn queue_selected_table_conversion(
+        &mut self,
+        offer: TableConversionObservation,
+        action_cause: Option<ActionUseCause>,
+    ) -> Result<(), RuleError> {
+        let operation = self.operation("goods-convert", Some(offer.offer.opportunity_event_id))?;
+        let subject = LifecycleSubject::TableConversion {
+            source: offer.offer.source,
+            input: offer.input.clone(),
+            output: offer.output.clone(),
+        };
+        let mut queue = VecDeque::new();
+        Self::queue_operation(
+            &mut queue,
+            self.state.phase,
+            self.state.round,
+            &operation,
+            Some(offer.player),
+            LifecycleEffect::CompleteTableConversion {
+                offer: Box::new(offer),
+            },
+        );
+        for queued in &mut queue {
+            queued.event.subject = Some(subject.clone());
+            queued.event.action_cause = action_cause;
+        }
+        queue.append(&mut self.state.lifecycle);
+        self.state.lifecycle = queue;
+        Ok(())
+    }
+
     pub(crate) fn choose_table_conversion(
         &mut self,
         player: usize,
@@ -128,33 +159,13 @@ impl Game {
         self.begin_conversion_attempt(player);
         let mut step = self.state.lifecycle.pop_front().expect("validated offer");
         if accept {
-            let operation = self.operation("goods-convert", Some(step.event.operation.event_id))?;
             step.event.subject = Some(LifecycleSubject::TableConversion {
                 source: reference.source,
                 input: offer.input.clone(),
                 output: offer.output.clone(),
             });
             self.state.lifecycle_trace.push(step.event);
-            let mut queue = VecDeque::new();
-            Self::queue_operation(
-                &mut queue,
-                self.state.phase,
-                self.state.round,
-                &operation,
-                Some(player),
-                LifecycleEffect::CompleteTableConversion {
-                    offer: Box::new(offer.clone()),
-                },
-            );
-            for queued in &mut queue {
-                queued.event.subject = Some(LifecycleSubject::TableConversion {
-                    source: offer.offer.source,
-                    input: offer.input.clone(),
-                    output: offer.output.clone(),
-                });
-            }
-            queue.append(&mut self.state.lifecycle);
-            self.state.lifecycle = queue;
+            self.queue_selected_table_conversion(offer, None)?;
         } else {
             step.event.result = Some(LifecycleResult::TableConversionDeclined {
                 source: reference.source,

@@ -4641,6 +4641,7 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
             (CardKind::MinorImprovement, goods(&[(Stone, 1)]), 0, 1)
         }
         CardId::Grotto => (CardKind::MinorImprovement, Inventory::new(), 2, 0),
+        CardId::WinterDeadwood => (CardKind::MinorImprovement, Inventory::new(), 0, 0),
         CardId::TuileriesGarden => (
             CardKind::MinorImprovement,
             goods(&[(Wood, 1), (Stone, 3)]),
@@ -8257,6 +8258,7 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
                 vec![gain(Stone, 1)],
             ));
         }
+        CardId::WinterDeadwood => d.play_disposition = PlayDisposition::PassLeft,
         CardId::Heatwave => {
             d.play_disposition = PlayDisposition::PassLeft;
             d.prerequisite = Prerequisite::HouseMaterialAtLeast {
@@ -16468,6 +16470,14 @@ pub fn on_play_with_facts(
                 resolution: ReservationResolution::PlaceNextVisitorFood,
             })
             .collect());
+    }
+    if id == CardId::WinterDeadwood {
+        return Ok(vec![Effect::ChooseImmediate {
+            source: id,
+            options: [false, true]
+                .map(|keep| crate::ImmediateCardOption::WinterDeadwood { keep })
+                .to_vec(),
+        }]);
     }
     if id == CardId::Heatwave {
         return Ok(vec![Effect::ImmediateAction {
