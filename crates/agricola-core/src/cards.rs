@@ -977,6 +977,13 @@ pub struct GainOption {
     pub condition: GainOptionCondition,
     pub gains: Vec<Gain>,
 }
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum StorehouseOperation {
+    Seed,
+    Replenish,
+    Withdraw,
+}
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ConversionStoreRule {
@@ -1111,6 +1118,9 @@ pub enum AbilityEffect {
         good: Good,
     },
     StorePersonalBuildingResource,
+    StorehouseStock {
+        operation: StorehouseOperation,
+    },
     StoreConvertedAnimals {
         animal: Good,
     },
@@ -3925,7 +3935,7 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
         CardId::HobbyFarmer => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::Farmer => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::Pastor => (CardKind::Occupation, Inventory::new(), 0, 0),
-        CardId::Grocer => (CardKind::Occupation, Inventory::new(), 0, 0),
+        CardId::Grocer | CardId::StorehouseMinder => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::YeomanFarmer => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::EstateManager => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::Tutor => (CardKind::Occupation, Inventory::new(), 0, 0),
@@ -9193,6 +9203,37 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
             };
             d.abilities.push(a);
         }
+        CardId::StorehouseMinder => {
+            for (target, boundary, selector, operation) in [
+                (
+                    Target::CardPlay,
+                    Boundary::After,
+                    Selector::OwnerSourcePlay,
+                    StorehouseOperation::Seed,
+                ),
+                (
+                    Target::Harvest,
+                    Boundary::Start,
+                    Selector::Owner,
+                    StorehouseOperation::Replenish,
+                ),
+                (
+                    Target::Game,
+                    Boundary::During,
+                    Selector::Owner,
+                    StorehouseOperation::Withdraw,
+                ),
+            ] {
+                let mut stock = ability(target, selector, vec![]);
+                stock.trigger.boundary = boundary;
+                stock.execution = Execution::Optional;
+                if operation == StorehouseOperation::Withdraw {
+                    stock.limit = Limit::OncePerRound;
+                }
+                stock.effect = AbilityEffect::StorehouseStock { operation };
+                d.abilities.push(stock);
+            }
+        }
         CardId::Hoarder => {
             d.modifiers.push(Modifier::EndScore {
                 rule: EndScoreRule::StoredBuildingResourceTypes {
@@ -11795,10 +11836,38 @@ pub fn evaluate_end_score(
             .checked_add(i32::try_from(missing_animals).map_err(|_| CardError::QuantityOverflow)?)
             .ok_or(CardError::QuantityOverflow)?;
     }
+    let storehouse_goods = ctx.card_animal_states.iter().find_map(|state| {
+        let source = state.source;
+        if source.card() != CardId::StorehouseMinder
+            || source.user() != player
+            || !matches!(
+                source,
+                crate::occupation_sources::RuleSource::Physical { .. }
+            )
+            || !owner.owned_cards.contains(&source.card())
+            || !owner
+                .played_cards
+                .contains(&(source.card(), source.activation_event_id()))
+        {
+            return None;
+        }
+        match &state.holding {
+            crate::card_animals::CardAnimalHolding::StoredGoods { goods } => Some(goods),
+            _ => None,
+        }
+    });
     let cards = owner.owned_cards.iter().try_fold(0_i32, |sum, &id| {
         let definition = card(id)?;
         let ordinary = i32::try_from({
             let mut bonus_stock = owner.inventory.clone();
+            if let Some(bonus) = &definition.bonus_points
+                && let Some(amount) = storehouse_goods.and_then(|goods| goods.get(&bonus.good))
+            {
+                let count = bonus_stock.entry(bonus.good).or_default();
+                *count = count
+                    .checked_add(*amount)
+                    .ok_or(CardError::QuantityOverflow)?;
+            }
             if matches!(id, CardId::Joinery | CardId::Sawmill) {
                 let planted = owner.external_crops.get(&Good::Wood).copied().unwrap_or(0);
                 let count = bonus_stock.entry(Good::Wood).or_default();
@@ -11994,6 +12063,10 @@ pub enum Effect {
     StorePersonalBuildingResource {
         source: CardId,
         resources: Vec<Good>,
+    },
+    StorehouseStock {
+        source: CardId,
+        operation: StorehouseOperation,
     },
     AwardPoints {
         source: CardId,
@@ -15724,6 +15797,10 @@ pub fn trigger_effect(
                 food,
             }
         }
+        AbilityEffect::StorehouseStock { operation } => Effect::StorehouseStock {
+            source: id,
+            operation,
+        },
         AbilityEffect::StorePersonalBuildingResource => {
             let resources: Vec<_> = ctx
                 .owner_inventory

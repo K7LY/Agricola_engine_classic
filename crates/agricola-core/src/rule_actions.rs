@@ -47,6 +47,9 @@ pub enum EffectOption {
     StorePersonalBuildingResource {
         good: Good,
     },
+    MoveStorehouseGoods {
+        goods: Inventory,
+    },
     Irrigate {
         choice: crate::irrigation::IrrigationChoice,
     },
@@ -172,6 +175,10 @@ pub enum TimingEffect {
     },
     StorePersonalBuildingResource {
         resources: Vec<Good>,
+    },
+    StorehouseStock {
+        operation: cards::StorehouseOperation,
+        options: Vec<Inventory>,
     },
     AwardPoints {
         bonus_points: u32,
@@ -2588,6 +2595,9 @@ impl Game {
                         ability.effect,
                         cards::AbilityEffect::BuyCardStock { .. }
                             | cards::AbilityEffect::BuyPriceMarkerStock
+                            | cards::AbilityEffect::StorehouseStock {
+                                operation: cards::StorehouseOperation::Withdraw
+                            }
                     )
                 });
                 let begging_repayment_source = card == CardId::Borrower;
@@ -2753,6 +2763,9 @@ impl Game {
     fn terminal_effect_available(&self, player: usize, effect: &Effect) -> bool {
         match effect {
             Effect::WithdrawPlantedCrops { .. } => !self.fish_farm_crop_sites(player).is_empty(),
+            Effect::StorehouseStock { operation, .. } => {
+                !self.storehouse_options(player, *operation).is_empty()
+            }
             Effect::ReturnAnimals { .. } => !self.animal_feed_due(player),
             Effect::RepayBegging { food_cost, .. } => self
                 .action_food_ability_payment_available(player, &goods(&[(Good::Food, *food_cost)])),
@@ -2798,6 +2811,15 @@ impl Game {
                                 owner: source.owner,
                                 card: source.card,
                             },
+                        })
+                        .collect(),
+                    cards::AbilityEffect::StorehouseStock { operation } => self
+                        .storehouse_options(player, *operation)
+                        .into_iter()
+                        .map(|goods| Command::ChooseEffectOption {
+                            player,
+                            key,
+                            option: EffectOption::MoveStorehouseGoods { goods },
                         })
                         .collect(),
                     cards::AbilityEffect::WithdrawStoredCrop => self
@@ -4862,6 +4884,11 @@ impl Game {
                     Effect::ClaimActionSpace { .. } => {
                         !self.claimable_action_space_ids().is_empty()
                     }
+                    Effect::StorehouseStock { operation, .. } => {
+                        (*operation != cards::StorehouseOperation::Replenish
+                            || self.state.round_context.harvest_id == Some(operation_event_id))
+                            && !self.storehouse_options(owner, *operation).is_empty()
+                    }
                     Effect::ClaimFishingFood { source } => {
                         (*source != CardId::FishHook
                             || self.fish_hook_action_valid(owner, operation_event_id))
@@ -6454,6 +6481,10 @@ impl Game {
                     Effect::StoreConversionGoods { good, maximum, .. } => {
                         TimingEffect::StoreConversionGoods { good, maximum }
                     }
+                    Effect::StorehouseStock { operation, .. } => TimingEffect::StorehouseStock {
+                        operation,
+                        options: self.storehouse_options(candidate.owner, operation),
+                    },
                     Effect::StorePersonalBuildingResource { resources, .. } => {
                         TimingEffect::StorePersonalBuildingResource { resources }
                     }
@@ -7567,6 +7598,9 @@ impl Game {
                                                 | cards::AbilityEffect::WithdrawStoredCrop
                                                 | cards::AbilityEffect::BuyCardStock { .. }
                                                 | cards::AbilityEffect::BuyPriceMarkerStock
+                                                | cards::AbilityEffect::StorehouseStock {
+                                                    operation: cards::StorehouseOperation::Withdraw
+                                                }
                                                 | cards::AbilityEffect::RepayBegging { .. }
                                         )
                                     })
@@ -8331,6 +8365,21 @@ impl Game {
                     None,
                 )
             }
+            (
+                Effect::StorehouseStock { operation, .. },
+                Some(EffectOption::MoveStorehouseGoods { goods }),
+            ) if self.storehouse_options(player, operation).contains(goods) => (
+                vec![],
+                None,
+                None,
+                Some(TimingChildEffect::CardAnimals {
+                    movement: CardAnimalMovement::MoveStorehouseGoods {
+                        operation,
+                        goods: goods.clone(),
+                    },
+                }),
+                None,
+            ),
             (
                 Effect::StorePersonalBuildingResource { resources, .. },
                 Some(EffectOption::StorePersonalBuildingResource { good }),
@@ -9626,6 +9675,9 @@ impl Game {
                     TimingChildEffect::Convert { .. }
                     | TimingChildEffect::ConvertStoredCrop { .. } => "goods-convert",
                     TimingChildEffect::CardAnimals {
+                        movement: CardAnimalMovement::MoveStorehouseGoods { .. },
+                    } => "card-resource-stock",
+                    TimingChildEffect::CardAnimals {
                         movement: CardAnimalMovement::StorePersonalBuildingResource { .. },
                     } => "card-resource-store",
                     TimingChildEffect::CardAnimals {
@@ -10486,6 +10538,15 @@ impl Game {
                             );
                         }
                     }
+                }
+                TimingEffect::StorehouseStock { options, .. } => {
+                    actions.extend(options.iter().cloned().map(|goods| {
+                        Command::ChooseEffectOption {
+                            player: timing.player,
+                            key: choice.key,
+                            option: EffectOption::MoveStorehouseGoods { goods },
+                        }
+                    }));
                 }
                 TimingEffect::StorePersonalBuildingResource { resources } => {
                     actions.extend(resources.iter().map(|&good| Command::ChooseEffectOption {
@@ -24871,6 +24932,98 @@ mod tests {
         assert!(game.state.lifecycle_trace.iter().any(|event| matches!(&event.result,
             Some(LifecycleResult::AbilityReceipt { source, from: GoodsSource::ActionSpace { space }, goods, .. })
             if source.card() == card && space == "fishing" && goods == &crate::goods(&[(Good::Food, 1)]))));
+    }
+
+    #[test]
+    fn gamma_storehouse_minder_seeds_replenishes_and_withdraws_actual_material() {
+        let card = CardId::StorehouseMinder;
+        let mut game = fixture(0, [vec![card], vec![], vec![], vec![], vec![]]);
+        activate(&mut game, 0, CardId::Joinery);
+        game.state.round = 4;
+        game.state.players[0].inventory = goods(&[
+            (Good::Wood, 2),
+            (Good::Clay, 1),
+            (Good::Reed, 1),
+            (Good::Food, 3),
+        ]);
+        begin_retention_take(&mut game, "occupation");
+        let card_play = Command::ChooseCard {
+            player: 0,
+            card,
+            cost: CostChoice::Resources,
+        };
+        until(&mut game, |game| game.legal_actions().contains(&card_play));
+        apply(&mut game, card_play);
+        until(&mut game, |game| game.timing_observation().is_some());
+
+        let select = |game: &Game, amounts: &[(Good, u32)]| {
+            let selected = goods(amounts);
+            game.legal_actions().into_iter().find(|action| matches!(action,
+                Command::ChooseEffectOption { player: 0, option: EffectOption::MoveStorehouseGoods { goods }, .. }
+                if goods == &selected))
+        };
+        assert!(select(&game, &[(Good::Wood, 2)]).is_none());
+        assert!(select(&game, &[(Good::Food, 1)]).is_none());
+        let seed = select(&game, &[(Good::Wood, 1), (Good::Clay, 1), (Good::Reed, 1)]).unwrap();
+        apply(&mut game, seed);
+        until(&mut game, |game| game.state.pending.is_none());
+        assert_eq!(game.state.players[0].inventory.get(&Good::Wood), Some(&1));
+        assert!(!game.state.players[0].inventory.contains_key(&Good::Clay));
+        assert!(!game.state.players[0].inventory.contains_key(&Good::Reed));
+
+        let withdraw = select(&game, &[(Good::Clay, 1)]).unwrap();
+        apply(&mut game, withdraw);
+        finish_selected(&mut game);
+        assert_eq!(game.state.players[0].inventory.get(&Good::Clay), Some(&1));
+        assert!(select(&game, &[(Good::Reed, 1)]).is_none());
+
+        let harvest = game
+            .operation("harvest", Some(game.state.round_context.round_id))
+            .unwrap();
+        game.state.round_context.harvest_id = Some(harvest.event_id);
+        Game::queue_boundary(
+            &mut game.state.lifecycle,
+            Phase::Harvest,
+            4,
+            &harvest,
+            Boundary::Start,
+        );
+        apply(&mut game, Command::Advance);
+        let timing = game.timing_observation().unwrap();
+        assert_eq!(timing.operation, harvest);
+        assert_eq!(timing.boundary, Boundary::Start);
+        assert!(select(&game, &[(Good::Clay, 1)]).is_none());
+        let replenish = select(&game, &[(Good::Wood, 1), (Good::Reed, 1)]).unwrap();
+        apply(&mut game, replenish);
+        finish_selected(&mut game);
+        let public = game.observe(1).unwrap();
+        let stored = public
+            .cards
+            .stored_goods
+            .iter()
+            .find(|stock| stock.source.card == card && stock.source.owner == 0)
+            .unwrap();
+        assert_eq!(stored.goods, goods(&[(Good::Wood, 2), (Good::Reed, 2)]));
+        let score = game
+            .calculate_outcome()
+            .scores
+            .into_iter()
+            .find(|score| score.player == 0)
+            .unwrap();
+        assert_eq!(
+            score.cards,
+            i64::from(cards::score(CardId::Joinery, &game.state.players[0].inventory).unwrap()) + 1
+        );
+
+        game.state.round = 5;
+        game.state.phase = Phase::Work;
+        game.state.current_player = Some(0);
+        assert!(select(&game, &[(Good::Reed, 1)]).is_none());
+        let withdraw = select(&game, &[(Good::Reed, 2)]).unwrap();
+        apply(&mut game, withdraw);
+        finish_selected(&mut game);
+        assert_eq!(game.state.players[0].inventory.get(&Good::Reed), Some(&2));
+        assert!(select(&game, &[(Good::Wood, 2)]).is_none());
     }
 
     fn net_fisherman_fixture(space: &str) -> Game {

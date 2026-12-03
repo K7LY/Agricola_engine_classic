@@ -30,11 +30,27 @@ pub struct CardAnimalState {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum CardAnimalMovement {
-    StoreDistinctMarker { good: Good },
-    StorePersonalBuildingResource { good: Good },
-    ReturnLoan { animals: Inventory },
-    StoreConverted { animal: Good, amount: u32 },
-    StoreGoods { good: Good, amount: u32 },
+    StoreDistinctMarker {
+        good: Good,
+    },
+    StorePersonalBuildingResource {
+        good: Good,
+    },
+    MoveStorehouseGoods {
+        operation: cards::StorehouseOperation,
+        goods: Inventory,
+    },
+    ReturnLoan {
+        animals: Inventory,
+    },
+    StoreConverted {
+        animal: Good,
+        amount: u32,
+    },
+    StoreGoods {
+        good: Good,
+        amount: u32,
+    },
 }
 /// Canonical half-open ordinal ranges in one actual conversion's animal credit.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -143,6 +159,14 @@ impl Game {
             .get(usize::from(ability_index))
             .ok_or_else(invalid)?;
         let holding = match (movement, &ability.effect) {
+            (
+                CardAnimalMovement::MoveStorehouseGoods { operation, goods },
+                cards::AbilityEffect::StorehouseStock {
+                    operation: expected,
+                },
+            ) if operation == expected => {
+                self.move_storehouse_goods(source.source, *operation, goods)?
+            }
             (
                 CardAnimalMovement::StorePersonalBuildingResource { good },
                 cards::AbilityEffect::StorePersonalBuildingResource,

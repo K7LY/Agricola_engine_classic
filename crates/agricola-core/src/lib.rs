@@ -2,7 +2,7 @@
 //!
 //! This is deliberately not a complete Agricola engine. Unsupported action
 //! branches remain visible and reject execution. The trace exposes extension
-//! points. Ten majors and 621 handcards execute through explicit effects;
+//! points. Ten majors and 622 handcards execute through explicit effects;
 //! the remaining physical cards are dealt but reject unsupported play.
 
 use serde::{Deserialize, Serialize};
@@ -60,6 +60,7 @@ pub mod z_animal_fences;
 use z_animal_fences::FarmCardMovement;
 mod card_actions;
 pub mod card_animals;
+mod storehouse_minder;
 use card_animals::{CardAnimalMovement, CardAnimalState};
 mod compound_actions;
 pub use compound_actions::{ActionBranch, ActionProgress, ActionUseFact, WorkerPlacementFact};

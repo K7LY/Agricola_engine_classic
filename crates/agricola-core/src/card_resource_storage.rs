@@ -164,7 +164,7 @@ impl Game {
             else {
                 continue;
             };
-            if source.card == CardId::Hoarder
+            if matches!(source.card, CardId::Hoarder | CardId::StorehouseMinder)
                 && self.state.card_table.rule_source_live(state.source)
             {
                 stored.insert(
