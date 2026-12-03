@@ -327,7 +327,9 @@ impl CardId {
     pub const ParquetSetter: Self = Self(115097);
     pub const PasteurizationExpert: Self = Self(115098);
     pub const PearPeeler: Self = Self(115099);
+    pub const Prefect: Self = Self(115102);
     pub const SailboatConstructor: Self = Self(115106);
+    pub const SculptorsSon: Self = Self(115107);
     pub const StageStar: Self = Self(115109);
     pub const Stroller: Self = Self(115110);
     pub const WealthiestEuropean: Self = Self(115117);
@@ -1193,7 +1195,7 @@ impl CardId {
     pub const TurkeyBreeder: Self = Self(115114);
     pub const Boatswain: Self = Self(115066);
     pub const CabbageLover: Self = Self(115067);
-    pub const IMPLEMENTED: [Self; 1004] = [
+    pub const IMPLEMENTED: [Self; 1006] = [
         Self::TurkeyBreeder,
         Self::FencingMaster,
         Self::Miser,
@@ -2111,6 +2113,8 @@ impl CardId {
         Self::CowboyAndMother,
         Self::GardeningEnthusiast,
         Self::Mastermind,
+        Self::Prefect,
+        Self::SculptorsSon,
         Self::Harvester,
         Self::HeadOfTheRevolution,
         Self::ImmigrantsSon,
@@ -2296,7 +2300,7 @@ mod tests {
         assert_eq!(counts, [(53, 73), (43, 48), (43, 48)]);
         assert_eq!(Deck::ALL_ACTIVE.len(), 18);
         assert_eq!(all_metadata().len(), 1033);
-        assert_eq!(CardId::IMPLEMENTED.len(), 1004);
+        assert_eq!(CardId::IMPLEMENTED.len(), 1006);
         assert_eq!(CardId::MAJORS.len(), 10);
         assert_eq!(
             CardId::IMPLEMENTED
@@ -2370,7 +2374,7 @@ mod tests {
                 .iter()
                 .filter(|&&id| metadata(id).kind == CardKind::Occupation)
                 .count(),
-            505
+            507
         );
         assert_eq!(
             CardId::IMPLEMENTED
@@ -2379,7 +2383,7 @@ mod tests {
                 .count(),
             489
         );
-        assert_eq!(CardId::IMPLEMENTED.len() - CardId::MAJORS.len(), 994);
+        assert_eq!(CardId::IMPLEMENTED.len() - CardId::MAJORS.len(), 996);
         for id in CardId::MAJORS {
             assert_eq!(metadata(id).kind, CardKind::MajorImprovement);
         }

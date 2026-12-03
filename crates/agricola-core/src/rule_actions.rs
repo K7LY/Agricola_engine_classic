@@ -1512,6 +1512,57 @@ impl TimingContext {
         })
     }
 }
+fn building_food_conversion_sources(result: Option<&LifecycleResult>) -> BTreeSet<CardId> {
+    let qualifies = |input: &Inventory, output: &Inventory| {
+        input
+            .iter()
+            .any(|(&good, &quantity)| quantity > 0 && cards::is_building_resource(good))
+            && output.get(&Good::Food).copied().unwrap_or(0) > 0
+    };
+    let source = match result {
+        Some(
+            LifecycleResult::CardConversion {
+                source_card,
+                input,
+                output,
+                ..
+            }
+            | LifecycleResult::HarvestConversion {
+                source_card,
+                input,
+                output,
+                ..
+            },
+        ) if qualifies(input, output) => *source_card,
+        Some(LifecycleResult::AbilityConversion {
+            source,
+            input,
+            output,
+            ..
+        }) if qualifies(input, output) => source.card(),
+        Some(LifecycleResult::SettledCardPlayConversion {
+            source,
+            input,
+            output,
+        }) if qualifies(input, output) => source.card,
+        Some(LifecycleResult::TableConversion {
+            source,
+            input,
+            output,
+            ..
+        }) if qualifies(input, output) => source.card,
+        Some(LifecycleResult::CardConversionBatch { contributions, .. }) => {
+            return contributions
+                .iter()
+                .filter(|conversion| qualifies(&conversion.input, &conversion.output))
+                .map(|conversion| conversion.card)
+                .collect();
+        }
+        _ => return BTreeSet::new(),
+    };
+    BTreeSet::from([source])
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 struct Binding {
     decision_player: usize,
@@ -5659,6 +5710,51 @@ impl Game {
                 })
     }
 
+    fn new_harvest_building_food_converters(&self, context: &TimingContext) -> u32 {
+        if context.target() != Some(Target::GoodsConvert) || context.boundary != Boundary::After {
+            return 0;
+        }
+        let Some(actor) = context.actor else {
+            return 0;
+        };
+        let Some(harvest) = self.conversion_harvest_ancestor(actor, &context.operation) else {
+            return 0;
+        };
+        let trace = &self.state.lifecycle_trace;
+        let Some(index) = trace.iter().rposition(|event| {
+            event.operation == context.operation
+                && event.boundary.is_none()
+                && event.actor == Some(actor)
+        }) else {
+            return 0;
+        };
+        let mut sources = building_food_conversion_sources(trace[index].result.as_ref());
+        if sources.is_empty() {
+            return 0;
+        }
+        for event in trace[..index]
+            .iter()
+            .rev()
+            .take_while(|event| event.round == context.round)
+        {
+            if event.boundary.is_some() || event.operation.target != "goods-convert" {
+                continue;
+            }
+            let previous = building_food_conversion_sources(event.result.as_ref());
+            if !previous.is_disjoint(&sources)
+                && event.actor.is_some_and(|actor| {
+                    self.conversion_harvest_ancestor(actor, &event.operation) == Some(harvest)
+                })
+            {
+                sources.retain(|source| !previous.contains(source));
+                if sources.is_empty() {
+                    break;
+                }
+            }
+        }
+        sources.len() as u32
+    }
+
     pub(crate) fn full_harvest_ancestor(&self, operation: &OperationRef) -> Option<u64> {
         self.operation_ancestor(operation, |target| target == "harvest")
     }
@@ -5878,30 +5974,55 @@ impl Game {
             self.owner_completed_movement_action(owner, context.action_cause),
         )
     }
-    fn family_took_one_accumulated_building_resource(
+    fn completed_family_goods_action(
         &self,
         owner: usize,
         context: &TimingContext,
-    ) -> bool {
+    ) -> Option<(&Pending, ActionUseCause)> {
         if context.target() != Some(Target::ActionUse)
             || context.boundary != Boundary::After
             || context.actor != Some(owner)
         {
-            return false;
+            return None;
         }
-        let Some(pending) = self.state.pending.as_ref().filter(|pending| {
+        let pending = self.state.pending.as_ref().filter(|pending| {
             pending.player == owner
                 && pending.action_operation() == context.operation
                 && pending.taken
                 && matches!(pending.worker, WorkerRef::Family { .. })
                 && (pending.action_use.placement.is_some() || pending.action_use.movement.is_some())
-        }) else {
-            return false;
-        };
-        let Some(cause) = pending
+        })?;
+        let cause = pending
             .action_cause()
-            .filter(|&cause| Some(cause) == context.action_cause)
-        else {
+            .filter(|&cause| Some(cause) == context.action_cause)?;
+        Some((pending, cause))
+    }
+
+    fn family_action_single_material(&self, owner: usize, context: &TimingContext) -> Option<Good> {
+        let (pending, cause) = self.completed_family_goods_action(owner, context)?;
+        let held = self.deferred_action_receipts();
+        let kinds: BTreeSet<_> = pending
+            .bundles
+            .iter()
+            .chain(
+                held.iter()
+                    .filter(|receipt| receipt.cause == cause)
+                    .flat_map(|receipt| &receipt.bundles),
+            )
+            .filter(|bundle| bundle.base)
+            .flat_map(|bundle| &bundle.goods)
+            .filter_map(|(&good, &amount)| (amount > 0).then_some(good))
+            .collect();
+        let material = kinds.first().copied()?;
+        (kinds.len() == 1 && cards::is_building_resource(material)).then_some(material)
+    }
+
+    fn family_took_one_accumulated_building_resource(
+        &self,
+        owner: usize,
+        context: &TimingContext,
+    ) -> bool {
+        let Some((pending, cause)) = self.completed_family_goods_action(owner, context) else {
             return false;
         };
         if !self.state.spaces.iter().any(|space| {
@@ -6531,6 +6652,11 @@ impl Game {
                     stroller_material: source.filter(|_| card == CardId::Stroller)
                         .and_then(|source| self.stroller_stock(owner, source.activation_event_id())
                             .get(self.source_uses(source.use_key()) as usize).copied()),
+                    new_harvest_building_food_converters: if card == CardId::Prefect {
+                        self.new_harvest_building_food_converters(context)
+                    } else {
+                        0
+                    },
                     owner_construction_wood_paid: if card == CardId::WoodGatherers {
                         self.round_construction_wood_paid(owner)
                     } else {
@@ -6721,6 +6847,8 @@ impl Game {
                         && self
                             .willow_offer(owner, context.operation.event_id)
                             .is_some(),
+                    family_action_single_material: (card == CardId::SculptorsSon)
+                        .then(|| self.family_action_single_material(owner, context)).flatten(),
                     family_took_one_accumulated_building_resource: card
                         == CardId::WheelbarrowPusher
                         && self.family_took_one_accumulated_building_resource(owner, context),
@@ -9857,6 +9985,7 @@ impl Game {
                                         vegetable_food_reduction: self.vegetable_reduction_for_ability(binding.owner(), binding.card(), ability),
                                         owner_card_supply_food: 0,
                                         family_took_one_accumulated_building_resource: false,
+                                        family_action_single_material: None,
                                         village_school_offer: None,
                                         village_school_funds_ability: false,
                                         from_accumulation_space: false,
@@ -9880,6 +10009,7 @@ impl Game {
                                         largest_action_space_goods: vec![],
                                         only_round_building_material: None,
                                         owner_construction_wood_paid: 0,
+                                        new_harvest_building_food_converters: 0,
                                         stroller_material: None,
                                         workaholic_materials: None,
                                         good_friend_materials: Vec::new(),
@@ -32367,6 +32497,120 @@ mod tests {
     }
 
     #[test]
+    fn fr_sculptors_son_counts_workshop_upgrades_and_only_the_base_family_take() {
+        let card = CardId::SculptorsSon;
+        let upgrade = CardId::Sawmill;
+        let berry = CardId::BerryPicker;
+        let mut game = fixture(
+            0,
+            [vec![card, upgrade, berry], vec![], vec![], vec![], vec![]],
+        );
+        for owned in [CardId::Joinery, card, berry] {
+            activate(&mut game, 0, owned);
+        }
+        let prepared = game
+            .state
+            .card_table
+            .prepare_play_with_conditions(
+                0,
+                upgrade,
+                &game.state.players[0].inventory,
+                CostChoice::ReturnImprovement {
+                    card: CardId::Joinery,
+                },
+                game.card_play_conditions(0, None),
+                game.state.round,
+            )
+            .unwrap();
+        let event = game.allocate_id().unwrap();
+        game.state.card_table.commit_play(prepared, event).unwrap();
+        let wood = game.state.players[0].inventory[&Good::Wood];
+        let food = game.state.players[0].inventory[&Good::Food];
+
+        let take = |game: &mut Game, pile| {
+            game.state
+                .spaces
+                .iter_mut()
+                .find(|space| space.id == "forest")
+                .unwrap()
+                .accumulation = pile;
+            apply(
+                game,
+                Command::Place {
+                    player: 0,
+                    worker: 0,
+                    space: "forest".into(),
+                },
+            );
+            finish_retention_take(game);
+        };
+        let mut mixed = game.clone();
+        take(&mut mixed, goods(&[(Good::Wood, 1), (Good::Food, 1)]));
+        assert_eq!(mixed.state.players[0].inventory[&Good::Wood], wood + 1);
+
+        take(&mut game, goods(&[(Good::Wood, 1)]));
+        assert_eq!(game.state.players[0].inventory[&Good::Food], food + 1);
+        assert_eq!(game.state.players[0].inventory[&Good::Wood], wood + 3);
+    }
+
+    #[test]
+    fn fr_prefect_rewards_distinct_building_food_converters_used_during_harvest() {
+        let prefect = CardId::Prefect;
+        let occupation = CardId::PotteryMaker;
+        let improvement = CardId::Joinery;
+        let mut game = fixture(0, [vec![occupation], vec![prefect], vec![], vec![], vec![]]);
+        for (player, card) in [(0, occupation), (0, improvement), (1, prefect)] {
+            activate(&mut game, player, card);
+        }
+        let food = game.state.players[1].inventory[&Good::Food];
+        let convert_occupation = Command::ConvertCard {
+            player: 0,
+            card: occupation,
+            recipe_index: 0,
+            units: 1,
+        };
+        apply(&mut game, convert_occupation.clone());
+        finish_retention_take(&mut game);
+        assert_eq!(game.state.players[1].inventory[&Good::Food], food);
+
+        game.state.round = 4;
+        game.state.phase = Phase::WorkPhaseComplete;
+        game.state.current_player = None;
+        apply(&mut game, Command::Advance);
+        until(&mut game, |game| game.feeding_observation().is_some());
+        apply(
+            &mut game,
+            Command::ConvertCardBatch {
+                player: 0,
+                selections: [occupation, improvement]
+                    .into_iter()
+                    .map(|card| CardConversionSelection {
+                        card,
+                        recipe_index: 0,
+                        units: 1,
+                    })
+                    .collect(),
+            },
+        );
+        let key = extra_card_play_offer(&mut game, prefect);
+        apply(&mut game, Command::ChooseEffect { player: 1, key });
+        until(&mut game, |game| game.feeding_observation().is_some());
+        assert_eq!(game.state.players[1].inventory[&Good::Food], food + 2);
+
+        apply(&mut game, convert_occupation);
+        until(&mut game, |game| {
+            assert!(!game.timing_observation().is_some_and(|timing| {
+                timing
+                    .choices
+                    .iter()
+                    .any(|choice| choice.source_card == prefect)
+            }));
+            game.feeding_observation().is_some()
+        });
+        assert_eq!(game.state.players[1].inventory[&Good::Food], food + 2);
+    }
+
+    #[test]
     fn fr_mastermind_counts_printed_icons_for_each_successful_later_play() {
         let card = CardId::Mastermind;
         let mut game = fixture(
@@ -32414,15 +32658,11 @@ mod tests {
         activate(&mut game, 0, CardId::Well);
         assert_eq!(game.mastermind_bonus_icon_plays(0), 4);
         let stock = &game.state.players[0].inventory;
-        let other_points: i32 = [
-            CardId::Joinery,
-            CardId::Pottery,
-            CardId::Sawmill,
-            CardId::Well,
-        ]
-        .into_iter()
-        .map(|card| cards::score(card, stock).unwrap())
-        .sum();
+        let other_points: i32 = [CardId::Pottery, CardId::Sawmill, CardId::Well]
+            .into_iter()
+            .map(|card| cards::score(card, stock).unwrap())
+            .sum::<i32>()
+            + cards::card(CardId::Joinery).unwrap().printed_points;
         assert_eq!(
             game.calculate_outcome().scores[0].cards,
             i64::from(other_points + 4 - 2)
