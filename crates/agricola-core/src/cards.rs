@@ -1323,6 +1323,7 @@ pub enum AbilityEffect {
     RepeatWorkerAction,
     AdvanceActionStone,
     SettleActionAdvance,
+    RetainTravelingFoodForMaterials,
     LeaveGoodsOnActionSpace {
         left: Inventory,
         reward: Inventory,
@@ -3892,6 +3893,7 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
         CardId::RoughBaker => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::WildBoarHunt => (CardKind::MinorImprovement, Inventory::new(), 0, 1),
         CardId::ShepherdWithFlock => (CardKind::Occupation, Inventory::new(), 0, 0),
+        CardId::ChansonSinger => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::CafeSinger => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::RubenesqueWoman => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::NorthSeaFisherman => (CardKind::Occupation, Inventory::new(), 0, 0),
@@ -7586,6 +7588,19 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
                     other_player_food_fee: 0,
                 },
             });
+        }
+        CardId::ChansonSinger => {
+            let mut reward = ability(
+                Target::GoodsReceive,
+                Selector::OwnerActionSpaceAny {
+                    spaces: vec!["traveling_players", "p5_build_room_or_traveling_players"],
+                },
+                vec![],
+            );
+            reward.trigger.boundary = Boundary::Before;
+            reward.execution = Execution::Optional;
+            reward.effect = AbilityEffect::RetainTravelingFoodForMaterials;
+            d.abilities.push(reward);
         }
         CardId::CafeSinger => {
             for space in ["traveling_players", "p5_build_room_or_traveling_players"] {
@@ -14584,6 +14599,10 @@ pub enum Effect {
         can_pay: bool,
         can_return: bool,
     },
+    RetainReceiptGoods {
+        source: CardId,
+        options: Vec<GoodsExchange>,
+    },
     LeaveGoodsOnActionSpace {
         source: CardId,
         left: Inventory,
@@ -16293,6 +16312,7 @@ pub struct TriggerFacts<'a> {
     pub village_school_funds_ability: bool,
     pub from_accumulation_space: bool,
     pub accumulating_good: Option<Good>,
+    pub traveling_receipt_food: u32,
     pub can_pay_willow_wood: bool,
     pub owner_renovated_this_round: bool,
     pub actual_card_payment: Option<&'a Inventory>,
@@ -18138,6 +18158,30 @@ pub fn trigger_effect(
                     Inventory::new()
                 },
                 reward: goods(&[(Good::Stone, 1)]),
+            }
+        }
+        AbilityEffect::RetainTravelingFoodForMaterials => {
+            let materials = [
+                (Good::Wood, 1),
+                (Good::Clay, 1),
+                (Good::Reed, 1),
+                (Good::Stone, 1),
+            ];
+            let maximum = ctx
+                .card_facts
+                .traveling_receipt_food
+                .min(materials.len() as u32);
+            if maximum == 0 {
+                return Ok(None);
+            }
+            Effect::RetainReceiptGoods {
+                source: id,
+                options: (1..=maximum)
+                    .map(|food| GoodsExchange {
+                        input: goods(&[(Good::Food, food)]),
+                        output: goods(&materials[..food as usize]),
+                    })
+                    .collect(),
             }
         }
         AbilityEffect::LeaveGoodsOnActionSpace { left, reward } => {

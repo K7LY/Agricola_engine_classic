@@ -543,6 +543,9 @@ pub enum TimingEffect {
         good: Good,
         amount: u32,
     },
+    RetainReceiptGoods {
+        options: Vec<cards::GoodsExchange>,
+    },
     LeaveGoodsOnActionSpace {
         left: Inventory,
         reward: Inventory,
@@ -5816,6 +5819,11 @@ impl Game {
                     } else {
                         None
                     },
+                    traveling_receipt_food: if card == CardId::ChansonSinger {
+                        self.chanson_receipt_food(owner, &context.operation)
+                    } else {
+                        0
+                    },
                     can_pay_willow_wood: card == CardId::CutWillows
                         && context.target() == Some(Target::GoodsPay)
                         && self
@@ -6600,6 +6608,56 @@ impl Game {
             context.requested = context.taken.keys().copied().collect();
         }
         context
+    }
+
+    fn chanson_receipt_food(&self, player: usize, operation: &OperationRef) -> u32 {
+        self.state.pending.as_ref()
+            .filter(|pending| pending.player == player && pending.stage == Stage::GoodsReceiveBody
+                && matches!(pending.space.as_str(), "traveling_players" | "p5_build_room_or_traveling_players")
+                && operation.target == "goods-receive"
+                && operation.parent_event_id == Some(pending.action_event_id))
+            .and_then(|pending| pending.bundles.get(pending.receive_index).map(|bundle| (pending, bundle)))
+            .filter(|(pending, bundle)| {
+                bundle.base && bundle.receive_event_id == operation.event_id
+                    && matches!(&bundle.from, GoodsSource::ActionSpace { space } if *space == pending.space)
+            })
+            .and_then(|(_, bundle)| bundle.goods.get(&Good::Food).copied())
+            .unwrap_or(0)
+    }
+
+    fn retain_chanson_receipt_food(
+        &mut self,
+        player: usize,
+        operation: &OperationRef,
+        amount: u32,
+    ) -> Result<(), RuleError> {
+        if amount == 0 || amount > self.chanson_receipt_food(player, operation).min(4) {
+            return Err(invalid("Traveling Players receipt is no longer available"));
+        }
+        let pending = self
+            .state
+            .pending
+            .as_mut()
+            .expect("qualified original receipt");
+        let space = self
+            .state
+            .spaces
+            .iter_mut()
+            .find(|space| space.id == pending.space)
+            .ok_or_else(|| invalid("Traveling Players action space disappeared"))?;
+        let held = space
+            .accumulation
+            .get(&Good::Food)
+            .copied()
+            .unwrap_or(0)
+            .checked_add(amount)
+            .ok_or_else(|| invalid("Traveling Players stock overflow"))?;
+        farm_actions::pay_inventory(
+            &mut pending.bundles[pending.receive_index].goods,
+            &goods(&[(Good::Food, amount)]),
+        )?;
+        space.accumulation.insert(Good::Food, held);
+        Ok(())
     }
 
     fn record_take_retention(
@@ -8053,6 +8111,9 @@ impl Game {
                             .expect("applicable trade")
                             .into(),
                     },
+                    Effect::RetainReceiptGoods { options, .. } => {
+                        TimingEffect::RetainReceiptGoods { options }
+                    }
                     Effect::LeaveGoodsOnActionSpace { left, reward, .. } => {
                         TimingEffect::LeaveGoodsOnActionSpace { left, reward }
                     }
@@ -8479,6 +8540,7 @@ impl Game {
                                         village_school_funds_ability: false,
                                         from_accumulation_space: false,
                                         accumulating_good: None,
+                                        traveling_receipt_food: 0,
                                         can_pay_willow_wood: false,
                                         divertible_pile: self.divertible_pile(binding.owner(), binding.card()),
                                         disaster_dues_due: self.disaster_dues_due(binding.owner(), binding.card(), &frame.context),
@@ -10658,6 +10720,18 @@ impl Game {
             _ => None,
         };
         let action_advance = matches!(effect, Effect::AdvanceActionStone { .. });
+        let chanson_food = match (&effect, option) {
+            (
+                Effect::RetainReceiptGoods { options, .. },
+                Some(EffectOption::PayThenReceive { cost, goods }),
+            ) if options
+                .iter()
+                .any(|option| option.input == *cost && option.output == *goods) =>
+            {
+                cost.get(&Good::Food).copied()
+            }
+            _ => None,
+        };
         let claim_fishing = matches!(effect, Effect::ClaimFishingFood { .. });
         let animal_purchase = match (&effect, option) {
             (
@@ -11812,6 +11886,10 @@ impl Game {
                 }),
                 None,
             ),
+            (
+                Effect::RetainReceiptGoods { .. },
+                Some(EffectOption::PayThenReceive { goods, .. }),
+            ) if chanson_food.is_some() => (vec![(player, goods.clone())], None, None, None, None),
             (Effect::LeaveGoodsOnActionSpace { left, reward, .. }, None) => (
                 vec![],
                 None,
@@ -12139,6 +12217,9 @@ impl Game {
             .window
             .choose(key, &live, |candidate| applicable.contains(&candidate.key))
             .map_err(invalid)?;
+        if let Some(amount) = chanson_food {
+            self.retain_chanson_receipt_food(player, &trigger, amount)?;
+        }
         if matches!(
             child_effect,
             Some(TimingChildEffect::Retain { .. } | TimingChildEffect::DoubleActionFood { .. })
@@ -14398,7 +14479,8 @@ impl Game {
                         option: EffectOption::DiscardBegging { amount },
                     }));
                 }
-                TimingEffect::ChooseConversion { options } => {
+                TimingEffect::ChooseConversion { options }
+                | TimingEffect::RetainReceiptGoods { options } => {
                     actions.extend(options.iter().map(|option| Command::ChooseEffectOption {
                         player: timing.player,
                         key: choice.key,
@@ -28725,6 +28807,92 @@ mod tests {
                 (4, ReservationStatus::Cancelled),
             ]
         );
+    }
+
+    #[test]
+    fn fl_chanson_singer_changes_only_the_original_food_receipt() {
+        let card = CardId::ChansonSinger;
+        let space = "p5_build_room_or_traveling_players";
+        let mut game = fixture(0, [vec![card], vec![], vec![], vec![], vec![]]);
+        activate(&mut game, 0, card);
+        game.state.players[0].inventory.clear();
+        let index = game
+            .state
+            .spaces
+            .iter()
+            .position(|s| s.id == space)
+            .unwrap();
+        game.state.spaces[index].accumulation = goods(&[(Good::Food, 3)]);
+        apply(
+            &mut game,
+            Command::Place {
+                player: 0,
+                worker: 0,
+                space: space.into(),
+            },
+        );
+        until(&mut game, |game| {
+            game.legal_actions()
+                .contains(&Command::ChooseTravelingPlayers { player: 0 })
+        });
+        apply(&mut game, Command::ChooseTravelingPlayers { player: 0 });
+        let key = extra_card_play_offer(&mut game, card);
+        let timing = game.timing_observation().unwrap();
+        let operation = timing.operation;
+        assert_eq!(
+            (&*operation.target, timing.boundary),
+            ("goods-receive", Boundary::Before)
+        );
+        let options = game
+            .legal_actions()
+            .into_iter()
+            .filter(|command| {
+                matches!(command,
+                    Command::ChooseEffectOption { key: choice, .. } if *choice == key
+                )
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(options.len(), 3);
+        let materials = goods(&[(Good::Wood, 1), (Good::Clay, 1)]);
+        let choose = Command::ChooseEffectOption {
+            player: 0,
+            key,
+            option: EffectOption::PayThenReceive {
+                cost: goods(&[(Good::Food, 2)]),
+                goods: materials.clone(),
+            },
+        };
+        assert!(options.contains(&choose));
+        game = serde_json::from_str(&serde_json::to_string(&game).unwrap()).unwrap();
+        apply(&mut game, choose);
+        finish_retention_take(&mut game);
+        assert_eq!(
+            game.state.players[0].inventory,
+            goods(&[(Good::Food, 1), (Good::Wood, 1), (Good::Clay, 1)])
+        );
+        assert_eq!(
+            game.state.spaces[index].accumulation,
+            goods(&[(Good::Food, 2)])
+        );
+        assert!(game.state.trace.iter().any(|event| {
+            event.stage == Stage::GoodsTakeAfter
+                && event.space == space
+                && event
+                    .goods
+                    .iter()
+                    .any(|bundle| bundle.goods == goods(&[(Good::Food, 3)]))
+        }));
+        assert!(game.state.trace.iter().any(|event| {
+            event.stage == Stage::GoodsReceiveBody
+                && event.operation.as_ref() == Some(&operation)
+                && event
+                    .goods
+                    .iter()
+                    .any(|bundle| bundle.goods == goods(&[(Good::Food, 1)]))
+        }));
+        assert!(game.state.lifecycle_trace.iter().any(|event| matches!(&event.result,
+            Some(LifecycleResult::AbilityReceipt { source, from: GoodsSource::GeneralStock, goods: received, .. })
+                if source.card() == card && source.trigger_event_id == operation.event_id && *received == materials)));
     }
 
     #[test]
