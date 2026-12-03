@@ -1395,6 +1395,7 @@ pub enum AbilityEffect {
     PayUnusedCells,
     ArchiveHandCard,
     DiscardMinorForBuildingMaterial,
+    DiscardMinorsForFood,
     ExchangeMinorForOccupation,
     RepeatWorkerAction,
     AdvanceActionStone,
@@ -5114,7 +5115,8 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
         | CardId::DrawingGenius
         | CardId::PearPeeler
         | CardId::WoodGatherers
-        | CardId::LandscapeGardener => (CardKind::Occupation, Inventory::new(), 0, 0),
+        | CardId::LandscapeGardener
+        | CardId::MartialArtist => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::DoveHunter
         | CardId::HeadOfTheRevolution
         | CardId::ParquetSetter
@@ -8226,6 +8228,14 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
                 other_player_food_fee: 0,
             },
         }),
+        CardId::MartialArtist => {
+            let mut discard = ability(Target::Harvest, Selector::Owner, vec![]);
+            discard.trigger.boundary = Boundary::Start;
+            discard.execution = Execution::Optional;
+            discard.limit = Limit::OncePerFullHarvest;
+            discard.effect = AbilityEffect::DiscardMinorsForFood;
+            d.abilities.push(discard);
+        }
         CardId::MaterneJam => {
             let mut discard = ability(Target::Harvest, Selector::Owner, vec![]);
             discard.trigger.boundary = Boundary::Start;
@@ -16398,6 +16408,9 @@ pub enum Effect {
     DiscardMinorForBuildingMaterial {
         source: CardId,
     },
+    DiscardMinorsForFood {
+        source: CardId,
+    },
     ArchiveHandCard {
         source: CardId,
         hand_size: usize,
@@ -21253,6 +21266,12 @@ pub fn trigger_effect(
                 },
                 None => return Ok(None),
             }
+        }
+        AbilityEffect::DiscardMinorsForFood => {
+            if ctx.card_facts.full_harvest_event_id.is_none() {
+                return Ok(None);
+            }
+            Effect::DiscardMinorsForFood { source: id }
         }
         AbilityEffect::DiscardMinorForBuildingMaterial => {
             if ctx.card_facts.full_harvest_event_id.is_none() {

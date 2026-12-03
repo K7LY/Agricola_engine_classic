@@ -141,6 +141,10 @@ pub enum LifecycleResult {
         source: RuleSource,
         card: CardId,
     },
+    MinorFoodDiscard {
+        source: RuleSource,
+        count: u32,
+    },
     ArchivedHandCard {
         source: RuleSource,
     },
@@ -711,6 +715,9 @@ pub enum LifecycleSubject {
     MinorDiscard {
         source: RuleSource,
         card: CardId,
+    },
+    MinorFoodDiscard {
+        source: RuleSource,
     },
     HandArchive {
         source: RuleSource,
@@ -1580,6 +1587,11 @@ pub(crate) enum LifecycleEffect {
         player: usize,
         source: AbilityReceiptSource,
         choice: crate::rule_actions::MinorMaterialChoice,
+    },
+    DiscardMinorsForFood {
+        player: usize,
+        source: AbilityReceiptSource,
+        choice: crate::rule_actions::MinorFoodDiscard,
     },
     ArchiveHandCard {
         player: usize,
@@ -5046,6 +5058,18 @@ impl Game {
                     resource,
                     &step.event.operation,
                 )?);
+            }
+            LifecycleEffect::DiscardMinorsForFood {
+                player,
+                source,
+                choice,
+            } => {
+                let count =
+                    self.commit_minor_food_discard(player, &source, choice, &step.event.operation)?;
+                step.event.result = Some(LifecycleResult::MinorFoodDiscard {
+                    source: source.source,
+                    count,
+                });
             }
             LifecycleEffect::DiscardMinorForBuildingMaterial {
                 player,

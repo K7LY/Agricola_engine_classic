@@ -61,6 +61,9 @@ pub enum EffectOption {
     DiscardMinorForBuildingMaterial {
         choice: MinorMaterialChoice,
     },
+    DiscardMinorsForFood {
+        choice: MinorFoodDiscard,
+    },
     VillageSchoolDiscount {
         position: usize,
         resource: Good,
@@ -245,6 +248,9 @@ pub enum TimingEffect {
     },
     DiscardMinorForBuildingMaterial {
         choices: Vec<MinorMaterialChoice>,
+    },
+    DiscardMinorsForFood {
+        choices: Vec<MinorFoodDiscard>,
     },
     BuyMail {
         lot: MailLot,
@@ -726,6 +732,13 @@ pub(crate) struct TimingContext {
 pub struct MinorMaterialChoice {
     pub card: CardId,
     pub good: Good,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct MinorFoodDiscard {
+    pub first: CardId,
+    pub second: Option<CardId>,
 }
 
 struct EmptiedCropReceipt<'a> {
@@ -1505,6 +1518,9 @@ enum TimingChildEffect {
     },
     DiscardMinorForBuildingMaterial {
         choice: MinorMaterialChoice,
+    },
+    DiscardMinorsForFood {
+        choice: MinorFoodDiscard,
     },
     ArchiveHandCard {
         position: usize,
@@ -5634,6 +5650,78 @@ impl Game {
             .sum::<u64>() == 1
     }
 
+    fn minor_food_discard_choices(&self, player: usize) -> Vec<MinorFoodDiscard> {
+        if !self.state.card_table.may_discard_hand_cards(player) {
+            return vec![];
+        }
+        let room = u32::MAX
+            - self.state.players[player]
+                .inventory
+                .get(&Good::Food)
+                .copied()
+                .unwrap_or(0);
+        if room < 2 {
+            return vec![];
+        }
+        let minors: Vec<_> = self
+            .state
+            .card_table
+            .hand(player)
+            .expect("known player")
+            .iter()
+            .copied()
+            .filter(|&card| cards::metadata(card).kind == cards::CardKind::MinorImprovement)
+            .collect();
+        let mut choices = Vec::new();
+        for (index, &first) in minors.iter().enumerate() {
+            choices.push(MinorFoodDiscard {
+                first,
+                second: None,
+            });
+            if room >= 4 {
+                choices.extend(minors[index + 1..].iter().map(|&second| MinorFoodDiscard {
+                    first,
+                    second: Some(second),
+                }));
+            }
+        }
+        choices
+    }
+
+    pub(crate) fn commit_minor_food_discard(
+        &mut self,
+        player: usize,
+        source: &AbilityReceiptSource,
+        choice: MinorFoodDiscard,
+        operation: &OperationRef,
+    ) -> Result<u32, RuleError> {
+        if source.card() != CardId::MartialArtist
+            || !self.ability_payment_active(player, source)
+            || operation.parent_event_id != Some(source.trigger_event_id)
+            || !self.minor_food_discard_choices(player).contains(&choice)
+        {
+            return Err(invalid(
+                "minor improvements no longer available for Martial Artist",
+            ));
+        }
+        let mut amount = 0;
+        for card in [Some(choice.first), choice.second].into_iter().flatten() {
+            self.state
+                .card_table
+                .discard_from_hand(player, card)
+                .map_err(invalid)?;
+            amount += 1;
+        }
+        self.queue_card_receipts(
+            source.card(),
+            source.source.physical().activation_event_id,
+            operation.event_id,
+            vec![(player, goods(&[(Good::Food, 2 * amount)]))],
+            None,
+        )?;
+        Ok(amount)
+    }
+
     fn minor_material_choices(&self, player: usize) -> Vec<MinorMaterialChoice> {
         if !self.state.card_table.may_discard_hand_cards(player) {
             return vec![];
@@ -5838,6 +5926,11 @@ impl Game {
         between_actions: bool,
     ) -> Result<Option<Effect>, RuleError> {
         if card == CardId::Fiddler && !self.round_building_receipts(owner).is_empty() {
+            return Ok(None);
+        }
+        if (card == CardId::MartialArtist && self.minor_food_discard_choices(owner).is_empty())
+            || (card == CardId::MaterneJam && self.minor_material_choices(owner).is_empty())
+        {
             return Ok(None);
         }
         if card == CardId::SteamEngine
@@ -8788,6 +8881,9 @@ impl Game {
                             .min(workers.len()),
                         workers,
                     },
+                    Effect::DiscardMinorsForFood { .. } => TimingEffect::DiscardMinorsForFood {
+                        choices: self.minor_food_discard_choices(candidate.owner),
+                    },
                     Effect::DiscardMinorForBuildingMaterial { .. } => {
                         TimingEffect::DiscardMinorForBuildingMaterial {
                             choices: self.minor_material_choices(candidate.owner),
@@ -8871,6 +8967,7 @@ impl Game {
                         TimingEffect::ChooseGrantAction { .. }
                             | TimingEffect::ArchiveHandCard { .. }
                             | TimingEffect::DiscardMinorForBuildingMaterial { .. }
+                            | TimingEffect::DiscardMinorsForFood { .. }
                             | TimingEffect::ExchangeMinorForOccupation { .. }
                             | TimingEffect::AdditionalPersonPlacements { .. }
                             | TimingEffect::VillageSchoolDiscount { .. }
@@ -12567,6 +12664,16 @@ impl Game {
                 )
             }
             (
+                Effect::DiscardMinorsForFood { .. },
+                Some(EffectOption::DiscardMinorsForFood { choice }),
+            ) if self.minor_food_discard_choices(player).contains(choice) => (
+                vec![],
+                None,
+                None,
+                Some(TimingChildEffect::DiscardMinorsForFood { choice: *choice }),
+                None,
+            ),
+            (
                 Effect::DiscardMinorForBuildingMaterial { .. },
                 Some(EffectOption::DiscardMinorForBuildingMaterial { choice }),
             ) if self.minor_material_choices(player).contains(choice) => (
@@ -14234,9 +14341,8 @@ impl Game {
                             "conversion-goods-store"
                         }
                     }
-                    TimingChildEffect::DiscardMinorForBuildingMaterial { .. } => {
-                        "discard-hand-card"
-                    }
+                    TimingChildEffect::DiscardMinorForBuildingMaterial { .. }
+                    | TimingChildEffect::DiscardMinorsForFood { .. } => "discard-hand-card",
                     TimingChildEffect::ExchangeMinorForOccupation { .. } => {
                         "occupation-hand-exchange"
                     }
@@ -14725,6 +14831,17 @@ impl Game {
                     },
                     workers: workers.clone(),
                 },
+                TimingChildEffect::DiscardMinorsForFood { choice } => {
+                    LifecycleEffect::DiscardMinorsForFood {
+                        player,
+                        source: AbilityReceiptSource {
+                            key,
+                            source: binding.source,
+                            trigger_event_id: trigger.event_id,
+                        },
+                        choice: *choice,
+                    }
+                }
                 TimingChildEffect::DiscardMinorForBuildingMaterial { choice } => {
                     LifecycleEffect::DiscardMinorForBuildingMaterial {
                         player,
@@ -15261,6 +15378,11 @@ impl Game {
                                 trigger_event_id: trigger.event_id,
                             },
                             goods: goods(&[(Good::Food, workers.len() as u32)]),
+                        }
+                    }
+                    TimingChildEffect::DiscardMinorsForFood { .. } => {
+                        LifecycleSubject::MinorFoodDiscard {
+                            source: binding.source,
                         }
                     }
                     TimingChildEffect::DiscardMinorForBuildingMaterial { choice } => {
@@ -16094,6 +16216,13 @@ impl Game {
                             });
                         }
                     }
+                }
+                TimingEffect::DiscardMinorsForFood { choices } => {
+                    actions.extend(choices.iter().map(|&selected| Command::ChooseEffectOption {
+                        player: timing.player,
+                        key: choice.key,
+                        option: EffectOption::DiscardMinorsForFood { choice: selected },
+                    }));
                 }
                 TimingEffect::DiscardMinorForBuildingMaterial { choices } => {
                     actions.extend(choices.iter().map(|&discard| Command::ChooseEffectOption {
@@ -30655,6 +30784,70 @@ mod tests {
             !last_minor
                 .card_choices_for_card_at(0, "starting_player", broom)
                 .is_empty()
+        );
+    }
+
+    #[test]
+    fn fr_martial_artist_can_discard_two_minors_unless_lantern_wonder_protects_the_hand() {
+        let card = CardId::MartialArtist;
+        let lantern = CardId::LanternWonder;
+        let minor1 = CardId::CornSheaf;
+        let minor2 = CardId::Cart;
+        let mut game = fixture(
+            0,
+            [
+                vec![card, lantern, minor1, minor2],
+                vec![],
+                vec![],
+                vec![],
+                vec![],
+            ],
+        );
+        let mut protected = game.clone();
+        activate(&mut protected, 0, lantern);
+        let start_harvest = |game: &mut Game| {
+            activate(game, 0, card);
+            game.state.round = 4;
+            game.state.phase = Phase::WorkPhaseComplete;
+            game.state.current_player = None;
+            apply(game, Command::Advance);
+        };
+
+        start_harvest(&mut protected);
+        until(&mut protected, |game| {
+            assert!(!game.timing_observation().is_some_and(|timing| {
+                timing
+                    .choices
+                    .iter()
+                    .any(|choice| choice.source_card == card)
+            }));
+            game.feeding_observation().is_some()
+        });
+        assert_eq!(
+            protected.state.card_table.hand(0).unwrap(),
+            &BTreeSet::from([minor1, minor2])
+        );
+
+        let food = game.state.players[0].inventory[&Good::Food];
+        start_harvest(&mut game);
+        let key = extra_card_play_offer(&mut game, card);
+        let discard = Command::ChooseEffectOption {
+            player: 0,
+            key,
+            option: EffectOption::DiscardMinorsForFood {
+                choice: MinorFoodDiscard {
+                    first: minor1,
+                    second: Some(minor2),
+                },
+            },
+        };
+        assert!(game.legal_actions().contains(&discard));
+        apply(&mut game, discard);
+        until(&mut game, |game| game.feeding_observation().is_some());
+        assert_eq!(game.state.players[0].inventory[&Good::Food], food + 4);
+        assert_eq!(
+            game.state.card_table.hand(0).unwrap(),
+            &BTreeSet::from([lantern])
         );
     }
 
