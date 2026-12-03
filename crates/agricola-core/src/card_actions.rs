@@ -8990,7 +8990,7 @@ mod tests {
             g.state.round == 3 && g.state.phase == Phase::Work && g.state.lifecycle.is_empty()
         });
         assert_eq!(game.state.card_table.occupation_count(0).unwrap(), 2);
-        assert!(game.state.players[0].inventory.get(&Good::Food).is_none());
+        assert!(!game.state.players[0].inventory.contains_key(&Good::Food));
         assert!(game.worker_availability(0, 1).unwrap().is_available());
     }
 
@@ -9535,7 +9535,10 @@ mod tests {
             source: crate::PlowSource::Card { card },
             cells: center.to_vec(),
         };
-        assert_eq!(game.upgraded_plow_plans(0, "plow_field"), [plan.clone()]);
+        assert_eq!(
+            game.upgraded_plow_plans(0, "plow_field"),
+            std::slice::from_ref(&plan)
+        );
         assert!(game.upgraded_plow_plans(0, "plow_and_sow").is_empty());
         apply(
             &mut game,
