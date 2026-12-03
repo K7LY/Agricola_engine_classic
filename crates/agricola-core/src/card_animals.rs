@@ -551,6 +551,7 @@ impl Game {
             (
                 CardAnimalMovement::StoreGoods { good, amount },
                 cards::AbilityEffect::StoreSupplyGood { .. }
+                | cards::AbilityEffect::StoreConvertedCrop { .. }
                 | cards::AbilityEffect::StoreFishingFood
                 | cards::AbilityEffect::StoreReedForAnimalFood,
             ) => {

@@ -814,7 +814,7 @@ impl<'a> MixedHousingSearch<'a> {
         let mut choices = Vec::new();
         for mask in 0u8..8 {
             let active = mask.count_ones();
-            if !pen.permits_species_count(active) {
+            if !pen.permits_species_mask(mask) {
                 continue;
             }
             let mut next = reserved;
@@ -826,7 +826,8 @@ impl<'a> MixedHousingSearch<'a> {
                 if mask & (1 << species) == 0 {
                     continue;
                 }
-                let cap = self.ceilings[index][species];
+                let cap =
+                    self.ceilings[index][species].min(pen.species_capacity_in_mask(mask, species));
                 if cap == 0 || next[species] >= self.owned[species] {
                     possible = false;
                     break;
@@ -983,7 +984,9 @@ impl<'a> MixedHousingSearch<'a> {
                     continue;
                 }
                 let node = flow.node();
-                let capacity = self.ceilings[i][species] - 1;
+                let capacity = self.ceilings[i][species]
+                    .min(pen.species_capacity_in_mask(masks[i], species))
+                    - 1;
                 let group = pen
                     .shared_species_capacity()
                     .filter(|limit| ANIMALS[species] == limit.animal)

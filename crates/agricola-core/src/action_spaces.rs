@@ -1239,6 +1239,20 @@ impl crate::Game {
         Ok(())
     }
 
+    pub(crate) fn hay_rake_access(
+        &self,
+        player: usize,
+        space: &str,
+    ) -> Option<crate::stored_goods::PlacementPermission> {
+        if space != "plow_field" {
+            return None;
+        }
+        self.state
+            .card_table
+            .rule_source(player, CardId::HayRake)
+            .map(crate::stored_goods::PlacementPermission::SourceAccess)
+    }
+
     pub(crate) fn placement_permission(
         &self,
         player: usize,
@@ -1474,6 +1488,13 @@ impl crate::Game {
                     payment_event_id: None,
                 },
             );
+        if !occupants.is_empty()
+            && self.state.phase == crate::Phase::Work
+            && let Some(permission) = self.hay_rake_access(player, space)
+            && self.current_round_placements(player).take(3).count() == 2
+        {
+            return Ok(Some(permission));
+        }
         if !occupants.is_empty()
             && family_member(worker)
             && Self::cowboy_animal(space).is_some()

@@ -2,7 +2,7 @@
 //!
 //! This is deliberately not a complete Agricola engine. Unsupported action
 //! branches remain visible and reject execution. The trace exposes extension
-//! points. Ten majors and 909 handcards execute through explicit effects;
+//! points. Ten majors and 954 handcards execute through explicit effects;
 //! the remaining physical cards are dealt but reject unsupported play.
 
 use serde::{Deserialize, Serialize};
@@ -19,6 +19,7 @@ pub use raspberries::{IslandsFood, RaspberryPatch};
 mod animal_actions;
 mod animal_purchases;
 pub mod auctions;
+mod badger;
 mod baking;
 mod begging;
 mod begging_letter;
@@ -287,6 +288,10 @@ pub enum ImmediateCardOption {
     FishPondSite { cell: farm::CellId },
     Cosmography { markers: farm::CosmographyMarkers },
     ReturnEmptyField { cell: farm::CellId },
+    ParkCemeteryStone { take: bool },
+    WinterDeadwood { keep: bool },
+    MarkActionSpace { space: String },
+    DistributeVisitorFood { space: String },
     BackDoorFamily { worker: WorkerRef },
     CarriageBoardPlacement { worker: WorkerRef, space: String },
     CarriageCardPlacement { worker: WorkerRef, card: CardId },
@@ -2066,6 +2071,8 @@ struct State {
     #[serde(skip_serializing_if = "Vec::is_empty")]
     returnee_grain: Vec<returnee::ReturneeGrain>,
 
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    ground_pickaxe_wood: Vec<ploughs::PickaxeSlot>,
     pending: Option<Pending>,
     trace: Vec<TraceEntry>,
     private_round_view: Option<future_rounds::PrivateRoundView>,
@@ -2108,6 +2115,7 @@ struct StateWire {
     virtuous_hero_fences: BTreeMap<usize, BTreeSet<usize>>,
     #[serde(default)]
     returnee_grain: Vec<returnee::ReturneeGrain>,
+    ground_pickaxe_wood: Vec<ploughs::PickaxeSlot>,
     pending: Option<Pending>,
     trace: Vec<TraceEntry>,
     private_round_view: Option<future_rounds::PrivateRoundView>,
@@ -2150,6 +2158,7 @@ impl From<StateWire> for State {
             next_visitor_food: wire.next_visitor_food,
             returnee_grain: wire.returnee_grain,
             virtuous_hero_fences: wire.virtuous_hero_fences,
+            ground_pickaxe_wood: wire.ground_pickaxe_wood,
             pending: wire.pending,
             trace: wire.trace,
             private_round_view: wire.private_round_view,
@@ -2232,6 +2241,8 @@ pub struct Observation {
     pub governor: Option<governor::GovernorObservation>,
     pub private_rounds: Option<future_rounds::PrivateRoundObservation>,
     pub future_round_order: Option<future_rounds::FutureRoundOrderObservation>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub ground_pickaxe_wood: Vec<ploughs::PickaxeSlot>,
     pub immediate_card_choice: Option<ImmediateCardChoiceObservation>,
     pub auction: Option<auctions::AuctionObservation>,
     pub immediate_remodel: Option<remodeling::RemodelObservation>,
@@ -2435,6 +2446,7 @@ impl Game {
                 next_visitor_food: BTreeMap::new(),
                 returnee_grain: Vec::new(),
                 virtuous_hero_fences: BTreeMap::new(),
+                ground_pickaxe_wood: Vec::new(),
                 pending: None,
                 trace: Vec::new(),
                 private_round_view: None,
@@ -3537,10 +3549,13 @@ impl Game {
                 self.point_chisel_arrow(&pending)?;
                 pending.action_use.round_stock_matches =
                     self.action_round_stock_matches(pending.player, &pending.space);
+                self.queue_badger_food(&pending)?;
                 self.queue_next_visitor_food(&pending)?;
                 self.queue_returnee_grain_receipt(&pending)?;
+                self.queue_pickaxe_wood(&pending)?;
                 self.queue_action_space_fee(&mut pending)?;
                 self.queue_marked_action_choice(&pending)?;
+                self.queue_park_cemetery_visit(&pending)?;
                 if self.prepare_draisine_take(&mut pending)? {
                     Stage::GoodsTakeBefore
                 } else if Self::family_space(&pending.space)
@@ -3730,10 +3745,10 @@ impl Game {
             }
             Stage::GoodsTakeSettlement => {
                 self.queue_action_food_fees(&mut pending)?;
-                if pending.space == "starting_player" {
-                    Stage::ActionUseBody
-                } else {
-                    Stage::ActionUseAfter
+                match pending.space.as_str() {
+                    "starting_player" => Stage::ActionUseBody,
+                    "plow_field" => Stage::ActionChoice,
+                    _ => Stage::ActionUseAfter,
                 }
             }
             Stage::GoodsReceiveBefore => Stage::GoodsReceiveBody,
@@ -4036,6 +4051,7 @@ impl Game {
             governor: self.governor_observation(viewer),
             private_rounds: self.private_round_observation(viewer),
             future_round_order: self.future_round_order_observation(),
+            ground_pickaxe_wood: self.state.ground_pickaxe_wood.clone(),
             immediate_card_choice: self.immediate_card_choice_for(viewer),
             auction: self.auction_observation(viewer),
             immediate_remodel: self.immediate_remodel_observation(),
@@ -4236,6 +4252,11 @@ impl Game {
                     || pending.space == "p5_occupation_or_family_growth"
                 {
                     let mut choices = self.card_choices(pending.player);
+                    if choices.is_empty() && self.sunday_lessons_may_finish(pending) {
+                        choices.push(Command::FinishAction {
+                            player: pending.player,
+                        });
+                    }
                     if pending.space == "p5_occupation_or_family_growth"
                         && self.can_grow_family_with_person(
                             pending.player,

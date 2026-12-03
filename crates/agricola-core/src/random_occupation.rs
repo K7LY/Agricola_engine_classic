@@ -68,6 +68,7 @@ impl Game {
                         allow_occupation: true,
                         ..
                     } => Some(*occupation_food_cost),
+                    cards::GrantedAction::SundaySchoolLessons { .. } => Some(0),
                     // PlayHandCard is a named-card instruction, not a choice of occupation.
                     _ => None,
                 }

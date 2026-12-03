@@ -1788,6 +1788,59 @@ impl crate::Game {
         (amount > 0).then(|| (stacks.clone(), amount))
     }
 
+    fn bathroom_sown_stacks(
+        &self,
+        player: usize,
+        operation: &crate::OperationRef,
+    ) -> Vec<CropStackRef> {
+        let Some(sow) = self.actual_sow_result(player, operation) else {
+            return vec![];
+        };
+        let Some(source) = self.state.card_table.rule_source(player, CardId::Bathroom) else {
+            return vec![];
+        };
+        let Some(stock) = self.stored_materials(source) else {
+            return vec![];
+        };
+        let used_sites: BTreeSet<_> = self
+            .state
+            .lifecycle_trace
+            .iter()
+            .filter_map(|event| {
+                if event.boundary.is_some() || event.actor != Some(player) {
+                    return None;
+                }
+                match event.result.as_ref()? {
+                    crate::LifecycleResult::CropPlacement {
+                        source: actual,
+                        stacks,
+                        ..
+                    } if actual.source == source
+                        && actual.trigger_event_id == operation.event_id =>
+                    {
+                        stacks
+                            .first()
+                            .and_then(|&stack| self.crop_site(player, stack))
+                    }
+                    _ => None,
+                }
+            })
+            .collect();
+        sow.stacks
+            .iter()
+            .copied()
+            .filter(|&stack| {
+                !matches!(stack, CropStackRef::Card { card, .. } if !is_card_field(card))
+                    && self
+                        .crop_good(player, stack)
+                        .is_ok_and(|good| stock.get(&good).copied().unwrap_or(0) > 0)
+                    && self
+                        .crop_site(player, stack)
+                        .is_some_and(|site| !used_sites.contains(&site))
+            })
+            .collect()
+    }
+
     pub(crate) fn crop_bonus_choices(
         &self,
         player: usize,
@@ -1795,6 +1848,9 @@ impl crate::Game {
         rule: crate::cards::CropBonusRule,
     ) -> Option<(Vec<CropStackRef>, usize)> {
         let (stacks, maximum) = match rule {
+            crate::cards::CropBonusRule::Bathroom => {
+                (self.bathroom_sown_stacks(player, operation), 1)
+            }
             crate::cards::CropBonusRule::NewlySown => {
                 (self.actual_sow_result(player, operation)?.stacks.clone(), 1)
             }
@@ -1818,10 +1874,12 @@ impl crate::Game {
     pub(crate) fn planted_crop_bonus(
         &self,
         player: usize,
+        card: CardId,
         crops: &[Crop],
         amount: u32,
     ) -> Option<(Vec<CropStackRef>, u32)> {
         let actor = &self.state.players[player];
+        let mut watered = std::collections::BTreeSet::new();
         let stacks: Vec<_> = self
             .harvest_sources(player)
             .into_iter()
@@ -1844,7 +1902,12 @@ impl crate::Game {
                         (current.crop, current.count)
                     }
                 };
-                count > 0 && crops.contains(&crop)
+                count > 0
+                    && crops.contains(&crop)
+                    && (card != CardId::WateringCan
+                        || self
+                            .crop_site(player, *reference)
+                            .is_some_and(|site| watered.insert((site, crop))))
             })
             .collect();
         (!stacks.is_empty() && amount > 0).then_some((stacks, amount))
@@ -1864,6 +1927,33 @@ impl crate::Game {
             return Err(crate::RuleError::InvalidDecision(
                 "stale crop placement ability source".into(),
             ));
+        }
+        if source.card() == CardId::Bathroom {
+            let [crop] = stacks.as_slice() else {
+                return Err(crate::RuleError::InvalidDecision(
+                    "Bathroom adds one crop to one field".into(),
+                ));
+            };
+            let eligible = self
+                .in_flight_ability_operation(&source)
+                .is_some_and(|trigger| self.bathroom_sown_stacks(player, trigger).contains(crop));
+            if amount != 1 || source.source.user() != player || !eligible {
+                return Err(crate::RuleError::InvalidDecision(
+                    "Bathroom sowing choice changed".into(),
+                ));
+            }
+            let good = self.crop_good(player, *crop)?;
+            let holding = &mut self
+                .state
+                .card_animal_states
+                .iter_mut()
+                .find(|state| state.source == source.source)
+                .expect("qualified Bathroom stock")
+                .holding;
+            let crate::card_animals::CardAnimalHolding::StoredGoods { goods } = holding else {
+                unreachable!("qualified Bathroom stock");
+            };
+            crate::farm_actions::pay_inventory(goods, &crate::goods(&[(good, 1)]))?;
         }
         let before = self.state.players[player].farm.clone();
         let before_card_crops = self.state.players[player].card_crops.clone();
@@ -2187,7 +2277,9 @@ mod tests {
         else {
             panic!("Clapper places on existing stacks")
         };
-        let (stacks, actual) = game.planted_crop_bonus(0, crops, *amount).unwrap();
+        let (stacks, actual) = game
+            .planted_crop_bonus(0, CardId::Clapper, crops, *amount)
+            .unwrap();
         assert_eq!(stacks, vec![source]);
         assert_eq!(actual, 1);
         assert_eq!(game.crop_good(0, source).unwrap(), Good::Food);
@@ -2284,7 +2376,7 @@ mod tests {
                 }
             }
             let (stacks, amount) = placed
-                .planted_crop_bonus(0, &[Crop::Grain, Crop::Wood], 1)
+                .planted_crop_bonus(0, CardId::Clapper, &[Crop::Grain, Crop::Wood], 1)
                 .unwrap();
             assert_eq!(stacks.len(), 2 + usize::from(forester_slots + copse_slots));
             assert!(stacks.iter().all(|&stack| {
@@ -2319,15 +2411,15 @@ mod tests {
             ));
         }
         assert!(
-            game.planted_crop_bonus(1, &[Crop::Grain, Crop::Wood], 1)
+            game.planted_crop_bonus(1, CardId::Clapper, &[Crop::Grain, Crop::Wood], 1)
                 .is_none()
         );
         assert!(
-            game.planted_crop_bonus(0, &[Crop::Grain, Crop::Wood], 0)
+            game.planted_crop_bonus(0, CardId::Clapper, &[Crop::Grain, Crop::Wood], 0)
                 .is_none()
         );
         let (stacks, amount) = game
-            .planted_crop_bonus(0, &[Crop::Grain, Crop::Wood], 1)
+            .planted_crop_bonus(0, CardId::Clapper, &[Crop::Grain, Crop::Wood], 1)
             .unwrap();
         let snapshot = game.clone();
         let mut stale = source.clone();
@@ -2420,7 +2512,7 @@ mod tests {
             .unwrap();
         let source = crop_placement_source(&game);
         let (stacks, amount) = game
-            .planted_crop_bonus(0, &[Crop::Grain, Crop::Wood], 1)
+            .planted_crop_bonus(0, CardId::Clapper, &[Crop::Grain, Crop::Wood], 1)
             .unwrap();
         for replace_card in [false, true] {
             let mut replaced = game.clone();
@@ -2463,7 +2555,7 @@ mod tests {
             );
             assert_eq!(replaced, snapshot);
             let (current, _) = replaced
-                .planted_crop_bonus(0, &[Crop::Grain, Crop::Wood], 1)
+                .planted_crop_bonus(0, CardId::Clapper, &[Crop::Grain, Crop::Wood], 1)
                 .unwrap();
             assert_eq!(current.len(), 3);
             assert_ne!(current, stacks);
@@ -2511,7 +2603,7 @@ mod tests {
                     .unwrap();
             }
             let (stacks, amount) = overflow
-                .planted_crop_bonus(0, &[Crop::Grain, Crop::Wood], 1)
+                .planted_crop_bonus(0, CardId::Clapper, &[Crop::Grain, Crop::Wood], 1)
                 .unwrap();
             let snapshot = overflow.clone();
             assert!(
@@ -2547,7 +2639,7 @@ mod tests {
             )
             .unwrap();
         let (stacks, amount) = independent
-            .planted_crop_bonus(0, &[Crop::Grain, Crop::Wood], 1)
+            .planted_crop_bonus(0, CardId::Clapper, &[Crop::Grain, Crop::Wood], 1)
             .unwrap();
         independent
             .place_crop_bonus(0, source, stacks, amount)

@@ -1078,7 +1078,52 @@ impl CardId {
     pub const MemberOfCooperative: Self = Self(114024);
     pub const ShelterInTheField: Self = Self(113023);
     pub const WitchesDanceGround: Self = Self(115059);
-    pub const IMPLEMENTED: [Self; 919] = [
+    pub const AbandonedWillow: Self = Self(115001);
+    pub const Absinthe: Self = Self(115002);
+    pub const AppleGarden: Self = Self(115004);
+    pub const ArtistsGarden: Self = Self(115005);
+    pub const Badger: Self = Self(115006);
+    pub const Baguette: Self = Self(115007);
+    pub const BarberShop: Self = Self(115008);
+    pub const Bathroom: Self = Self(115009);
+    pub const Brickyard: Self = Self(115011);
+    pub const Camembert: Self = Self(115012);
+    pub const Chameleon: Self = Self(115013);
+    pub const Chocolade: Self = Self(115014);
+    pub const CoffeeBreak: Self = Self(115015);
+    pub const EncirclingWall: Self = Self(115018);
+    pub const EveningPrayer: Self = Self(115019);
+    pub const FiveRings: Self = Self(115020);
+    pub const FlatHill: Self = Self(115021);
+    pub const FullBottomedWig: Self = Self(115022);
+    pub const Goblet: Self = Self(115023);
+    pub const GoldenRose: Self = Self(115024);
+    pub const GrainMillOven: Self = Self(115025);
+    pub const Grotto: Self = Self(115026);
+    pub const Hammock: Self = Self(115028);
+    pub const HayRake: Self = Self(115029);
+    pub const Homework: Self = Self(115032);
+    pub const KidsCorner: Self = Self(115033);
+    pub const Lighthouse: Self = Self(115035);
+    pub const Sofa: Self = Self(115043);
+    pub const StoneHouseReconstruction: Self = Self(115045);
+    pub const TreesForTheCitizens: Self = Self(115052);
+    pub const GroundPickaxePlow: Self = Self(115027);
+    pub const WateringCan: Self = Self(115056);
+    pub const Heatwave: Self = Self(115031);
+    pub const March: Self = Self(115036);
+    pub const ThreshingMachinePlow: Self = Self(115050);
+    pub const StrawThatchedHut: Self = Self(115046);
+    pub const PeasantsBoutique: Self = Self(115041);
+    pub const RockPyramid: Self = Self(115042);
+    pub const ThePortLeHavre: Self = Self(115049);
+    pub const Timetable: Self = Self(115051);
+    pub const WoodSaw: Self = Self(115060);
+    pub const TuileriesGarden: Self = Self(115054);
+    pub const WinterDeadwood: Self = Self(115058);
+    pub const ParkCemetery: Self = Self(115040);
+    pub const SundaySchool: Self = Self(115047);
+    pub const IMPLEMENTED: [Self; 964] = [
         Self::WitchesDanceGround,
         Self::ShelterInTheField,
         Self::Footman,
@@ -1127,6 +1172,51 @@ impl CardId {
         Self::BakingPowder,
         Self::BielefeldCards,
         Self::SparrenCastle,
+        Self::SundaySchool,
+        Self::ParkCemetery,
+        Self::WinterDeadwood,
+        Self::TuileriesGarden,
+        Self::WoodSaw,
+        Self::Timetable,
+        Self::ThePortLeHavre,
+        Self::RockPyramid,
+        Self::PeasantsBoutique,
+        Self::StrawThatchedHut,
+        Self::ThreshingMachinePlow,
+        Self::March,
+        Self::Heatwave,
+        Self::WateringCan,
+        Self::GroundPickaxePlow,
+        Self::TreesForTheCitizens,
+        Self::StoneHouseReconstruction,
+        Self::Sofa,
+        Self::Lighthouse,
+        Self::KidsCorner,
+        Self::Homework,
+        Self::HayRake,
+        Self::Hammock,
+        Self::Grotto,
+        Self::GrainMillOven,
+        Self::GoldenRose,
+        Self::Goblet,
+        Self::FullBottomedWig,
+        Self::FlatHill,
+        Self::FiveRings,
+        Self::EveningPrayer,
+        Self::EncirclingWall,
+        Self::CoffeeBreak,
+        Self::Chocolade,
+        Self::Chameleon,
+        Self::Camembert,
+        Self::Brickyard,
+        Self::Bathroom,
+        Self::BarberShop,
+        Self::Baguette,
+        Self::Badger,
+        Self::ArtistsGarden,
+        Self::AppleGarden,
+        Self::Absinthe,
+        Self::AbandonedWillow,
         Self::MotherOfTwo,
         Self::GermanByChoice,
         Self::Tinkerer,
@@ -2096,7 +2186,7 @@ mod tests {
         assert_eq!(counts, [(53, 73), (43, 48), (43, 48)]);
         assert_eq!(Deck::ALL_ACTIVE.len(), 18);
         assert_eq!(all_metadata().len(), 1033);
-        assert_eq!(CardId::IMPLEMENTED.len(), 919);
+        assert_eq!(CardId::IMPLEMENTED.len(), 964);
         assert_eq!(CardId::MAJORS.len(), 10);
         assert_eq!(
             CardId::IMPLEMENTED
@@ -2177,9 +2267,9 @@ mod tests {
                 .iter()
                 .filter(|&&id| metadata(id).kind == CardKind::MinorImprovement)
                 .count(),
-            443
+            488
         );
-        assert_eq!(CardId::IMPLEMENTED.len() - CardId::MAJORS.len(), 909);
+        assert_eq!(CardId::IMPLEMENTED.len() - CardId::MAJORS.len(), 954);
         for id in CardId::MAJORS {
             assert_eq!(metadata(id).kind, CardKind::MajorImprovement);
         }

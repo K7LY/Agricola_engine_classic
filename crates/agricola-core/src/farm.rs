@@ -708,6 +708,7 @@ pub struct SharedAnimalCapacity {
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum AnimalCapacityConstraint {
     AtMostTwoSpecies,
+    SheepWithOneBoar,
     OneUnfencedStable {
         ordinary_capacities: [u32; 3],
     },
@@ -736,7 +737,9 @@ impl AnimalCapacityConstraint {
                 maximum,
             }),
             Self::DesignatedSheepCells { shared, .. } => shared,
-            Self::OneUnfencedStable { .. } | Self::AtMostTwoSpecies => None,
+            Self::OneUnfencedStable { .. } | Self::AtMostTwoSpecies | Self::SheepWithOneBoar => {
+                None
+            }
         }
     }
 }
@@ -749,7 +752,14 @@ pub struct AnimalCapacity {
     pub constraint: Option<AnimalCapacityConstraint>,
 }
 impl AnimalCapacity {
-    pub(crate) fn permits_species_count(&self, count: u32) -> bool {
+    pub(crate) fn permits_species_mask(&self, mask: u8) -> bool {
+        let count = mask.count_ones();
+        if self.constraint == Some(AnimalCapacityConstraint::SheepWithOneBoar)
+            && count > 1
+            && mask != 0b011
+        {
+            return false;
+        }
         match self.sharing {
             AnimalSharing::SingleSpecies => count <= 1,
             AnimalSharing::Mixed { shared_capacity } => {
@@ -757,6 +767,17 @@ impl AnimalCapacity {
                     && (self.constraint != Some(AnimalCapacityConstraint::AtMostTwoSpecies)
                         || count <= 2)
             }
+        }
+    }
+    pub(crate) fn species_capacity_in_mask(&self, mask: u8, species: usize) -> u32 {
+        let capacity = self.capacities[species];
+        if self.constraint == Some(AnimalCapacityConstraint::SheepWithOneBoar)
+            && mask == 0b011
+            && species == 1
+        {
+            capacity.min(1)
+        } else {
+            capacity
         }
     }
     pub fn uses_exclusive_capacity(&self, counts: [u32; 3]) -> bool {
@@ -814,7 +835,7 @@ impl AnimalCapacity {
         // Each nonempty species needs one shared slot before its bonus slots.
         // Fix its presence, then fill free slots and the remaining shared slots.
         for mask in 0u8..8 {
-            if !self.permits_species_count(mask.count_ones()) {
+            if !self.permits_species_mask(mask) {
                 continue;
             }
             let mut base = 0;
@@ -827,7 +848,7 @@ impl AnimalCapacity {
                     possible &= count == 0;
                     continue;
                 }
-                let capacity = u64::from(self.capacities[i]);
+                let capacity = u64::from(self.species_capacity_in_mask(mask, i));
                 let minimum = u64::from(count.max(1));
                 if shared == 0 || minimum > capacity {
                     possible = false;
@@ -849,14 +870,16 @@ impl AnimalCapacity {
     }
     /// A species bonus requires one ordinary shared place for that species.
     pub fn fits(&self, counts: [u32; 3]) -> bool {
-        if counts
+        let mask = counts
             .iter()
-            .zip(self.capacities)
-            .any(|(&count, capacity)| count > capacity)
+            .enumerate()
+            .fold(0, |mask, (i, &count)| mask | (u8::from(count > 0) << i));
+        if !self.permits_species_mask(mask)
+            || counts
+                .iter()
+                .enumerate()
+                .any(|(i, &count)| count > self.species_capacity_in_mask(mask, i))
         {
-            return false;
-        }
-        if !self.permits_species_count(counts.iter().filter(|&&n| n > 0).count() as u32) {
             return false;
         }
         match self.sharing {

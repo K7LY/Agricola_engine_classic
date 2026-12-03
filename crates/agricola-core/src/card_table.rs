@@ -8,7 +8,7 @@ use crate::cards::{
     PlayDisposition, PlayPlanContext, PlayQuote, ReservationResolution, ScheduleRepeat,
     ScheduledReceipt,
 };
-use crate::{Inventory, PLAYER_COUNT};
+use crate::{Good, Inventory, PLAYER_COUNT, goods};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
@@ -1369,6 +1369,9 @@ impl CardTable {
             }
             return self.validate_occupation_fee_discount(base);
         }
+        if let CostChoice::GoldenRose { base, .. } = choice {
+            return self.validate_occupation_fee_discount(base);
+        }
         if let CostChoice::OccupationFeeDiscount { source } = choice
             && (source.card() != CardId::TeacherOfNations || !self.rule_source_live(*source))
         {
@@ -1424,9 +1427,21 @@ impl CardTable {
         improvement_fee: u32,
     ) -> Result<PlayQuote, TableError> {
         let (base, budgets) = choice.into_occupation_food_budgets();
+        let (base, discount) = match base {
+            CostChoice::GoldenRose { maximum, base }
+                if maximum.get() <= 2
+                    && ctx.owned_cards.contains(&CardId::GoldenRose)
+                    && (cards::metadata(id).kind == cards::CardKind::Occupation
+                        || cards::is_minor_improvement_for(id, ctx.owned_cards, ctx.farm)) =>
+            {
+                (*base, maximum.get())
+            }
+            CostChoice::GoldenRose { .. } => return Err(CardError::InvalidCostChoice.into()),
+            base => (base, 0),
+        };
         let quote =
             Self::with_contextual_play_cost(cards::plan_play(id, ctx, base)?, contextual_cost)?;
-        let quote = if improvement_fee > 0 {
+        let mut quote = if improvement_fee > 0 {
             Self::with_contextual_play_cost(
                 quote,
                 &crate::goods(&[(crate::Good::Food, improvement_fee)]),
@@ -1434,6 +1449,14 @@ impl CardTable {
         } else {
             quote
         };
+        if discount > 0
+            && let Some(food) = quote.pay.get_mut(&Good::Food)
+        {
+            *food = food.saturating_sub(discount);
+            if *food == 0 {
+                quote.pay.remove(&Good::Food);
+            }
+        }
         if quote
             .return_cards
             .iter()
@@ -1837,6 +1860,7 @@ impl CardTable {
             cards::OnPlayFacts {
                 farm,
                 active_ploughs: self.active_plough_count(),
+                well_has_goblet: id == CardId::Well && owned_cards.contains(&CardId::Goblet),
                 uniquely_fewest_occupations: id == CardId::Apprenticeship && {
                     let owner_count = self.occupation_count(player)?
                         + u32::from(owned_cards.contains(&CardId::Academic));
@@ -1889,6 +1913,19 @@ impl CardTable {
             }
         }
         if definition.kind == CardKind::Occupation {
+            if next.owned[player].contains(&CardId::CoffeeBreak)
+                && let Some(activation) = next.activations.get(&CardId::CoffeeBreak)
+            {
+                for reservation in next.reservations.values_mut().filter(|reservation| {
+                    reservation.owner == player
+                        && reservation.source == CardId::CoffeeBreak
+                        && reservation.source_activation_event_id == activation.event_id
+                        && reservation.round > round
+                        && reservation.status == ReservationStatus::Pending
+                }) {
+                    reservation.status = ReservationStatus::Cancelled;
+                }
+            }
             let discarded: Vec<_> = next.owned[player]
                 .iter()
                 .copied()
@@ -2082,6 +2119,10 @@ impl CardTable {
         resolution: &ReservationResolution,
     ) -> bool {
         match (source, resolution) {
+            (CardId::Absinthe, ReservationResolution::PlaceNextVisitorFood) => {
+                (played_round + 1..=(played_round + 5).min(14)).contains(&due)
+            }
+            (CardId::Absinthe, _) | (_, ReservationResolution::PlaceNextVisitorFood) => false,
             (CardId::StableDeliveryman, ReservationResolution::GrantAction { action }) => {
                 *action == cards::stable_delivery_action()
                     && cards::stable_delivery_rounds(played_round).any(|round| round == due)
@@ -2092,13 +2133,20 @@ impl CardTable {
                     && cards::sunrise_admirer_rounds(played_round).any(|round| round == due)
             }
             (CardId::SunriseAdmirer, _) => false,
+            (CardId::SundaySchool, ReservationResolution::GrantAction { action }) => {
+                *action == cards::GrantedAction::SundaySchoolLessons { remaining: 2 }
+                    && due == played_round + 1
+            }
+            (CardId::SundaySchool, _) => false,
             (CardId::ImpossibleCrate, ReservationResolution::GrantAction { action }) => {
                 *action == cards::GrantedAction::FenceAfterCrate && played_round + 3 == due
             }
             (CardId::ImpossibleCrate, _) => false,
             (_, ReservationResolution::GrantAction { action }) => !matches!(
                 action.base_action(),
-                cards::GrantedAction::StableDelivery { .. } | cards::GrantedAction::FenceAfterCrate
+                cards::GrantedAction::StableDelivery { .. }
+                    | cards::GrantedAction::FenceAfterCrate
+                    | cards::GrantedAction::SundaySchoolLessons { .. }
             ),
             _ => true,
         }
@@ -2184,6 +2232,9 @@ impl CardTable {
         for receipt in &receipts {
             check_round(receipt.round)?;
             let valid_payload = match &receipt.resolution {
+                ReservationResolution::PlaceNextVisitorFood => {
+                    receipt.goods == goods(&[(Good::Food, 1)])
+                }
                 ReservationResolution::Receive | ReservationResolution::Auction => {
                     !receipt.goods.is_empty()
                 }
@@ -2584,6 +2635,9 @@ impl CardTable {
                 || reservation.source_activation_event_id == 0
                 || reservation.source_schedule_ordinal == 0
                 || match &reservation.resolution {
+                    ReservationResolution::PlaceNextVisitorFood => {
+                        reservation.goods != goods(&[(Good::Food, 1)])
+                    }
                     ReservationResolution::Receive => {
                         reservation.goods.is_empty()
                             != (reservation.status == ReservationStatus::Redirected)

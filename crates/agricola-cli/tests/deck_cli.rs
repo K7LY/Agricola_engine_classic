@@ -59,7 +59,7 @@ impl Drop for GameFile {
 fn complete_catalog_has_the_exact_active_card_whitelist_without_touching_a_save() {
     let game = GameFile::empty();
     let defined = game.ok(&["catalog"]);
-    assert_eq!(defined.as_array().unwrap().len(), 919);
+    assert_eq!(defined.as_array().unwrap().len(), 964);
     let catalog = defined.as_array().unwrap();
     assert!(catalog.iter().all(|card| card.get("name").is_none()));
     for id in ["101081", "101125", "101132"] {
@@ -398,7 +398,7 @@ fn complete_catalog_has_the_exact_active_card_whitelist_without_touching_a_save(
     );
     for (kind, count) in [
         ("occupation", 466),
-        ("minor_improvement", 443),
+        ("minor_improvement", 488),
         ("major_improvement", 10),
     ] {
         assert_eq!(
@@ -1804,7 +1804,7 @@ fn complete_catalog_has_the_exact_active_card_whitelist_without_touching_a_save(
             .iter()
             .filter(|card| card["kind"] != "major_improvement")
             .count(),
-        909
+        954
     );
     for (deck, count) in [
         ("e", 126),
@@ -1819,7 +1819,7 @@ fn complete_catalog_has_the_exact_active_card_whitelist_without_touching_a_save(
         ("wa", 60),
         ("bi", 24),
         ("p", 24),
-        ("fr", 26),
+        ("fr", 71),
     ] {
         assert_eq!(
             cards
@@ -1841,8 +1841,8 @@ fn complete_catalog_has_the_exact_active_card_whitelist_without_touching_a_save(
     assert!(!ids.contains("106001"));
     for (kind, count) in [
         ("major_improvement", 10),
-        ("minor_improvement", 500),
-        ("occupation", 523),
+        ("minor_improvement", 488),
+        ("occupation", 466),
     ] {
         assert_eq!(
             cards.iter().filter(|card| card["kind"] == kind).count(),
@@ -1980,7 +1980,10 @@ fn selected_decks_deal_unique_private_hands_and_survive_restart_and_replay() {
                 assert!(canonical.contains(&card["deck"].as_str().unwrap()));
                 *kinds.entry(card["kind"].as_str().unwrap()).or_insert(0) += 1;
             }
-            assert_eq!(kinds, [("minor_improvement", 7), ("occupation", 7)].into());
+            assert_eq!(
+                kinds,
+                [("minor_improvement", 488), ("occupation", 7)].into()
+            );
             let same = repeated.ok(&["--viewer", &viewer, "show"]);
             assert_eq!(same["cards"]["hand"], observation["cards"]["hand"]);
             assert_eq!(same["spaces"], observation["spaces"]);

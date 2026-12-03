@@ -93,7 +93,7 @@ pub(crate) fn ledger_card_stock_good(card: CardId) -> Option<Good> {
         CardId::StoneBank | CardId::DiamondTradingPost => Some(Good::Stone),
         CardId::GrainSilo => Some(Good::Grain),
         CardId::BeanBasket => Some(Good::Vegetable),
-        CardId::Golem => Some(Good::Clay),
+        CardId::Brickyard | CardId::Golem => Some(Good::Clay),
         CardId::PineForest | CardId::CutWillows | CardId::JeneverDistillery => Some(Good::Wood),
         _ => None,
     }

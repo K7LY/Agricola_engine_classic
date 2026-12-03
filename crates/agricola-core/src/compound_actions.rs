@@ -435,6 +435,7 @@ impl Game {
         }
         let may_finish_grant = self.state.pending.as_ref().is_some_and(|pending| {
             self.immediate_granted_action_may_finish(pending)
+                || self.sunday_lessons_may_finish(pending)
                 || matches!(
                     pending
                         .granted_action
