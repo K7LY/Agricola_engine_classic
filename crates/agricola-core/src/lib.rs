@@ -42,6 +42,7 @@ mod occupation_replacement;
 mod offspring;
 mod opportunist;
 mod personal_returns;
+mod poorhouse;
 pub use personal_returns::PersonalReturnDomain;
 mod played_worker_returns;
 mod random_occupation;

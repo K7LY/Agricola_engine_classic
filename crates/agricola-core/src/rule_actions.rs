@@ -143,6 +143,9 @@ pub enum EffectOption {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum TimingEffect {
+    PoorhouseDraw {
+        recipients: Vec<usize>,
+    },
     BuyMail {
         lot: MailLot,
     },
@@ -1158,6 +1161,7 @@ impl HandBinding {
 }
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum TimingChildEffect {
+    PoorhouseDraw,
     BuyMail {
         lot: MailLot,
     },
@@ -6667,6 +6671,9 @@ impl Game {
                     Effect::FarmCardAction { action, .. } => TimingEffect::FarmCardMovements {
                         movements: self.farm_card_movements(candidate.owner, action),
                     },
+                    Effect::PoorhouseDraw => TimingEffect::PoorhouseDraw {
+                        recipients: self.poorhouse_recipients(candidate.owner),
+                    },
                     Effect::DrawAnimals { .. } => TimingEffect::DrawAnimals,
                     Effect::BuyActionResource {
                         good,
@@ -8555,6 +8562,13 @@ impl Game {
                     None,
                 )
             }
+            (Effect::PoorhouseDraw, None) => (
+                vec![],
+                None,
+                None,
+                Some(TimingChildEffect::PoorhouseDraw),
+                None,
+            ),
             (Effect::DrawAnimals { .. }, None) => (
                 vec![],
                 None,
@@ -10210,7 +10224,14 @@ impl Game {
                     TimingChildEffect::FarmCardMovement { movement } => movement.target(),
                     TimingChildEffect::ReturnPriceMarker { .. } => "card-price-marker-return",
                     TimingChildEffect::ClaimActionSpace { .. } => "action-space-claim",
-                    TimingChildEffect::DrawAnimals => "card-random-draw",
+                    TimingChildEffect::PoorhouseDraw
+                        if self.poorhouse_recipients(player).len() == 1 =>
+                    {
+                        "poorhouse-selection"
+                    }
+                    TimingChildEffect::PoorhouseDraw | TimingChildEffect::DrawAnimals => {
+                        "card-random-draw"
+                    }
                     TimingChildEffect::CollectGrowthFood { .. } => "goods-receive",
                     TimingChildEffect::TakeFirstWorkTurn { .. } => "goods-transfer",
                     TimingChildEffect::RevealFutureRounds => "round-cards-request",
@@ -10489,6 +10510,13 @@ impl Game {
                         remaining: *remaining,
                     }
                 }
+                TimingChildEffect::PoorhouseDraw => LifecycleEffect::PoorhouseDraw {
+                    source: AbilityReceiptSource {
+                        key,
+                        source: binding.source,
+                        trigger_event_id: trigger.event_id,
+                    },
+                },
                 TimingChildEffect::DrawAnimals => LifecycleEffect::DrawAnimals {
                     player,
                     source: AbilityReceiptSource {
@@ -10875,6 +10903,9 @@ impl Game {
                             movement: movement.clone(),
                         }
                     }
+                    TimingChildEffect::PoorhouseDraw => LifecycleSubject::PoorhouseDraw {
+                        source: binding.source,
+                    },
                     TimingChildEffect::DrawAnimals => LifecycleSubject::AnimalDraw {
                         source: AbilityReceiptSource {
                             key,
@@ -11453,10 +11484,12 @@ impl Game {
                         },
                     }))
                 }
-                TimingEffect::DrawAnimals => actions.push(Command::ChooseEffect {
-                    player: timing.player,
-                    key: choice.key,
-                }),
+                TimingEffect::PoorhouseDraw { .. } | TimingEffect::DrawAnimals => {
+                    actions.push(Command::ChooseEffect {
+                        player: timing.player,
+                        key: choice.key,
+                    })
+                }
                 TimingEffect::BuyActionResource {
                     good,
                     food_per_good,
@@ -23010,6 +23043,51 @@ mod tests {
                 .iter()
                 .all(|event| !matches!(event.result, Some(LifecycleResult::FamilyGrowth { .. })))
         );
+    }
+
+    #[test]
+    fn poorhouse_pays_the_owner_among_the_poorest_or_draws_among_other_tied_players() {
+        let card = CardId::Poorhouse;
+        let mut fixture = fixture(0, [vec![card], vec![], vec![], vec![], vec![]]);
+        activate(&mut fixture, 0, card);
+        for owner_tied in [true, false] {
+            let mut game = fixture.clone();
+            let before = [if owner_tied { 1 } else { 4 }, 1, 4, 1, 4];
+            for (player, food) in before.into_iter().enumerate() {
+                game.state.players[player].inventory = goods(&[(Good::Food, food)]);
+            }
+            let mut random = game.state.card_random;
+            let expected = if owner_tied {
+                0
+            } else {
+                [1, 3][random.draw_indices(2, 1).unwrap()[0] as usize]
+            };
+            enter_round_start(&mut game, 3);
+            let timing = game.timing_observation().unwrap();
+            let TimingEffect::PoorhouseDraw { recipients } = &timing.choices[0].effect else {
+                panic!("one recipient should be chosen by the Poorhouse effect");
+            };
+            assert_eq!(
+                recipients.as_slice(),
+                if owner_tied { &[0][..] } else { &[1, 3][..] }
+            );
+            apply(
+                &mut game,
+                Command::ChooseEffect {
+                    player: 0,
+                    key: timing.choices[0].key,
+                },
+            );
+            game = serde_json::from_value(serde_json::to_value(&game).unwrap()).unwrap();
+            until(&mut game, |game| game.state.lifecycle.is_empty());
+            for (player, food) in before.into_iter().enumerate() {
+                assert_eq!(
+                    game.state.players[player].inventory[&Good::Food],
+                    food + u32::from(player == expected)
+                );
+            }
+            assert_eq!(game.state.card_random, random);
+        }
     }
 
     #[test]

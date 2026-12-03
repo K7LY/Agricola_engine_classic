@@ -1071,6 +1071,7 @@ pub enum AbilityEffect {
     CopyRenovation,
     ChooseZeroStockReward,
     StockpileRoundGoods,
+    PoorhouseDraw,
     ChooseMissingBuildingResources,
     TakeMatchedAccumulation {
         minimum_round: u8,
@@ -4137,6 +4138,12 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
         CardId::Heiress => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::Chef => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::WoodenGable => (CardKind::MinorImprovement, goods(&[(Wood, 2)]), 0, 0),
+        CardId::Poorhouse => (
+            CardKind::MinorImprovement,
+            goods(&[(Wood, 1), (Clay, 1)]),
+            0,
+            1,
+        ),
         CardId::Stockpile => (CardKind::MinorImprovement, goods(&[(Wood, 5)]), 0, 1),
         CardId::EarlyGrain => (CardKind::MinorImprovement, Inventory::new(), 0, 0),
         CardId::Employer => (CardKind::Occupation, Inventory::new(), 0, 0),
@@ -9276,6 +9283,12 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
         }
         CardId::LateSleeper => d.modifiers.push(Modifier::ChooseRoundLatePlacement),
         CardId::LateBloomer => d.modifiers.push(Modifier::AdultFamilyGrowthBelowAllOthers),
+        CardId::Poorhouse => {
+            let mut receive = ability(Target::Round, Selector::Owner, vec![]);
+            receive.trigger.boundary = Boundary::Start;
+            receive.effect = AbilityEffect::PoorhouseDraw;
+            d.abilities.push(receive);
+        }
         CardId::Stockpile => {
             d.modifiers.push(Modifier::ReturnPersonalFood);
             let mut receive = ability(Target::Round, Selector::Owner, vec![]);
@@ -12453,6 +12466,7 @@ pub fn evaluate_end_score(
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Effect {
+    PoorhouseDraw,
     PlaceMail {
         source: CardId,
     },
@@ -16914,6 +16928,7 @@ pub fn trigger_effect(
                 options,
             }
         }
+        AbilityEffect::PoorhouseDraw => Effect::PoorhouseDraw,
         AbilityEffect::StockpileRoundGoods => {
             let food = ctx.owner_inventory.get(&Good::Food).copied().unwrap_or(0);
             let good = match food {

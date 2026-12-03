@@ -50,6 +50,11 @@ impl FamilyGrowthFact {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum LifecycleResult {
+    PoorhouseDraw {
+        source: AbilityReceiptSource,
+        recipient: usize,
+        random: bool,
+    },
     MailPurchase {
         lot: MailLot,
     },
@@ -512,6 +517,9 @@ pub enum LifecycleResult {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum LifecycleSubject {
+    PoorhouseDraw {
+        source: RuleSource,
+    },
     RenovationRemodel {
         source: AbilityReceiptSource,
         choice: crate::remodeling::RemodelChoice,
@@ -870,6 +878,9 @@ pub(crate) struct PastureReceiptPlacement {
 }
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) enum LifecycleEffect {
+    PoorhouseDraw {
+        source: AbilityReceiptSource,
+    },
     BuyMail {
         player: usize,
         source: AbilityReceiptSource,
@@ -3733,6 +3744,15 @@ impl Game {
                     after.event.result = Some(result.clone());
                 }
                 step.event.result = Some(result);
+            }
+            LifecycleEffect::PoorhouseDraw { source } => {
+                let (recipient, random) =
+                    self.poorhouse_draw(source.clone(), &step.event.operation)?;
+                step.event.result = Some(LifecycleResult::PoorhouseDraw {
+                    source,
+                    recipient,
+                    random,
+                });
             }
             LifecycleEffect::DrawAnimals { player, source } => {
                 let (drawn, kept) = self.draw_veterinarian(player, &source)?;
