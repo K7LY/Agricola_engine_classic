@@ -6027,6 +6027,9 @@ impl Game {
                     if !is_harvest_round(self.state.round) || skipped {
                         player.newborns.clear();
                     }
+                    if player.fruitcake_harvest == Some(self.state.round) {
+                        player.fruitcake_harvest = None;
+                    }
                     player
                         .guest_workers
                         .retain(|guest| guest.is_room_resident() || guest.round > self.state.round);

@@ -2,7 +2,7 @@
 //!
 //! This is deliberately not a complete Agricola engine. Unsupported action
 //! branches remain visible and reject execution. The trace exposes extension
-//! points. Ten majors and 664 handcards execute through explicit effects;
+//! points. Ten majors and 665 handcards execute through explicit effects;
 //! the remaining physical cards are dealt but reject unsupported play.
 
 use serde::{Deserialize, Serialize};
@@ -1353,6 +1353,8 @@ pub struct Player {
     pub farm: Farm,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub raspberries: Option<RaspberryPatch>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fruitcake_harvest: Option<u8>,
     #[serde(default)]
     pub card_crops: CardCropState,
     /// Board locations; successful card-placement bodies separately qualify placed families.
@@ -2099,6 +2101,7 @@ impl Game {
                 workers: vec![None; WORKERS_PER_PLAYER],
                 farm: Farm::new(),
                 raspberries: None,
+                fruitcake_harvest: None,
                 card_crops: CardCropState::default(),
                 newborns: BTreeSet::new(),
                 guest_workers: Vec::new(),
@@ -4044,6 +4047,14 @@ impl Game {
     pub fn validate(&self) -> Result<(), RuleError> {
         let legacy = rules_revision::is_legacy_revision(self.rules_revision.as_deref())?;
         for (player, actor) in self.state.players.iter().enumerate() {
+            if actor
+                .fruitcake_harvest
+                .is_some_and(|r| !rounds::is_harvest_round(r))
+            {
+                return Err(RuleError::InvalidSnapshot(
+                    "invalid Fruitcake harvest".into(),
+                ));
+            }
             if let Some(patch) = &actor.raspberries {
                 patch.validate(self, player)?;
             }

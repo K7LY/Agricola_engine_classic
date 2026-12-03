@@ -2820,6 +2820,14 @@ impl Game {
                             pending.action_event_id,
                             pending.action_cause(),
                         ),
+                        cards::Effect::DiscountNextFamilyFeeding => {
+                            let round = self.state.round;
+                            let started = self.state.lifecycle_trace.iter().rev()
+                                .take_while(|e| e.round==round)
+                                .any(|e| e.operation.target=="harvest" && e.boundary==Some(Boundary::Start));
+                            self.state.players[pending.player].fruitcake_harvest = (round..=14)
+                                .find(|&candidate| rounds::is_harvest_round(candidate) && (candidate!=round || !started));
+                        }
                         cards::Effect::PlaceBackDoorFamily => {
                             let options = self.back_door_people(pending.player).into_iter().map(|worker| ImmediateCardOption::BackDoorFamily {worker}).collect();
                             self.queue_immediate_card_choice(pending.player, CardId::BackDoor, source_activation_event_id, options, pending.action_event_id, pending.action_cause());
@@ -5245,6 +5253,39 @@ mod tests {
                 (14, goods(&[(Good::Food, 1)]))
             ]
         );
+    }
+
+    #[test]
+    fn epsilon_fruitcake_reduces_each_family_members_next_harvest_meal_once() {
+        let mut game = fixture();
+        let cake = CardId::Fruitcake;
+        game.state.card_table = CardTable::new([
+            vec![cake, CardId::Tutor, CardId::Woodcutter],
+            vec![],
+            vec![],
+            vec![],
+            vec![],
+        ])
+        .unwrap();
+        for card in [CardId::Tutor, CardId::Woodcutter] {
+            direct_play(&mut game, 0, card, CostChoice::Resources);
+        }
+        game.state.players[0].inventory.insert(Good::Grain, 1);
+        acquire_at(&mut game, "starting_player", cake, CostChoice::Resources);
+        game.state.players[0].workers.push(None);
+        game.state.players[0].newborns.insert(2);
+        enter_harvest(&mut game, 4);
+        let meals = |g: &Game| {
+            g.individual_feeding_requirements(0)
+                .into_iter()
+                .map(|m| m.food)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(meals(&game), [1, 1, 0]);
+        apply(&mut game, Command::Feed { player: 0, food: 0 });
+        run_until(&mut game, |g| g.state.players[0].newborns.is_empty());
+        enter_harvest(&mut game, 7);
+        assert_eq!(meals(&game), [2, 2, 2]);
     }
 
     #[test]

@@ -3916,6 +3916,7 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
         CardId::CattleMarket => (CardKind::MinorImprovement, goods(&[(Sheep, 1)]), 0, 0),
         CardId::GoosePond => (CardKind::MinorImprovement, Inventory::new(), 3, 1),
         CardId::ChickenCoop => (CardKind::MinorImprovement, Inventory::new(), 0, 1),
+        CardId::Fruitcake => (CardKind::MinorImprovement, goods(&[(Grain, 1)]), 2, 1),
         CardId::ClockworkMan => (CardKind::MinorImprovement, goods(&[(Stone, 1)]), 0, 1),
         CardId::Brazier => (
             CardKind::MinorImprovement,
@@ -4678,7 +4679,8 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
             a.effect = AbilityEffect::ClaimMinerStone;
             d.abilities.push(a);
         }
-        CardId::ClockworkMan
+        CardId::Fruitcake
+        | CardId::ClockworkMan
         | CardId::BackDoor
         | CardId::WildBreeding
         | CardId::Raspberries
@@ -12973,6 +12975,7 @@ pub enum Effect {
         cost: Inventory,
         options: Vec<Inventory>,
     },
+    DiscountNextFamilyFeeding,
     PlaceBackDoorFamily,
     PopulateWildAnimals,
     PlaceRaspberries {
@@ -13240,6 +13243,9 @@ pub fn on_play_with_facts(
     }
     if id == CardId::Nicholas {
         return Ok(vec![Effect::OffspringGifts { source: id }]);
+    }
+    if id == CardId::Fruitcake {
+        return Ok(vec![Effect::DiscountNextFamilyFeeding]);
     }
     if id == CardId::BackDoor {
         return Ok(vec![Effect::PlaceBackDoorFamily]);

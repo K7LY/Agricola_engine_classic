@@ -57,6 +57,12 @@ impl Game {
         let actor = &self.state.players[player];
         let modifiers = self.feeding_modifiers(player);
         let bible = modifiers.contains(&cards::Modifier::BibleFeedingDiscount);
+        let fruitcake = actor.fruitcake_harvest == Some(self.state.round)
+            && self
+                .state
+                .card_table
+                .rule_source(player, CardId::Fruitcake)
+                .is_some();
         let mut mature_index = 0;
         actor
             .people()
@@ -76,7 +82,10 @@ impl Game {
                 };
                 Some(IndividualFeedingRequirement {
                     worker,
-                    food: base - u32::from(bible && self.bible_worker_used(player, worker)),
+                    food: base.saturating_sub(
+                        u32::from(bible && self.bible_worker_used(player, worker))
+                            + u32::from(fruitcake && matches!(worker, WorkerRef::Family { .. })),
+                    ),
                 })
             })
             .collect()
