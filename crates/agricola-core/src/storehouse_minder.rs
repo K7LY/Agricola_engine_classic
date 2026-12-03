@@ -12,6 +12,7 @@ fn stock_card(operation: StorehouseOperation) -> CardId {
         StorehouseOperation::AccumulateWood
         | StorehouseOperation::AccumulateStone
         | StorehouseOperation::WithdrawForRenovation => CardId::SparrenCastle,
+        StorehouseOperation::PayCooperativeGrowth => CardId::MemberOfCooperative,
     }
 }
 
@@ -87,6 +88,13 @@ impl Game {
             _ => return vec![],
         };
         match operation {
+            StorehouseOperation::PayCooperativeGrowth => {
+                let cost = goods(&[(Good::Food, PLAYER_COUNT as u32)]);
+                return farm_actions::affordable(held, &cost)
+                    .then_some(cost)
+                    .into_iter()
+                    .collect();
+            }
             StorehouseOperation::WithdrawForRenovation => {
                 return self
                     .state
@@ -194,6 +202,9 @@ impl Game {
             StorehouseOperation::Withdraw | StorehouseOperation::WithdrawForRenovation => {
                 farm_actions::pay_inventory(&mut held, goods)?;
                 add_goods(personal, goods);
+            }
+            StorehouseOperation::PayCooperativeGrowth => {
+                farm_actions::pay_inventory(&mut held, goods)?;
             }
         }
         Ok(CardAnimalHolding::StoredGoods { goods: held })

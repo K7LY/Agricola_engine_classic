@@ -3164,6 +3164,7 @@ impl Game {
                             | cards::AbilityEffect::RedeemConvertedAnimals
                             | cards::AbilityEffect::StorehouseStock {
                                 operation: cards::StorehouseOperation::Withdraw
+                                    | cards::StorehouseOperation::PayCooperativeGrowth
                             }
                     )
                 });
@@ -9348,7 +9349,7 @@ impl Game {
                                             | cards::AbilityEffect::BuyPriceMarkerStock
                                             | cards::AbilityEffect::RedeemConvertedAnimals
                                             | cards::AbilityEffect::StorehouseStock {
-                                                operation: cards::StorehouseOperation::Withdraw
+                                                operation: cards::StorehouseOperation::Withdraw | cards::StorehouseOperation::PayCooperativeGrowth
                                             }
                                             | cards::AbilityEffect::RepayBegging { .. }
                                     )
@@ -28906,6 +28907,77 @@ mod tests {
                 _ => unreachable!("Carriage Trip placement"),
             }
         }
+    }
+
+    #[test]
+    fn bi_cooperative_food_funds_one_roomless_growth_from_ordinary_growth_space() {
+        let card = CardId::MemberOfCooperative;
+        let mut game = fixture(0, [vec![card], vec![], vec![], vec![], vec![]]);
+        activate(&mut game, 0, card);
+        game.state.round = 5;
+        game.state.players[0].inventory.clear();
+        let source = game.state.card_table.rule_source(0, card).unwrap();
+        let space = "p5_occupation_or_family_growth";
+        let stock = |game: &Game| {
+            game.state
+                .card_animal_states
+                .iter()
+                .find(|state| state.source == source)
+                .and_then(|state| match &state.holding {
+                    crate::card_animals::CardAnimalHolding::StoredGoods { goods } => {
+                        goods.get(&Good::Food).copied()
+                    }
+                    _ => None,
+                })
+                .unwrap_or(0)
+        };
+        let pay = |game: &Game| {
+            game.during_ability_choices().into_iter().find(|command| matches!(command,
+            Command::ChooseEffectOption { player: 0, option: EffectOption::MoveStorehouseGoods { goods: payment }, .. }
+                if payment == &goods(&[(Good::Food, 5)])
+        ))
+        };
+        for (index, foreign) in [1, 2, 3, 4, 1].into_iter().enumerate() {
+            assert!(pay(&game).is_none());
+            assert!(!game.can_grow_family(0, space));
+            let operation = game.operation("family-growth", None).unwrap();
+            let mut context = Game::during_context(foreign, operation, game.state.round);
+            context.boundary = Boundary::After;
+            context.family_growth = Some(FamilyGrowthFact {
+                reed_hut_admission: None,
+                before_count: 2,
+                after_count: 4,
+                newborn_workers: vec![2, 3],
+                origin: FamilyGrowthOrigin::ActionSpace,
+                requires_room: false,
+            });
+            game.enter_timing(context).unwrap();
+            let key = extra_card_play_offer(&mut game, card);
+            apply(&mut game, Command::ChooseEffect { player: 0, key });
+            finish_retention_take(&mut game);
+            assert_eq!(stock(&game), index as u32 + 1);
+        }
+        let payment = pay(&game).unwrap();
+        apply(&mut game, payment);
+        finish_retention_take(&mut game);
+        assert!(game.state.players[0].inventory.is_empty());
+        assert_eq!(stock(&game), 0);
+        assert!(game.can_grow_family(0, space));
+        apply(
+            &mut game,
+            Command::Place {
+                player: 0,
+                worker: 0,
+                space: space.into(),
+            },
+        );
+        let growth = Command::ChooseFamilyGrowth { player: 0 };
+        until(&mut game, |game| game.legal_actions().contains(&growth));
+        apply(&mut game, growth);
+        finish_retention_take(&mut game);
+        assert_eq!(game.state.players[0].family_count(), 3);
+        assert_eq!(game.source_uses(source.use_key()), 2);
+        assert!(!game.can_grow_family(0, space));
     }
 
     #[test]

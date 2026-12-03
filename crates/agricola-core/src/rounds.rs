@@ -2137,6 +2137,16 @@ impl Game {
         &self,
         player: usize,
     ) -> Option<crate::occupation_sources::RuleSource> {
+        self.state
+            .card_table
+            .rule_source(player, CardId::MemberOfCooperative)
+            .filter(|source| self.source_uses(source.use_key()) == 1)
+            .or_else(|| self.farm_steward_growth_source(player))
+    }
+    fn farm_steward_growth_source(
+        &self,
+        player: usize,
+    ) -> Option<crate::occupation_sources::RuleSource> {
         if self.state.players[player].farm.material() == crate::farm::HouseMaterial::Wood {
             return None;
         }
@@ -2621,10 +2631,14 @@ impl Game {
         if !legal {
             return Err(RuleError::NoLegalAction(pending.space.clone()));
         }
-        let source = if room_rule == cards::FamilyGrowthRoomRule::VacantRoomsOnly {
-            None
-        } else {
-            self.next_growth_without_room_source(pending.player)
+        let source = match room_rule {
+            cards::FamilyGrowthRoomRule::VacantRoomsOnly => None,
+            cards::FamilyGrowthRoomRule::Ordinary => {
+                self.next_growth_without_room_source(pending.player)
+            }
+            cards::FamilyGrowthRoomRule::WithoutRoom => {
+                self.farm_steward_growth_source(pending.player)
+            }
         };
         if let Some(source) = source {
             self.record_source_use(source.use_key(), Some(pending.work_turn_event_id))?;

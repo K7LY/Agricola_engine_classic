@@ -1104,6 +1104,7 @@ pub enum StorehouseOperation {
     AccumulateWood,
     AccumulateStone,
     WithdrawForRenovation,
+    PayCooperativeGrowth,
 }
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -3831,6 +3832,7 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
         CardId::ChiefEditor => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::ProtestSinger => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::SystemsTheorist => (CardKind::Occupation, Inventory::new(), 0, 0),
+        CardId::MemberOfCooperative => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::SchlachterChurch => (
             CardKind::MinorImprovement,
             goods(&[(Wood, 1), (Clay, 1), (Stone, 1)]),
@@ -11476,6 +11478,25 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
             d.modifiers.push(Modifier::EndScore {
                 rule: EndScoreRule::LargestAdjacentStableGroup,
             });
+        }
+        CardId::MemberOfCooperative => {
+            let mut store = ability(Target::FamilyGrowth, Selector::OtherPlayer, vec![]);
+            store.condition = Condition::FamilyGrowthAction;
+            store.execution = Execution::Optional;
+            store.effect = AbilityEffect::StoreSupplyGood {
+                good: Food,
+                amount: std::num::NonZeroU32::MIN,
+            };
+            d.abilities.push(store);
+
+            let mut pay = ability(Target::Game, Selector::Owner, vec![]);
+            pay.trigger.boundary = Boundary::During;
+            pay.execution = Execution::Optional;
+            pay.limit = Limit::OncePerSource;
+            pay.effect = AbilityEffect::StorehouseStock {
+                operation: StorehouseOperation::PayCooperativeGrowth,
+            };
+            d.abilities.push(pay);
         }
         CardId::Alm => {
             d.modifiers.push(Modifier::CardAnimalPen {
