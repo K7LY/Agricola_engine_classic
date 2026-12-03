@@ -26956,6 +26956,93 @@ mod tests {
     }
 
     #[test]
+    fn fl_educational_building_schedules_resources_for_each_eligible_persons_first_action() {
+        let card = CardId::EducationalBuilding;
+        let space = crate::action_spaces::EDUCATIONAL_BUILDING_SPACE;
+        let mut game = fixture(0, [vec![card], vec![], vec![], vec![], vec![]]);
+        game.state.round = 12;
+        game.state.players[0].workers.extend([None, None, None]);
+        game.state.players[1].workers.push(None);
+        apply(
+            &mut game,
+            Command::Place {
+                player: 0,
+                worker: 0,
+                space: "starting_player".into(),
+            },
+        );
+        extra_card_play_select(&mut game, card);
+        finish_retention_take(&mut game);
+        let visit = |player, worker| Command::Place {
+            player,
+            worker,
+            space: space.into(),
+        };
+        assert!(!game.legal_actions().contains(&visit(1, 2)));
+        game.state.current_player = Some(0);
+        let choices = game.legal_actions();
+        assert!(!choices.contains(&visit(0, 1)) && !choices.contains(&visit(0, 4)));
+        assert!(choices.contains(&visit(0, 2)) && choices.contains(&visit(0, 3)));
+        let mut ordinary = game.clone();
+        apply(
+            &mut ordinary,
+            Command::Place {
+                player: 0,
+                worker: 3,
+                space: "forest".into(),
+            },
+        );
+        finish_retention_take(&mut ordinary);
+        ordinary.state.players[0].workers[3] = None;
+        ordinary.state.current_player = Some(0);
+        assert!(!ordinary.legal_actions().contains(&visit(0, 3)));
+        apply(&mut game, visit(0, 2));
+        finish_retention_take(&mut game);
+        let scheduled = |g: &Game| {
+            g.state
+                .card_table
+                .reservations()
+                .filter(|r| r.source == card)
+                .map(|r| (r.round, r.goods.clone()))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            scheduled(&game),
+            [
+                (13, goods(&[(Good::Wood, 1)])),
+                (14, goods(&[(Good::Stone, 1)]))
+            ]
+        );
+        game.state.round = 13;
+        game.state.current_player = Some(0);
+        game.state.players[0].workers[2] = None;
+        assert!(!game.legal_actions().contains(&visit(0, 2)));
+        apply(&mut game, visit(0, 3));
+        finish_retention_take(&mut game);
+        assert_eq!(
+            scheduled(&game),
+            [
+                (13, goods(&[(Good::Wood, 1)])),
+                (14, goods(&[(Good::Stone, 1)])),
+                (14, goods(&[(Good::Wood, 1)]))
+            ]
+        );
+        enter_round_start(&mut game, 14);
+        let stock = game.state.players[0].inventory.clone();
+        extra_card_play_until(&mut game, |g| {
+            g.state.lifecycle.is_empty() && g.timing_observation().is_none()
+        });
+        assert_eq!(
+            game.state.players[0].inventory[&Good::Wood],
+            stock[&Good::Wood] + 1
+        );
+        assert_eq!(
+            game.state.players[0].inventory[&Good::Stone],
+            stock[&Good::Stone] + 1
+        );
+    }
+
+    #[test]
     fn fl_lantern_wonder_counts_the_live_hand_and_prevents_only_discards() {
         let lantern = CardId::LanternWonder;
         let broom = CardId::Broom;
