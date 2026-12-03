@@ -994,7 +994,9 @@ impl CardId {
     pub const FiveRings: Self = Self(115020);
     pub const FlatHill: Self = Self(115021);
     pub const FullBottomedWig: Self = Self(115022);
-    pub const IMPLEMENTED: [Self; 835] = [
+    pub const Goblet: Self = Self(115023);
+    pub const IMPLEMENTED: [Self; 836] = [
+        Self::Goblet,
         Self::FullBottomedWig,
         Self::FlatHill,
         Self::FiveRings,
@@ -1928,7 +1930,7 @@ mod tests {
         assert_eq!(counts, [(53, 73), (43, 48), (43, 48)]);
         assert_eq!(Deck::ALL_ACTIVE.len(), 18);
         assert_eq!(all_metadata().len(), 1033);
-        assert_eq!(CardId::IMPLEMENTED.len(), 835);
+        assert_eq!(CardId::IMPLEMENTED.len(), 836);
         assert_eq!(CardId::MAJORS.len(), 10);
         assert_eq!(
             CardId::IMPLEMENTED
@@ -2005,9 +2007,9 @@ mod tests {
                 .iter()
                 .filter(|&&id| metadata(id).kind == CardKind::MinorImprovement)
                 .count(),
-            406
+            407
         );
-        assert_eq!(CardId::IMPLEMENTED.len() - CardId::MAJORS.len(), 825);
+        assert_eq!(CardId::IMPLEMENTED.len() - CardId::MAJORS.len(), 826);
         for id in CardId::MAJORS {
             assert_eq!(metadata(id).kind, CardKind::MajorImprovement);
         }

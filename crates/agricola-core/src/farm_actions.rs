@@ -2740,6 +2740,7 @@ impl Game {
                 card,
                 self.state.round,
                 cards::OnPlayFacts {
+                    well_has_goblet: false,
                     farm,
                     active_ploughs: 0,
                     uniquely_fewest_occupations: false,

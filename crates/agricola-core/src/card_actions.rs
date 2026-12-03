@@ -7985,6 +7985,42 @@ mod tests {
     }
 
     #[test]
+    fn fr_goblet_plays_the_actual_well_as_a_minor_and_doubles_its_reservations() {
+        let card = CardId::Goblet;
+        let mut game = fixture();
+        game.state.card_table =
+            CardTable::new([vec![card], vec![], vec![], vec![], vec![]]).unwrap();
+        game.state.players[0].inventory = goods(&[(Good::Wood, 2), (Good::Stone, 3)]);
+        acquire_at(&mut game, "starting_player", card, CostChoice::Resources);
+        game.state.phase = Phase::WorkPhaseComplete;
+        game.state.current_player = None;
+        run_until(&mut game, |g| {
+            g.state.round == 2 && g.state.phase == Phase::Work && g.state.lifecycle.is_empty()
+        });
+        acquire_at(
+            &mut game,
+            "starting_player",
+            CardId::Well,
+            CostChoice::Resources,
+        );
+        assert!(
+            game.state
+                .card_table
+                .owned(0)
+                .unwrap()
+                .contains(&CardId::Well)
+        );
+        let due: Vec<_> = game
+            .state
+            .card_table
+            .reservations()
+            .filter(|r| r.source == CardId::Well)
+            .map(|r| (r.round, r.goods[&Good::Food]))
+            .collect();
+        assert_eq!(due, [(3, 2), (4, 2), (5, 2), (6, 2), (7, 2)]);
+    }
+
+    #[test]
     fn fr_flat_hill_renovates_a_wood_house_to_clay_for_free() {
         let card = CardId::FlatHill;
         let mut game = fixture();

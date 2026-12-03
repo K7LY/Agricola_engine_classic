@@ -843,6 +843,7 @@ fn e_card_crop_fields_score_and_confirmed_prerequisites_keep_physical_counts() {
             CardId::PlentifulFields,
             1,
             cards::OnPlayFacts {
+                well_has_goblet: false,
                 farm: facts,
                 active_ploughs: 0,
                 uniquely_fewest_occupations: false,

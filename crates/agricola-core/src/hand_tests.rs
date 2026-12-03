@@ -20994,6 +20994,7 @@ fn k_yoke_ox_free_grant_is_bounded_atomic_ordinary_ploughing() {
         (CardId::OxTeam, 13, 1),
     ] {
         let facts = cards::OnPlayFacts {
+            well_has_goblet: false,
             active_ploughs: count,
             uniquely_fewest_occupations: false,
             timing: cards::CardPlayTiming::Ordinary,

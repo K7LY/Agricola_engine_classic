@@ -1447,6 +1447,7 @@ impl CardTable {
             cards::OnPlayFacts {
                 farm,
                 active_ploughs: self.active_plough_count(),
+                well_has_goblet: id == CardId::Well && owned_cards.contains(&CardId::Goblet),
                 uniquely_fewest_occupations: id == CardId::Apprenticeship && {
                     let owner_count = self.occupation_count(player)?
                         + u32::from(owned_cards.contains(&CardId::Academic));

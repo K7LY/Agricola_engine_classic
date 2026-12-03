@@ -4565,6 +4565,7 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
             (CardKind::MinorImprovement, Inventory::new(), 0, 0)
         }
         CardId::FullBottomedWig => (CardKind::MinorImprovement, Inventory::new(), 0, 1),
+        CardId::Goblet => (CardKind::MinorImprovement, goods(&[(Wood, 1)]), 0, 0),
         CardId::CoffeeBreak => (CardKind::MinorImprovement, goods(&[(Clay, 1)]), 0, 1),
         CardId::EncirclingWall => (CardKind::MinorImprovement, goods(&[(Stone, 4)]), 0, 2),
         CardId::Chocolade | CardId::EveningPrayer => {
@@ -5736,6 +5737,10 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
         CardId::TreeHouse => d.modifiers.push(Modifier::FamilyRoomCapacity {
             materials: &[HouseMaterial::Clay, HouseMaterial::Stone],
             additional: 1,
+        }),
+        CardId::Goblet => d.modifiers.push(Modifier::MinorImprovementPermission {
+            cards: &[CardId::Well],
+            house_materials: None,
         }),
         CardId::PottersWheel => {
             d.modifiers.push(Modifier::MinorImprovementPermission {
@@ -13756,6 +13761,7 @@ pub(crate) fn required_play_stock(
         id,
         round,
         OnPlayFacts {
+            well_has_goblet: false,
             farm,
             active_ploughs: 0,
             uniquely_fewest_occupations: false,
@@ -15837,6 +15843,7 @@ impl CardPlayTiming {
 #[derive(Debug, Clone, Copy, Default)]
 pub struct OnPlayFacts {
     pub farm: FarmFacts,
+    pub well_has_goblet: bool,
     pub active_ploughs: u32,
     pub uniquely_fewest_occupations: bool,
     pub timing: CardPlayTiming,
@@ -15900,6 +15907,7 @@ pub fn on_play(id: CardId, round: u8) -> Result<Vec<Effect>, CardError> {
         id,
         round,
         OnPlayFacts {
+            well_has_goblet: false,
             farm: FarmFacts::default(),
             active_ploughs: 0,
             uniquely_fewest_occupations: false,
@@ -17075,7 +17083,12 @@ pub fn on_play_with_facts(
             .collect());
     }
     let (good, start, end, amount) = match id {
-        CardId::Well => (Good::Food, round + 1, (round + 5).min(14), 1),
+        CardId::Well => (
+            Good::Food,
+            round + 1,
+            (round + 5).min(14),
+            if facts.well_has_goblet { 2 } else { 1 },
+        ),
         CardId::LaGraceFountain => (
             Good::Food,
             round + 1,
@@ -22639,6 +22652,7 @@ mod fence_deliveryman_tests {
                 id,
                 1,
                 OnPlayFacts {
+                    well_has_goblet: false,
                     farm: FarmFacts {
                         unbuilt_fences: available,
                         ..FarmFacts::default()
@@ -22685,6 +22699,7 @@ mod fence_deliveryman_tests {
                 id,
                 1,
                 OnPlayFacts {
+                    well_has_goblet: false,
                     farm: FarmFacts {
                         unbuilt_fences: 0,
                         ..FarmFacts::default()
