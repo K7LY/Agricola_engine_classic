@@ -7,6 +7,8 @@ use crate::farm::{AnimalPlacement, CellId, EdgeId};
 pub enum FarmCardAction {
     ClaimField,
     PlaceBackyardWell,
+    PlaceBonfire,
+    BurnBonfire,
     ConvertStableToWineCellar,
     PlaceWagonFort,
     ReturnWagonFort,
@@ -19,6 +21,10 @@ pub enum FarmCardAction {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum FarmCardMovement {
+    PlaceBonfire {
+        cell: CellId,
+    },
+    BurnBonfire {},
     PlaceBackyardWell {
         cell: CellId,
     },
@@ -69,6 +75,8 @@ impl FarmCardMovement {
     pub(crate) fn action(&self) -> FarmCardAction {
         match self {
             Self::PlaceBackyardWell { .. } => FarmCardAction::PlaceBackyardWell,
+            Self::PlaceBonfire { .. } => FarmCardAction::PlaceBonfire,
+            Self::BurnBonfire {} => FarmCardAction::BurnBonfire,
             Self::ClaimField { .. } => FarmCardAction::ClaimField,
             Self::ConvertStableToWineCellar { .. } => FarmCardAction::ConvertStableToWineCellar,
             Self::PlaceWagonFort { .. } => FarmCardAction::PlaceWagonFort,
@@ -83,6 +91,8 @@ impl FarmCardMovement {
     pub(crate) fn target(&self) -> &'static str {
         match self {
             Self::PlaceBackyardWell { .. } => "backyard-well-place",
+            Self::PlaceBonfire { .. } => "bonfire-place",
+            Self::BurnBonfire {} => "bonfire-burn",
             Self::ClaimField { .. } => "field-claim",
             Self::ConvertStableToWineCellar { .. } => "wine-cellar-convert",
             Self::PlaceWagonFort { .. } => "wagon-fort-place",
@@ -115,6 +125,21 @@ impl Game {
                 .saturating_add(u32::from(discount))
         };
         match action {
+            FarmCardAction::PlaceBonfire
+                if actor.farm.card_site(farm::FarmSiteCard::Bonfire).is_none() =>
+            {
+                actor
+                    .farm
+                    .unused_cells()
+                    .into_iter()
+                    .map(|cell| FarmCardMovement::PlaceBonfire { cell })
+                    .collect()
+            }
+            FarmCardAction::BurnBonfire
+                if actor.farm.card_site(farm::FarmSiteCard::Bonfire).is_some() =>
+            {
+                vec![FarmCardMovement::BurnBonfire {}]
+            }
             FarmCardAction::PlaceBackyardWell
                 if actor
                     .farm
@@ -268,6 +293,12 @@ impl Game {
         let invalid = || RuleError::InvalidDecision("card farm movement is no longer legal".into());
         let before = &self.state.players[player].farm;
         let after = match movement {
+            FarmCardMovement::PlaceBonfire { cell } => before
+                .place_card_site(farm::FarmSiteCard::Bonfire, *cell)
+                .map_err(|_| invalid())?,
+            FarmCardMovement::BurnBonfire {} => before
+                .remove_card_site(farm::FarmSiteCard::Bonfire)
+                .map_err(|_| invalid())?,
             FarmCardMovement::PlaceBackyardWell { cell } => {
                 if !before.legal_room_cells().contains(cell) {
                     return Err(invalid());
@@ -349,6 +380,9 @@ impl Game {
             return Err(invalid());
         }
         let card = match movement {
+            FarmCardMovement::BurnBonfire {} | FarmCardMovement::PlaceBonfire { .. } => {
+                CardId::Bonfire
+            }
             FarmCardMovement::PlaceBackyardWell { .. } => CardId::BackyardWell,
             FarmCardMovement::ClaimField { .. } => CardId::FiveYearPlan,
             FarmCardMovement::ConvertStableToWineCellar { .. } => CardId::WineCellar,

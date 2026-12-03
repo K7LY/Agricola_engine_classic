@@ -2947,6 +2947,10 @@ impl Game {
                     )
                 });
                 let begging_repayment_source = card == CardId::Borrower;
+                let farm_movement_during = farm_movement_during
+                    || (matches!(card, CardId::BackyardWell | CardId::Bonfire)
+                        && !self.village_beauty_game_ended()
+                        && self.raw_conversion_allowed(owner));
                 if ((matches!(
                     card,
                     CardId::VillageBeauty | CardId::Hero | CardId::Pawnbroker
@@ -24032,6 +24036,85 @@ mod tests {
             goods(&[(Good::Food, 1), (Good::Grain, 1)])
         );
         assert_eq!(game.calculate_outcome().scores[0].cards, 2);
+    }
+
+    #[test]
+    fn bonfire_releases_its_cell_and_cooks_during_housing_only_in_the_burn_round() {
+        let card = CardId::Bonfire;
+        let marker = farm::FarmSiteCard::Bonfire;
+        let cell = farm::CellId::new(4, 2).unwrap();
+        let mut game = fixture(0, [vec![card], vec![], vec![], vec![], vec![]]);
+        game.state.players[0].inventory = goods(&[(Good::Wood, 1)]);
+        apply(
+            &mut game,
+            Command::Place {
+                player: 0,
+                worker: 0,
+                space: "starting_player".into(),
+            },
+        );
+        extra_card_play_select(&mut game, card);
+        let key = extra_card_play_offer(&mut game, card);
+        apply(
+            &mut game,
+            Command::ChooseEffectOption {
+                player: 0,
+                key,
+                option: EffectOption::FarmCardMovement {
+                    movement: FarmCardMovement::PlaceBonfire { cell },
+                },
+            },
+        );
+        until(&mut game, |game| {
+            game.state.pending.is_none() && game.state.lifecycle.is_empty()
+        });
+        assert_eq!(game.state.players[0].farm.card_site(marker), Some(cell));
+        assert!(!game.state.players[0].farm.unused_cells().contains(&cell));
+        assert!(!game.state.players[0].inventory.contains_key(&Good::Wood));
+        game.state.round = 5;
+        game.state.players[0].inventory =
+            goods(&[(Good::Sheep, 2), (Good::Boar, 1), (Good::Cattle, 1)]);
+        let operation = game.operation("goods-receive", None).unwrap();
+        game.open_housing(0, operation, 0, None);
+        assert!(game.housing_observation().is_some());
+        assert!(game.card_conversion_quote(0, card, 0, 1).is_err());
+
+        let activation = game.state.card_table.activation(card).unwrap().event_id;
+        apply(
+            &mut game,
+            Command::ChooseEffectOption {
+                player: 0,
+                key: BoundaryKey::Ability {
+                    instance_id: activation,
+                    ability_index: 1,
+                },
+                option: EffectOption::FarmCardMovement {
+                    movement: FarmCardMovement::BurnBonfire {},
+                },
+            },
+        );
+        until(&mut game, |game| game.housing_observation().is_some());
+        assert!(game.state.players[0].farm.unused_cells().contains(&cell));
+        assert_eq!(game.state.players[0].farm.card_site(marker), None);
+        for (recipe_index, food) in [2, 3, 4].into_iter().enumerate() {
+            let (quote, _, _) = game
+                .card_conversion_quote(0, card, recipe_index, 1)
+                .unwrap();
+            assert_eq!(quote.output, goods(&[(Good::Food, food)]));
+        }
+        apply(
+            &mut game,
+            Command::ConvertCard {
+                player: 0,
+                card,
+                recipe_index: 0,
+                units: 2,
+            },
+        );
+        until(&mut game, |game| game.housing_observation().is_some());
+        assert_eq!(game.state.players[0].inventory[&Good::Food], 4);
+        game.state.round = 6;
+        assert!(game.card_conversion_quote(0, card, 1, 1).is_err());
     }
 
     #[test]

@@ -111,6 +111,9 @@ pub enum Prerequisite {
     UnusedFarmCells {
         maximum: u32,
     },
+    MinimumUnusedFarmCells {
+        minimum: u32,
+    },
     NoOccupations,
     VacantFamilyRoom,
     OtherPlayerOccupationsBelow {
@@ -4147,6 +4150,7 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
         CardId::HutBuilder => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::Heiress => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::Chef => (CardKind::Occupation, Inventory::new(), 0, 0),
+        CardId::Bonfire => (CardKind::MinorImprovement, goods(&[(Wood, 1)]), 0, 0),
         CardId::BackyardWell => (
             CardKind::MinorImprovement,
             goods(&[(Stone, 2), (Wood, 1)]),
@@ -5570,6 +5574,26 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
             d.modifiers.push(Modifier::EndScore {
                 rule: EndScoreRule::EmptyHomeRooms,
             });
+        }
+        CardId::Bonfire => {
+            use crate::z_animal_fences::FarmCardAction;
+            d.prerequisite = Prerequisite::MinimumUnusedFarmCells { minimum: 1 };
+            let mut place = ability(Target::CardPlay, Selector::OwnerSourcePlay, vec![]);
+            place.effect = AbilityEffect::FarmCardAction {
+                action: FarmCardAction::PlaceBonfire,
+            };
+            d.abilities.push(place);
+            let mut burn = ability(Target::Game, Selector::Owner, vec![]);
+            burn.trigger.boundary = Boundary::During;
+            burn.execution = Execution::Optional;
+            burn.limit = Limit::OncePerSource;
+            burn.effect = AbilityEffect::FarmCardAction {
+                action: FarmCardAction::BurnBonfire,
+            };
+            d.abilities.push(burn);
+            for (animal, rate) in [(Sheep, 2), (Boar, 3), (Cattle, 4)] {
+                d.conversions.push(recipe(animal, rate, Target::Game, None));
+            }
         }
         CardId::BackyardWell => {
             let mut place = ability(Target::Game, Selector::Owner, vec![]);
@@ -10962,6 +10986,9 @@ pub fn plan_play(
         Prerequisite::CultivatedFields { minimum } if ctx.farm.crop_plantings() < minimum => {
             return Err(CardError::PrerequisiteNotMet);
         }
+        Prerequisite::MinimumUnusedFarmCells { minimum } if ctx.farm.unused_cells < minimum => {
+            return Err(CardError::PrerequisiteNotMet);
+        }
         Prerequisite::UnusedFarmCells { maximum } if ctx.farm.unused_cells > maximum => {
             return Err(CardError::PrerequisiteNotMet);
         }
@@ -11027,6 +11054,7 @@ pub fn plan_play(
         | Prerequisite::HouseMaterial { .. }
         | Prerequisite::RoundAtMost { .. }
         | Prerequisite::UnusedFarmCells { .. }
+        | Prerequisite::MinimumUnusedFarmCells { .. }
         | Prerequisite::OwnerFamilyOnFishing => None,
     };
     let validate_return = |one_of: ImprovementGroup, card: CardId| {

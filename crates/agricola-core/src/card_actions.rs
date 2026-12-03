@@ -2389,15 +2389,15 @@ impl Game {
                 for &returned in &outcome.quote.return_cards {
                     let actor = &mut self.state.players[pending.player];
                     actor.card_crops.remove(returned);
-                    if returned == CardId::BackyardWell
-                        && actor
-                            .farm
-                            .card_site(farm::FarmSiteCard::BackyardWell)
-                            .is_some()
-                    {
+                    let site = match returned {
+                        CardId::BackyardWell => Some(farm::FarmSiteCard::BackyardWell),
+                        CardId::Bonfire => Some(farm::FarmSiteCard::Bonfire),
+                        _ => None,
+                    };
+                    if let Some(site) = site.filter(|site| actor.farm.card_site(*site).is_some()) {
                         actor.farm = actor
                             .farm
-                            .remove_card_site(farm::FarmSiteCard::BackyardWell)
+                            .remove_card_site(site)
                             .map_err(|error| RuleError::InvalidFarmPlan(error.to_string()))?;
                     }
                 }

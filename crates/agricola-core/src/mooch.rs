@@ -147,6 +147,21 @@ impl Game {
         card: CardId,
         recipe_index: usize,
     ) -> Result<ConversionSource, RuleError> {
+        if card == CardId::Bonfire
+            && self
+                .state
+                .card_table
+                .activation(card)
+                .is_none_or(|activation| {
+                    !self.source_used_in_round(AbilityUseKey::Physical {
+                        activation_event_id: activation.event_id,
+                    })
+                })
+        {
+            return Err(RuleError::InvalidDecision(
+                "the bonfire is only lit in its burn round".into(),
+            ));
+        }
         if let Some(source) = self.state.card_table.rule_source(player, card) {
             return Ok(ConversionSource::Owned { source });
         }

@@ -3895,14 +3895,21 @@ impl Game {
                         &step.event.operation,
                     )?;
                 }
-                self.invalidate_housing(player);
-                if self.state.players[player].housing_pending {
-                    self.open_housing(
-                        player,
-                        step.event.operation.clone(),
-                        0,
-                        step.event.action_cause,
-                    );
+                if !matches!(
+                    movement,
+                    FarmCardMovement::PlaceBackyardWell { .. }
+                        | FarmCardMovement::PlaceBonfire { .. }
+                        | FarmCardMovement::BurnBonfire {}
+                ) {
+                    self.invalidate_housing(player);
+                    if self.state.players[player].housing_pending {
+                        self.open_housing(
+                            player,
+                            step.event.operation.clone(),
+                            0,
+                            step.event.action_cause,
+                        );
+                    }
                 }
                 step.event.result = Some(LifecycleResult::CardFarmMovement {
                     source,
