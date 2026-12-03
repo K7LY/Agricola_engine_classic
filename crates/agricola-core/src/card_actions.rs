@@ -66,6 +66,7 @@ impl ConversionUsageScope {
             | Limit::OncePerSource
             | Limit::TimesPerSource { .. }
             | Limit::OncePerWorkTurn
+            | Limit::OncePerBoundary
             | Limit::OncePerFeedingOpportunity
             | Limit::OncePerFullHarvest
             | Limit::OncePerRound => None,

@@ -21567,6 +21567,46 @@ mod tests {
     }
 
     #[test]
+    fn travel_agent_withdraws_one_selected_good_before_starting_player_action() {
+        let card = CardId::TravelAgent;
+        let mut game = fixture(1, [vec![card], vec![], vec![], vec![], vec![]]);
+        activate(&mut game, 0, card);
+        game.state.current_player = Some(2);
+        apply(
+            &mut game,
+            Command::Place {
+                player: 2,
+                worker: 0,
+                space: "starting_player".into(),
+            },
+        );
+        until(&mut game, |g| g.timing_observation().is_some());
+        let timing = game.timing_observation().unwrap();
+        assert_eq!(timing.boundary, Boundary::Before);
+        assert_eq!(timing.choices.len(), 5);
+        assert_eq!(game.state.starting_player, 1);
+        let choice = timing
+            .choices
+            .iter()
+            .find(|choice| choice.source_card == card && choice.key.ability_index() == Some(2))
+            .unwrap();
+        apply(
+            &mut game,
+            Command::ChooseEffect {
+                player: 0,
+                key: choice.key,
+            },
+        );
+        finish_selected(&mut game);
+        assert_eq!(game.state.players[0].inventory[&Good::Clay], 21);
+        assert!(game.timing_observation().is_none());
+        assert_eq!(game.state.starting_player, 1);
+        assert!(game.card_stock_observations().iter().any(|stock| {
+            stock.card == card && stock.goods == [Good::Grain, Good::Wood, Good::Reed, Good::Sheep]
+        }));
+    }
+
+    #[test]
     fn caregiver_reserves_an_optional_guest_and_bars_the_first_two_people_from_the_late_spaces() {
         let card = CardId::Caregiver;
         let mut game = fixture(0, [vec![card], vec![], vec![], vec![], vec![]]);

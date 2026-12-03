@@ -584,6 +584,7 @@ pub enum Limit {
         maximum: u32,
     },
     OncePerWorkTurn,
+    OncePerBoundary,
     OncePerFullHarvest,
     OncePerRound,
     OncePerFeedingOpportunity,
@@ -598,6 +599,7 @@ impl Limit {
             | Self::OncePerSource
             | Self::TimesPerSource { .. }
             | Self::OncePerWorkTurn
+            | Self::OncePerBoundary
             | Self::OncePerFeedingOpportunity
             | Self::OncePerFullHarvest
             | Self::OncePerRound => None,
@@ -4321,7 +4323,7 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
         | CardId::Songwriter
         | CardId::MasterDetective
         | CardId::PatternMaker => (CardKind::Occupation, Inventory::new(), 0, 0),
-        CardId::Caregiver => (CardKind::Occupation, Inventory::new(), 0, 0),
+        CardId::Caregiver | CardId::TravelAgent => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::SixthSenseAcademy => (CardKind::MinorImprovement, goods(&[(Food, 2)]), 1, 0),
         CardId::Archway => (CardKind::MinorImprovement, goods(&[(Clay, 2)]), 0, 4),
         CardId::RiverPort => (CardKind::MinorImprovement, goods(&[(Food, 1)]), 0, 1),
@@ -7872,6 +7874,26 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
             );
             a.condition = Condition::OwnerUnusedPeopleAtHome { minimum: 2 };
             d.abilities.push(a);
+        }
+        CardId::TravelAgent => {
+            for good in [Grain, Wood, Clay, Reed, Sheep] {
+                let mut a = ability(
+                    Target::ActionUse,
+                    Selector::AnyPlayerActionSpace {
+                        space: "starting_player",
+                    },
+                    vec![],
+                );
+                a.trigger.boundary = Boundary::Before;
+                a.execution = Execution::Optional;
+                a.limit = Limit::OncePerBoundary;
+                a.effect = AbilityEffect::BuyCardStock {
+                    good,
+                    quantity: 1,
+                    food_cost: 0,
+                };
+                d.abilities.push(a);
+            }
         }
         CardId::PatternMaker => {
             let mut a = ability(Target::HouseRenovate, Selector::OtherPlayer, vec![]);
@@ -15706,6 +15728,7 @@ pub fn trigger_effect(
         || matches!(a.limit, Limit::TimesPerSource { maximum } if ctx.card_facts.source_uses >= maximum)
         || matches!(a.limit, Limit::OncePerWorkTurn)
             && (ctx.card_facts.source_used_this_turn || ctx.card_facts.source_resolved_this_window)
+        || matches!(a.limit, Limit::OncePerBoundary) && ctx.card_facts.source_resolved_this_window
         || matches!(a.limit, Limit::OncePerRound) && ctx.card_facts.source_used_this_round
     {
         return Ok(None);
