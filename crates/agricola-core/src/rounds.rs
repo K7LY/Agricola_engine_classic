@@ -6184,7 +6184,11 @@ impl Game {
                     Some(self.commit_occupation_replacement(player, source, original, card)?);
             }
             LifecycleEffect::ApplyHousing { player, plan } => {
-                step.event.result = Some(self.commit_housing(player, plan)?);
+                step.event.result = Some(self.commit_housing(
+                    player,
+                    plan,
+                    step.event.operation.parent_event_id,
+                )?);
                 self.queue_winter_room_discard(
                     player,
                     step.event.operation.event_id,
@@ -6809,7 +6813,11 @@ impl Game {
                         "conversion source is face down".into(),
                     ));
                 }
-                if crate::animal_actions::has_animals(&input) && self.resolving_breeding() {
+                let zoo_trade = source.card() == CardId::HomeZoo;
+                if crate::animal_actions::has_animals(&input)
+                    && self.resolving_breeding()
+                    && !zoo_trade
+                {
                     if self.early_newborn_budget(player).is_none()
                         || output.get(&Good::Food).copied().unwrap_or(0) == 0
                     {
@@ -6851,8 +6859,11 @@ impl Game {
                         })?;
                 }
                 add_goods(&mut converted_inventory, &output);
+                if zoo_trade {
+                    self.remove_home_zoo_animal(player, &input)?;
+                }
                 self.state.players[player].inventory = converted_inventory;
-                let animal_input = crate::animal_actions::has_animals(&input);
+                let animal_input = crate::animal_actions::has_animals(&input) && !zoo_trade;
                 let animal_output = crate::animal_actions::has_animals(&output);
                 if animal_input {
                     self.state.players[player].housing_pending = true;

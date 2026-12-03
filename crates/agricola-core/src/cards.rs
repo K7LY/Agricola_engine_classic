@@ -3765,6 +3765,12 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
         CardId::BielefeldCards => (CardKind::MinorImprovement, Inventory::new(), 0, 5),
         CardId::BakingPowder => (CardKind::MinorImprovement, Inventory::new(), 0, 0),
         CardId::Spielwiese => (CardKind::MinorImprovement, goods(&[(Food, 1)]), 0, 0),
+        CardId::HomeZoo => (
+            CardKind::MinorImprovement,
+            goods(&[(Wood, 1), (Clay, 1)]),
+            0,
+            1,
+        ),
         CardId::SparrenCastle => (
             CardKind::MinorImprovement,
             goods(&[(Wood, 1), (Clay, 1), (Stone, 2)]),
@@ -11312,6 +11318,31 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
         CardId::LoversTryst => d.prerequisite = Prerequisite::Occupations { minimum: 2 },
         CardId::BielefeldCards => d.prerequisite = Prerequisite::NoOccupations,
         CardId::Spielwiese => d.prerequisite = Prerequisite::AtMostOccupations { maximum: 1 },
+        CardId::HomeZoo => {
+            d.modifiers.push(Modifier::CardAnimalPen {
+                rule: CardAnimalPenRule::SpeciesSeparated {
+                    capacity_per_species: 1,
+                },
+            });
+            for target in [
+                Target::HarvestField,
+                Target::HarvestFeeding,
+                Target::HarvestBreeding,
+            ] {
+                for animal in [Sheep, Boar, Cattle] {
+                    let mut trade = ability(target, Selector::Owner, vec![]);
+                    trade.trigger.boundary = Boundary::Start;
+                    trade.condition = Condition::RoundIn { rounds: vec![14] };
+                    trade.execution = Execution::Optional;
+                    trade.limit = Limit::OncePerFullHarvest;
+                    trade.effect = AbilityEffect::PayForPointsWithGoods {
+                        costs: vec![goods(&[(animal, 1)])],
+                        points: 1,
+                    };
+                    d.abilities.push(trade);
+                }
+            }
+        }
         CardId::BakingPowder => {
             d.prerequisite = Prerequisite::OccupationsAndBakingImprovement { occupations: 0 }
         }

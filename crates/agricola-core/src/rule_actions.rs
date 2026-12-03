@@ -5557,7 +5557,11 @@ impl Game {
                 cards::AbilityEffect::PayForPointsWithGoods { .. }
             )
         }) {
-            counted_inventory = self.conversion_input_stock(owner);
+            counted_inventory = if card == CardId::HomeZoo {
+                self.home_zoo_animals(owner)
+            } else {
+                self.conversion_input_stock(owner)
+            };
             &counted_inventory
         } else {
             &self.state.players[owner].inventory
@@ -28797,6 +28801,89 @@ mod tests {
                 _ => unreachable!("Carriage Trip placement"),
             }
         }
+    }
+
+    #[test]
+    fn bi_home_zoo_admits_accumulation_animals_and_exchanges_only_its_nonbreeding_resident() {
+        let card = CardId::HomeZoo;
+        let zoo = farm::AnimalPen::Card { card };
+        let mut game = fixture(0, [vec![card], vec![], vec![], vec![], vec![]]);
+        activate(&mut game, 0, card);
+        let actor = &mut game.state.players[0];
+        actor.inventory.insert(Good::Sheep, 1);
+        actor.housing.push(farm::AnimalPlacement {
+            pen: farm::AnimalPen::House {},
+            animal: farm::Animal::Sheep,
+            count: 1,
+        });
+        assert_eq!(
+            game.effective_animal_capacities(0)
+                .into_iter()
+                .find(|capacity| capacity.pen == zoo)
+                .unwrap()
+                .capacities,
+            [0; 3]
+        );
+
+        game.state.round = 4;
+        if !game.state.spaces.iter().any(|space| space.id == "sheep") {
+            game.state.spaces.push(round_space("sheep"));
+        }
+        game.state
+            .spaces
+            .iter_mut()
+            .find(|space| space.id == "sheep")
+            .unwrap()
+            .accumulation = goods(&[(Good::Sheep, 1)]);
+        apply(
+            &mut game,
+            Command::Place {
+                player: 0,
+                worker: 0,
+                space: "sheep".into(),
+            },
+        );
+        extra_card_play_until(&mut game, |game| game.housing_observation().is_some());
+        let command = game
+            .legal_actions()
+            .into_iter()
+            .find(|command| {
+                matches!(
+                    command,
+                    Command::ChooseHousing { plan, .. } if plan.released.is_empty()
+                        && plan.placements.iter().any(|placement| placement.pen == zoo)
+                )
+            })
+            .expect("the live accumulation receipt can house the sheep on the card");
+        apply(&mut game, command);
+        finish_retention_take(&mut game);
+        assert_eq!(game.state.players[0].inventory[&Good::Sheep], 2);
+        assert_eq!(game.home_zoo_animals(0), goods(&[(Good::Sheep, 1)]));
+        assert!(
+            game.eligible_breeding(0, crate::rounds::BreedingScope::Normal)
+                .is_empty()
+        );
+
+        game.state.round = 14;
+        game.state.phase = Phase::WorkPhaseComplete;
+        game.state.current_player = None;
+        let trade = |game: &Game| {
+            game.legal_actions().into_iter().find(|command| matches!(
+                command,
+                Command::ChooseEffectOption { player: 0, option: EffectOption::PayThenReceive { cost, goods: output }, .. }
+                    if cost == &goods(&[(Good::Sheep, 1)]) && output.is_empty()
+            ))
+        };
+        extra_card_play_until(&mut game, |game| trade(game).is_some());
+        let choice = trade(&game).unwrap();
+        apply(&mut game, choice);
+        extra_card_play_until(&mut game, |game| game.home_zoo_animals(0).is_empty());
+        assert_eq!(game.state.players[0].inventory[&Good::Sheep], 1);
+        assert_eq!(
+            game.state.players[0].housing[0].pen,
+            farm::AnimalPen::House {}
+        );
+        assert_eq!(game.calculate_outcome().scores[0].cards, 2);
     }
 
     #[test]
