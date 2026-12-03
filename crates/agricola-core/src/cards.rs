@@ -427,6 +427,7 @@ pub enum Condition {
     FamilyGrowthFromActionSpace,
     FamilyGrowthAction,
     OwnerLastPersonPlacement,
+    PersonUsedActionSpace,
     OwnerFinalPlacementAction,
     OwnerFinalMovementAction,
     LoveGardenGrowth,
@@ -1237,6 +1238,10 @@ pub enum AbilityEffect {
     },
     AwardPoints {
         points: u32,
+    },
+    AwardPointsBySourceUses {
+        first: u32,
+        later: u32,
     },
     PayPlayerFoodForPoints {
         payer: FoodPointsPayer,
@@ -3810,6 +3815,7 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
         CardId::WhiteBrazilian => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::AppleMan => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::Survivalist => (CardKind::Occupation, Inventory::new(), 0, 0),
+        CardId::ChiefEditor => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::SchlachterChurch => (
             CardKind::MinorImprovement,
             goods(&[(Wood, 1), (Clay, 1), (Stone, 1)]),
@@ -11434,6 +11440,17 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
                 .into_iter()
                 .map(|material| recipe(material, 2, Target::HarvestFeeding, Some(1))),
         ),
+        CardId::ChiefEditor => {
+            let mut points = ability(
+                Target::ActionUse,
+                Selector::OwnerActionSpace { space: "fishing" },
+                vec![],
+            );
+            points.condition = Condition::PersonUsedActionSpace;
+            points.limit = Limit::TimesPerSource { maximum: u32::MAX };
+            points.effect = AbilityEffect::AwardPointsBySourceUses { first: 2, later: 1 };
+            d.abilities.push(points);
+        }
         CardId::Alm => {
             d.modifiers.push(Modifier::CardAnimalPen {
                 rule: CardAnimalPenRule::SingleSpecies {
@@ -16902,6 +16919,7 @@ pub struct TriggerFacts<'a> {
     pub remaining_full_harvests: u32,
     pub skybridges: u32,
     pub vampire_accumulation: Option<Inventory>,
+    pub person_used_action_space: bool,
     pub just_plowed_cells: &'a [crate::farm::CellId],
     pub round_card_players: [bool; crate::PLAYER_COUNT],
     pub card_worker_source: Option<crate::occupation_sources::RuleSource>,
@@ -17792,6 +17810,9 @@ pub fn trigger_effect(
         Condition::OwnerFinalMovementAction if !ctx.card_facts.owner_completed_movement_action => {
             return Ok(None);
         }
+        Condition::PersonUsedActionSpace if !ctx.card_facts.person_used_action_space => {
+            return Ok(None);
+        }
         Condition::OwnerLastPersonPlacement
             if !ctx
                 .card_facts
@@ -18410,6 +18431,7 @@ pub fn trigger_effect(
             return Ok(None);
         }
         Condition::OwnerFinalMovementAction
+        | Condition::PersonUsedActionSpace
         | Condition::OwnerFinalPlacementAction
         | Condition::OwnerLastPersonPlacement
         | Condition::OwnerActionStoneAdvanceAvailable
@@ -19270,6 +19292,10 @@ pub fn trigger_effect(
         AbilityEffect::AwardPoints { points } => Effect::AwardPoints {
             source: id,
             bonus_points: points,
+        },
+        AbilityEffect::AwardPointsBySourceUses { first, later } => Effect::AwardPoints {
+            source: id,
+            bonus_points: Quantity::BySourceUses { first, later }.resolve(ctx),
         },
         AbilityEffect::PayPlayerFoodForPoints {
             payer,

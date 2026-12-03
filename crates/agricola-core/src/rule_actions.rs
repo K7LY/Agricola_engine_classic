@@ -782,6 +782,11 @@ impl TimingContext {
                 .then_some(self.completed_placement)
                 .flatten()
         });
+        card_facts.person_used_action_space = card_facts.action_receipts.is_some_and(|facts| {
+            self.operation.target == "action-use"
+                && self.operation.event_id == facts.cause.action_event_id
+                && (self.completed_placement.is_some() || facts.goods.movement.is_some())
+        });
         card_facts.actor_round_position = self
             .actor
             .zip(card_facts.round_starting_player)
@@ -5608,6 +5613,7 @@ impl Game {
                     },
                     skybridges: source.filter(|source| source.card() == CardId::Skybridge).map_or(0, |source| self.state.players[owner].farm.skybridge_count(source.physical())),
                     vampire_accumulation: (card == CardId::Vampire && context.target() == Some(Target::CardPlay) && context.boundary == Boundary::After).then(|| self.vampire_accumulation(owner)).flatten(),
+                    person_used_action_space: false,
                     just_plowed_cells: if card == CardId::SingleSidedPlow
                         && context.target() == Some(Target::FieldPlow)
                         && context.boundary == Boundary::After
@@ -8518,6 +8524,7 @@ impl Game {
                                         remaining_full_harvests: 0,
                                         skybridges: 0,
                                         vampire_accumulation: None,
+                                        person_used_action_space: false,
                                         just_plowed_cells: &[],
                                         card_worker_source: None,
                                         round_card_players: if binding.card() == CardId::ProlificWriter {
@@ -28898,6 +28905,44 @@ mod tests {
                 }
                 _ => unreachable!("Carriage Trip placement"),
             }
+        }
+    }
+
+    #[test]
+    fn bi_chief_editor_scores_two_then_one_for_using_fishing_with_a_person() {
+        let card = CardId::ChiefEditor;
+        let mut game = fixture(0, [vec![card], vec![], vec![], vec![], vec![]]);
+        activate(&mut game, 0, card);
+        let mut workerless = Game::during_context(
+            0,
+            game.operation("action-use", None).unwrap(),
+            game.state.round,
+        );
+        workerless.boundary = Boundary::After;
+        workerless.action_space = Some("fishing".into());
+        game.enter_timing(workerless).unwrap();
+        assert!(game.timing_observation().is_none());
+        for expected in [2, 3] {
+            game.state.current_player = Some(0);
+            game.state.players[0].workers[0] = None;
+            let space = game
+                .state
+                .spaces
+                .iter_mut()
+                .find(|space| space.id == "fishing")
+                .unwrap();
+            space.accumulation.insert(Good::Food, 1);
+            apply(
+                &mut game,
+                Command::Place {
+                    player: 0,
+                    worker: 0,
+                    space: "fishing".into(),
+                },
+            );
+            finish_retention_take(&mut game);
+            assert_eq!(game.calculate_outcome().scores[0].cards, expected);
+            game.state.round += 1;
         }
     }
 
