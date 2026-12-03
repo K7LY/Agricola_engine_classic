@@ -2,7 +2,7 @@
 //!
 //! This is deliberately not a complete Agricola engine. Unsupported action
 //! branches remain visible and reject execution. The trace exposes extension
-//! points. Ten majors and 1021 handcards execute through explicit effects;
+//! points. Ten majors and 1022 handcards execute through explicit effects;
 //! the remaining physical cards are dealt but reject unsupported play.
 
 use serde::{Deserialize, Serialize};
@@ -94,6 +94,7 @@ pub mod action_spaces;
 mod backyard;
 pub mod board_layout;
 pub mod card_metadata;
+mod card_player;
 pub mod card_table;
 mod card_worker_placements;
 pub mod cards;
@@ -3798,6 +3799,8 @@ impl Game {
                     resource_lender::remove_building_resources(&mut received);
                     event.goods[0].goods = received.clone();
                 }
+                self.reduce_card_player_board_receipt(&mut pending, &mut received)?;
+                event.goods[0].goods = received.clone();
                 add_goods(&mut self.state.players[pending.player].inventory, &received);
                 if animal_actions::has_animals(&received) {
                     self.state.players[pending.player].housing_pending = true;
@@ -3820,6 +3823,7 @@ impl Game {
                 }
             }
             Stage::GoodsReceiveAfter => {
+                self.card_player_board_bonus(&pending)?;
                 self.queue_night_watch_exchange(
                     pending.player,
                     &pending.bundles[pending.receive_index],

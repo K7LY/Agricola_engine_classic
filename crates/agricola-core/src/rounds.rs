@@ -122,6 +122,10 @@ pub enum LifecycleResult {
         source: AbilityReceiptSource,
         person: WorkerIdentity,
     },
+    CardPlayerReturn {
+        source: RuleSource,
+        good: Good,
+    },
     AgrarianFoodPlaced {
         source: AbilityReceiptSource,
     },
@@ -4766,6 +4770,19 @@ impl Game {
             LifecycleEffect::ReceiveAbility { from, .. } => from.clone(),
             _ => GoodsSource::GeneralStock,
         };
+        let material_receipt = step.event.operation.target == "goods-receive"
+            && step.event.boundary.is_none()
+            && self.state.card_table.effect_is_active(CardId::CardPlayer);
+        let previous_received = material_receipt
+            .then(|| {
+                self.action_receipt_facts().map(|fact| {
+                    (
+                        fact.goods.received.clone(),
+                        fact.advance.map(|advance| advance.status),
+                    )
+                })
+            })
+            .flatten();
         match step.effect {
             LifecycleEffect::DispatchDeferredConversionOutputs { owner } => {
                 let mut queue = VecDeque::new();
@@ -8926,6 +8943,31 @@ impl Game {
                 self.state.outcome = Some(outcome.clone());
                 step.event.result = Some(LifecycleResult::Scoring { outcome });
             }
+        }
+        if material_receipt {
+            self.reduce_card_player_lifecycle_receipt(&step.event, previous_received.as_ref())?;
+        }
+        if step.event.operation.target == "goods-receive"
+            && step.event.boundary == Some(Boundary::After)
+            && self.state.card_table.effect_is_active(CardId::CardPlayer)
+            && let Some(player) = step.event.actor
+            && let Some(receipt) = step.event.receipt_fact()
+            && !matches!(
+                receipt.cause,
+                cards::GoodsReceiptCause::Card {
+                    card: CardId::CardPlayer
+                }
+            )
+        {
+            self.card_player_extra(
+                player,
+                &receipt.goods,
+                step.event.action_cause,
+                step.event.operation.event_id,
+            )?;
+        }
+        if step.event.operation.target == "round" && step.event.boundary == Some(Boundary::End) {
+            self.rotate_card_player()?;
         }
         if let Some(result) = &step.event.result {
             for next in &mut self.state.lifecycle {

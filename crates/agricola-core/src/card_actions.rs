@@ -10067,6 +10067,155 @@ mod tests {
     }
 
     #[test]
+    fn fr_card_player_rotates_at_the_round_boundary_and_settles_each_actual_receipt_once() {
+        let card = CardId::CardPlayer;
+        let mut game = fixture();
+        game.state.card_table = CardTable::new([
+            vec![card, CardId::WoodCollector],
+            vec![],
+            vec![],
+            vec![],
+            vec![],
+        ])
+        .unwrap();
+        direct_play(&mut game, 0, CardId::WoodCollector, CostChoice::Resources);
+        game.state.players[0].inventory = goods(&[(Good::Food, 1)]);
+        acquire_at(&mut game, "occupation", card, CostChoice::Resources);
+        let visit = |game: &mut Game, worker| {
+            game.state.current_player = Some(0);
+            apply(
+                game,
+                Command::Place {
+                    player: 0,
+                    worker,
+                    space: "p5_reed_stone_wood".into(),
+                },
+            );
+            run_until(game, |g| g.state.pending.is_none());
+        };
+        visit(&mut game, 1);
+        assert_eq!(
+            game.state.players[0].inventory,
+            goods(&[(Good::Reed, 1), (Good::Wood, 2)])
+        );
+        let action = game
+            .state
+            .trace
+            .iter()
+            .rev()
+            .find_map(|entry| entry.action_use.as_ref())
+            .unwrap();
+        assert_eq!(action.received, goods(&[(Good::Reed, 1), (Good::Wood, 2)]));
+        assert_eq!(action.taken.get(&Good::Stone), Some(&1));
+
+        run_until(&mut game, |g| {
+            g.state.round == 2
+                && g.state.phase == Phase::Work
+                && g.state.lifecycle.is_empty()
+                && g.state.timing_frames.is_empty()
+        });
+        assert_eq!(game.state.players[0].inventory[&Good::Wood], 2);
+        assert!(
+            game.state
+                .lifecycle_trace
+                .iter()
+                .any(|event| event.round == 2
+                    && matches!(
+                        event.result,
+                        Some(LifecycleResult::CardPlayerReturn {
+                            good: Good::Wood,
+                            ..
+                        })
+                    ))
+        );
+        let original = game.state.players[0].inventory.clone();
+        visit(&mut game, 0);
+        let mut expected = original;
+        add_goods(&mut expected, &goods(&[(Good::Reed, 1), (Good::Stone, 1)]));
+        assert_eq!(game.state.players[0].inventory, expected);
+        let clay = game
+            .state
+            .spaces
+            .iter()
+            .find(|s| s.id == "clay_pit")
+            .unwrap()
+            .accumulation
+            .get(&Good::Clay)
+            .copied()
+            .unwrap_or(0);
+        assert!(clay > 0);
+        game.state.current_player = Some(0);
+        apply(
+            &mut game,
+            Command::Place {
+                player: 0,
+                worker: 1,
+                space: "clay_pit".into(),
+            },
+        );
+        run_until(&mut game, |g| g.state.pending.is_none());
+        assert_eq!(game.state.players[0].inventory[&Good::Clay], clay + 1);
+    }
+
+    #[test]
+    fn fr_card_player_chains_other_card_receipts_but_preserves_conversion_outputs() {
+        let card = CardId::CardPlayer;
+        let seller = CardId::ResourceSeller;
+        let kiln = CardId::ClayFirer;
+        let mut game = fixture();
+        game.state.card_table =
+            CardTable::new([vec![card, seller, kiln], vec![], vec![], vec![], vec![]]).unwrap();
+        for occupation in [card, seller, kiln] {
+            setup_owned(&mut game, occupation);
+        }
+        game.state.players[0].inventory = goods(&[(Good::Clay, 2)]);
+        apply(
+            &mut game,
+            Command::ConvertCard {
+                player: 0,
+                card: kiln,
+                recipe_index: 0,
+                units: 1,
+            },
+        );
+        run_until(&mut game, |g| {
+            g.state.lifecycle.is_empty() && g.state.timing_frames.is_empty()
+        });
+        assert_eq!(game.state.players[0].inventory, goods(&[(Good::Stone, 1)]));
+
+        apply(
+            &mut game,
+            Command::Place {
+                player: 0,
+                worker: 0,
+                space: "forest".into(),
+            },
+        );
+        run_until(&mut game, |g| {
+            g.state.pending.is_none()
+                && g.state.lifecycle.is_empty()
+                && g.state.timing_frames.is_empty()
+        });
+        assert_eq!(game.state.players[0].inventory[&Good::Wood], 6);
+        let extras: Vec<_> = game
+            .state
+            .lifecycle_trace
+            .iter()
+            .filter(|event| {
+                event.boundary.is_none()
+                    && matches!(&event.result, Some(LifecycleResult::ImmediateCardReceipt {
+                card: CardId::CardPlayer, goods: received, from: GoodsSource::GeneralStock, ..
+            }) if *received == goods(&[(Good::Wood, 1)]))
+            })
+            .collect();
+        assert_eq!(extras.len(), 2);
+        assert!(extras.iter().any(|extra| game.state.lifecycle_trace.iter().any(|parent| {
+            Some(parent.operation.event_id) == extra.operation.parent_event_id
+                && matches!(&parent.result, Some(LifecycleResult::AbilityReceipt { source, .. }) if source.card() == seller)
+        })));
+    }
+
+    #[test]
     fn fr_convict_holds_one_extra_family_member_home_but_keeps_their_feeding_and_score() {
         let card = CardId::ConvictNumber24601;
         let honeymoon = CardId::Honeymoon;

@@ -59,7 +59,7 @@ impl Drop for GameFile {
 fn complete_catalog_has_the_exact_active_card_whitelist_without_touching_a_save() {
     let game = GameFile::empty();
     let defined = game.ok(&["catalog"]);
-    assert_eq!(defined.as_array().unwrap().len(), 1031);
+    assert_eq!(defined.as_array().unwrap().len(), 1032);
     let catalog = defined.as_array().unwrap();
     assert!(catalog.iter().all(|card| card.get("name").is_none()));
     for id in ["101081", "101125", "101132"] {
@@ -397,7 +397,7 @@ fn complete_catalog_has_the_exact_active_card_whitelist_without_touching_a_save(
         "spaces":["p5_occupation_or_family_growth"],"minimum_round":5}})
     );
     for (kind, count) in [
-        ("occupation", 522),
+        ("occupation", 523),
         ("minor_improvement", 499),
         ("major_improvement", 10),
     ] {
@@ -1804,7 +1804,7 @@ fn complete_catalog_has_the_exact_active_card_whitelist_without_touching_a_save(
             .iter()
             .filter(|card| card["kind"] != "major_improvement")
             .count(),
-        1021
+        1022
     );
     for (deck, count) in [
         ("e", 126),
@@ -1813,13 +1813,14 @@ fn complete_catalog_has_the_exact_active_card_whitelist_without_touching_a_save(
         ("o", 24),
         ("z", 24),
         ("alpha", 23),
+        ("delta", 22),
         ("cz", 24),
         ("g", 119),
         ("fl", 61),
         ("wa", 60),
         ("bi", 24),
         ("p", 24),
-        ("fr", 119),
+        ("fr", 120),
     ] {
         assert_eq!(
             cards
@@ -1831,6 +1832,15 @@ fn complete_catalog_has_the_exact_active_card_whitelist_without_touching_a_save(
             "active {deck} hand-card count"
         );
     }
+    let implemented_ids: BTreeSet<_> = catalog
+        .iter()
+        .map(|card| card["id"].as_str().unwrap())
+        .collect();
+    let unavailable = BTreeSet::from(["110074"]);
+    assert_eq!(
+        implemented_ids,
+        ids.difference(&unavailable).copied().collect()
+    );
     let vagabond_metadata = cards.iter().find(|card| card["id"] == "105005").unwrap();
     assert_eq!(vagabond_metadata["deck"], "o");
     assert_eq!(vagabond_metadata["min_players"], 1);
@@ -1947,6 +1957,7 @@ fn selected_decks_deal_unique_private_hands_and_survive_restart_and_replay() {
         ("", vec!["e", "i", "k"]),
         ("e", vec!["e"]),
         ("i,e", vec!["e", "i"]),
+        ("fr", vec!["fr"]),
     ] {
         let game = GameFile::empty();
         let initial = if requested.is_empty() {
