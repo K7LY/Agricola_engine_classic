@@ -272,6 +272,7 @@ impl Game {
             &cards::ConversionContext {
                 inventory: &self.state.players[owner].inventory,
                 forbid_animal_to_food: self.vegetarian_animal_food_forbidden(owner),
+                vegetable_food_reduction: self.vegetable_food_reduction(owner),
                 owner_cards: &owner_cards,
                 cards_in_play: &cards_in_play,
                 target,

@@ -381,6 +381,7 @@ impl Game {
             (
                 cards::GrantedAction::BuildStable { .. }
                 | cards::GrantedAction::BuildBeeStable
+                | cards::GrantedAction::BuildFoundingFatherStable
                 | cards::GrantedAction::StableDelivery { .. },
                 FarmPlan::Build { rooms, stables },
             ) => {
@@ -409,6 +410,10 @@ impl Game {
                         self.state.players[player].farm.material() != material
                     })
             }
+            (
+                cards::GrantedAction::BuildRoomWithReedDiscount { .. },
+                FarmPlan::Build { rooms, stables },
+            ) => rooms.len() == 1 && stables.is_empty(),
             (
                 cards::GrantedAction::BuildRoomAfterRenovation { from, to },
                 FarmPlan::Build { rooms, stables },
@@ -491,6 +496,10 @@ impl Game {
                 | cards::GrantedAction::FenceDelivery { .. },
                 FarmPlan::Fence { edges },
             ) => !edges.is_empty(),
+            (
+                cards::GrantedAction::FenceWithDiscount { minimum, maximum, .. },
+                FarmPlan::Fence { edges },
+            ) => (*minimum..=*maximum).contains(&(edges.len() as u32)),
             (cards::GrantedAction::SplitPastures { .. }, FarmPlan::Fence { edges }) => {
                 !edges.is_empty()
                     && Self::paddocks_interior_edges(&self.state.players[player].farm, edges)
@@ -676,6 +685,7 @@ impl Game {
             cards::GrantedAction::Fence
             | cards::GrantedAction::FenceAfterAction
             | cards::GrantedAction::FenceAfterCrate
+            | cards::GrantedAction::FenceWithDiscount { .. }
             | cards::GrantedAction::FenceDelivery { .. }
             | cards::GrantedAction::FenceSingleSpace
             | cards::GrantedAction::FenceNewStable { .. } => actor.farm.legal_fence_plans(
@@ -715,7 +725,11 @@ impl Game {
             .map(|choice| choice.stored_reed())
             .collect::<Vec<_>>();
         let stored_reed = self.pelt_roof_reed(player).map_or(0, |(_, amount)| amount);
-        self.build_plans_with_payment_modifiers(player, farm, stock, &costs, &[vec![Inventory::new()]], crate::farm::BuildPlanOptions { wood_carver: self.wood_carver_available(player).is_some(), stable_stone_payment: false, stable_wood_costs: None, maximum_rooms: *maximum_rooms as usize, compact_designer: self.state.card_table.rule_source(player, CardId::AlternativeDesigner).is_some(), stored_reed: Some(crate::farm::StoredReedBudget { room_amounts: &room_reed, available: stored_reed }) },).into_iter().filter_map(|(plan, indices, _, wood_carver)| {
+        let franki_room_costs: Vec<_> = choices
+            .iter()
+            .map(|choice| choice.franki_resource().is_some())
+            .collect();
+        self.build_plans_with_payment_modifiers(player, farm, stock, &costs, &[vec![Inventory::new()]], crate::farm::BuildPlanOptions { franki_room_costs: Some(&franki_room_costs), wood_carver: self.wood_carver_available(player).is_some(), stable_stone_payment: false, stable_wood_costs: None, maximum_rooms: *maximum_rooms as usize, compact_designer: self.state.card_table.rule_source(player, CardId::AlternativeDesigner).is_some(), stored_reed: Some(crate::farm::StoredReedBudget { room_amounts: &room_reed, available: stored_reed }) },).into_iter().filter_map(|(plan, indices, _, wood_carver)| {
             if !matches!(&plan, FarmPlan::Build { rooms, stables } if !rooms.is_empty() && stables.is_empty())
                 || !self.granted_farm_plan_matches(player, action, &plan) {
                 return None;
@@ -741,7 +755,7 @@ impl Game {
         grant: Option<&cards::GrantedAction>,
     ) -> bool {
         let farm = &self.state.players[player].farm;
-        let Ok(cost) = self
+        let Ok(mut cost) = self
             .quote_farm_payment(
                 player,
                 farm,
@@ -765,11 +779,29 @@ impl Game {
         };
         let funded = self.pitchfork_stock(player, stock, crate::pitchfork::supports(&choice.plan));
         let stock = funded.as_ref();
+        if !affordable(stock, &cost)
+            && let FarmPlan::Build { rooms, .. } = &choice.plan
+            && grant.and_then(cards::GrantedAction::fixed_cost).is_none()
+            && rooms.iter().any(|&cell| farm.franki_stone(cell).is_some())
+        {
+            let mut spent = 0_u32;
+            let mut returned = 0_u32;
+            let mut required = 0_u32;
+            for (&cell, &room_cost) in rooms.iter().zip(&choice.room_costs) {
+                let Ok(room) = self.room_build_cost(player, farm, room_cost, grant) else {
+                    return false;
+                };
+                spent += room.get(&Good::Stone).copied().unwrap_or(0);
+                required = required.max(spent.saturating_sub(returned));
+                returned += u32::from(farm.franki_stone(cell).is_some());
+            }
+            let stone = cost.entry(Good::Stone).or_default();
+            *stone = required.max(stone.saturating_sub(returned));
+        }
         if affordable(stock, &cost) {
             return true;
         }
         let willow = self.willow_stock(player, self.state.pending.as_ref());
-        let mut cost = cost;
         if willow > 1
             && let FarmPlan::Build { rooms, stables } = &choice.plan
             && rooms.len() + usize::from(!stables.is_empty()) > 1
@@ -801,6 +833,8 @@ impl Game {
         action: &cards::GrantedAction,
         stock: &Inventory,
     ) -> Vec<FarmChoice> {
+        let available = self.fraudster_materials_stock(player, stock);
+        let stock = available.as_ref();
         if matches!(
             action.base_action(),
             cards::GrantedAction::CopyExtension { .. }
@@ -1009,66 +1043,92 @@ impl Game {
             cards::room_cost_choices_with_discount(
                 farm.material(),
                 &owned,
-                grant.map_or(0, cards::GrantedAction::room_material_discount),
+                grant.map_or_else(
+                    cards::RoomDiscount::default,
+                    cards::GrantedAction::room_discount,
+                ),
             )
             .expect("supported house costs")
         };
-        if !matches!(
+        let mut choices = if matches!(
             grant.map(cards::GrantedAction::base_action),
             Some(cards::GrantedAction::CopyExtension { .. })
         ) {
-            return choices;
-        }
-        choices
-            .into_iter()
-            .flat_map(|choice| {
-                let cost = cards::quote_room_cost(farm.material(), choice, &owned)
-                    .expect("generated ordinary cost");
-                if cost.is_empty() {
-                    return vec![choice];
-                }
-                let (base_card, mut substitutions) = match choice {
-                    cards::RoomCostChoice::Ordinary => (
-                        None,
-                        cards::HouseCostPlan {
-                            spars: None,
-                            designer: None,
-                            reed: cards::ReedCostPlan::Ordinary,
-                            frame: None,
-                            construction_discount: None,
-                            contractor_resource: None,
-                        },
-                    ),
-                    cards::RoomCostChoice::Card { card } => (
-                        Some(card),
-                        cards::HouseCostPlan {
-                            spars: None,
-                            designer: None,
-                            reed: cards::ReedCostPlan::Ordinary,
-                            frame: None,
-                            construction_discount: None,
-                            contractor_resource: None,
-                        },
-                    ),
-                    cards::RoomCostChoice::Modified {
-                        base_card,
-                        substitutions,
-                    } => (base_card, substitutions),
-                };
-                cost.keys()
-                    .filter(|good| {
-                        matches!(good, Good::Wood | Good::Clay | Good::Reed | Good::Stone)
-                    })
-                    .map(|&good| {
-                        substitutions.construction_discount = Some(good);
+            choices
+                .into_iter()
+                .flat_map(|choice| {
+                    let cost = cards::quote_room_cost(farm.material(), choice, &owned)
+                        .expect("generated ordinary cost");
+                    if cost.is_empty() {
+                        return vec![choice];
+                    }
+                    let (base_card, mut substitutions) = match choice {
+                        cards::RoomCostChoice::Ordinary => (
+                            None,
+                            cards::HouseCostPlan {
+                                spars: None,
+                                designer: None,
+                                reed: cards::ReedCostPlan::Ordinary,
+                                frame: None,
+                                construction_discount: None,
+                                contractor_resource: None,
+                            },
+                        ),
+                        cards::RoomCostChoice::Card { card } => (
+                            Some(card),
+                            cards::HouseCostPlan {
+                                spars: None,
+                                designer: None,
+                                reed: cards::ReedCostPlan::Ordinary,
+                                frame: None,
+                                construction_discount: None,
+                                contractor_resource: None,
+                            },
+                        ),
                         cards::RoomCostChoice::Modified {
                             base_card,
                             substitutions,
+                        } => (base_card, substitutions),
+                        cards::RoomCostChoice::Franki { .. } => {
+                            unreachable!("base choices do not select a farm site")
                         }
-                    })
-                    .collect()
-            })
-            .collect()
+                    };
+                    cost.keys()
+                        .filter(|good| {
+                            matches!(good, Good::Wood | Good::Clay | Good::Reed | Good::Stone)
+                        })
+                        .map(|&good| {
+                            substitutions.construction_discount = Some(good);
+                            cards::RoomCostChoice::Modified {
+                                base_card,
+                                substitutions,
+                            }
+                        })
+                        .collect()
+                })
+                .collect()
+        } else {
+            choices
+        };
+        if farm
+            .purpose_markers()
+            .values()
+            .any(|marker| matches!(marker, crate::farm::FarmPurposeMarker::FrankiStone { .. }))
+        {
+            let mut discounted = Vec::new();
+            for &choice in &choices {
+                if let Ok(cost) = self.room_build_cost(player, farm, choice, grant) {
+                    discounted.extend(
+                        cost.keys()
+                            .copied()
+                            .filter(|&good| cards::is_building_resource(good))
+                            .map(|good| choice.with_franki_discount(good)),
+                    );
+                }
+            }
+            choices.extend(discounted);
+        }
+        choices
     }
     pub(crate) fn room_build_cost(
         &self,
@@ -1085,7 +1145,8 @@ impl Game {
             .iter()
             .copied()
             .collect();
-        let (choice, discount) = match choice {
+        let franki = choice.franki_resource();
+        let (choice, discount) = match choice.without_franki_discount() {
             cards::RoomCostChoice::Modified {
                 base_card,
                 mut substitutions,
@@ -1120,10 +1181,13 @@ impl Game {
                 farm.material(),
                 choice,
                 &owned,
-                grant.map_or(0, cards::GrantedAction::room_material_discount),
+                grant.map_or_else(
+                    cards::RoomDiscount::default,
+                    cards::GrantedAction::room_discount,
+                ),
             )
         };
-        self.construction_discount_cost(
+        let mut cost = self.construction_discount_cost(
             player,
             quote.map_err(|error| RuleError::InvalidDecision(error.to_string()))?,
             discount,
@@ -1131,7 +1195,20 @@ impl Game {
                 grant.map(cards::GrantedAction::base_action),
                 Some(cards::GrantedAction::CopyExtension { .. })
             ),
-        )
+        )?;
+        if let Some(good) = franki {
+            let amount = cost
+                .get_mut(&good)
+                .filter(|amount| **amount > 0 && cards::is_building_resource(good))
+                .ok_or_else(|| {
+                    RuleError::InvalidDecision(
+                        "Franki Pile discount requires a paid building resource".into(),
+                    )
+                })?;
+            *amount -= 1;
+            cost.retain(|_, amount| *amount > 0);
+        }
+        Ok(cost)
     }
     pub(crate) fn farm_cost_choices(
         &self,
@@ -1141,25 +1218,29 @@ impl Game {
         grant: Option<&cards::GrantedAction>,
     ) -> Vec<FarmChoice> {
         let final_cost = grant.and_then(cards::GrantedAction::fixed_cost);
-        let count = match &plan {
-            FarmPlan::Build { rooms, .. } => rooms.len(),
-            _ => 0,
+        let rooms = match &plan {
+            FarmPlan::Build { rooms, .. } => rooms.as_slice(),
+            _ => &[],
         };
-        let choices = if final_cost.is_some() || count == 0 {
+        let choices = if final_cost.is_some() || rooms.is_empty() {
             vec![cards::RoomCostChoice::Ordinary]
         } else {
             self.room_choices_for_grant(player, farm, grant)
         };
         let mut combinations = vec![Vec::new()];
-        for _ in 0..count {
+        for &cell in rooms {
+            let franki = farm.franki_stone(cell).is_some();
             combinations = combinations
                 .into_iter()
                 .flat_map(|prefix| {
-                    choices.iter().map(move |&choice| {
-                        let mut next = prefix.clone();
-                        next.push(choice);
-                        next
-                    })
+                    choices
+                        .iter()
+                        .filter(|choice| franki || choice.franki_resource().is_none())
+                        .map(move |&choice| {
+                            let mut next = prefix.clone();
+                            next.push(choice);
+                            next
+                        })
                 })
                 .collect();
         }
@@ -1451,8 +1532,11 @@ impl Game {
             .iter()
             .copied()
             .collect();
-        let choices =
-            cards::room_cost_choices(farm.material(), &owned).expect("owned cards are supported");
+        let choices = self.room_choices_for_grant(player, farm, None);
+        let franki_room_costs: Vec<_> = choices
+            .iter()
+            .map(|choice| choice.franki_resource().is_some())
+            .collect();
         let costs: Vec<_> = choices
             .iter()
             .map(|&choice| {
@@ -1496,10 +1580,11 @@ impl Game {
                     stable_stone_payment: self.construction_payment_source(player).is_some(),
                     stable_wood_costs: Some(&stable_wood_costs),
                     maximum_rooms: if allow_rooms {
-                        farm.construction_empty_cells().len()
+                        farm.room_construction_cells().len()
                     } else {
                         0
                     },
+                    franki_room_costs: Some(&franki_room_costs),
                     compact_designer: owned.contains(&CardId::AlternativeDesigner),
                     stored_reed: Some(crate::farm::StoredReedBudget {
                         room_amounts: &room_reed,
@@ -1550,10 +1635,12 @@ impl Game {
                         | cards::GrantedAction::CopyRenovation { .. }
                         | cards::GrantedAction::BuildStable { .. }
                         | cards::GrantedAction::BuildBeeStable
+                        | cards::GrantedAction::BuildFoundingFatherStable
                         | cards::GrantedAction::StableDelivery { .. }
                         | cards::GrantedAction::BuildUpToTwoStables { .. }
                         | cards::GrantedAction::BuildRoom { .. }
                         | cards::GrantedAction::BuildRoomAtOrdinaryCost { .. }
+                        | cards::GrantedAction::BuildRoomWithReedDiscount { .. }
                         | cards::GrantedAction::BuildRoomAfterRenovation { .. }
                         | cards::GrantedAction::BuildRoomAtMaterialDiscount { .. }
                         | cards::GrantedAction::RenovateAtOrdinaryCost { .. }
@@ -1561,6 +1648,7 @@ impl Game {
                         | cards::GrantedAction::Fence
                         | cards::GrantedAction::FenceAfterAction
                         | cards::GrantedAction::FenceAfterCrate
+                        | cards::GrantedAction::FenceWithDiscount { .. }
                         | cards::GrantedAction::FenceDelivery { .. }
                         | cards::GrantedAction::FenceNewStable { .. }
                         | cards::GrantedAction::FenceSingleSpace
@@ -1606,7 +1694,9 @@ impl Game {
             truncated: true,
             room_cost_choices,
             wood_substitutions,
-            inventory: self.state.players[viewer].inventory.clone(),
+            inventory: self
+                .fraudster_materials_stock(viewer, &self.state.players[viewer].inventory)
+                .into_owned(),
         })
     }
     fn compact_payment_candidates(
@@ -1690,10 +1780,12 @@ impl Game {
         farm: &Farm,
         grant: Option<&cards::GrantedAction>,
     ) -> usize {
-        let use_delivery = matches!(
-            grant.map(cards::GrantedAction::base_action),
-            Some(cards::GrantedAction::StableDelivery { .. }),
-        );
+        let grant = grant.map(cards::GrantedAction::base_action);
+        let held_founding_father = self.held_founding_father_stables(player);
+        if matches!(grant, Some(cards::GrantedAction::BuildFoundingFatherStable)) {
+            return held_founding_father;
+        }
+        let use_delivery = matches!(grant, Some(cards::GrantedAction::StableDelivery { .. }));
         // The farm already counts this piece while its reservation awaits the grant's handoff.
         let placed_delivery = std::iter::successors(self.state.pending.as_ref(), |pending| {
             pending.suspended_pending.as_deref()
@@ -1735,7 +1827,8 @@ impl Game {
                     && !(use_delivery && reservation.round == self.state.round)
             })
             .count();
-        crate::farm::STABLE_PIECE_LIMIT.saturating_sub(farm.used_stable_pieces() + held)
+        crate::farm::STABLE_PIECE_LIMIT
+            .saturating_sub(farm.used_stable_pieces() + held + held_founding_father)
     }
 
     /// The reservation itself owns held pieces; no parallel stock ledger.
@@ -1780,6 +1873,7 @@ impl Game {
                     .and_then(|source| self.round_card_fences(source))
                     .map_or(0, |spaces| spaces.len() as u32),
             )
+            .saturating_sub(self.held_virtuous_fences(player))
             .saturating_sub(u32::from(
                 self.state.card_table.fence_marker(player).is_some(),
             ))
@@ -1885,10 +1979,18 @@ impl Game {
             .rule_cards(player)
             .is_ok_and(|cards| cards.contains(&CardId::Sawhorse));
         let existing = self.state.players[player].farm.fences().len() as u32;
-        (0..=self.available_fence_builds(player, grant))
+        let (minimum, maximum, discount) = match grant.map(cards::GrantedAction::base_action) {
+            Some(cards::GrantedAction::FenceWithDiscount {
+                minimum,
+                maximum,
+                wood_discount,
+            }) => (*minimum, *maximum, *wood_discount),
+            _ => (0, 15, 0),
+        };
+        (minimum..=self.available_fence_builds(player, grant).min(maximum))
             .rev()
             .find(|&new| {
-                let base = delivery.unwrap_or(if mini { 4 } else { 0 }).min(new);
+                let base = delivery.unwrap_or(if mini { 4 } else { discount }).min(new);
                 let payment = cards::fence_payment(
                     new,
                     base,
@@ -2082,6 +2184,18 @@ impl Game {
                     "free pasture requires a newly enclosed eligible single space".into(),
                 )
             })?
+        } else if let Some(cards::GrantedAction::FenceWithDiscount {
+            minimum,
+            maximum,
+            wood_discount,
+        }) = grant.map(cards::GrantedAction::base_action)
+        {
+            if !(*minimum..=*maximum).contains(&(edges.len() as u32)) {
+                return Err(RuleError::InvalidFarmPlan(
+                    "fence count falls outside the granted action".into(),
+                ));
+            }
+            *wood_discount
         } else {
             0
         };
@@ -2212,9 +2326,14 @@ impl Game {
                 .map_err(|error| RuleError::InvalidDecision(error.to_string()));
         }
         match plan {
-            FarmPlan::Build { stables, .. } => {
+            FarmPlan::Build { rooms, stables } => {
                 let mut cost = Inventory::new();
-                for &choice in room_costs {
+                for (&cell, &choice) in rooms.iter().zip(room_costs) {
+                    if choice.franki_resource().is_some() && farm.franki_stone(cell).is_none() {
+                        return Err(RuleError::InvalidFarmPlan(
+                            "Franki Pile discount requires a marked room site".into(),
+                        ));
+                    }
                     add_goods(
                         &mut cost,
                         &self.room_build_cost(player, farm, choice, grant)?,
@@ -2357,6 +2476,7 @@ impl Game {
         }
         let contributes = match plan {
             FarmPlan::Build { .. } => room_costs.iter().any(|&choice| {
+                let choice = choice.without_franki_discount();
                 let quote = |owned: &[CardId]| {
                     if let Some(cards::GrantedAction::BuildRoomAfterRenovation { from, to }) =
                         context.grant.map(cards::GrantedAction::base_action)
@@ -2371,9 +2491,10 @@ impl Game {
                             farm.material(),
                             choice,
                             owned,
-                            context
-                                .grant
-                                .map_or(0, cards::GrantedAction::room_material_discount),
+                            context.grant.map_or_else(
+                                cards::RoomDiscount::default,
+                                cards::GrantedAction::room_discount,
+                            ),
                         )
                         .ok()
                     }
@@ -2702,6 +2823,17 @@ impl Game {
         player: usize,
         plan: &FarmPlan,
     ) -> Result<Option<crate::occupation_sources::RuleSource>, RuleError> {
+        if matches!(plan, FarmPlan::Renovate { .. })
+            && self
+                .state
+                .card_table
+                .physical_rule_source(player, CardId::SmokingMantlepiece)
+                .is_some()
+        {
+            return Err(RuleError::InvalidFarmPlan(
+                "Smoking Mantlepiece prevents renovation".into(),
+            ));
+        }
         if matches!(
             plan,
             FarmPlan::Renovate {
@@ -2791,18 +2923,19 @@ impl Game {
             return vec![];
         }
         let actor = &self.state.players[player];
+        let stock = self.fraudster_materials_stock(player, &actor.inventory);
         let mut plans = self.simple_farm_plans(player);
         plans.extend(self.upgraded_plow_plans(player, space));
         if space == "build_rooms_or_stables" {
             plans.retain(|plan| !matches!(plan, FarmPlan::Build { .. }));
         }
         if matches!(space, "sow_and_bake" | "plow_and_sow") {
-            plans.extend(self.legal_sow_plans(player, &actor.inventory, None));
+            plans.extend(self.legal_sow_plans(player, &stock, None));
         }
         if matches!(space, "fences" | "renovate_then_fences") {
             plans.extend(actor.farm.legal_fence_plans(self.fence_piece_budget(
                 player,
-                &actor.inventory,
+                &stock,
                 None,
                 self.farm_work_turn(),
             )));
@@ -2821,8 +2954,7 @@ impl Game {
                 | cards::GrantedAction::PlowOneOf { .. }
                 | cards::GrantedAction::PlowThenSowGrain
                 | cards::GrantedAction::SowGrainInNewField { .. } => {
-                    plans =
-                        self.granted_farm_candidates_for_stock(player, action, &actor.inventory);
+                    plans = self.granted_farm_candidates_for_stock(player, action, &stock);
                 }
                 cards::GrantedAction::CopyExtension { .. } => {
                     plans.retain(|plan| !matches!(plan, FarmPlan::Build { .. }));
@@ -2832,27 +2964,23 @@ impl Game {
                 | cards::GrantedAction::SowInFields { .. }
                 | cards::GrantedAction::SowReducedGrain
                 | cards::GrantedAction::SowFiveYearPlan => {
-                    plans.extend(self.granted_farm_candidates_for_stock(
-                        player,
-                        action,
-                        &actor.inventory,
-                    ));
+                    plans.extend(self.granted_farm_candidates_for_stock(player, action, &stock));
                 }
                 cards::GrantedAction::SplitPastures { .. }
                 | cards::GrantedAction::BuildUpToTwoStables { .. }
                 | cards::GrantedAction::FenceSingleSpaceOnly => {
-                    plans =
-                        self.granted_farm_candidates_for_stock(player, action, &actor.inventory);
+                    plans = self.granted_farm_candidates_for_stock(player, action, &stock);
                 }
                 cards::GrantedAction::Fence
                 | cards::GrantedAction::FenceAfterAction
                 | cards::GrantedAction::FenceAfterCrate
+                | cards::GrantedAction::FenceWithDiscount { .. }
                 | cards::GrantedAction::FenceDelivery { .. }
                 | cards::GrantedAction::FenceSingleSpace
                 | cards::GrantedAction::FenceNewStable { .. } => {
                     plans.extend(actor.farm.legal_fence_plans(self.fence_piece_budget(
                         player,
-                        &actor.inventory,
+                        &stock,
                         Some(action),
                         self.farm_work_turn(),
                     )));
@@ -2898,12 +3026,7 @@ impl Game {
                 _ => (true, space == "build_rooms_or_stables"),
             };
             if allow_rooms || allow_stables {
-                choices.extend(self.build_choices(
-                    player,
-                    &actor.inventory,
-                    allow_rooms,
-                    allow_stables,
-                ));
+                choices.extend(self.build_choices(player, &stock, allow_rooms, allow_stables));
             }
         }
         if let Some(action) = granted
@@ -2912,11 +3035,7 @@ impl Game {
                 cards::GrantedAction::CopyExtension { .. }
             )
         {
-            choices.extend(self.copy_extension_farm_choices_for_stock(
-                player,
-                action,
-                &actor.inventory,
-            ));
+            choices.extend(self.copy_extension_farm_choices_for_stock(player, action, &stock));
         }
         let choices: Vec<_> = choices
             .into_iter()
@@ -2946,7 +3065,7 @@ impl Game {
                         |p| p.progress.allows_farm(plan),
                     )
             })
-            .filter(|choice| self.farm_choice_affordable(player, &actor.inventory, choice, granted))
+            .filter(|choice| self.farm_choice_affordable(player, &stock, choice, granted))
             .collect();
         if self
             .state
@@ -2956,12 +3075,11 @@ impl Game {
         {
             return choices;
         }
-        let limit =
-            if self.compact_payment_candidates(player, &actor.farm, &actor.inventory, granted) {
-                4
-            } else {
-                64
-            };
+        let limit = if self.compact_payment_candidates(player, &actor.farm, &stock, granted) {
+            4
+        } else {
+            64
+        };
         let mut build_counts = std::collections::BTreeMap::new();
         let mut fence_counts = std::collections::BTreeMap::new();
         choices
@@ -3115,7 +3233,9 @@ impl Game {
             self.stored_reed_payment(player, &room_costs, renovation_cost, &full_cost)?;
         }
         let mut farm = self.state.players[player].farm.clone();
-        let mut stock = self.state.players[player].inventory.clone();
+        let mut stock = self
+            .fraudster_materials_stock(player, &self.state.players[player].inventory)
+            .into_owned();
         let mut board_reed = if crate::pitchfork::supports(&plan) {
             self.pitchfork_available(player)
         } else {
@@ -3177,6 +3297,14 @@ impl Game {
                 village_school_available = school;
             }
             pay_inventory(&mut stock, &personal)?;
+            if let FarmPlan::Build { rooms, .. } = &plan
+                && rooms.iter().any(|&cell| farm.franki_stone(cell).is_some())
+            {
+                let stone = stock.entry(Good::Stone).or_default();
+                *stone = stone.checked_add(1).ok_or_else(|| {
+                    RuleError::InvalidFarmPlan("Franki Pile stone count overflow".into())
+                })?;
+            }
             let operation = OperationRef {
                 event_id: game.allocate_id()?,
                 parent_event_id: Some(parent),
@@ -3388,7 +3516,8 @@ impl Game {
             .stored_reed_payment(player, &fact.room_costs, fact.renovation_cost, &cost)
             .ok()?;
         let personal = pelt_roof::personal_cost(cost.clone(), stored_reed).ok()?;
-        let funded = self.pitchfork_stock(player, &actor.inventory, true);
+        let available = self.fraudster_materials_stock(player, &actor.inventory);
+        let funded = self.pitchfork_stock(player, &available, true);
         if !affordable(&funded, &personal)
             && !self.village_school_projected_farm_cost(player, &fact.plan, &funded, &personal)
         {
@@ -3560,10 +3689,11 @@ impl Game {
                         ));
                     }
                     let personal = pelt_roof::personal_cost(cost.clone(), stored_reed)?;
-                    let personal =
+                    let mut personal =
                         self.personal_wood_payment(pending.player, payment_id, personal)?;
-                    self.collect_pitchfork_reed(pending.player, &fact, &personal)?;
-                    pay_inventory(&mut self.state.players[pending.player].inventory, &personal)?;
+                    let board_reed = self.take_pitchfork_reed(pending.player, &fact, &personal)?;
+                    pay_inventory(&mut personal, &goods(&[(Good::Reed, board_reed)]))?;
+                    self.pay_with_fraudster_materials(pending.player, &personal)?;
                     if let Some(payment) = stored_reed {
                         self.pay_stored_reed(pending.player, payment)?;
                     }
@@ -3649,10 +3779,7 @@ impl Game {
                             | FarmPlan::SowWithSmallholder { .. }
                             | FarmPlan::SowWithScarecrow { .. }
                     ) {
-                        pay_inventory(
-                            &mut self.state.players[pending.player].inventory,
-                            &fact.cost,
-                        )?;
+                        self.pay_with_fraudster_materials(pending.player, &fact.cost)?;
                     }
                     pending.progress.complete_farm(&fact.plan);
                     // These are normal action-space subactions only. Granted
@@ -3749,7 +3876,71 @@ impl Game {
                             Some(pending.work_turn_event_id),
                         )?;
                     }
+                    if matches!(
+                        pending
+                            .granted_action
+                            .as_ref()
+                            .map(cards::GrantedAction::base_action),
+                        Some(cards::GrantedAction::BuildFoundingFatherStable)
+                    ) {
+                        self.use_founding_father_stable(pending.player)?;
+                    }
+                    let fresco_replacements = if pending
+                        .granted_action
+                        .as_ref()
+                        .and_then(cards::GrantedAction::fixed_cost)
+                        .is_none()
+                    {
+                        fact.room_costs
+                            .iter()
+                            .map(|choice| choice.fresco_replacements())
+                            .sum::<u32>()
+                            + fact
+                                .renovation_cost
+                                .map_or(0, |cost| cost.reed.fresco_replacements())
+                    } else {
+                        0
+                    };
+                    if fresco_replacements > 0 {
+                        let source = self
+                            .state
+                            .card_table
+                            .rule_source(pending.player, CardId::FrescoPainter)
+                            .ok_or_else(|| {
+                                RuleError::InvalidDecision(
+                                    "Fresco Painter substitution lost its source".into(),
+                                )
+                            })?;
+                        self.queue_card_receipts(
+                            source.card(),
+                            source.activation_event_id(),
+                            operation.event_id,
+                            vec![(
+                                pending.player,
+                                goods(&[(Good::Food, fresco_replacements * 2)]),
+                            )],
+                            pending.action_cause(),
+                        )?;
+                    }
                     self.state.players[pending.player].farm = after.clone();
+                    if let FarmPlan::Build { rooms, .. } = &fact.plan {
+                        for source in rooms.iter().filter_map(|&cell| before.franki_stone(cell)) {
+                            self.queue_card_receipts_from(
+                                source.card,
+                                source.activation_event_id,
+                                operation.event_id,
+                                [(
+                                    pending.player,
+                                    goods(&[(Good::Stone, 1)]),
+                                    GoodsSource::CardStock {
+                                        card: source.card,
+                                        activation_event_id: source.activation_event_id,
+                                    },
+                                )],
+                                pending.action_cause(),
+                            )?;
+                        }
+                    }
                     if let FarmStep::Operation { fact, .. } =
                         &mut pending.farm_steps[pending.farm_step_index]
                     {
@@ -3899,6 +4090,59 @@ mod tests {
             },
             frame: None,
         }
+    }
+
+    #[test]
+    fn fresco_painter_rewards_each_completed_building_reed_substitution() {
+        let mut game = cost_reduction_fixture(
+            goods(&[(Good::Wood, 10), (Good::Clay, 1), (Good::Stone, 3)]),
+            &[CardId::FrescoPainter, CardId::ClayRoof],
+        );
+        start(&mut game, "build_rooms_or_stables");
+        let command = game
+            .legal_actions()
+            .into_iter()
+            .find(|command| {
+                matches!(command, Command::ChooseFarm {
+                plan: FarmPlan::Build { rooms, stables }, room_costs, ..
+            } if rooms.len() == 2 && stables.is_empty()
+                && room_costs.iter().map(|cost| cost.fresco_replacements()).sum::<u32>() == 3)
+            })
+            .expect("one fresco-and-roof room plus one fully fresco room");
+        game.apply("build-fresco-rooms", command).unwrap();
+        assert!(!game.state.players[0].inventory.contains_key(&Good::Food));
+        finish(&mut game);
+        assert_eq!(game.state.players[0].farm.room_count(), 4);
+        assert_eq!(game.state.players[0].inventory, goods(&[(Good::Food, 6)]));
+
+        let mut renovation = cost_reduction_fixture(
+            goods(&[(Good::Clay, 2), (Good::Stone, 1)]),
+            &[CardId::FrescoPainter],
+        );
+        renovation
+            .state
+            .spaces
+            .push(round_space("renovate_then_improvement"));
+        start(&mut renovation, "renovate_then_improvement");
+        let command = renovation
+            .legal_actions()
+            .into_iter()
+            .find(|command| {
+                matches!(command, Command::ChooseFarm {
+                plan: FarmPlan::Renovate { .. }, renovation_cost: Some(cost), ..
+            } if cost.reed.fresco_replacements() == 1)
+            })
+            .expect("fresco renovation");
+        renovation.apply("renovate-with-fresco", command).unwrap();
+        finish(&mut renovation);
+        assert_eq!(
+            renovation.state.players[0].farm.material(),
+            HouseMaterial::Clay
+        );
+        assert_eq!(
+            renovation.state.players[0].inventory,
+            goods(&[(Good::Food, 2)])
+        );
     }
 
     #[test]
@@ -4420,10 +4664,24 @@ mod tests {
 
     #[test]
     fn pi_pitchfork_pays_room_and_renovation_reed_without_an_action_receipt() {
-        for renovate in [false, true] {
-            let card = CardId::Pitchfork;
+        for (renovate, fraudster) in [(false, false), (true, false), (false, true)] {
+            let mut cards = vec![CardId::Pitchfork];
+            if fraudster {
+                cards.push(CardId::GoodsFraudster);
+            }
             let mut game =
-                cost_reduction_fixture(goods(&[(Good::Wood, 5), (Good::Stone, 1)]), &[card]);
+                cost_reduction_fixture(goods(&[(Good::Wood, 5), (Good::Stone, 1)]), &cards);
+            let stored = game.state.card_table.rule_source(0, CardId::GoodsFraudster);
+            if let Some(source) = stored {
+                game.state
+                    .card_animal_states
+                    .push(crate::card_animals::CardAnimalState {
+                        source,
+                        holding: crate::card_animals::CardAnimalHolding::StoredGoods {
+                            goods: goods(&[(Good::Reed, 2)]),
+                        },
+                    });
+            }
             game.state.players[0].inventory = if renovate {
                 goods(&[(Good::Clay, 2), (Good::Reed, 1)])
             } else {
@@ -4455,9 +4713,9 @@ mod tests {
                     .unwrap();
             }
             let choices = game.legal_actions();
-            assert_eq!(choices.contains(&Command::Advance), renovate);
+            assert_eq!(choices.contains(&Command::Advance), renovate || fraudster);
             assert!(!choices.iter().any(|c|matches!(c,Command::PayPitchforkReed{piles,..} if piles.contains_key("grain_seeds"))));
-            let draw = if renovate {
+            let draw = if renovate || fraudster {
                 BTreeMap::from([("forest".into(), 1)])
             } else {
                 BTreeMap::from([("forest".into(), 1), ("reed_bank".into(), 1)])
@@ -4503,6 +4761,12 @@ mod tests {
                     .unwrap_or(0),
                 u32::from(renovate)
             );
+            if let Some(source) = stored {
+                assert_eq!(
+                    resumed.stored_materials(source),
+                    Some(&goods(&[(Good::Reed, 1)]))
+                );
+            }
             assert!(draw.keys().all(|id| {
                 !resumed
                     .state

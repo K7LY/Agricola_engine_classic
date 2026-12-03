@@ -285,6 +285,7 @@ fn g_vegetarian_all_cooking_recipe_kinds_reject_animals_and_keep_nonfood_animal_
                     birth_settlement: false,
                     used_input: 0,
                     forbid_animal_to_food: true,
+                    vegetable_food_reduction: 0,
                 };
                 assert_eq!(
                     cards::quote_conversion(card, index, 1, &context),
@@ -304,6 +305,7 @@ fn g_vegetarian_all_cooking_recipe_kinds_reject_animals_and_keep_nonfood_animal_
         birth_settlement: false,
         used_input: 0,
         forbid_animal_to_food: true,
+        vegetable_food_reduction: 0,
     };
     let keeper = cards::card(CardId::SheepFarmer).unwrap();
     let recipe = keeper

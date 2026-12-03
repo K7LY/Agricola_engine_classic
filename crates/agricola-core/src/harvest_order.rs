@@ -43,7 +43,9 @@ impl Game {
         let mut steps = VecDeque::new();
         for offset in 0..PLAYER_COUNT {
             let player = (self.state.round_starting_player + offset) % PLAYER_COUNT;
-            if !self.harvest_participates(player, harvest) {
+            if self.harvest_phases_skipped(player, harvest.event_id)
+                || !self.harvest_participates(player, harvest)
+            {
                 continue;
             }
             let source = self
@@ -490,6 +492,7 @@ impl Game {
                         &cards::ConversionContext {
                             inventory,
                             forbid_animal_to_food: game.vegetarian_animal_food_forbidden(player),
+                            vegetable_food_reduction: game.vegetable_food_reduction(player),
                             owner_cards: owned,
                             cards_in_play: in_play,
                             target,

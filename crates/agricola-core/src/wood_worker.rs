@@ -75,7 +75,8 @@ impl Game {
         let stone = self
             .live_chisel_arrow()
             .is_some_and(|arrow| arrow.space == space && arrow.facing.is_none());
-        if food == 0 && !stone {
+        let grain = self.returnee_grain_index(player, space);
+        if food == 0 && !stone && grain.is_none() {
             return None;
         }
         let mut projected = self.clone();
@@ -89,6 +90,11 @@ impl Game {
             let amount = stock.entry(Good::Stone).or_default();
             *amount = amount.checked_add(1)?;
             projected.state.chisel_arrow.as_mut()?.facing = Some(player);
+        }
+        if let Some(index) = grain {
+            let amount = stock.entry(Good::Grain).or_default();
+            *amount = amount.checked_add(1)?;
+            projected.state.returnee_grain.remove(index);
         }
         Some(projected)
     }

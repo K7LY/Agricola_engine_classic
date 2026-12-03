@@ -2,7 +2,7 @@
 use crate::{Game, Player, RuleError, cards::CardId};
 use serde::{Deserialize, Serialize};
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum WorkerRef {
     Family { index: usize },
@@ -325,6 +325,17 @@ impl Game {
                     })
             })
     }
+    pub(crate) fn finished_round_placements(
+        &self,
+        player: usize,
+    ) -> Option<crate::occupation_sources::RuleSource> {
+        self.crown_prince_work_finished(player).or(self
+            .state
+            .round_context
+            .cockaigne_work_skip
+            .filter(|source| source.user() == player))
+    }
+
     pub fn worker_availability(
         &self,
         player: usize,
@@ -377,7 +388,7 @@ impl Game {
                 space: space.clone(),
             });
         }
-        if let Some(source) = self.crown_prince_work_finished(player) {
+        if let Some(source) = self.finished_round_placements(player) {
             return Ok(WorkerAvailability::CardRestricted {
                 source: WorkerRestrictionSource {
                     card: source.card(),
@@ -566,6 +577,23 @@ impl Game {
         }
         Ok(basic)
     }
+    pub(crate) fn anatomist_guest_source(
+        &self,
+        player: usize,
+        worker: WorkerRef,
+    ) -> Option<crate::occupation_sources::RuleSource> {
+        let WorkerRef::Guest { index } = worker else {
+            return None;
+        };
+        let guest = self.state.players.get(player)?.guest_workers.get(index)?;
+        match guest.timing {
+            GuestPlacementTiming::CardGranted { source } if source.card() == CardId::Anatomist => {
+                Some(source)
+            }
+            _ => None,
+        }
+    }
+
     pub fn person_availability(
         &self,
         player: usize,
@@ -601,6 +629,37 @@ impl Game {
         }
         if !basic.is_available() {
             return Ok(basic);
+        }
+        if let Some(source) = self.anatomist_guest_source(player, worker) {
+            let another_person = self.state.players[player]
+                .people()
+                .into_iter()
+                .any(|other| {
+                    other != worker
+                        && self
+                            .base_person_availability(player, other)
+                            .is_ok_and(|availability| {
+                                availability.is_available()
+                                    || availability == WorkerAvailability::AwaitingGuestDecision
+                            })
+                });
+            if another_person || self.has_committed_temporary_guest(player) {
+                return Ok(WorkerAvailability::WaitingForEarlierPeople);
+            }
+            if !self.state.spaces.iter().any(|space| {
+                !space.refill.is_empty()
+                    && space.implementation.usable()
+                    && self.action_space_fee(player, &space.id).is_ok()
+                    && self.placement_permission(player, worker, &space.id).is_ok()
+            }) {
+                return Ok(WorkerAvailability::CardRestricted {
+                    source: WorkerRestrictionSource {
+                        card: source.card(),
+                        owner: source.physical().owner,
+                        activation_event_id: source.activation_event_id(),
+                    },
+                });
+            }
         }
         let waiting = match worker {
             WorkerRef::ReedHut => self.state.players[player]
@@ -645,7 +704,104 @@ impl Game {
     pub(crate) fn is_delayed_guest(&self, player: usize, worker: WorkerRef) -> bool {
         matches!(worker, WorkerRef::Guest { index }
             if self.state.players[player].guest_workers[index].timing == GuestPlacementTiming::AfterOrdinaryPeople)
+            || self.anatomist_guest_source(player, worker).is_some()
     }
+    pub(crate) fn caregiver_restricts_space(
+        &self,
+        player: usize,
+        worker: WorkerRef,
+        space: &str,
+    ) -> bool {
+        if self.state.round < 12
+            || !self
+                .scheduled_space_round(space)
+                .is_some_and(|round| round >= 12)
+            || self
+                .state
+                .card_table
+                .rule_source(player, CardId::Caregiver)
+                .is_none()
+        {
+            return false;
+        }
+        let placements = self.work_person_placements(player);
+        placements.len() < 2
+            || placements
+                .iter()
+                .take(2)
+                .any(|(_, placed)| *placed == worker)
+    }
+
+    pub(crate) fn work_person_placements(&self, player: usize) -> Vec<(u64, WorkerRef)> {
+        let board = self.state.trace[self.state.round_context.work_trace_start..]
+            .iter()
+            .filter_map(|event| {
+                if event.actor != player || event.stage != crate::Stage::WorkerPlaceBody {
+                    return None;
+                }
+                Some((
+                    event.operation.as_ref()?.event_id,
+                    event.action_use.as_ref()?.placement?.worker,
+                ))
+            });
+        let cards = self
+            .state
+            .lifecycle_trace
+            .iter()
+            .rev()
+            .take_while(|event| event.round == self.state.round)
+            .filter_map(|event| {
+                if event.actor != Some(player) || event.boundary.is_some() {
+                    return None;
+                }
+                let crate::LifecycleResult::CardWorkerPlacement { person, .. } =
+                    event.result.as_ref()?
+                else {
+                    return None;
+                };
+                Some((
+                    event.operation.event_id,
+                    self.resolve_worker_identity(player, *person)?,
+                ))
+            });
+        let mut placements: Vec<_> = board.chain(cards).collect();
+        placements.sort_unstable_by_key(|(event, _)| *event);
+        placements
+    }
+
+    pub(crate) fn unused_people_at_home(&self, player: usize) -> usize {
+        let actor = &self.state.players[player];
+        actor
+            .people()
+            .into_iter()
+            .filter(|&worker| {
+                let present = match worker {
+                    WorkerRef::Family { index } => !actor.newborns.contains(&index),
+                    WorkerRef::Guest { index } => {
+                        let guest = &actor.guest_workers[index];
+                        guest.is_active_in_round(self.state.round)
+                            && guest.use_decision != GuestUseDecision::Declined
+                    }
+                    WorkerRef::ReedHut => false,
+                };
+                present
+                    && actor.person_location(worker).is_some_and(Option::is_none)
+                    && self.person_on_card(player, worker).is_none()
+                    && !self.state.trace[self.state.round_context.work_trace_start..]
+                        .iter()
+                        .any(|event| {
+                            event.actor == player
+                                && event.stage == crate::Stage::WorkerPlaceBody
+                                && event
+                                    .action_use
+                                    .as_ref()
+                                    .and_then(|action| action.placement)
+                                    .is_some_and(|placement| placement.worker == worker)
+                        })
+            })
+            .count()
+    }
+
     pub(crate) fn has_remaining_placement_person(&self, player: usize) -> bool {
         self.has_committed_temporary_guest(player)
             || self.state.players[player]

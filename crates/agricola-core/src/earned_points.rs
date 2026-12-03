@@ -13,15 +13,21 @@ pub(crate) fn earned_card_points(
 ) -> i64 {
     let mut operations = BTreeSet::new();
     let played = work.iter().filter_map(|event| {
-        if event.actor != player { return None; }
+        if event.actor != player {
+            return None;
+        }
         let points = match event.stage {
             Stage::CardBody => i64::from(event.card.as_ref()?.result.as_ref()?.bonus_points),
             Stage::FarmBody => {
                 let fact = event.farm.as_ref()?;
                 fact.result.as_ref()?;
-                let paid_with_spars = fact.renovation_cost.is_some_and(|p| p.spars.is_some()) ||
-                    fact.room_costs.iter().any(|choice| matches!(choice, crate::cards::RoomCostChoice::Modified { substitutions, .. } if substitutions.spars.is_some()));
-                if !paid_with_spars { return None; }
+                let room_waiver = fact.room_costs.iter().any(|choice| matches!(
+                    choice.without_franki_discount(),
+                    crate::cards::RoomCostChoice::Modified {substitutions, ..} if substitutions.spars.is_some()
+                ));
+                if !room_waiver && !fact.renovation_cost.is_some_and(|plan| plan.spars.is_some()) {
+                    return None;
+                }
                 -1
             }
             _ => return None,

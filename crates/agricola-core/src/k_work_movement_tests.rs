@@ -647,10 +647,8 @@ fn k_work_movement_guest_is_not_family_and_round_starting_player_anchors_owner_o
     let window = game.active_work_movement_window().unwrap();
     assert_eq!(window.owner_order, vec![0, 1, 2, 3, 4]);
     assert!(
-        window
-            .claims
-            .iter()
-            .all(|claim| claim.player == 0 && claim.worker == 1)
+        window.claims.iter().all(|claim| claim.player == 0
+            && claim.worker.identity() == WorkerIdentity::Family { index: 1 })
     );
 }
 
@@ -777,7 +775,10 @@ fn k_work_movement_owned_acrobat_never_moves_its_temporary_guest() {
     });
     let claims = &game.active_work_movement_window().unwrap().claims;
     assert_eq!(claims.len(), 1);
-    assert_eq!(claims[0].worker, 1);
+    assert_eq!(
+        claims[0].worker.identity(),
+        WorkerIdentity::Family { index: 1 }
+    );
 }
 fn countryman_with_occupied_plow_and_sow(extra_owned: &[CardId]) -> Game {
     let mut game = Game::new(7, 0).unwrap();
@@ -1194,12 +1195,12 @@ fn k_work_movement_actual_reed_hut_final_actor_does_not_change_starting_player_o
     assert_eq!(
         (
             window.claims[0].player,
-            window.claims[0].worker,
+            window.claims[0].worker.identity(),
             window.claims[0].source
         ),
         (
             0,
-            1,
+            WorkerIdentity::Family { index: 1 },
             game.state
                 .card_table
                 .rule_source(0, CardId::Acrobat)
@@ -1835,7 +1836,13 @@ fn k_work_movement_reopened_after_adoption_keeps_prior_movement_consumed() {
                 .worker
         })
         .collect();
-    assert_eq!(moved, vec![3, 4]);
+    assert_eq!(
+        moved,
+        vec![
+            work_movements::MovementPerson::Family(3),
+            work_movements::MovementPerson::Family(4)
+        ]
+    );
 }
 
 #[test]
@@ -1991,4 +1998,77 @@ fn k_work_movement_countryman_one_person_limit_survives_adoption_and_reopening()
             .count(),
         1
     );
+}
+
+#[test]
+fn archway_moves_the_foreign_guest_to_a_vacant_action_before_return_home() {
+    let mut game = Game::new(7, 0).unwrap();
+    let card = CardId::Archway;
+    let space = action_spaces::ARCHWAY_SPACE;
+    let mut hands = std::array::from_fn(|_| vec![]);
+    hands[0] = vec![card];
+    game.state.card_table = card_table::CardTable::new(hands).unwrap();
+    game.state.players[0].inventory = goods(&[(Good::Clay, 2)]);
+    activate_fixture_card(&mut game, 0, card);
+    let source = game.state.card_table.rule_source(0, card).unwrap();
+    game.create_card_action_space(0, card, source.physical().activation_event_id)
+        .unwrap();
+    assert_eq!(cards::card(card).unwrap().printed_points, 4);
+    assert_eq!(
+        cards::card(card).unwrap().prerequisite,
+        cards::Prerequisite::NoOccupations
+    );
+    for player in &mut game.state.players {
+        player.workers.fill(Some(format!("fixture-{}", player.id)));
+    }
+    game.state.players[0].workers[0] = Some("forest".to_owned());
+    game.state.players[1]
+        .guest_workers
+        .push(worker_availability::GuestWorker {
+            timing: worker_availability::GuestPlacementTiming::Ordinary,
+            use_decision: worker_availability::GuestUseDecision::Accepted,
+            round: game.state.round,
+            space: None,
+        });
+    game.state.current_player = Some(1);
+    apply(
+        &mut game,
+        Command::PlaceGuest {
+            player: 1,
+            guest: 0,
+            space: space.into(),
+        },
+    );
+    drive(&mut game, |g| {
+        g.state.pending.is_none() && g.state.lifecycle.is_empty()
+    });
+    assert_eq!(game.state.players[1].inventory[&Good::Food], 4);
+    assert!(!game.state.players[0].inventory.contains_key(&Good::Food));
+    assert_eq!(game.state.current_player, Some(1));
+    let command = |space: &str| Command::MovePerson {
+        player: 1,
+        worker: WorkerRef::Guest { index: 0 },
+        source: card,
+        space: space.into(),
+    };
+    assert!(!game.legal_actions().contains(&command("forest")));
+    let before = game.clone();
+    assert!(
+        game.apply("archway-occupied-destination", command("forest"))
+            .is_err()
+    );
+    assert_eq!(game, before);
+    assert!(game.legal_actions().contains(&command("grain_seeds")));
+    let mut resumed: Game = serde_json::from_value(serde_json::to_value(game).unwrap()).unwrap();
+    apply(&mut resumed, command("grain_seeds"));
+    drive(&mut resumed, |g| {
+        g.state.pending.is_none() && g.state.lifecycle.is_empty()
+    });
+    assert_eq!(resumed.state.players[1].inventory[&Good::Grain], 1);
+    assert!(resumed.space_occupants(space).is_empty());
+    assert_eq!(
+        resumed.state.players[1].guest_workers[0].space.as_deref(),
+        Some("grain_seeds")
+    );
+    assert_eq!(resumed.state.phase, Phase::WorkPhaseComplete);
 }

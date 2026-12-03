@@ -331,13 +331,14 @@ impl Game {
         }
         let mut remaining = self.state.players[pending.player].inventory.clone();
         farm_actions::pay_inventory(&mut remaining, &payment)?;
-        if let Some(card_food) = prepared.quote().card_food {
-            self.pay_card_food(pending.player, card_food)?;
+        for card_food in prepared.quote().card_food_payments() {
+            self.validate_card_food_payment(pending.player, card_food)?;
         }
-        self.state.players[pending.player].inventory = remaining;
-        if let Some(card_food) = prepared.quote().card_food {
+        for card_food in prepared.quote().card_food_payments() {
+            self.pay_card_food(pending.player, card_food)?;
             *payment.entry(Good::Food).or_default() += card_food.amount.get();
         }
+        self.state.players[pending.player].inventory = remaining;
         self.receive_begging(pending.player, BeggingOrigin::Other, begging)?;
         pending.forced_occupation_payment = Some(card_actions::OccupationPayment {
             goods: payment,

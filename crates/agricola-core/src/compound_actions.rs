@@ -15,10 +15,14 @@ pub enum ActionBranch {
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ActionUseFact {
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub starting_player_claim_deferred: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub bobbin_table_lifecycle_index: Option<usize>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fish_pond_food: Option<std::num::NonZeroU32>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub round_stock_matches: Vec<occupation_sources::PhysicalRuleSource>,
     /// Successful regular placement, captured before its action effects.
     pub placement: Option<WorkerPlacementFact>,
     pub movement: Option<crate::work_movements::WorkerMovementFact>,
@@ -35,7 +39,34 @@ pub struct ActionUseFact {
 #[serde(deny_unknown_fields)]
 pub struct WorkerPlacementFact {
     pub worker: WorkerRef,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub work_placement_ordinal: Option<std::num::NonZeroU32>,
     pub last_person: bool,
+}
+
+impl Game {
+    pub(crate) fn action_round_stock_matches(
+        &self,
+        player: usize,
+        space: &str,
+    ) -> Vec<occupation_sources::PhysicalRuleSource> {
+        let Some(round) = self.scheduled_space_round(space) else {
+            return vec![];
+        };
+        let inventory = &self.state.players[player].inventory;
+        [
+            (CardId::ClutchDrive, Good::Wood),
+            (CardId::HoveringStone, Good::Stone),
+        ]
+        .into_iter()
+        .filter_map(|(card, good)| {
+            // This snapshot precedes the action's payout or other live stock changes.
+            (inventory.get(&good) == Some(&u32::from(round)))
+                .then(|| self.state.card_table.physical_rule_source(player, card))
+                .flatten()
+        })
+        .collect()
+    }
 }
 
 impl ActionUseFact {
@@ -270,6 +301,7 @@ impl Game {
             return true;
         }
         let actor = &self.state.players[player];
+        let stock = self.fraudster_materials_stock(player, &actor.inventory);
         let progress = self.initial_action_progress(player, space);
         let has_simple_plan = self
             .simple_farm_plans(player)
@@ -279,17 +311,15 @@ impl Game {
             .any(|plan| {
                 self.farm_cost_choices(player, &actor.farm, plan, None)
                     .iter()
-                    .any(|choice| {
-                        self.farm_choice_affordable(player, &actor.inventory, choice, None)
-                    })
+                    .any(|choice| self.farm_choice_affordable(player, &stock, choice, None))
             });
         has_simple_plan
             || (matches!(space, "sow_and_bake" | "plow_and_sow")
-                && self.has_legal_sow_plan(player, &actor.inventory, None))
+                && self.has_legal_sow_plan(player, &stock, None))
             || (space == "fences"
                 && actor.farm.has_legal_fence_plan(self.fence_piece_budget(
                     player,
-                    &actor.inventory,
+                    &stock,
                     None,
                     self.farm_work_turn(),
                 )))
@@ -361,6 +391,32 @@ impl Game {
         }
         actions
     }
+    pub(crate) fn can_offer_lovers_tryst(&self, pending: &Pending) -> bool {
+        let card = CardId::LoversTryst;
+        let player = pending.player;
+        self.state.card_table.hand(player).is_ok_and(|hand| hand.contains(&card))
+            && self.vacant_family_rooms(player) != 0
+            && !self.family_growth_destinations(
+                player,
+                self.acting_worker_for_pending(player, pending),
+                true,
+                1,
+            ).is_empty()
+            && !self.state.trace.iter().any(|event| {
+                event.actor == player && event.stage == Stage::FamilyGrowBody
+                    && event.family.as_ref().is_some_and(|growth| matches!(
+                        growth.origin, crate::rounds::FamilyGrowthOrigin::CardEffect { source } if source == card
+                    ))
+            })
+            && !self.card_choices_for_card(player, &pending.space, None, card).is_empty()
+    }
+
+    pub(crate) fn claim_deferred_starting_player(&mut self, pending: &mut Pending) {
+        if std::mem::take(&mut pending.action_use.starting_player_claim_deferred) {
+            self.state.starting_player = pending.player;
+        }
+    }
+
     pub(crate) fn finish_action(&mut self, player: usize) -> Result<(), RuleError> {
         check_player(player)?;
         if !self.state.lifecycle.is_empty() {
@@ -405,6 +461,7 @@ impl Game {
         self.admit_merchant_after_original_decline(player)?;
         let mut pending = self.state.pending.take().expect("validated parent action");
         if pending.stage == Stage::ActionUseAfter {
+            self.claim_deferred_starting_player(&mut pending);
             self.queue_marked_action_bake(&mut pending)?;
         }
         self.state.pending = Some(pending);

@@ -395,6 +395,7 @@ fn beer_museum_quote_separates_immediate_and_deferred_food_without_bread_icon() 
             birth_settlement: false,
             used_input: 0,
             forbid_animal_to_food: false,
+            vegetable_food_reduction: 0,
         },
     )
     .unwrap();

@@ -38,13 +38,13 @@ impl Game {
                         .as_ref()
                         .and_then(|fact| fact.placement)
                         .is_some_and(|fact| fact.worker == worker),
-                    Stage::WorkerMoveBody => matches!(
-                        worker,
-                        WorkerRef::Family { index }
-                            if entry.action_use.as_ref()
-                                .and_then(|fact| fact.movement.as_ref())
-                                .is_some_and(|fact| fact.worker == index)
-                    ),
+                    Stage::WorkerMoveBody => entry
+                        .action_use
+                        .as_ref()
+                        .and_then(|fact| fact.movement.as_ref())
+                        .is_some_and(|fact| {
+                            Some(fact.worker.identity()) == self.worker_identity(player, worker)
+                        }),
                     _ => false,
                 }
             })
@@ -54,32 +54,84 @@ impl Game {
         &self,
         player: usize,
     ) -> Vec<IndividualFeedingRequirement> {
-        self.feeding_member_requirements(player, None, u32::MAX)
+        self.feeding_member_plan(player, None, u32::MAX).0
     }
 
-    pub(crate) fn feeding_member_requirements(
+    pub(crate) fn feeding_member_plan(
         &self,
         player: usize,
         clay_worker: Option<WorkerRef>,
         selected_food: u32,
-    ) -> Vec<IndividualFeedingRequirement> {
-        let mut vegetable_food = self.potato_feeding_food(player).min(selected_food);
-        self.base_feeding_requirements(player)
+    ) -> (Vec<IndividualFeedingRequirement>, u32) {
+        let available_vegetable_food = self.potato_feeding_food(player).min(selected_food);
+        self.base_feeding_options(player)
             .into_iter()
-            .filter(|member| Some(member.worker) != clay_worker)
-            .map(|mut member| {
-                if member.food > 1 && vegetable_food > 0 {
-                    member.food = 1;
-                    vegetable_food -= 1;
-                }
-                member
+            .filter(|members| {
+                clay_worker.is_none_or(|worker| {
+                    members
+                        .iter()
+                        .any(|member| member.worker == worker && member.food == 2)
+                })
             })
+            .map(|mut members| {
+                let mut vegetable_food = available_vegetable_food;
+                members.retain_mut(|member| {
+                    if Some(member.worker) == clay_worker {
+                        return false;
+                    }
+                    if member.food > 1 && vegetable_food > 0 {
+                        member.food = 1;
+                        vegetable_food -= 1;
+                    }
+                    true
+                });
+                (members, available_vegetable_food - vegetable_food)
+            })
+            .min_by_key(|(members, vegetable_food_used)| {
+                (
+                    members.iter().map(|member| member.food).sum::<u32>(),
+                    *vegetable_food_used,
+                )
+            })
+            .expect("ordinary feeding or a verified alternate payment")
+    }
+
+    fn base_feeding_options(&self, player: usize) -> Vec<Vec<IndividualFeedingRequirement>> {
+        let modifiers = self.feeding_modifiers(player);
+        if !modifiers.contains(&cards::Modifier::FryCookFeeding) {
+            return vec![self.base_feeding_requirements(player, &modifiers, None)];
+        }
+
+        let actor = &self.state.players[player];
+        let adults = actor
+            .people()
+            .into_iter()
+            .filter(|worker| match worker {
+                WorkerRef::Family { index } => !actor.newborns.contains(index),
+                WorkerRef::ReedHut => true,
+                WorkerRef::Guest { .. } => false,
+            })
+            .count();
+        if adults <= 2 {
+            return vec![self.base_feeding_requirements(player, &modifiers, Some([1, 2]))];
+        }
+
+        // The discounted pair can affect individual substitutions even when the
+        // total before substitutions is fixed.
+        (1..adults)
+            .flat_map(|first| (first + 1..=adults).map(move |second| [first, second]))
+            .map(|pair| self.base_feeding_requirements(player, &modifiers, Some(pair)))
             .collect()
     }
 
-    fn base_feeding_requirements(&self, player: usize) -> Vec<IndividualFeedingRequirement> {
+    fn base_feeding_requirements(
+        &self,
+        player: usize,
+        modifiers: &[cards::Modifier],
+        discounted_adults: Option<[usize; 2]>,
+    ) -> Vec<IndividualFeedingRequirement> {
         let actor = &self.state.players[player];
-        let modifiers = self.feeding_modifiers(player);
+        let cook = modifiers.contains(&cards::Modifier::FeedAllButTwoAtOne);
         let bible = modifiers.contains(&cards::Modifier::BibleFeedingDiscount);
         let fruitcake = actor.fruitcake_harvest == Some(self.state.round)
             && self
@@ -96,8 +148,12 @@ impl Game {
                     WorkerRef::Family { index } if actor.newborns.contains(&index) => 1,
                     WorkerRef::Family { .. } | WorkerRef::ReedHut => {
                         mature_index += 1;
-                        cards::feeding_food_required(mature_index, 0, &modifiers)
-                            - cards::feeding_food_required(mature_index - 1, 0, &modifiers)
+                        let base = 2 - u32::from(cook && mature_index > 2);
+                        match discounted_adults {
+                            Some(pair) if pair.contains(&mature_index) => base - 1,
+                            Some(_) => base + 1,
+                            None => base,
+                        }
                     }
                     WorkerRef::Guest { index } if actor.guest_workers[index].is_room_resident() => {
                         2
@@ -232,14 +288,19 @@ impl Game {
         {
             return vec![];
         }
-        self.base_feeding_requirements(player)
-            .into_iter()
-            .filter(|member| member.food == 2)
-            .map(|member| ClayFeedingOption {
-                source,
-                worker: member.worker,
-            })
-            .collect()
+        let mut options = Vec::new();
+        for member in self.base_feeding_options(player).into_iter().flatten() {
+            if member.food == 2 {
+                let option = ClayFeedingOption {
+                    source,
+                    worker: member.worker,
+                };
+                if !options.contains(&option) {
+                    options.push(option);
+                }
+            }
+        }
+        options
     }
 
     pub(crate) fn clay_feeding_actions(&self, player: usize) -> Vec<Command> {

@@ -219,6 +219,9 @@ pub enum FarmPurposeMarker {
         card: FarmSiteCard,
     },
     ClaimedField {},
+    FrankiStone {
+        source: crate::occupation_sources::PhysicalRuleSource,
+    },
     BeeStable {
         source: crate::occupation_sources::PhysicalRuleSource,
     },
@@ -237,6 +240,7 @@ impl FarmPurposeMarker {
             Self::CardSite { .. }
             | Self::WineCellar {}
             | Self::ClaimedField {}
+            | Self::FrankiStone { .. }
             | Self::BeeStable { .. }
             | Self::TulipFood { .. } => 0,
             Self::WagonFort {} => 1,
@@ -291,6 +295,13 @@ enum LandscapeFields {
     ExistingGroups,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CosmographyMarkers {
+    pub reed: Option<CellId>,
+    pub stone: Option<CellId>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct FarmState {
@@ -307,6 +318,8 @@ struct FarmState {
     purpose_markers: BTreeMap<CellId, FarmPurposeMarker>,
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     poppy_fields: BTreeSet<CellId>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    cosmography: Option<CosmographyMarkers>,
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     room_markers: BTreeSet<RoomMarker>,
     fences: BTreeSet<EdgeId>,
@@ -392,6 +405,7 @@ pub struct BuildPlanOptions<'a> {
     pub stable_stone_payment: bool,
     pub stable_wood_costs: Option<&'a [u32; 5]>,
     pub maximum_rooms: usize,
+    pub franki_room_costs: Option<&'a [bool]>,
     pub compact_designer: bool,
     pub stored_reed: Option<StoredReedBudget<'a>>,
 }
@@ -764,6 +778,7 @@ impl Farm {
             stable_family_room: None,
             purpose_markers: BTreeMap::new(),
             poppy_fields: BTreeSet::new(),
+            cosmography: None,
             room_markers: BTreeSet::new(),
             fences: BTreeSet::new(),
             shared_wall_source: None,
@@ -788,6 +803,51 @@ impl Farm {
             (marker == FarmPurposeMarker::CardSite { card }).then_some(cell)
         })
     }
+    pub fn cosmography(&self) -> Option<CosmographyMarkers> {
+        self.0.cosmography
+    }
+
+    pub(crate) fn place_cosmography(&self, markers: CosmographyMarkers) -> Result<Self, FarmError> {
+        let cells = self.empty_cells();
+        if self.0.cosmography.is_some()
+            || markers
+                .reed
+                .is_some_and(|cell| !cells.contains(&cell) || Some(cell) == markers.stone)
+            || markers.stone.is_some_and(|cell| !cells.contains(&cell))
+            || usize::from(markers.reed.is_some()) + usize::from(markers.stone.is_some())
+                != cells.len().min(2)
+            || cells.is_empty()
+        {
+            return Err(invalid(
+                "Cosmographer requires distinct unused farmyard spaces",
+            ));
+        }
+        let mut next = self.clone();
+        next.0.cosmography = Some(markers);
+        Ok(next)
+    }
+
+    pub(crate) fn take_cosmography_good(&self, good: Good) -> Result<Self, FarmError> {
+        let mut next = self.clone();
+        let markers = next
+            .0
+            .cosmography
+            .as_mut()
+            .ok_or_else(|| invalid("no Cosmographer markers"))?;
+        let cell = match good {
+            Good::Reed => markers.reed.take(),
+            Good::Stone => markers.stone.take(),
+            _ => None,
+        };
+        if cell.is_none() {
+            return Err(invalid("no Cosmographer good on the farm"));
+        }
+        if markers.reed.is_none() && markers.stone.is_none() {
+            next.0.cosmography = None;
+        }
+        Ok(next)
+    }
+
     pub fn poppy_fields(&self) -> &BTreeSet<CellId> {
         &self.0.poppy_fields
     }
@@ -804,7 +864,7 @@ impl Farm {
             let unused = next.unused_cells();
             let mut consumed = self.0.poppy_fields.difference(&unused);
             if let Some(&cell) = consumed.next() {
-                if consumed.next().is_some() || self.empty_cells().as_slice() != [cell] {
+                if consumed.next().is_some() || self.unused_cells() != BTreeSet::from([cell]) {
                     return Err(invalid("Poppy Field must be the last unused cell"));
                 }
                 next.0.poppy_fields.remove(&cell);
@@ -812,6 +872,32 @@ impl Farm {
         }
         next.validate()
     }
+    pub(crate) fn franki_stone(
+        &self,
+        cell: CellId,
+    ) -> Option<crate::occupation_sources::PhysicalRuleSource> {
+        match self.0.purpose_markers.get(&cell) {
+            Some(FarmPurposeMarker::FrankiStone { source }) => Some(*source),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn place_franki_stone(
+        &self,
+        cell: CellId,
+        source: crate::occupation_sources::PhysicalRuleSource,
+    ) -> Result<Self, FarmError> {
+        if !self.construction_empty_cells().contains(&cell) {
+            return Err(invalid("Franki Pile requires an unused open cell"));
+        }
+        let mut next = self.clone();
+        next.0
+            .purpose_markers
+            .insert(cell, FarmPurposeMarker::FrankiStone { source });
+        next.validate()?;
+        Ok(next)
+    }
+
     pub fn place_card_site(&self, card: FarmSiteCard, cell: CellId) -> Result<Self, FarmError> {
         if self.card_site(card).is_some() || !self.empty_cells().contains(&cell) {
             return Err(invalid("card site requires one unused cell"));
@@ -834,7 +920,7 @@ impl Farm {
     }
     pub fn place_wagon_fort(&self, cells: &[CellId]) -> Result<Self, FarmError> {
         unique(cells)?;
-        if cells.is_empty() || cells.iter().any(|cell| !self.unused_cells().contains(cell)) {
+        if cells.is_empty() || cells.iter().any(|cell| !self.empty_cells().contains(cell)) {
             return Err(invalid("Wagon Fort requires distinct unused cells"));
         }
         let mut next = self.clone();
@@ -1018,7 +1104,7 @@ impl Farm {
     }
     pub fn place_maypole(&self, cell: CellId) -> Result<Self, FarmError> {
         if self.maypole().is_some()
-            || !self.unused_cells().contains(&cell)
+            || !self.empty_cells().contains(&cell)
             || self.used_fence_pieces() >= 15
         {
             return Err(invalid(
@@ -1276,6 +1362,12 @@ impl Farm {
             })
             .collect()
     }
+    pub(crate) fn unfenced_stable_count(&self) -> u32 {
+        self.stables()
+            .into_iter()
+            .filter(|&cell| Some(cell) != self.stable_family_room() && !self.is_pasture_cell(cell))
+            .count() as u32
+    }
     pub fn stables(&self) -> BTreeSet<CellId> {
         self.0
             .stables
@@ -1404,7 +1496,7 @@ impl Farm {
     pub fn fences(&self) -> &BTreeSet<EdgeId> {
         &self.0.fences
     }
-    fn unused_cell_iter(&self) -> impl Iterator<Item = CellId> + '_ {
+    fn empty_cell_iter(&self) -> impl Iterator<Item = CellId> + '_ {
         let pastures = self.pastures();
         CellId::all().filter(move |cell| {
             matches!(self.cell(*cell), Cell::Empty)
@@ -1417,11 +1509,11 @@ impl Farm {
         self.unused_cell_iter().next().is_none()
     }
     pub fn empty_cells(&self) -> Vec<CellId> {
-        self.unused_cell_iter().collect()
+        self.empty_cell_iter().collect()
     }
     pub(crate) fn construction_empty_cells(&self) -> Vec<CellId> {
         let mut cells = self.empty_cells();
-        if cells.len() > 1 && !self.0.poppy_fields.is_empty() {
+        if !self.0.poppy_fields.is_empty() && self.unused_cells().len() > 1 {
             cells.retain(|cell| !self.0.poppy_fields.contains(cell));
         }
         cells
@@ -1439,8 +1531,20 @@ impl Farm {
             .count() as u32
     }
 
+    pub(crate) fn room_construction_cells(&self) -> Vec<CellId> {
+        let mut cells = self.construction_empty_cells();
+        cells.extend(
+            self.0
+                .purpose_markers
+                .keys()
+                .copied()
+                .filter(|&cell| self.franki_stone(cell).is_some()),
+        );
+        cells.sort_unstable();
+        cells
+    }
     pub fn legal_room_cells(&self) -> Vec<CellId> {
-        self.construction_empty_cells()
+        self.room_construction_cells()
             .into_iter()
             .filter(|&cell| self.adjacent_to_room(cell))
             .collect()
@@ -1470,7 +1574,7 @@ impl Farm {
         if self.0.stables.len() == STABLE_PIECE_LIMIT {
             return vec![];
         }
-        let locked = !self.0.poppy_fields.is_empty() && self.empty_cells().len() > 1;
+        let locked = !self.0.poppy_fields.is_empty() && self.unused_cells().len() > 1;
         CellId::all()
             .filter(|cell| !locked || !self.0.poppy_fields.contains(cell))
             .filter(|c| {
@@ -1573,6 +1677,7 @@ impl Farm {
             stable_stone_payment,
             stable_wood_costs,
             maximum_rooms,
+            franki_room_costs,
             compact_designer,
             stored_reed,
         } = options;
@@ -1688,6 +1793,10 @@ impl Farm {
             let room_cells = farm.legal_room_cells();
             for (index, cost) in room_costs.iter().enumerate() {
                 for &cell in &room_cells {
+                    let franki = farm.franki_stone(cell).is_some();
+                    if franki_room_costs.is_some_and(|flags| flags[index]) && !franki {
+                        continue;
+                    }
                     let mut discounts = vec![selected];
                     if wood_carver
                         && selected.is_none()
@@ -1721,6 +1830,13 @@ impl Farm {
                             *after_pay.entry(good).or_default() -= amount;
                         }
                         after_pay.retain(|_, amount| *amount > 0);
+                        if franki {
+                            let stone = after_pay.entry(Good::Stone).or_default();
+                            let Some(total) = stone.checked_add(1) else {
+                                continue;
+                            };
+                            *stone = total;
+                        }
                         let mut next_rooms = rooms.clone();
                         next_rooms.push(cell);
                         if compact
@@ -2011,7 +2127,7 @@ impl Farm {
                 if self.0.stables.len() + stables.len() > STABLE_PIECE_LIMIT {
                     return Err(invalid("at most four stables"));
                 }
-                let empty = self.empty_cells();
+                let empty = self.unused_cells();
                 for cell in &rooms {
                     if !empty.contains(cell) {
                         return Err(invalid(
@@ -2019,6 +2135,7 @@ impl Farm {
                         ));
                     }
                     next.0.cells[cell.index()] = Cell::Room;
+                    next.0.purpose_markers.remove(cell);
                 }
                 if !connected(
                     &CellId::all()
@@ -2438,6 +2555,12 @@ impl Farm {
     pub fn is_pasture_cell(&self, cell: CellId) -> bool {
         self.pastures().iter().any(|p| p.cells.contains(&cell))
     }
+    fn unused_cell_iter(&self) -> impl Iterator<Item = CellId> + '_ {
+        self.empty_cell_iter()
+            .chain(self.0.purpose_markers.iter().filter_map(|(&cell, marker)| {
+                matches!(marker, FarmPurposeMarker::FrankiStone { .. }).then_some(cell)
+            }))
+    }
     pub fn unused_cells(&self) -> BTreeSet<CellId> {
         self.unused_cell_iter().collect()
     }
@@ -2499,6 +2622,13 @@ impl Farm {
         }
     }
     pub fn validate(&self) -> Result<(), FarmError> {
+        if self
+            .0
+            .cosmography
+            .is_some_and(|markers| markers.reed == markers.stone)
+        {
+            return Err(invalid("invalid Cosmographer marker sites"));
+        }
         if !self.0.poppy_fields.is_empty() && !self.0.poppy_fields.is_subset(&self.unused_cells()) {
             return Err(FarmError::InvalidState(
                 "Poppy Field markers require unused cells".into(),
@@ -2537,6 +2667,13 @@ impl Farm {
                 }
                 FarmPurposeMarker::ClaimedField {} => {
                     matches!(self.cell(cell), Cell::Field { stacks, .. } if stacks.is_empty())
+                }
+                FarmPurposeMarker::FrankiStone { source } => {
+                    source.card == crate::CardId::FrankiPile
+                        && source.validate().is_ok()
+                        && matches!(self.cell(cell), Cell::Empty)
+                        && !self.0.stables.contains(&cell)
+                        && !self.is_pasture_cell(cell)
                 }
                 FarmPurposeMarker::BeeStable { source } => {
                     source.card == crate::CardId::BeeKeeper
@@ -3386,6 +3523,7 @@ mod tests {
                 stable_stone_payment: false,
                 stable_wood_costs: Some(&[0, 2, 4, 6, 8]),
                 maximum_rooms: 13,
+                franki_room_costs: None,
                 compact_designer: false,
                 stored_reed: None,
             },
@@ -3419,6 +3557,7 @@ mod tests {
                 stable_stone_payment: false,
                 stable_wood_costs: Some(&[0, 2, 4, 6, 8]),
                 maximum_rooms: 13,
+                franki_room_costs: None,
                 compact_designer: false,
                 stored_reed: None,
             },

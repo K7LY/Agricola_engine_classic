@@ -154,7 +154,7 @@ impl Game {
         })
     }
 
-    fn geode_draw_for_play(&self, player: usize, activation: u64) -> Option<&[CardId]> {
+    pub(crate) fn geode_draw_for_play(&self, player: usize, activation: u64) -> Option<&[CardId]> {
         self.state.lifecycle_trace.iter().rev().find_map(|event| {
             if event.boundary.is_some()
                 || event.actor != Some(player)
@@ -208,20 +208,6 @@ impl Game {
             },
             true,
         )
-    }
-
-    pub(crate) fn visible_immediate_card_choice(
-        &self,
-        viewer: usize,
-    ) -> Option<ImmediateCardChoiceObservation> {
-        let mut choice = self.immediate_card_choice_observation()?;
-        if choice.source_card == CardId::Geode && choice.player == viewer {
-            let activation = self.state.card_table.activation(CardId::Geode)?;
-            choice.drawn_minors = self
-                .geode_draw_for_play(viewer, activation.event_id)
-                .map(<[CardId]>::to_vec);
-        }
-        Some(choice)
     }
 
     pub(crate) fn geode_kept_minor(

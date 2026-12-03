@@ -1,9 +1,43 @@
 //! Printed board geometry and the actual placement of player-count action cards.
 use crate::card_table::CardPlayHistory;
 use crate::cards::PersonPlacementDestination;
+use crate::occupation_sources::RuleSource;
 use crate::rounds::{LifecycleEffect, LifecycleStep};
 use crate::*;
 use std::collections::VecDeque;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub(crate) enum PersonPairSource {
+    CardRule(RuleSource),
+    Visit {
+        comic_shop: crate::action_spaces::ComicShopPass,
+    },
+}
+impl PersonPairSource {
+    pub(crate) fn user(self) -> usize {
+        match self {
+            Self::CardRule(source) => source.user(),
+            Self::Visit { comic_shop } => comic_shop.user,
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn card(self) -> CardId {
+        match self {
+            Self::CardRule(source) => source.card(),
+            Self::Visit { comic_shop } => comic_shop.source.card,
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn activation_event_id(self) -> u64 {
+        match self {
+            Self::CardRule(source) => source.activation_event_id(),
+            Self::Visit { comic_shop } => comic_shop.source.activation_event_id,
+        }
+    }
+}
 
 pub const GREEN_ACTIONS: [&str; 6] = [
     "p5_reed_stone_wood",
@@ -171,9 +205,9 @@ impl Game {
             .filter(|live| live.activation_event_id == source.event_id)
             .ok_or_else(|| RuleError::InvalidDecision("board layout source changed".into()))?;
         if source.card == CardId::Waltzer {
-            self.validate_person_pair_source(crate::occupation_sources::RuleSource::Physical {
+            self.validate_person_pair_source(PersonPairSource::CardRule(RuleSource::Physical {
                 source: qualified,
-            })?;
+            }))?;
         } else if !matches!(source.card, CardId::Astronomer | CardId::WoodenDraisine) {
             return Err(RuleError::InvalidDecision(
                 "invalid board layout source".into(),
@@ -197,6 +231,7 @@ impl Game {
         if self.state.lifecycle.is_empty() {
             let pending = self.state.pending.as_ref()?;
             return (pending.stage == Stage::Handoff
+                && self.mother_second_destination(pending).is_none()
                 && self.draisine_continuation(pending).is_none()
                 && pending.completion == PendingCompletion::WorkHandoff)
                 .then_some((
@@ -220,33 +255,43 @@ impl Game {
         player: usize,
         first: PersonPlacementDestination<'_>,
         second: PersonPlacementDestination<'_>,
-    ) -> Option<crate::occupation_sources::RuleSource> {
+    ) -> Option<PersonPairSource> {
         if [first, second].contains(&PersonPlacementDestination::Card(CardId::Chef)) {
             return None;
         }
         let owned = self.state.card_table.rule_cards(player).ok()?;
-        let Some(card) = cards::person_pair_card(
+        let card = cards::person_pair_card(
             &owned,
             first,
             second,
             &self.round_order,
             self.green_action_layout(),
-        ) else {
-            return self.suffragette_pair_source(player, first, second);
-        };
-        if card == CardId::Waltzer
-            && [first, second].iter().any(|destination| match destination {
-                PersonPlacementDestination::ActionSpace(id) => {
-                    !self.state.spaces.iter().any(|space| {
-                        space.id == *id && space.source == action_spaces::ActionSpaceSource::Board
-                    })
-                }
-                PersonPlacementDestination::Card(_) => true,
+        )
+        .filter(|&card| {
+            card != CardId::Waltzer
+                || [first, second].iter().all(|destination| match destination {
+                    PersonPlacementDestination::ActionSpace(id) => {
+                        self.state.spaces.iter().any(|space| {
+                            space.id == *id
+                                && space.source == action_spaces::ActionSpaceSource::Board
+                        })
+                    }
+                    PersonPlacementDestination::Card(_) => false,
+                })
+        });
+        card.and_then(|card| self.state.card_table.rule_source(player, card))
+            .or_else(|| self.suffragette_pair_source(player, first, second))
+            .map(PersonPairSource::CardRule)
+            .or_else(|| {
+                self.state
+                    .round_context
+                    .comic_shop_visits
+                    .iter()
+                    .rev()
+                    .find(|pass| pass.user == player && pass.active(self.state.round))
+                    .copied()
+                    .map(|comic_shop| PersonPairSource::Visit { comic_shop })
             })
-        {
-            return None;
-        }
-        self.state.card_table.rule_source(player, card)
     }
     fn mink_breeder_tolls(
         &self,
@@ -454,8 +499,11 @@ impl Game {
 
     pub(crate) fn queue_suffragette_pair_payment(
         &mut self,
-        source: crate::occupation_sources::RuleSource,
+        source: PersonPairSource,
     ) -> Result<(), RuleError> {
+        let PersonPairSource::CardRule(source) = source else {
+            return Ok(());
+        };
         if source.card() != CardId::Suffragette {
             return Ok(());
         }
@@ -487,11 +535,12 @@ impl Game {
         source: crate::occupation_sources::RuleSource,
         placement: u64,
     ) -> Result<Inventory, RuleError> {
-        self.validate_person_pair_source(source)?;
+        let pair_source = PersonPairSource::CardRule(source);
+        self.validate_person_pair_source(pair_source)?;
         let valid = self.state.pending.as_ref().is_some_and(|pending| {
             pending.player == source.user() && pending.worker_event_id == placement
                 && pending.stage == Stage::WorkerPlaceBefore
-                && matches!(pending.completion, PendingCompletion::PersonPairSecond { source: pair, .. } if pair == source)
+                && matches!(pending.completion, PendingCompletion::PersonPairSecond { source: pair, .. } if pair == pair_source)
         });
         if source.card() != CardId::Suffragette || !valid {
             return Err(RuleError::InvalidDecision(
@@ -505,9 +554,12 @@ impl Game {
 
     pub(crate) fn suffragette_pair_has_paid(
         &self,
-        source: crate::occupation_sources::RuleSource,
+        source: PersonPairSource,
         placement: u64,
     ) -> bool {
+        let PersonPairSource::CardRule(source) = source else {
+            return true;
+        };
         source.card() != CardId::Suffragette || self.state.lifecycle_trace.iter().rev()
             .take_while(|event| event.round == self.state.round).any(|event| {
                 event.operation.parent_event_id == Some(placement) && event.boundary.is_none()
@@ -515,11 +567,139 @@ impl Game {
                     && matches!(&event.result, Some(LifecycleResult::Payment { goods }) if goods.get(&Good::Food) == Some(&Self::suffragette_food_cost()))
             })
     }
+    pub(crate) fn person_pair_first_turn(&self) -> Option<u64> {
+        self.state
+            .pending
+            .as_ref()
+            .map(|pending| pending.work_turn_event_id)
+            .or_else(|| {
+                self.state
+                    .lifecycle
+                    .front()
+                    .map(|step| step.event.operation.event_id)
+            })
+    }
+
+    pub(crate) fn obedient_brother_source(
+        &self,
+        player: usize,
+        worker: WorkerRef,
+        first_turn: u64,
+    ) -> Option<crate::occupation_sources::RuleSource> {
+        let WorkerRef::Family { index } = worker else {
+            return None;
+        };
+        if self.state.players[player].workers.len() != 4 {
+            return None;
+        }
+        let source = self
+            .state
+            .card_table
+            .rule_source(player, CardId::ObedientBrother)?;
+        let board_placements = self.state.trace[self.state.round_context.work_trace_start..]
+            .iter()
+            .filter_map(|entry| {
+                if entry.actor != player || entry.stage != Stage::WorkerPlaceBody {
+                    return None;
+                }
+                let WorkerRef::Family { index } = entry.action_use.as_ref()?.placement?.worker
+                else {
+                    return None;
+                };
+                Some((index, entry.work_turn.event_id))
+            });
+        let card_placements = self
+            .state
+            .lifecycle_trace
+            .iter()
+            .rev()
+            .take_while(|event| event.round == self.state.round)
+            .filter_map(|event| {
+                if event.actor != Some(player) || event.boundary.is_some() {
+                    return None;
+                }
+                let LifecycleResult::CardWorkerPlacement {
+                    person: WorkerIdentity::Family { index },
+                    ..
+                } = event.result.as_ref()?
+                else {
+                    return None;
+                };
+                Some((*index, event.operation.parent_event_id?))
+            });
+        let mut first_placements = std::collections::BTreeMap::new();
+        for (person, turn) in board_placements.chain(card_placements) {
+            if turn <= first_turn {
+                first_placements
+                    .entry(person)
+                    .and_modify(|existing: &mut u64| *existing = (*existing).min(turn))
+                    .or_insert(turn);
+            }
+        }
+        (first_placements.len() == 3
+            && first_placements.values().any(|&turn| turn == first_turn)
+            && !first_placements.contains_key(&index))
+        .then_some(source)
+    }
+
+    pub(crate) fn placement_permission_after_pair_origin(
+        &self,
+        player: usize,
+        worker: WorkerRef,
+        destination: &str,
+        first_turn: Option<u64>,
+    ) -> Result<Option<crate::stored_goods::PlacementPermission>, RuleError> {
+        let ordinary = self.placement_permission(player, worker, destination);
+        let Some(first_turn) =
+            first_turn.filter(|_| matches!(ordinary, Err(RuleError::OccupiedSpace(_))))
+        else {
+            return ordinary;
+        };
+        let Some(source) = self.obedient_brother_source(player, worker, first_turn) else {
+            return ordinary;
+        };
+        let used_same_space = self.state.trace[self.state.round_context.work_trace_start..]
+            .iter()
+            .any(|entry| {
+                entry.actor == player
+                    && entry.stage == Stage::WorkerPlaceBody
+                    && entry.work_turn.event_id == first_turn
+                    && entry.space == destination
+            });
+        if used_same_space
+            && self.state.spaces.iter().any(|space| {
+                space.id == destination
+                    && (space.refill.is_empty()
+                        || !space.accumulation.is_empty()
+                        || !space.immediate.is_empty()
+                        || destination == "p5_build_room_or_traveling_players"
+                        || self.marked_space_bake_available(player, destination))
+            })
+        {
+            Ok(Some(
+                crate::stored_goods::PlacementPermission::SourceAccess(source),
+            ))
+        } else {
+            ordinary
+        }
+    }
+
     pub(crate) fn validate_person_pair_source(
         &self,
-        source: crate::occupation_sources::RuleSource,
+        source: PersonPairSource,
     ) -> Result<(), RuleError> {
-        if !self.state.card_table.rule_source_live(source) {
+        let live = match source {
+            PersonPairSource::CardRule(source) => self.state.card_table.rule_source_live(source),
+            PersonPairSource::Visit { comic_shop } => {
+                comic_shop.active(self.state.round)
+                    && self
+                        .state
+                        .round_context
+                        .comic_shop_visits
+                        .contains(&comic_shop)
+            }
+        };
+        if !live {
             return Err(RuleError::InvalidDecision(
                 "person pair source is no longer active".into(),
             ));

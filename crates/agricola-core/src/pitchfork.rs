@@ -90,12 +90,11 @@ impl Game {
         self.apply_village_school_discount(pending.player, Some(payment.event_id), &mut cost)
             .ok()?;
         let required = cost.get(&Good::Reed).copied()?;
-        let personal = self.state.players[pending.player]
-            .inventory
-            .get(&Good::Reed)
-            .copied()
-            .unwrap_or(0);
-        let minimum = required.saturating_sub(personal);
+        let stock = self.fraudster_materials_stock(
+            pending.player,
+            &self.state.players[pending.player].inventory,
+        );
+        let minimum = required.saturating_sub(stock.get(&Good::Reed).copied().unwrap_or(0));
         let mut choices = vec![(0u32, BTreeMap::new())];
         for (space, quantity) in self.pitchfork_piles() {
             for (used, mut drawn) in choices.clone() {
@@ -159,14 +158,14 @@ impl Game {
         self.advance()
     }
 
-    pub(crate) fn collect_pitchfork_reed(
+    pub(crate) fn take_pitchfork_reed(
         &mut self,
         player: usize,
         fact: &FarmFact,
         cost: &Inventory,
-    ) -> Result<(), RuleError> {
+    ) -> Result<u32, RuleError> {
         if fact.pitchfork_reed.is_empty() {
-            return Ok(());
+            return Ok(0);
         }
         let invalid = || {
             RuleError::InvalidDecision(
@@ -206,11 +205,6 @@ impl Game {
                 )?;
             }
         }
-        let stock = self.state.players[player]
-            .inventory
-            .entry(Good::Reed)
-            .or_default();
-        *stock = stock.checked_add(amount).ok_or_else(invalid)?;
-        Ok(())
+        Ok(amount)
     }
 }

@@ -183,6 +183,11 @@ pub enum RecordDecision {
         action: crate::stored_goods::StoredGoodAction,
         progress: ReplayProgress,
     },
+    VegetableSellerLoan {
+        player: usize,
+        action: crate::vegetable_loans::VegetableLoanAction,
+        progress: ReplayProgress,
+    },
     SkipOysterTurn {
         player: usize,
     },
@@ -234,6 +239,12 @@ pub enum RecordDecision {
         worker: WorkerRef,
         card: CardId,
     },
+    PlaceBetweenRounds {
+        player: usize,
+        worker: WorkerRef,
+        first: String,
+        second: String,
+    },
     Place {
         player: usize,
         worker: usize,
@@ -254,6 +265,12 @@ pub enum RecordDecision {
     MoveFamily {
         player: usize,
         worker: usize,
+        source: CardId,
+        space: String,
+    },
+    MovePerson {
+        player: usize,
+        worker: crate::WorkerRef,
         source: CardId,
         space: String,
     },
@@ -435,6 +452,11 @@ pub enum RecordDecision {
         effect: EffectReference,
         crops: Vec<CropSelection>,
     },
+    ChooseHarvestOwnField {
+        player: usize,
+        effect: EffectReference,
+        crop: CropSelection,
+    },
     ChooseHarvestOtherGrainField {
         player: usize,
         effect: EffectReference,
@@ -503,6 +525,11 @@ impl<'de> Deserialize<'de> for RecordDecision {
                 action: crate::stored_goods::StoredGoodAction,
                 progress: ReplayProgress,
             },
+            VegetableSellerLoan {
+                player: usize,
+                action: crate::vegetable_loans::VegetableLoanAction,
+                progress: ReplayProgress,
+            },
             SkipOysterTurn {
                 player: usize,
             },
@@ -554,6 +581,12 @@ impl<'de> Deserialize<'de> for RecordDecision {
                 worker: WorkerRef,
                 card: CardId,
             },
+            PlaceBetweenRounds {
+                player: usize,
+                worker: WorkerRef,
+                first: String,
+                second: String,
+            },
             Place {
                 player: usize,
                 worker: usize,
@@ -574,6 +607,12 @@ impl<'de> Deserialize<'de> for RecordDecision {
             MoveFamily {
                 player: usize,
                 worker: usize,
+                source: CardId,
+                space: String,
+            },
+            MovePerson {
+                player: usize,
+                worker: crate::WorkerRef,
                 source: CardId,
                 space: String,
             },
@@ -757,6 +796,11 @@ impl<'de> Deserialize<'de> for RecordDecision {
                 effect: EffectReference,
                 crops: Vec<CropSelection>,
             },
+            ChooseHarvestOwnField {
+                player: usize,
+                effect: EffectReference,
+                crop: CropSelection,
+            },
             ChooseHarvestOtherGrainField {
                 player: usize,
                 effect: EffectReference,
@@ -832,6 +876,15 @@ impl<'de> Deserialize<'de> for RecordDecision {
                 source_card,
                 good,
                 amount,
+            },
+            Input::VegetableSellerLoan {
+                player,
+                action,
+                progress,
+            } => Self::VegetableSellerLoan {
+                player,
+                action,
+                progress,
             },
             Input::UseStoredGood {
                 player,
@@ -937,6 +990,17 @@ impl<'de> Deserialize<'de> for RecordDecision {
                 source,
                 space,
             },
+            Input::MovePerson {
+                player,
+                worker,
+                source,
+                space,
+            } => Self::MovePerson {
+                player,
+                worker,
+                source,
+                space,
+            },
             Input::FinishWorkMovements { player } => Self::FinishWorkMovements { player },
             Input::DeclineCoffeePriority { player } => Self::DeclineCoffeePriority { player },
             Input::PlaceGuest {
@@ -956,6 +1020,17 @@ impl<'de> Deserialize<'de> for RecordDecision {
                 player,
                 guest,
                 use_guest,
+            },
+            Input::PlaceBetweenRounds {
+                player,
+                worker,
+                first,
+                second,
+            } => Self::PlaceBetweenRounds {
+                player,
+                worker,
+                first,
+                second,
             },
             Input::Place {
                 player,
@@ -1152,11 +1227,12 @@ impl<'de> Deserialize<'de> for RecordDecision {
                 ));
             }
             Input::ChooseEffectOption {
-                option: EffectOption::HarvestOtherGrainField { .. },
+                option:
+                    EffectOption::HarvestOtherGrainField { .. } | EffectOption::HarvestOwnField { .. },
                 ..
             } => {
                 return Err(serde::de::Error::custom(
-                    "public grain-field selection requires a cultivation site",
+                    "public field selection requires a cultivation site",
                 ));
             }
             Input::ChooseEffectOption {
@@ -1203,6 +1279,15 @@ impl<'de> Deserialize<'de> for RecordDecision {
                 player,
                 effect,
                 crops,
+            },
+            Input::ChooseHarvestOwnField {
+                player,
+                effect,
+                crop,
+            } => Self::ChooseHarvestOwnField {
+                player,
+                effect,
+                crop,
             },
             Input::ChooseHarvestOtherGrainField {
                 player,
@@ -1369,10 +1454,9 @@ impl Game {
             OccupationFeeReference::Physical { source } => source.card,
             OccupationFeeReference::Borrowed { copied, .. } => copied.card,
         };
-        if !matches!(
-            card,
-            CardId::TeacherOfNations | CardId::Headmaster | CardId::Investor
-        ) {
+        if !matches!(card, CardId::TeacherOfNations | CardId::Investor)
+            && !crate::headmaster::is_occupation_food_source(card)
+        {
             return Err(invalid_record("unsupported occupation payment source"));
         }
         let mut sources = (0..PLAYER_COUNT)
@@ -1597,6 +1681,13 @@ impl Game {
                 good: *good,
                 amount: *amount,
             },
+            Command::VegetableSellerLoan { player, action } => {
+                RecordDecision::VegetableSellerLoan {
+                    player: *player,
+                    action: *action,
+                    progress: self.replay_progress(),
+                }
+            }
             Command::UseStoredGood {
                 player,
                 source,
@@ -1654,6 +1745,17 @@ impl Game {
                 source: *source,
                 space: space.clone(),
             },
+            Command::MovePerson {
+                player,
+                worker,
+                source,
+                space,
+            } => RecordDecision::MovePerson {
+                player: *player,
+                worker: *worker,
+                source: *source,
+                space: space.clone(),
+            },
             Command::FinishWorkMovements { player } => {
                 RecordDecision::FinishWorkMovements { player: *player }
             }
@@ -1677,6 +1779,17 @@ impl Game {
                 player: *player,
                 guest: *guest,
                 use_guest: *use_guest,
+            },
+            Command::PlaceBetweenRounds {
+                player,
+                worker,
+                first,
+                second,
+            } => RecordDecision::PlaceBetweenRounds {
+                player: *player,
+                worker: *worker,
+                first: first.clone(),
+                second: second.clone(),
             },
             Command::Place {
                 player,
@@ -1999,6 +2112,15 @@ impl Game {
             Command::ChooseEffectOption {
                 player,
                 key,
+                option: EffectOption::HarvestOwnField { source },
+            } => RecordDecision::ChooseHarvestOwnField {
+                player: *player,
+                effect: self.effect_reference(*player, *key)?,
+                crop: CropSelection::capture(self, *player, *source)?,
+            },
+            Command::ChooseEffectOption {
+                player,
+                key,
                 option:
                     EffectOption::HarvestOtherGrainField {
                         player: source_player,
@@ -2156,6 +2278,22 @@ impl RecordDecision {
                 good: *good,
                 amount: *amount,
             },
+            Self::VegetableSellerLoan {
+                player,
+                action,
+                progress,
+            } => {
+                let command = Command::VegetableSellerLoan {
+                    player: *player,
+                    action: *action,
+                };
+                if game.replay_progress() != *progress
+                    || !game.vegetable_loan_choices(*player).contains(&command)
+                {
+                    return Err(invalid_record("vegetable loan choice is unavailable"));
+                }
+                command
+            }
             Self::UseStoredGood {
                 player,
                 source_card,
@@ -2230,6 +2368,17 @@ impl RecordDecision {
                 source: *source,
                 space: space.clone(),
             },
+            Self::MovePerson {
+                player,
+                worker,
+                source,
+                space,
+            } => Command::MovePerson {
+                player: *player,
+                worker: *worker,
+                source: *source,
+                space: space.clone(),
+            },
             Self::FinishWorkMovements { player } => {
                 Command::FinishWorkMovements { player: *player }
             }
@@ -2253,6 +2402,17 @@ impl RecordDecision {
                 player: *player,
                 guest: *guest,
                 use_guest: *use_guest,
+            },
+            Self::PlaceBetweenRounds {
+                player,
+                worker,
+                first,
+                second,
+            } => Command::PlaceBetweenRounds {
+                player: *player,
+                worker: *worker,
+                first: first.clone(),
+                second: second.clone(),
             },
             Self::Place {
                 player,
@@ -2599,6 +2759,17 @@ impl RecordDecision {
                         .collect::<Result<_, _>>()?,
                 },
             },
+            Self::ChooseHarvestOwnField {
+                player,
+                effect,
+                crop,
+            } => Command::ChooseEffectOption {
+                player: *player,
+                key: game.resolve_effect_reference(*player, effect)?,
+                option: EffectOption::HarvestOwnField {
+                    source: crop.resolve(game, *player)?,
+                },
+            },
             Self::ChooseHarvestOtherGrainField {
                 player,
                 effect,
@@ -2627,6 +2798,7 @@ impl RecordDecision {
                 option:
                     EffectOption::PlaceCrops { .. }
                     | EffectOption::HarvestOtherGrainField { .. }
+                    | EffectOption::HarvestOwnField { .. }
                     | EffectOption::ConvertStoredCrop { .. }
                     | EffectOption::OccupationGrantCardFood { .. },
                 ..
@@ -2671,7 +2843,9 @@ impl RecordDecision {
                 amount,
             } => {
                 let source = game.resolve_occupation_source(*source)?;
-                if source.card() != CardId::Headmaster || source.user() != *player {
+                if !crate::headmaster::is_occupation_food_source(source.card())
+                    || source.user() != *player
+                {
                     return Err(invalid_record("occupation card Food source is unavailable"));
                 }
                 Command::ChooseEffectOption {
@@ -3186,6 +3360,7 @@ fn advance_automatically(
         // Anytime decisions preserve their actual boundary without recording runtime IDs.
         if let Some(
             RecordDecision::UseStoredGood { progress, .. }
+            | RecordDecision::VegetableSellerLoan { progress, .. }
             | RecordDecision::InspectFutureRounds { progress, .. }
             | RecordDecision::ReorderFutureRounds { progress, .. },
         ) = next_decision

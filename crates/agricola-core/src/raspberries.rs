@@ -31,6 +31,61 @@ impl RaspberryPatch {
         Ok(())
     }
 }
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct IslandsFood {
+    pub activation_event_id: u64,
+    /// Each upper-left cell identifies a junction of four neighboring cells.
+    pub junctions: Vec<CellId>,
+}
+
+impl IslandsFood {
+    fn cells(anchor: CellId) -> Option<[CellId; 4]> {
+        let (x, y) = (anchor.x(), anchor.y());
+        Some([
+            anchor,
+            CellId::new(x + 1, y).ok()?,
+            CellId::new(x, y + 1).ok()?,
+            CellId::new(x + 1, y + 1).ok()?,
+        ])
+    }
+
+    pub(crate) fn place(farm: &Farm, activation_event_id: u64) -> Option<Self> {
+        let unused = farm.unused_cells();
+        let junctions: Vec<_> = CellId::all()
+            .filter(|&anchor| {
+                Self::cells(anchor)
+                    .is_some_and(|cells| cells.iter().all(|cell| unused.contains(cell)))
+            })
+            .collect();
+        (!junctions.is_empty()).then_some(Self {
+            activation_event_id,
+            junctions,
+        })
+    }
+
+    pub(crate) fn validate(&self, game: &Game, player: usize) -> Result<(), RuleError> {
+        let unused = game.state.players[player].farm.unused_cells();
+        if self.junctions.is_empty()
+            || self.junctions.windows(2).any(|pair| pair[0] >= pair[1])
+            || self.junctions.iter().any(|&anchor| {
+                !Self::cells(anchor)
+                    .is_some_and(|cells| cells.iter().any(|cell| unused.contains(cell)))
+            })
+            || !game.state.card_table.successful_plays().any(|play| {
+                play.owner == player
+                    && play.card == CardId::IslandsOfPeace
+                    && play.event_id == self.activation_event_id
+            })
+        {
+            return Err(RuleError::InvalidSnapshot(
+                "invalid Islands of Peace junctions".into(),
+            ));
+        }
+        Ok(())
+    }
+}
+
 pub(crate) fn site_choices(farm: &Farm) -> Vec<ImmediateCardOption> {
     let mut choices = vec![Vec::new()];
     for cell in farm.empty_cells() {
@@ -48,13 +103,15 @@ pub(crate) fn site_choices(farm: &Farm) -> Vec<ImmediateCardOption> {
         .collect()
 }
 impl Game {
-    pub(crate) fn collect_used_raspberries(
+    pub(crate) fn collect_farm_site_food(
         &mut self,
         events: &[TraceEntry],
         lifecycle_start: usize,
     ) -> Result<(), RuleError> {
         for player in 0..self.state.players.len() {
-            if self.state.players[player].raspberries.is_none() {
+            if self.state.players[player].raspberries.is_none()
+                && self.state.players[player].islands_food.is_none()
+            {
                 continue;
             }
             let cause = events
@@ -72,7 +129,14 @@ impl Game {
                         .get(lifecycle_start..)?
                         .iter()
                         .rev()
-                        .find(|e| e.actor == Some(player) && e.result.is_some())
+                        .find(|event| match &event.result {
+                            Some(crate::LifecycleResult::ImmediateCardChoice {
+                                option: ImmediateCardOption::MarkNeighborCell { owner, .. },
+                                ..
+                            }) => *owner == player,
+                            Some(_) => event.actor == Some(player),
+                            None => false,
+                        })
                         .map(|e| (e.operation.event_id, e.action_cause))
                 });
             let Some((event, cause)) = cause else {
@@ -80,24 +144,50 @@ impl Game {
             };
             let actor = &mut self.state.players[player];
             let unused = actor.farm.unused_cells();
-            let patch = actor.raspberries.as_mut().expect("pending raspberry food");
-            let before = patch.cells.len();
-            patch.cells.retain(|cell| unused.contains(cell));
-            let collected = before - patch.cells.len();
-            if collected == 0 {
-                continue;
-            }
-            let source = patch.activation_event_id;
-            if patch.cells.is_empty() {
+            let raspberry_food = actor.raspberries.as_mut().and_then(|patch| {
+                let before = patch.cells.len();
+                patch.cells.retain(|cell| unused.contains(cell));
+                (before > patch.cells.len()).then_some((
+                    CardId::Raspberries,
+                    patch.activation_event_id,
+                    before - patch.cells.len(),
+                ))
+            });
+            if actor
+                .raspberries
+                .as_ref()
+                .is_some_and(|patch| patch.cells.is_empty())
+            {
                 actor.raspberries = None;
             }
-            self.queue_card_receipts(
-                CardId::Raspberries,
-                source,
-                event,
-                vec![(player, goods(&[(Good::Food, collected as u32)]))],
-                cause,
-            )?;
+            let islands_food = actor.islands_food.as_mut().and_then(|patch| {
+                let before = patch.junctions.len();
+                patch.junctions.retain(|&anchor| {
+                    IslandsFood::cells(anchor)
+                        .is_some_and(|cells| cells.iter().any(|cell| unused.contains(cell)))
+                });
+                (before > patch.junctions.len()).then_some((
+                    CardId::IslandsOfPeace,
+                    patch.activation_event_id,
+                    before - patch.junctions.len(),
+                ))
+            });
+            if actor
+                .islands_food
+                .as_ref()
+                .is_some_and(|patch| patch.junctions.is_empty())
+            {
+                actor.islands_food = None;
+            }
+            for (card, activation, food) in [islands_food, raspberry_food].into_iter().flatten() {
+                self.queue_card_receipts(
+                    card,
+                    activation,
+                    event,
+                    vec![(player, goods(&[(Good::Food, food as u32)]))],
+                    cause,
+                )?;
+            }
         }
         Ok(())
     }
