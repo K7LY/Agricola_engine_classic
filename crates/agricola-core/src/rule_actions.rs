@@ -515,6 +515,8 @@ pub(crate) struct TimingContext {
     family_growth: Option<FamilyGrowthFact>,
     completed_action_branches: Vec<ActionBranch>,
     deferred_conversion_output: Inventory,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    occupied_fishing_neighborhood: Option<u32>,
     matched_accumulation: Vec<crate::matched_accumulation::AccumulationChoice>,
     requested: Vec<Good>,
 }
@@ -575,6 +577,7 @@ impl TimingContext {
             family_growth: None,
             completed_action_branches: vec![],
             deferred_conversion_output: Inventory::new(),
+            occupied_fishing_neighborhood: None,
             matched_accumulation: vec![],
             requested: vec![],
         }
@@ -632,6 +635,7 @@ impl TimingContext {
             .zip(card_facts.round_starting_player)
             .filter(|&(actor, first)| actor < PLAYER_COUNT && first < PLAYER_COUNT)
             .map(|(actor, first)| 1 + ((actor + PLAYER_COUNT - first) % PLAYER_COUNT) as u8);
+        card_facts.occupied_fishing_neighborhood = self.occupied_fishing_neighborhood.unwrap_or(0);
         card_facts.school_replacement = self.school_replacement;
         card_facts.family_growth = self.family_growth.as_ref();
         card_facts.baking_source_card = self.baking_source_card;
@@ -822,6 +826,7 @@ impl TimingContext {
                 .as_ref()
                 .map_or_else(Vec::new, |fact| fact.completed_branches.clone()),
             deferred_conversion_output: Inventory::new(),
+            occupied_fishing_neighborhood: None,
             matched_accumulation: vec![],
             requested,
         })
@@ -1115,6 +1120,7 @@ impl TimingContext {
                 }
                 _ => Inventory::new(),
             },
+            occupied_fishing_neighborhood: None,
             matched_accumulation: vec![],
             requested: vec![],
         })
@@ -2448,6 +2454,7 @@ impl Game {
             family_growth: None,
             completed_action_branches: vec![],
             deferred_conversion_output: Inventory::new(),
+            occupied_fishing_neighborhood: None,
             matched_accumulation: vec![],
             requested: vec![],
         }
@@ -5024,6 +5031,7 @@ impl Game {
                         .map_or(0, |source| self.glutton_points_used(source, context)),
                     round_starting_player: Some(self.state.round_starting_player),
                     actor_round_position: None,
+                    occupied_fishing_neighborhood: 0,
                     owner_has_available_family: self.has_available_family(owner),
                     owner_used_family_growth_space: self.owner_used_family_growth_space(owner),
                     action_adjacent_to_occupied_family_growth: card == CardId::Godfather
@@ -5930,7 +5938,46 @@ impl Game {
         self.enter_timing_with_during_claim(context, None, Some(binding))
     }
 
+    fn occupied_fishing_neighborhood(&self, owner: usize, context: &TimingContext) -> u32 {
+        let round_four = self.round_order.get(3).map(String::as_str);
+        let spaces = cards::FISHING_NEIGHBORHOOD.into_iter().chain(round_four);
+        if !context
+            .action_space
+            .as_deref()
+            .is_some_and(|action| spaces.clone().any(|space| space == action))
+        {
+            return 0;
+        }
+        let new_worker = self
+            .state
+            .pending
+            .as_ref()
+            .filter(|pending| {
+                pending.player == owner
+                    && pending.action_event_id == context.operation.event_id
+                    && (pending.action_use.placement.is_some()
+                        || pending.action_use.movement.is_some())
+            })
+            .map(|pending| pending.worker);
+        spaces
+            .flat_map(|space| self.space_occupants(space))
+            .filter(|placement| placement.player != owner || Some(placement.worker) != new_worker)
+            .count() as u32
+    }
+
     pub(crate) fn enter_timing(&mut self, mut context: TimingContext) -> Result<(), RuleError> {
+        if context.target() == Some(Target::ActionUse)
+            && context.boundary == Boundary::After
+            && let Some(owner) = context.actor
+            && self
+                .state
+                .card_table
+                .rule_source(owner, CardId::Maidservant)
+                .is_some()
+        {
+            context.occupied_fishing_neighborhood =
+                Some(self.occupied_fishing_neighborhood(owner, &context));
+        }
         if context.target() == Some(Target::CropHarvest)
             && (context.boundary != Boundary::After
                 || context.actor.is_none_or(|owner| {
@@ -6150,6 +6197,7 @@ impl Game {
                     owner_repayable_begging: self.repayable_begging(owner),
                     round_starting_player: Some(self.state.round_starting_player),
                     actor_round_position: None,
+                    occupied_fishing_neighborhood: 0,
                     owner_has_available_family: self.has_available_family(owner),
                     normal_family_feed_completed: self
                         .normal_family_feed_completed(&context, owner),
@@ -7348,6 +7396,7 @@ impl Game {
                                             self.state.round_starting_player,
                                         ),
                                         actor_round_position: None,
+                                        occupied_fishing_neighborhood: 0,
                                         owner_has_available_family: self
                                             .has_available_family(binding.owner()),
                                         owner_used_family_growth_space: self
@@ -19803,6 +19852,7 @@ mod tests {
             family_growth: None,
             completed_action_branches: vec![],
             deferred_conversion_output: Inventory::new(),
+            occupied_fishing_neighborhood: None,
             matched_accumulation: vec![],
             requested: vec![],
         })
@@ -19891,6 +19941,7 @@ mod tests {
             family_growth: None,
             completed_action_branches: vec![],
             deferred_conversion_output: Inventory::new(),
+            occupied_fishing_neighborhood: None,
             matched_accumulation: vec![],
             requested: vec![],
         })
@@ -20389,6 +20440,7 @@ mod tests {
             family_growth: None,
             completed_action_branches: vec![],
             deferred_conversion_output: Inventory::new(),
+            occupied_fishing_neighborhood: None,
             matched_accumulation: vec![],
             requested: vec![],
         })
@@ -20428,6 +20480,7 @@ mod tests {
             family_growth: None,
             completed_action_branches: vec![],
             deferred_conversion_output: Inventory::new(),
+            occupied_fishing_neighborhood: None,
             matched_accumulation: vec![],
             requested: vec![Good::Food],
         })
@@ -20869,6 +20922,7 @@ mod tests {
             family_growth: None,
             completed_action_branches: vec![],
             deferred_conversion_output: Inventory::new(),
+            occupied_fishing_neighborhood: None,
             matched_accumulation: vec![],
             requested: vec![],
         })
@@ -21470,6 +21524,7 @@ mod tests {
             family_growth: None,
             completed_action_branches: vec![],
             deferred_conversion_output: Inventory::new(),
+            occupied_fishing_neighborhood: None,
             matched_accumulation: vec![],
             requested: vec![Good::Boar],
         })
@@ -21619,6 +21674,7 @@ mod tests {
             family_growth: None,
             completed_action_branches: vec![],
             deferred_conversion_output: Inventory::new(),
+            occupied_fishing_neighborhood: None,
             matched_accumulation: vec![],
             requested: vec![],
         })
@@ -21779,6 +21835,7 @@ mod tests {
             family_growth: None,
             completed_action_branches: vec![],
             deferred_conversion_output: Inventory::new(),
+            occupied_fishing_neighborhood: None,
             matched_accumulation: vec![],
             requested: vec![],
         })
@@ -22159,6 +22216,7 @@ mod tests {
             family_growth: None,
             completed_action_branches: vec![],
             deferred_conversion_output: Inventory::new(),
+            occupied_fishing_neighborhood: None,
             matched_accumulation: vec![],
             requested: vec![],
         })
@@ -22260,6 +22318,7 @@ mod tests {
             family_growth: None,
             completed_action_branches: vec![],
             deferred_conversion_output: Inventory::new(),
+            occupied_fishing_neighborhood: None,
             matched_accumulation: vec![],
             requested: vec![],
         })
@@ -24452,6 +24511,7 @@ mod tests {
             family_growth: None,
             completed_action_branches: vec![],
             deferred_conversion_output: Inventory::new(),
+            occupied_fishing_neighborhood: None,
             matched_accumulation: vec![],
             requested: vec![],
         })
@@ -24647,6 +24707,7 @@ mod tests {
             family_growth: None,
             completed_action_branches: vec![],
             deferred_conversion_output: Inventory::new(),
+            occupied_fishing_neighborhood: None,
             matched_accumulation: vec![],
             requested: vec![],
         })
@@ -24922,6 +24983,7 @@ mod tests {
                 family_growth: None,
                 completed_action_branches: vec![],
                 deferred_conversion_output: Inventory::new(),
+                occupied_fishing_neighborhood: None,
                 matched_accumulation: vec![],
                 requested: vec![],
             })
@@ -24972,6 +25034,7 @@ mod tests {
             family_growth: None,
             completed_action_branches: vec![],
             deferred_conversion_output: Inventory::new(),
+            occupied_fishing_neighborhood: None,
             matched_accumulation: vec![],
             requested: vec![],
         };
@@ -28414,6 +28477,7 @@ mod record_regression_tests {
             family_growth: None,
             completed_action_branches: vec![],
             deferred_conversion_output: Inventory::new(),
+            occupied_fishing_neighborhood: None,
             matched_accumulation: vec![],
             requested: vec![],
         })
@@ -30761,6 +30825,55 @@ mod record_regression_tests {
         assert!(game.has_unplaced_worker(0));
         assert_eq!(game.state.current_player, Some(4));
         assert_eq!(game.early_work_turn_player(), None);
+    }
+
+    #[test]
+    fn nl_maidservant_counts_previous_people_on_the_fishing_neighborhood() {
+        let card = CardId::Maidservant;
+        let mut game = fixture(0, [vec![card], vec![], vec![], vec![], vec![]]);
+        activate(&mut game, 0, card);
+        game.state.round = 4;
+        let round_four = game.round_order[3].clone();
+        crate::set_current_round_space_for_test(&mut game, &round_four);
+        game.state.players[0].workers[1] = Some("day_laborer".into());
+        game.state.players[1].workers[0] = Some(round_four);
+        game.state.players[2].workers[0] = Some("forest".into());
+        let base_food = game
+            .state
+            .spaces
+            .iter()
+            .find(|space| space.id == "fishing")
+            .unwrap()
+            .accumulation[&Good::Food];
+        apply(
+            &mut game,
+            Command::Place {
+                player: 0,
+                worker: 0,
+                space: "fishing".into(),
+            },
+        );
+        until(&mut game, |game| game.timing_observation().is_some());
+        let timing = game.timing_observation().unwrap();
+        assert_eq!(timing.choices[0].source_card, card);
+        assert_eq!(
+            timing.choices[0].effect,
+            TimingEffect::Receive {
+                goods: goods(&[(Good::Food, 2)])
+            }
+        );
+        apply(
+            &mut game,
+            Command::ChooseEffect {
+                player: 0,
+                key: timing.choices[0].key,
+            },
+        );
+        until(&mut game, |game| game.state.pending.is_none());
+        assert_eq!(
+            game.state.players[0].inventory[&Good::Food],
+            20 + base_food + 2
+        );
     }
 
     #[test]

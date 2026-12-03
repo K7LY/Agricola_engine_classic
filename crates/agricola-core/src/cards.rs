@@ -12,6 +12,8 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 use std::fmt;
 
+pub(crate) const FISHING_NEIGHBORHOOD: [&str; 3] = ["fishing", "day_laborer", "reed_bank"];
+
 pub use crate::card_metadata::{
     CardId, CardKind, CardMetadata, Deck, all_metadata, has_bread_icon, has_pan_icon, metadata,
 };
@@ -614,6 +616,7 @@ pub enum Duration {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Quantity {
+    ByOccupiedFishingNeighborhood,
     TakeMinimumShortfall {
         good: Good,
         minimum: u32,
@@ -717,6 +720,7 @@ pub struct QuantityThreshold {
 impl Quantity {
     fn resolve(self, ctx: &TriggerContext<'_>) -> u32 {
         match self {
+            Self::ByOccupiedFishingNeighborhood => ctx.card_facts.occupied_fishing_neighborhood,
             Self::Fixed { amount } => amount,
             Self::ByRenovationRank => ctx
                 .card_facts
@@ -3635,6 +3639,7 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
         CardId::Brewer => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::Autodidact => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::LeftWinger => (CardKind::Occupation, Inventory::new(), 0, 0),
+        CardId::Maidservant => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::KitchenMaid => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::Plumber => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::FarmersDaughter => (CardKind::Occupation, Inventory::new(), 0, 0),
@@ -5607,10 +5612,21 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
             },
             vec![gain(Wood, 1)],
         )),
+        CardId::Maidservant => d.abilities.push(ability(
+            Target::ActionUse,
+            Selector::OwnerActionSpaceOrRoundCard {
+                spaces: FISHING_NEIGHBORHOOD.to_vec(),
+                round: 4,
+            },
+            vec![Gain {
+                good: Food,
+                quantity: Quantity::ByOccupiedFishingNeighborhood,
+            }],
+        )),
         CardId::Plumber => d.abilities.push(ability(
             Target::ActionUse,
             Selector::OwnerActionSpaceOrRoundCard {
-                spaces: vec!["fishing", "day_laborer", "reed_bank"],
+                spaces: FISHING_NEIGHBORHOOD.to_vec(),
                 round: 4,
             },
             vec![gain(Reed, 1)],
@@ -14417,6 +14433,7 @@ pub struct TriggerFacts<'a> {
     pub glutton_points_used: u32,
     pub round_starting_player: Option<usize>,
     pub actor_round_position: Option<u8>,
+    pub occupied_fishing_neighborhood: u32,
     pub owner_has_available_family: bool,
     /// Evidence only for the current regular action-use operation.
     pub completed_placement: Option<crate::WorkerPlacementFact>,
