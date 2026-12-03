@@ -3909,7 +3909,7 @@ impl Game {
             })
     }
 
-    fn scholar_round_start_frame(&self, pending: &Pending) -> Option<&TimingFrame> {
+    fn round_start_card_play_frame(&self, pending: &Pending) -> Option<&TimingFrame> {
         let PendingCompletion::TimingEffect { frame_id, key } = pending.completion else {
             return None;
         };
@@ -3931,28 +3931,28 @@ impl Game {
                 && frame.window.current_owner() == Some(pending.player)
                 && frame.bindings.iter().any(|binding| {
                     binding.key == key
-                        && binding.card() == CardId::Scholar
+                        && matches!(binding.card(), CardId::Scholar | CardId::Autodidact)
                         && binding.owner() == pending.player
                 })
         })
     }
 
     pub(crate) fn card_play_timing(&self, pending: &Pending) -> cards::CardPlayTiming {
-        self.scholar_round_start_frame(pending)
+        self.round_start_card_play_frame(pending)
             .map_or(cards::CardPlayTiming::Ordinary, |frame| {
-                cards::CardPlayTiming::ScholarRoundStart {
+                cards::CardPlayTiming::RoundStart {
                     round_event_id: frame.context.operation.event_id,
                 }
             })
     }
 
-    pub(crate) fn admit_scholar_round_start_card(
+    pub(crate) fn admit_round_start_card(
         &mut self,
         pending: &Pending,
         card: CardId,
         activation: u64,
     ) -> Result<(), RuleError> {
-        let Some(frame) = self.scholar_round_start_frame(pending) else {
+        let Some(frame) = self.round_start_card_play_frame(pending) else {
             return Ok(());
         };
         let frame_id = frame.id;
@@ -3986,7 +3986,7 @@ impl Game {
                     ..cards::TriggerFacts::default()
                 },
             )
-            .ok_or_else(|| invalid("Scholar lost its round-start context"))?;
+            .ok_or_else(|| invalid("card play lost its round-start context"))?;
         let definition = cards::card(card).map_err(invalid)?;
         let mut candidates = vec![];
         for (index, ability) in definition.abilities.iter().enumerate() {
@@ -4025,7 +4025,7 @@ impl Game {
             .timing_frames
             .iter_mut()
             .find(|frame| frame.id == frame_id)
-            .expect("Scholar frame remains suspended");
+            .expect("round-start frame remains suspended");
         for candidate in candidates {
             frame
                 .window
@@ -23517,6 +23517,96 @@ mod tests {
                 .contains(&CardId::Woodcutter)
         );
         assert!(!scholar.state.players[0].inventory.contains_key(&Good::Food));
+    }
+
+    #[test]
+    fn nl_autodidact_plays_one_paid_occupation_before_round_reveal() {
+        let card = CardId::Autodidact;
+        let mut game = fixture(
+            0,
+            [
+                vec![
+                    card,
+                    CardId::StoneCarrier,
+                    CardId::ClayMixer,
+                    CardId::BuildingMaterial,
+                ],
+                vec![],
+                vec![],
+                vec![],
+                vec![],
+            ],
+        );
+        activate(&mut game, 0, card);
+        game.state.phase = Phase::RoundStart;
+        game.state.round = 8;
+        game.state.players[0].inventory = goods(&[(Good::Food, 2)]);
+        enter_round_start(&mut game, 8);
+        let timing = game.timing_observation().unwrap();
+        assert_eq!(timing.operation.target, "round");
+        assert_eq!(timing.boundary, Boundary::Start);
+        assert_eq!(timing.choices[0].source_card, card);
+        apply(
+            &mut game,
+            Command::ChooseEffect {
+                player: 0,
+                key: timing.choices[0].key,
+            },
+        );
+        let chosen = Command::ChooseCard {
+            player: 0,
+            card: CardId::StoneCarrier,
+            cost: CostChoice::Resources,
+        };
+        assert!(game.legal_actions().contains(&chosen));
+        assert!(!game.legal_actions().iter().any(|command| matches!(
+            command,
+            Command::ChooseCard { card, .. } if cards::metadata(*card).kind != CardKind::Occupation
+        )));
+        apply(&mut game, chosen);
+        until(&mut game, |game| {
+            game.state.pending.is_none() && game.timing_observation().is_some()
+        });
+        let resumed = serde_json::from_value(serde_json::to_value(&game).unwrap()).unwrap();
+        assert_eq!(game, resumed);
+        game = resumed;
+        let timing = game.timing_observation().unwrap();
+        let due = game.state.card_table.due(8).unwrap();
+        assert_eq!(due.len(), 1);
+        assert_eq!(due[0].owner, 0);
+        assert_eq!(
+            due[0].current_round_start_event_id,
+            Some(timing.operation.event_id)
+        );
+        let receipt = timing
+            .choices
+            .iter()
+            .find(|choice| choice.source_card == CardId::StoneCarrier)
+            .expect("playing before reveal admits the reservation for this round");
+        apply(
+            &mut game,
+            Command::ChooseEffect {
+                player: 0,
+                key: receipt.key,
+            },
+        );
+        finish_granted_action(&mut game, 0);
+        assert!(
+            game.state
+                .card_table
+                .owned(0)
+                .unwrap()
+                .contains(&CardId::StoneCarrier)
+        );
+        assert!(
+            game.state
+                .card_table
+                .hand(0)
+                .unwrap()
+                .contains(&CardId::ClayMixer)
+        );
+        assert_eq!(game.state.players[0].inventory, goods(&[(Good::Stone, 1)]));
+        assert!(game.state.players[0].workers.iter().all(Option::is_none));
     }
 
     #[test]

@@ -2407,7 +2407,7 @@ impl Game {
                     source_activation_event_id,
                     pending.player,
                 )?;
-                self.admit_scholar_round_start_card(
+                self.admit_round_start_card(
                     pending,
                     outcome.quote.card,
                     source_activation_event_id,

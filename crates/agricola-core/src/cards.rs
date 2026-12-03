@@ -3619,6 +3619,7 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
         CardId::VillageFarmer => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::Apprentice => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::Brewer => (CardKind::Occupation, Inventory::new(), 0, 0),
+        CardId::Autodidact => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::LeftWinger => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::Plumber => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::WellInspector => (CardKind::Occupation, Inventory::new(), 0, 0),
@@ -5561,6 +5562,17 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
                 d.abilities.push(exchange);
             }
         }
+        CardId::Autodidact => d.abilities.push(granted_action_ability(
+            Target::Round,
+            Boundary::Start,
+            Selector::Owner,
+            Condition::Always,
+            GrantedAction::PlayCard {
+                occupation_food_cost: 2,
+                allow_occupation: true,
+                allow_minor: false,
+            },
+        )),
         CardId::LeftWinger => d.abilities.push(ability(
             Target::ActionUse,
             Selector::OwnerActionSpaceAny {
@@ -12890,12 +12902,12 @@ fn goods_for_remaining_rounds(round: u8) -> u32 {
         0 => 0,
     }
 }
-/// Only a proven Scholar round.start play admits fixed receipts due now.
+/// A play proven to occur before the round-start phase admits fixed receipts due now.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum CardPlayTiming {
     #[default]
     Ordinary,
-    ScholarRoundStart {
+    RoundStart {
         round_event_id: u64,
     },
 }
@@ -12903,7 +12915,7 @@ impl CardPlayTiming {
     fn includes_absolute_round(self, due: u8, played: u8) -> bool {
         due > played
             || due == played
-                && matches!(self, Self::ScholarRoundStart { round_event_id } if round_event_id != 0)
+                && matches!(self, Self::RoundStart { round_event_id } if round_event_id != 0)
     }
 }
 /// Immutable card-play facts; shared ownership is separate from farm geometry.
@@ -18904,7 +18916,7 @@ mod scholar_on_play_timing_tests {
     #[test]
     fn scholar_current_round_entitlement_only_extends_fixed_absolute_schedules() {
         let facts = OnPlayFacts {
-            timing: CardPlayTiming::ScholarRoundStart {
+            timing: CardPlayTiming::RoundStart {
                 round_event_id: 900,
             },
             ..OnPlayFacts::default()
