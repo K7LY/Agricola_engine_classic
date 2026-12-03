@@ -8875,6 +8875,96 @@ mod tests {
     }
 
     #[test]
+    fn fr_country_doctor_checks_three_live_planted_fields_and_releases_one_room_requirement() {
+        let card = CardId::CountryDoctor;
+        let space = "family_growth_then_minor";
+        let mut game = fixture();
+        game.state.card_table =
+            CardTable::new([vec![card], vec![], vec![], vec![], vec![]]).unwrap();
+        setup_owned(&mut game, card);
+        game.state.round = 5;
+        crate::set_current_round_space_for_test(&mut game, space);
+        let fields = [(2, 0), (2, 1), (3, 1)].map(|(x, y)| CellId::new(x, y).unwrap());
+        for cell in fields {
+            game.state.players[0].farm = game.state.players[0]
+                .farm
+                .plan(FarmPlan::Plow {
+                    source: crate::PlowSource::Ordinary,
+                    cells: vec![cell],
+                })
+                .unwrap()
+                .0;
+        }
+        let empty = game.state.players[0].farm.clone();
+        let plant = |crops: &[Crop]| {
+            empty
+                .plan(FarmPlan::Sow {
+                    plantings: fields
+                        .into_iter()
+                        .zip(crops.iter().copied())
+                        .map(|(cell, crop)| Planting {
+                            site: cell.into(),
+                            crop,
+                        })
+                        .collect(),
+                })
+                .unwrap()
+                .0
+        };
+        let place = Command::Place {
+            player: 0,
+            worker: 0,
+            space: space.into(),
+        };
+        game.state.players[0].farm = plant(&[Crop::Grain, Crop::Vegetable]);
+        assert!(!game.legal_actions().contains(&place));
+        game.state.players[0].farm = plant(&[Crop::Grain, Crop::Vegetable, Crop::Grain]);
+        assert!(game.legal_actions().contains(&place));
+        let mut with_room = game.clone();
+        with_room.state.players[0].farm = with_room.state.players[0]
+            .farm
+            .plan(FarmPlan::Build {
+                rooms: vec![CellId::new(0, 1).unwrap()],
+                stables: vec![],
+            })
+            .unwrap()
+            .0;
+        let ordinary = Command::ChooseFamilyGrowthDestination {
+            player: 0,
+            destination: FamilyGrowthDestination::Supply,
+        };
+        let doctor = Command::ChooseFamilyGrowthDestination {
+            player: 0,
+            destination: FamilyGrowthDestination::CountryDoctor { reed_hut: false },
+        };
+        apply(&mut with_room, place.clone());
+        run_until(&mut with_room, |g| g.legal_actions().contains(&ordinary));
+        assert!(with_room.legal_actions().contains(&doctor));
+        apply(&mut with_room, ordinary);
+        run_until(&mut with_room, |g| g.state.pending.is_none());
+        let source = game.state.card_table.rule_source(0, card).unwrap();
+        assert_eq!(with_room.source_uses(source.use_key()), 0);
+        apply(&mut game, place);
+        run_until(&mut game, |g| g.state.pending.is_none());
+        assert_eq!(game.state.players[0].family_count(), 3);
+        assert_eq!(game.state.players[0].farm.room_count(), 2);
+        assert_eq!(game.source_uses(source.use_key()), 1);
+        assert!(
+            game.state
+                .trace
+                .iter()
+                .any(|entry| entry.family.as_ref().is_some_and(|fact| {
+                    matches!(fact.origin, FamilyGrowthOrigin::ActionSpace) && !fact.requires_room
+                }))
+        );
+        assert!(!game.can_grow_family_with_person(
+            0,
+            "p5_occupation_or_family_growth",
+            WorkerRef::Family { index: 1 }
+        ));
+    }
+
+    #[test]
     fn fr_agrarian_sends_its_real_food_to_the_first_visitor_or_refunds_before_plowing() {
         let card = CardId::Agrarian;
         let mut game = fixture();
