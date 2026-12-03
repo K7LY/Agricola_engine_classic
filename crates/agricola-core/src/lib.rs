@@ -2,7 +2,7 @@
 //!
 //! This is deliberately not a complete Agricola engine. Unsupported action
 //! branches remain visible and reject execution. The trace exposes extension
-//! points. Ten majors and 779 handcards execute through explicit effects;
+//! points. Ten majors and 780 handcards execute through explicit effects;
 //! the remaining physical cards are dealt but reject unsupported play.
 
 use serde::{Deserialize, Serialize};
@@ -114,6 +114,7 @@ pub use crop_fields::{
 pub use worker_availability::{GuestWorker, ReedHutResident, WorkerIdentity, WorkerRef};
 pub mod crop_withdrawals;
 mod cypress;
+pub mod draisine;
 mod farm_actions;
 mod farm_cart;
 mod final_housing_search;
@@ -3246,6 +3247,7 @@ impl Game {
         let mut event = pending.trace();
         let next = match pending.stage {
             Stage::WorkerMoveBody => {
+                self.forget_previous_draisine(&pending);
                 self.move_family_body(&mut pending)?;
                 self.record_diplomat_entry(&pending)?;
                 event = pending.trace();
@@ -3273,6 +3275,8 @@ impl Game {
                 }
                 self.validate_early_round_permission(&pending)?;
                 self.validate_placement_permission(&pending)?;
+                self.forget_previous_draisine(&pending);
+                self.check_draisine_placement(&pending)?;
                 self.record_diplomat_entry(&pending)?;
                 *self.state.players[pending.player]
                     .person_location_mut(pending.worker)
@@ -3296,7 +3300,9 @@ impl Game {
                 self.queue_next_visitor_food(&pending)?;
                 self.queue_action_space_fee(&mut pending)?;
                 self.queue_marked_action_choice(&pending)?;
-                if Self::family_space(&pending.space)
+                if self.prepare_draisine_take(&mut pending)? {
+                    Stage::GoodsTakeBefore
+                } else if Self::family_space(&pending.space)
                     && pending.space != "p5_occupation_or_family_growth"
                 {
                     Stage::FamilyGrowthChoice
@@ -3549,6 +3555,11 @@ impl Game {
                 {
                     self.state.trace.push(event.clone());
                     self.begin_golem_second_action(pending)?;
+                    return Ok(event);
+                }
+                if let Some(pair) = self.draisine_continuation(&pending) {
+                    self.state.trace.push(event.clone());
+                    self.begin_draisine_second(pending, pair)?;
                     return Ok(event);
                 }
                 match pending.completion {

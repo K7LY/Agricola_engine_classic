@@ -371,6 +371,42 @@ fn cz_bureaucrat_actual_deposit_bounds_personal_food_and_can_be_declined() {
 }
 
 #[test]
+fn fl_wooden_draisine_pays_bureaucrat_once_for_an_occupied_second_space() {
+    let mut game = fixture(0, &[CardId::WoodenDraisine], &[], &[]);
+    begin_bureaucrat(&mut game, "occupation");
+    let source = deposit(&mut game, 2);
+    game.state.current_player = Some(0);
+    let other = WorkerRef::Family { index: 0 };
+    *game.state.players[1].person_location_mut(other).unwrap() = Some("clay_pit".into());
+    for (id, good) in [("forest", Good::Wood), ("clay_pit", Good::Clay)] {
+        game.state
+            .spaces
+            .iter_mut()
+            .find(|space| space.id == id)
+            .unwrap()
+            .accumulation = goods(&[(good, 4)]);
+    }
+    let mut both = game.clone();
+    *both.state.players[2].person_location_mut(other).unwrap() = Some("forest".into());
+    place(&mut both, 0, "forest");
+    until(&mut both, |g| stage(g, Stage::WorkerPlaceBody));
+    assert!(!both.legal_actions().iter().any(|cmd|matches!(cmd,
+       Command::ChooseEffectOption{option:EffectOption::DraisineRoute{route},..} if route.second=="clay_pit")));
+    place(&mut game, 0, "forest");
+    until(&mut game, |g| {
+        g.legal_actions().iter().any(|cmd|matches!(cmd,
+        Command::ChooseEffectOption{option:EffectOption::DraisineRoute{route},..} if route.second=="clay_pit"))
+    });
+    let ride=game.legal_actions().into_iter().find(|cmd|matches!(cmd,
+        Command::ChooseEffectOption{option:EffectOption::DraisineRoute{route},..} if route.second=="clay_pit")).unwrap();
+    apply(&mut game, ride);
+    until(&mut game, settled);
+    assert_eq!(game.stored_good_remaining(source, Good::Food), 1);
+    assert_eq!(game.space_occupants("clay_pit").len(), 2);
+    assert_eq!(payments(&game).len(), 1);
+    assert_eq!(game.state.players[0].inventory[&Good::Clay], 2);
+}
+#[test]
 fn cz_bureaucrat_exact_one_own_or_other_person_and_actual_payment_per_round() {
     for own in [false, true] {
         let mut game = fixture(0, &[], &[CardId::Cook], &[]);

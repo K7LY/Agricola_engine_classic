@@ -645,6 +645,7 @@ impl Game {
         good: Good,
         amount: u32,
         change: StoredGoodChange,
+        event_id: u64,
     ) -> Result<(), RuleError> {
         self.require_active_stored_good_source(source)?;
         if ledger_card_stock_good(source.card) != Some(good) {
@@ -749,13 +750,17 @@ impl Game {
                     .pending
                     .as_ref()
                     .ok_or(RuleError::NoResolutionPending)?;
+                let space = self.state.round_context.draisine_placements.iter().find(|p|
+                    p.worker_event_id == worker_event_id && matches!(p.second_permission,
+                        Some(PlacementPermission::StoredFood {payment_event_id:Some(id),..}) if id == event_id))
+                    .map_or(pending.space.as_str(), |p| p.route.second.as_str());
                 if pending.player != source.owner
                     || pending.worker_event_id != worker_event_id
                     || !matches!(pending.stage, Stage::WorkerPlaceBody | Stage::WorkerMoveBody)
                     || amount != 1
-                    || self.bureaucrat_placement_source(source.owner, &pending.space)
+                    || self.bureaucrat_placement_source(source.owner, space)
                         != Some(source)
-                    || self.space_occupants(&pending.space).len() != 1
+                    || self.space_occupants(space).len() != 1
                 {
                     return Err(RuleError::InvalidDecision(
                         "card-stock placement payment changed".into(),

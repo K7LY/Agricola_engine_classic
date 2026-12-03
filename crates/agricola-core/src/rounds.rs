@@ -1014,6 +1014,8 @@ pub(crate) struct RoundContext {
     harvest_skips: Vec<HarvestSkipFact>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) joy_house_pair: Option<crate::joy_house::JoyHousePair>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(crate) draisine_placements: Vec<crate::draisine::DraisinePlacement>,
 }
 /// Scope belongs to a breeding opportunity, not a global round flag.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -2177,10 +2179,13 @@ impl Game {
             && root.action_event_id == cause.action_event_id
             && root.work_turn_event_id == cause.work_turn_event_id
             && pending.work_turn_event_id == cause.work_turn_event_id
-            && self.state.players[player]
+            && (self.state.players[player]
                 .person_location(root.worker)
                 .and_then(|location| location.as_deref())
-                == Some(root.space.as_str()))
+                == Some(root.space.as_str())
+                || self
+                    .draisine_occupants(&root.space)
+                    .any(|person| person.player == player && person.worker == root.worker)))
         .then_some(root.worker)
     }
 
@@ -3622,6 +3627,7 @@ impl Game {
             harvest_id: None,
             harvest_skips: Vec::new(),
             joy_house_pair: None,
+            draisine_placements: Vec::new(),
         };
         let mut queue = VecDeque::new();
         Self::queue_boundary(&mut queue, Phase::RoundStart, r, &round, Boundary::Before);
@@ -3900,7 +3906,13 @@ impl Game {
                 amount,
                 change,
             } => {
-                self.change_stored_good(source, good, amount, change)?;
+                self.change_stored_good(
+                    source,
+                    good,
+                    amount,
+                    change,
+                    step.event.operation.event_id,
+                )?;
                 if source.card == CardId::PineForest
                     && matches!(
                         change,

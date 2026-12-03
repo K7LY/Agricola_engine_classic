@@ -750,6 +750,7 @@ impl crate::Game {
                 })
             })
             .chain(self.joy_house_upper_occupant(space))
+            .chain(self.draisine_occupants(space))
             .collect()
     }
 

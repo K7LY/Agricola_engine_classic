@@ -776,7 +776,7 @@ fn g_bountiful_harvest_early_breeding_then_harvest_helper_foreign_crop_awards_on
     }
     .unwrap();
     assert!(
-        game.change_stored_good(effect.0, effect.1, effect.2, effect.3)
+        game.change_stored_good(effect.0, effect.1, effect.2, effect.3, 0)
             .is_err()
     );
     assert_eq!(game, before);

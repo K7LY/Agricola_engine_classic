@@ -435,8 +435,19 @@ impl Game {
             ));
         }
         let inventory = self.traveling_goods();
+        self.prepare_traveling_players_take(&mut pending, inventory)?;
+        pending.stage = Stage::GoodsTakeBefore;
+        self.state.pending = Some(pending);
+        Ok(())
+    }
+
+    pub(crate) fn prepare_traveling_players_take(
+        &mut self,
+        pending: &mut Pending,
+        inventory: Inventory,
+    ) -> Result<(), RuleError> {
         if inventory.is_empty() {
-            return Err(RuleError::NoLegalAction(pending.space));
+            return Err(RuleError::NoLegalAction(pending.space.clone()));
         }
         let take_event_id = self.allocate_id()?;
         pending.take_event_id = Some(take_event_id);
@@ -454,8 +465,6 @@ impl Game {
             receive_event_id: self.allocate_id()?,
             base: true,
         }];
-        pending.stage = Stage::GoodsTakeBefore;
-        self.state.pending = Some(pending);
         Ok(())
     }
 }

@@ -1256,6 +1256,7 @@ pub enum AbilityEffect {
     ClaimFishingFood,
     HouseBoatFishing,
     UndertakeMonasticVow,
+    DraisineRoute,
     JoyHouseLodging,
     JoyHouseLowerSpace,
     Irrigate,
@@ -3735,6 +3736,7 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
             0,
             0,
         ),
+        CardId::WoodenDraisine => (CardKind::MinorImprovement, goods(&[(Wood, 2)]), 0, 0),
         CardId::GiftTable => (CardKind::MinorImprovement, goods(&[(Wood, 1)]), 0, 0),
         CardId::DiamondTradingPost => (
             CardKind::MinorImprovement,
@@ -7683,6 +7685,13 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
         }
         CardId::Cypress => {
             d.prerequisite = Prerequisite::ExactFamilyMembersUsingFamily { count: 3 }
+        }
+        CardId::WoodenDraisine => {
+            let mut ride = ability(Target::WorkerPlace, Selector::Owner, vec![]);
+            ride.trigger.boundary = Boundary::Before;
+            ride.execution = Execution::Optional;
+            ride.effect = AbilityEffect::DraisineRoute;
+            d.abilities.push(ride);
         }
         CardId::JoyHouse => {
             for (target, effect, limit) in [
@@ -14558,6 +14567,7 @@ pub enum Effect {
     },
     HouseBoatFishing,
     UndertakeMonasticVow,
+    DraisineRoute,
     JoyHouseLodging,
     JoyHouseLowerSpace,
     CreateReedHutResident {
@@ -18318,6 +18328,7 @@ pub fn trigger_effect(
         AbilityEffect::ClaimFishingFood => Effect::ClaimFishingFood { source: id },
         AbilityEffect::HouseBoatFishing => Effect::HouseBoatFishing,
         AbilityEffect::UndertakeMonasticVow => Effect::UndertakeMonasticVow,
+        AbilityEffect::DraisineRoute => Effect::DraisineRoute,
         AbilityEffect::JoyHouseLodging => Effect::JoyHouseLodging,
         AbilityEffect::JoyHouseLowerSpace => Effect::JoyHouseLowerSpace,
         AbilityEffect::TakeFirstWorkTurn { fee } => {

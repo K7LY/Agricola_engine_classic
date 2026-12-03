@@ -43,6 +43,9 @@ pub enum EffectOption {
         recipient: usize,
         reward: Good,
     },
+    DraisineRoute {
+        route: crate::draisine::DraisineRoute,
+    },
     JoyHouseLodging {
         worker: usize,
     },
@@ -419,6 +422,9 @@ pub enum TimingEffect {
         guests_remaining: u32,
     },
     UndertakeMonasticVow,
+    DraisineRoute {
+        routes: Vec<crate::draisine::DraisineRoute>,
+    },
     JoyHouseLodging {
         workers: Vec<usize>,
     },
@@ -5964,6 +5970,9 @@ impl Game {
                             || self.state.round_context.harvest_id == Some(operation_event_id))
                             && !self.storehouse_options(owner, *operation).is_empty()
                     }
+                    Effect::DraisineRoute => {
+                        !self.draisine_routes(owner, operation_event_id).is_empty()
+                    }
                     Effect::JoyHouseLodging => !self.joy_house_lodging_choices(owner).is_empty(),
                     Effect::JoyHouseLowerSpace => source.is_some_and(|source| {
                         !self
@@ -7531,6 +7540,10 @@ impl Game {
                         people: self.row_boat_people(candidate.owner),
                     },
                     Effect::UndertakeMonasticVow => TimingEffect::UndertakeMonasticVow,
+                    Effect::DraisineRoute => TimingEffect::DraisineRoute {
+                        routes: self
+                            .draisine_routes(candidate.owner, frame.context.operation.event_id),
+                    },
                     Effect::JoyHouseLodging => TimingEffect::JoyHouseLodging {
                         workers: self.joy_house_lodging_choices(candidate.owner),
                     },
@@ -10328,6 +10341,30 @@ impl Game {
         let effect = self
             .timing_effect(frame, key)?
             .ok_or_else(|| invalid("effect is not currently applicable"))?;
+        if effect == Effect::DraisineRoute {
+            let Some(EffectOption::DraisineRoute { route }) = option else {
+                return Err(invalid("choose an adjacent pile and its retained goods"));
+            };
+            if !self
+                .draisine_routes(player, frame.context.operation.event_id)
+                .contains(route)
+            {
+                return Err(invalid("unavailable Draisine route"));
+            }
+            let frame_id = frame.id;
+            self.close_foreign_timing_checkpoint(player);
+            self.state
+                .timing_frames
+                .last_mut()
+                .expect("placement timing window")
+                .window
+                .choose(key, &live, |c| applicable.contains(&c.key))
+                .map_err(invalid)?;
+            self.complete_timing_effect(frame_id, key)?;
+            self.commit_draisine_route(route.clone())?;
+            self.refresh_lifecycle_state();
+            return Ok(());
+        }
         if effect == Effect::MixSownField {
             let Some(EffectOption::MixSownField { planting }) = option else {
                 return Err(invalid("select a complementary seed and field"));
@@ -13891,6 +13928,15 @@ impl Game {
                         key: choice.key,
                         option: EffectOption::LendActionResource { good },
                     }));
+                }
+                TimingEffect::DraisineRoute { routes } => {
+                    actions.extend(routes.iter().cloned().map(|route| {
+                        Command::ChooseEffectOption {
+                            player: timing.player,
+                            key: choice.key,
+                            option: EffectOption::DraisineRoute { route },
+                        }
+                    }))
                 }
                 TimingEffect::JoyHouseLodging { workers } => {
                     actions.extend(workers.iter().map(|&worker| Command::ChooseEffectOption {
@@ -27324,6 +27370,237 @@ mod tests {
         assert_eq!(game.state.players[1].inventory[&Good::Stone], 23);
     }
 
+    #[test]
+    fn fl_wooden_draisine_reserves_both_piles_and_resolves_two_takes_with_one_person() {
+        use crate::draisine::DraisineRoute;
+        let card = CardId::WoodenDraisine;
+        let mut game = fixture(0, [vec![card], vec![], vec![], vec![], vec![]]);
+        activate(&mut game, 0, card);
+        game.state.players[0].inventory.clear();
+        let put = |g: &mut Game, id: &str, stock: Inventory| {
+            g.state
+                .spaces
+                .iter_mut()
+                .find(|s| s.id == id)
+                .unwrap()
+                .accumulation = stock;
+        };
+        put(
+            &mut game,
+            "forest",
+            goods(&[(Good::Wood, 4), (Good::Food, 1)]),
+        );
+        put(&mut game, "clay_pit", goods(&[(Good::Clay, 5)]));
+        put(&mut game, "reed_bank", goods(&[(Good::Reed, 5)]));
+        apply(
+            &mut game,
+            Command::Place {
+                player: 0,
+                worker: 0,
+                space: "forest".into(),
+            },
+        );
+        until(&mut game, |g| g.timing_observation().is_some());
+        let choices = game.legal_actions();
+        let retained = [Good::Wood, Good::Food];
+        let route = choices.iter().find(|cmd|matches!(cmd,Command::ChooseEffectOption{option:EffectOption::DraisineRoute{route},..}
+            if route.second=="clay_pit" && route.leave_first.contains(&retained[0]) && route.leave_first.contains(&retained[1]))).unwrap().clone();
+        assert!(!choices.iter().any(|cmd|matches!(cmd,Command::ChooseEffectOption{option:EffectOption::DraisineRoute{route},..} if route.second=="reed_bank")));
+        let Command::ChooseEffectOption { key, .. } = route else {
+            unreachable!()
+        };
+        let before = game.state.clone();
+        assert!(
+            game.apply(
+                "nonadjacent",
+                Command::ChooseEffectOption {
+                    player: 0,
+                    key,
+                    option: EffectOption::DraisineRoute {
+                        route: DraisineRoute {
+                            second: "reed_bank".into(),
+                            leave_first: retained,
+                            leave_second: [Good::Reed; 2]
+                        }
+                    }
+                }
+            )
+            .is_err()
+        );
+        assert_eq!(game.state, before);
+        apply(&mut game, route);
+        until(&mut game, |g| {
+            g.state
+                .pending
+                .as_ref()
+                .is_some_and(|p| p.stage == Stage::WorkerPlaceAfter)
+        });
+        let worker = WorkerPlacement {
+            player: 0,
+            worker: WorkerRef::Family { index: 0 },
+        };
+        for space in ["forest", "clay_pit"] {
+            assert_eq!(game.space_occupants(space), vec![worker.clone()]);
+            assert!(
+                game.placement_permission(1, WorkerRef::Family { index: 0 }, space)
+                    .is_err()
+            );
+        }
+        until(&mut game, |g| {
+            g.state
+                .pending
+                .as_ref()
+                .is_some_and(|p| p.space == "clay_pit" && p.stage == Stage::ActionUseBefore)
+        });
+        assert_eq!(game.state.players[0].inventory, goods(&[(Good::Wood, 3)]));
+        let mut restored: Game =
+            serde_json::from_slice(&serde_json::to_vec(&game).unwrap()).unwrap();
+        for g in [&mut game, &mut restored] {
+            finish_retention_take(g);
+            assert_eq!(
+                g.state.players[0].inventory,
+                goods(&[(Good::Wood, 3), (Good::Clay, 3)])
+            );
+            assert_eq!(
+                g.state
+                    .spaces
+                    .iter()
+                    .find(|s| s.id == "forest")
+                    .unwrap()
+                    .accumulation,
+                goods(&[(Good::Wood, 1), (Good::Food, 1)])
+            );
+            assert_eq!(
+                g.state
+                    .spaces
+                    .iter()
+                    .find(|s| s.id == "clay_pit")
+                    .unwrap()
+                    .accumulation,
+                goods(&[(Good::Clay, 2)])
+            );
+            assert_eq!(
+                g.state
+                    .trace
+                    .iter()
+                    .filter(|e| e.stage == Stage::WorkerPlaceBody)
+                    .count(),
+                1
+            );
+            let ends: Vec<_> = g
+                .state
+                .trace
+                .iter()
+                .filter(|e| e.stage == Stage::ActionUseEnd)
+                .collect();
+            assert_eq!(ends.len(), 2);
+            assert_eq!(ends[0].work_turn, ends[1].work_turn);
+            assert_ne!(ends[0].operation, ends[1].operation);
+            assert_eq!(g.state.current_player, Some(1));
+        }
+        assert_eq!(game, restored);
+    }
+
+    #[test]
+    fn fl_wooden_draisine_uses_the_revealed_green_layout_and_traveling_players_pile() {
+        let card = CardId::WoodenDraisine;
+        let mut game = fixture(0, [vec![card], vec![], vec![], vec![], vec![]]);
+        apply(
+            &mut game,
+            Command::Place {
+                player: 0,
+                worker: 0,
+                space: "starting_player".into(),
+            },
+        );
+        extra_card_play_select(&mut game, card);
+        finish_retention_take(&mut game);
+        let first = "p5_build_room_or_traveling_players";
+        let layout = game.green_action_layout().unwrap();
+        let second = game
+            .state
+            .spaces
+            .iter()
+            .find(|s| {
+                !s.refill.is_empty()
+                    && crate::board_layout::adjacent_on_same_board(
+                        first,
+                        &s.id,
+                        &game.round_order,
+                        Some(layout),
+                    )
+            })
+            .unwrap()
+            .id
+            .clone();
+        let good = *game
+            .state
+            .spaces
+            .iter()
+            .find(|s| s.id == second)
+            .unwrap()
+            .refill
+            .keys()
+            .next()
+            .unwrap();
+        for (id, good) in [(first, Good::Food), (second.as_str(), good)] {
+            game.state
+                .spaces
+                .iter_mut()
+                .find(|s| s.id == id)
+                .unwrap()
+                .accumulation = goods(&[(good, 3)]);
+        }
+        game.state.current_player = Some(0);
+        apply(
+            &mut game,
+            Command::Place {
+                player: 0,
+                worker: 1,
+                space: first.into(),
+            },
+        );
+        let find = |g: &Game| {
+            g.legal_actions().into_iter().find(|cmd|matches!(cmd,
+            Command::ChooseEffectOption{option:EffectOption::DraisineRoute{route},..} if route.second==second))
+        };
+        until(&mut game, |g| find(g).is_some());
+        let choice = find(&game).unwrap();
+        apply(&mut game, choice);
+        finish_retention_take(&mut game);
+        let ends: Vec<_> = game
+            .state
+            .trace
+            .iter()
+            .filter(|e| e.stage == Stage::ActionUseEnd && (e.space == first || e.space == second))
+            .collect();
+        assert_eq!(ends.len(), 2);
+        assert!(
+            ends[0]
+                .action_use
+                .as_ref()
+                .unwrap()
+                .completed_branches
+                .contains(&ActionBranch::TravelingPlayers)
+        );
+        assert_eq!(
+            ends[0].action_use.as_ref().unwrap().taken,
+            goods(&[(Good::Food, 1)])
+        );
+        for id in [first, &second] {
+            assert_eq!(
+                game.state
+                    .spaces
+                    .iter()
+                    .find(|s| s.id == id)
+                    .unwrap()
+                    .accumulation
+                    .values()
+                    .sum::<u32>(),
+                2
+            );
+        }
+    }
     #[test]
     fn fl_gift_table_buys_in_order_and_keeps_a_scoring_sheep_in_personal_supply() {
         use crate::stored_goods::StoredGoodAction;
