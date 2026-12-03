@@ -27738,6 +27738,56 @@ mod tests {
     }
 
     #[test]
+    fn pi_retirement_turns_the_owners_occupations_and_pays_until_the_next_one() {
+        let card = CardId::Retirement;
+        let delivery = CardId::FenceDeliveryman;
+        let clockwork = CardId::ClockworkMan;
+        let mut game = fixture(
+            0,
+            [
+                vec![card, delivery, clockwork, CardId::Cook],
+                vec![CardId::Woodcutter],
+                vec![],
+                vec![],
+                vec![],
+            ],
+        );
+        assert!(
+            game.card_choices_for_card_at(0, "starting_player", card)
+                .is_empty()
+        );
+        activate(&mut game, 0, delivery);
+        activate(&mut game, 0, clockwork);
+        activate(&mut game, 1, CardId::Woodcutter);
+        assert!(game.available_fence_pieces(0, None) < 15);
+        apply(
+            &mut game,
+            Command::Place {
+                player: 0,
+                worker: 0,
+                space: "starting_player".into(),
+            },
+        );
+        extra_card_play_select(&mut game, card);
+        finish_retention_take(&mut game);
+        let table = &game.state.card_table;
+        assert_eq!(table.occupation_count(0).unwrap(), 2);
+        assert!(!table.effect_is_active(delivery) && !table.effect_is_active(clockwork));
+        assert!(table.effect_is_active(CardId::Woodcutter));
+        assert_eq!(game.available_fence_pieces(0, None), 15);
+        let mut game: Game = serde_json::from_slice(&serde_json::to_vec(&game).unwrap()).unwrap();
+        let food = game.state.players[0].inventory[&Good::Food];
+        enter_round_start(&mut game, 2);
+        let key = extra_card_play_offer(&mut game, card);
+        apply(&mut game, Command::ChooseEffect { player: 0, key });
+        finish_selected(&mut game);
+        assert_eq!(game.state.players[0].inventory[&Good::Food], food + 1);
+        activate(&mut game, 0, CardId::Cook);
+        enter_round_start(&mut game, 3);
+        assert!(game.timing_observation().is_none());
+        assert_eq!(game.state.card_table.occupation_count(0).unwrap(), 3);
+    }
+    #[test]
     fn pi_pest_exterminator_returns_physical_fences_once_per_round_card() {
         let card = CardId::PestExterminator;
         let play = |game: &mut Game| {

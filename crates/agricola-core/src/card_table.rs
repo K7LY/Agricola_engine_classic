@@ -1368,6 +1368,16 @@ impl CardTable {
                 next.discarded.insert(returned);
             }
         }
+        if id == CardId::Retirement {
+            for card in next
+                .active_owned(player)?
+                .into_iter()
+                .filter(|&card| cards::counts_as_occupation(card))
+            {
+                let event = next.activations[&card].event_id;
+                next.deactivate_occupation(player, card, event, activation_event_id)?;
+            }
+        }
         if definition.kind == CardKind::Occupation {
             let discarded: Vec<_> = next.owned[player]
                 .iter()

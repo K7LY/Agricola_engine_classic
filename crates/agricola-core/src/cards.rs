@@ -429,6 +429,7 @@ pub enum Condition {
     Always,
     DuringHarvestFeeding,
     OwnerHasBreadIconImprovement,
+    NoFaceUpOccupations,
     OwnerHasAtLeast {
         good: Good,
         amount: u32,
@@ -3741,6 +3742,7 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
             0,
             0,
         ),
+        CardId::Retirement => (CardKind::MinorImprovement, Inventory::new(), 1, 1),
         CardId::LandscapeDesign => (CardKind::MinorImprovement, Inventory::new(), 0, 0),
         CardId::PestExterminator | CardId::MarriageCounselor | CardId::WoundedVeteran => {
             (CardKind::Occupation, Inventory::new(), 0, 0)
@@ -7699,6 +7701,12 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
         CardId::LandscapeDesign => d.modifiers.push(Modifier::EndScore {
             rule: EndScoreRule::IsolatedFields,
         }),
+        CardId::Retirement => {
+            let mut food = ability(Target::Round, Selector::Owner, vec![gain(Food, 1)]);
+            food.trigger.boundary = Boundary::Start;
+            food.condition = Condition::NoFaceUpOccupations;
+            d.abilities.push(food);
+        }
         CardId::PestExterminator => {
             let mut collect = ability(Target::ActionUse, Selector::Owner, vec![]);
             collect.execution = Execution::Optional;
@@ -17453,6 +17461,16 @@ pub fn trigger_effect(
                 return Ok(None);
             }
         }
+        Condition::NoFaceUpOccupations
+            if ctx
+                .card_facts
+                .owner_cards
+                .iter()
+                .copied()
+                .any(counts_as_occupation) =>
+        {
+            return Ok(None);
+        }
         Condition::Always => {}
         Condition::DuringHarvestFeeding if ctx.card_facts.feeding_opportunity.is_none() => {
             return Ok(None);
@@ -18026,6 +18044,7 @@ pub fn trigger_effect(
         | Condition::OwnerUsedFamilyGrowthSpaceThisRound
         | Condition::SuccessfulFamilyGrowth
         | Condition::FamilyFedNormallyInRound { .. }
+        | Condition::NoFaceUpOccupations
         | Condition::NewPastureWithPreviouslyUnusedCell => {}
     }
     let resolve_gains = |gains: Vec<Gain>| {
