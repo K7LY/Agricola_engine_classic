@@ -4583,6 +4583,12 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
         CardId::GoldenRose => (CardKind::MinorImprovement, Inventory::new(), 0, 1),
         CardId::Grotto => (CardKind::MinorImprovement, Inventory::new(), 2, 0),
         CardId::KidsCorner => (CardKind::MinorImprovement, goods(&[(Reed, 1)]), 0, 1),
+        CardId::Lighthouse => (
+            CardKind::MinorImprovement,
+            goods(&[(Wood, 1), (Stone, 2)]),
+            0,
+            2,
+        ),
         CardId::Homework => (
             CardKind::MinorImprovement,
             goods(&[(Reed, 2), (Food, 2)]),
@@ -5776,14 +5782,20 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
             reward.condition = Condition::FamilyGrowthAction;
             d.abilities.push(reward);
         }
-        CardId::Hammock | CardId::Caravan => {
-            if id == CardId::Hammock {
-                d.prerequisite = Prerequisite::HouseRooms {
+        CardId::Hammock | CardId::Caravan | CardId::Lighthouse => {
+            d.prerequisite = match id {
+                CardId::Hammock => Prerequisite::HouseRooms {
                     minimum: 4,
                     maximum: None,
                     material: None,
-                };
-            }
+                },
+                CardId::Lighthouse => Prerequisite::HouseRooms {
+                    minimum: 2,
+                    maximum: Some(2),
+                    material: Some(HouseMaterial::Stone),
+                },
+                _ => d.prerequisite,
+            };
             d.modifiers.push(Modifier::FamilyRoomCapacity {
                 materials: &[
                     HouseMaterial::Wood,

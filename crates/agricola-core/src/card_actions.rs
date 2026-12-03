@@ -8380,6 +8380,47 @@ mod tests {
     }
 
     #[test]
+    fn fr_lighthouse_requires_exactly_two_stone_rooms_and_remains_after_extension() {
+        let mut game = fixture();
+        let card = CardId::Lighthouse;
+        game.state.card_table =
+            CardTable::new([vec![card], vec![], vec![], vec![], vec![]]).unwrap();
+        game.state.players[0].inventory = goods(&[(Good::Stone, 2), (Good::Wood, 1)]);
+        assert!(
+            game.card_choices_for_card_at(0, "starting_player", card)
+                .is_empty()
+        );
+        for _ in 0..2 {
+            game.state.players[0].farm = game.state.players[0]
+                .farm
+                .plan(FarmPlan::Renovate {
+                    route: crate::farm::RenovationRoute::NextMaterial,
+                })
+                .unwrap()
+                .0;
+        }
+        let extension = game.state.players[0]
+            .farm
+            .plan(FarmPlan::Build {
+                rooms: vec![CellId::new(2, 0).unwrap()],
+                stables: vec![],
+            })
+            .unwrap()
+            .0;
+        let mut larger = game.clone();
+        larger.state.players[0].farm = extension.clone();
+        assert!(
+            larger
+                .card_choices_for_card_at(0, "starting_player", card)
+                .is_empty()
+        );
+        acquire_at(&mut game, "starting_player", card, CostChoice::Resources);
+        assert_eq!(game.family_room_capacity_in_home(0), 3);
+        game.state.players[0].farm = extension;
+        assert_eq!(game.family_room_capacity_in_home(0), 4);
+    }
+
+    #[test]
     fn fr_kids_corner_accepts_mixed_livestock_and_preserves_explicit_house_limits() {
         use crate::farm::AnimalPen;
         let mut game = fixture();
