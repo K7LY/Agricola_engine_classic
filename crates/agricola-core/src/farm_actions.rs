@@ -366,6 +366,10 @@ impl Game {
                     })
             }
             (
+                cards::GrantedAction::BuildRoomWithReedDiscount { .. },
+                FarmPlan::Build { rooms, stables },
+            ) => rooms.len() == 1 && stables.is_empty(),
+            (
                 cards::GrantedAction::BuildRoomAfterRenovation { from, to },
                 FarmPlan::Build { rooms, stables },
             ) => {
@@ -911,7 +915,10 @@ impl Game {
             cards::room_cost_choices_with_discount(
                 farm.material(),
                 &owned,
-                grant.map_or(0, cards::GrantedAction::room_material_discount),
+                grant.map_or_else(
+                    cards::RoomDiscount::default,
+                    cards::GrantedAction::room_discount,
+                ),
             )
             .expect("supported house costs")
         };
@@ -1020,7 +1027,10 @@ impl Game {
                 farm.material(),
                 choice,
                 &owned,
-                grant.map_or(0, cards::GrantedAction::room_material_discount),
+                grant.map_or_else(
+                    cards::RoomDiscount::default,
+                    cards::GrantedAction::room_discount,
+                ),
             )
         };
         self.construction_discount_cost(
@@ -1429,6 +1439,7 @@ impl Game {
                         | cards::GrantedAction::BuildUpToTwoStables { .. }
                         | cards::GrantedAction::BuildRoom { .. }
                         | cards::GrantedAction::BuildRoomAtOrdinaryCost { .. }
+                        | cards::GrantedAction::BuildRoomWithReedDiscount { .. }
                         | cards::GrantedAction::BuildRoomAfterRenovation { .. }
                         | cards::GrantedAction::BuildRoomAtMaterialDiscount { .. }
                         | cards::GrantedAction::RenovateAtOrdinaryCost { .. }
@@ -2204,9 +2215,10 @@ impl Game {
                             farm.material(),
                             choice,
                             owned,
-                            context
-                                .grant
-                                .map_or(0, cards::GrantedAction::room_material_discount),
+                            context.grant.map_or_else(
+                                cards::RoomDiscount::default,
+                                cards::GrantedAction::room_discount,
+                            ),
                         )
                         .ok()
                     }

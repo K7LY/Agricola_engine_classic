@@ -1642,6 +1642,20 @@ impl Game {
                         village_school,
                     ) =>
                 {
+                    if plan.card() == CardId::JourneymanThatcher {
+                        let mut after_play = stock.clone();
+                        crate::farm_actions::pay_inventory(&mut after_play, payment)?;
+                        if self
+                            .granted_farm_choices_for_stock(
+                                player,
+                                &cards::GrantedAction::BuildRoomWithReedDiscount { discount: 1 },
+                                &after_play,
+                            )
+                            .is_empty()
+                        {
+                            continue;
+                        }
+                    }
                     return Ok(());
                 }
                 Ok(()) => {}

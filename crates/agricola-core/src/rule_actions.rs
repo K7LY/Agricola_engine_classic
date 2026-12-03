@@ -21464,6 +21464,56 @@ mod tests {
         assert!(restored.record().commands.is_empty());
     }
     #[test]
+    fn journeyman_thatcher_builds_one_discounted_room_and_passes_uncounted() {
+        let card = CardId::JourneymanThatcher;
+        let mut game = fixture(0, [vec![card], vec![], vec![], vec![], vec![]]);
+        game.state.players[0].inventory = goods(&[(Good::Wood, 5), (Good::Reed, 1)]);
+        apply(
+            &mut game,
+            Command::Place {
+                player: 0,
+                worker: 0,
+                space: "occupation".into(),
+            },
+        );
+        let play = Command::ChooseCard {
+            player: 0,
+            card,
+            cost: CostChoice::Resources,
+        };
+        until(&mut game, |g| g.legal_actions().contains(&play));
+        let mut short = game.clone();
+        short.state.players[0].inventory.remove(&Good::Reed);
+        assert!(!short.legal_actions().contains(&play));
+        assert!(
+            short
+                .apply("journeyman-room-unaffordable", play.clone())
+                .is_err()
+        );
+        apply(&mut game, play);
+        until(&mut game, |g| {
+            g.state.lifecycle.is_empty()
+                && g.state.pending.as_ref().is_some_and(|pending| {
+                    matches!(
+                        pending.granted_action,
+                        Some(cards::GrantedAction::BuildRoomWithReedDiscount { discount: 1 })
+                    )
+                })
+        });
+        assert_eq!(game.state.card_table.occupation_count(0).unwrap(), 0);
+        let build = game.legal_actions().into_iter().find(|command| matches!(command,
+            Command::ChooseFarm { plan: crate::farm::FarmPlan::Build { rooms, stables }, .. }
+                if rooms.len() == 1 && stables.is_empty()
+        )).unwrap();
+        apply(&mut game, build);
+        until(&mut game, |g| g.state.pending.is_none());
+        assert_eq!(game.state.players[0].farm.room_count(), 3);
+        assert!(game.state.players[0].inventory.is_empty());
+        assert_eq!(game.state.card_table.occupation_count(0).unwrap(), 0);
+        assert!(game.state.card_table.hand(1).unwrap().contains(&card));
+    }
+
+    #[test]
     fn river_port_purchases_a_type_tied_for_the_largest_individual_pile() {
         let card = CardId::RiverPort;
         let mut game = fixture(0, [vec![card], vec![], vec![], vec![], vec![]]);

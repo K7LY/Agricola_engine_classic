@@ -1344,6 +1344,9 @@ pub enum GrantedAction {
     BuildRoomAtOrdinaryCost {
         forbidden_material: Option<HouseMaterial>,
     },
+    BuildRoomWithReedDiscount {
+        discount: u32,
+    },
     /// A paid next-material renovation, constrained to the printed starting
     /// material. Direct-to-stone permissions cannot widen this opportunity.
     RenovateAtOrdinaryCost {
@@ -1545,10 +1548,17 @@ impl GrantedAction {
             _ => None,
         }
     }
-    pub(crate) fn room_material_discount(&self) -> u32 {
+    pub(crate) fn room_discount(&self) -> RoomDiscount {
         match self.base_action() {
-            Self::BuildRoomAtMaterialDiscount { discount, .. } => *discount,
-            _ => 0,
+            Self::BuildRoomAtMaterialDiscount { discount, .. } => RoomDiscount {
+                material: *discount,
+                ..RoomDiscount::default()
+            },
+            Self::BuildRoomWithReedDiscount { discount } => RoomDiscount {
+                reed: *discount,
+                ..RoomDiscount::default()
+            },
+            _ => RoomDiscount::default(),
         }
     }
     pub(crate) fn advance_improvement_sequence(&mut self) -> bool {
@@ -2668,9 +2678,25 @@ fn room_base_cost(
 
 /// House-only exemption precedes reed substitution; no replacement is payable
 /// when the house no longer requires reed.
-fn house_reed_base(mut base: Inventory, owned: &[CardId]) -> Result<Inventory, CardError> {
+#[derive(Clone, Copy, Default)]
+pub(crate) struct RoomDiscount {
+    material: u32,
+    reed: u32,
+}
+
+fn house_reed_base(
+    mut base: Inventory,
+    owned: &[CardId],
+    reed_discount: u32,
+) -> Result<Inventory, CardError> {
     for &id in owned {
         if card(id)?.modifiers.contains(&Modifier::HouseReedExemption) {
+            base.remove(&Good::Reed);
+        }
+    }
+    if let Some(reed) = base.get_mut(&Good::Reed) {
+        *reed = reed.saturating_sub(reed_discount);
+        if *reed == 0 {
             base.remove(&Good::Reed);
         }
     }
@@ -2763,19 +2789,19 @@ fn quote_house_cost(
     operation: CostOperation,
     plan: Option<HouseCostPlan>,
     owned: &[CardId],
-    room_discount: u32,
+    room_discount: RoomDiscount,
 ) -> Result<Inventory, CardError> {
     if plan.is_some_and(|plan| plan.is_ordinary() || plan.construction_discount.is_some()) {
         return Err(CardError::InvalidCostChoice);
     }
     let mut cost = replace_reed(
-        house_reed_base(base, owned)?,
+        house_reed_base(base, owned, room_discount.reed)?,
         plan.map_or(ReedCostPlan::Ordinary, |p| p.reed),
         owned,
     )?;
     let mut budgets = cost_reduction_budgets(operation, owned)?;
     if let CostOperation::Room { material } = operation
-        && room_discount > 0
+        && room_discount.material > 0
     {
         budgets.push(CostReductionBudget {
             source: CardId::Heiress,
@@ -2784,9 +2810,9 @@ fn quote_house_cost(
                     material: Some(material),
                 },
                 good: material.good(),
-                amount: room_discount,
+                amount: room_discount.material,
             },
-            remaining: room_discount,
+            remaining: room_discount.material,
         });
     }
     apply_cost_reductions(&mut cost, &mut budgets);
@@ -2852,18 +2878,18 @@ pub fn house_cost_plans(
     operation: CostOperation,
     owned: &[CardId],
 ) -> Result<Vec<Option<HouseCostPlan>>, CardError> {
-    house_cost_plans_with_room_discount(base, operation, owned, 0)
+    house_cost_plans_with_room_discount(base, operation, owned, RoomDiscount::default())
 }
 fn house_cost_plans_with_room_discount(
     base: &Inventory,
     operation: CostOperation,
     owned: &[CardId],
-    room_discount: u32,
+    room_discount: RoomDiscount,
 ) -> Result<Vec<Option<HouseCostPlan>>, CardError> {
     if matches!(operation, CostOperation::Improvement { .. }) {
         return Err(CardError::InvalidCostChoice);
     }
-    let reed = house_reed_base(base.clone(), owned)?
+    let reed = house_reed_base(base.clone(), owned, room_discount.reed)?
         .get(&Good::Reed)
         .copied()
         .unwrap_or(0);
@@ -2977,12 +3003,12 @@ pub fn room_cost_choices(
     material: HouseMaterial,
     owned: &[CardId],
 ) -> Result<Vec<RoomCostChoice>, CardError> {
-    room_cost_choices_with_discount(material, owned, 0)
+    room_cost_choices_with_discount(material, owned, RoomDiscount::default())
 }
 pub(crate) fn room_cost_choices_with_discount(
     material: HouseMaterial,
     owned: &[CardId],
-    room_discount: u32,
+    room_discount: RoomDiscount,
 ) -> Result<Vec<RoomCostChoice>, CardError> {
     let mut bases = vec![None];
     for &id in owned {
@@ -3053,20 +3079,26 @@ pub(crate) fn quote_room_cost_with_base(
         } => Some(substitutions),
         _ => return Err(CardError::InvalidCostChoice),
     };
-    quote_house_cost(base, CostOperation::Room { material }, plan, owned, 0)
+    quote_house_cost(
+        base,
+        CostOperation::Room { material },
+        plan,
+        owned,
+        RoomDiscount::default(),
+    )
 }
 pub fn quote_room_cost(
     material: HouseMaterial,
     choice: RoomCostChoice,
     owned: &[CardId],
 ) -> Result<Inventory, CardError> {
-    quote_room_cost_with_discount(material, choice, owned, 0)
+    quote_room_cost_with_discount(material, choice, owned, RoomDiscount::default())
 }
 pub(crate) fn quote_room_cost_with_discount(
     material: HouseMaterial,
     choice: RoomCostChoice,
     owned: &[CardId],
-    room_discount: u32,
+    room_discount: RoomDiscount,
 ) -> Result<Inventory, CardError> {
     let (base_card, plan) = match choice {
         RoomCostChoice::Ordinary => (None, None),
@@ -3095,7 +3127,7 @@ pub fn quote_renovation_cost(
         CostOperation::Renovation { to },
         plan,
         owned,
-        0,
+        RoomDiscount::default(),
     )
 }
 
@@ -3209,7 +3241,7 @@ pub fn quote_cost(
         operation,
         CostOperation::Room { .. } | CostOperation::Renovation { .. }
     ) {
-        base = house_reed_base(base, owned_cards)?;
+        base = house_reed_base(base, owned_cards, 0)?;
     }
     let mut budgets = cost_reduction_budgets(operation, owned_cards)?;
     apply_cost_reductions(&mut base, &mut budgets);
@@ -4195,6 +4227,7 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
         CardId::MilkingHand => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::Greenhouse => (CardKind::MinorImprovement, goods(&[(Wood, 2)]), 1, 1),
         CardId::Maid => (CardKind::Occupation, Inventory::new(), 0, 0),
+        CardId::JourneymanThatcher => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::SixthSenseAcademy => (CardKind::MinorImprovement, goods(&[(Food, 2)]), 1, 0),
         CardId::Archway => (CardKind::MinorImprovement, goods(&[(Clay, 2)]), 0, 4),
         CardId::RiverPort => (CardKind::MinorImprovement, goods(&[(Food, 1)]), 0, 1),
@@ -4690,6 +4723,7 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
                 | CardId::WoodenHutExtension
                 | CardId::ClayHutExtension
                 | CardId::HolidayPresent
+                | CardId::JourneymanThatcher
         ) {
             PlayDisposition::PassLeft
         } else {
@@ -10202,7 +10236,7 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
         | CardId::Schoolhouse
         | CardId::Businesswoman
         | CardId::SunriseAdmirer => {}
-        CardId::ClayStarter => {}
+        CardId::ClayStarter | CardId::JourneymanThatcher => {}
         _ => unreachable!("definition match above rejects unsupported identities"),
     }
     Ok(d)
@@ -11848,7 +11882,8 @@ fn threshold_points(value: u32, thresholds: &[(u32, u32)]) -> u32 {
 }
 pub(crate) fn counts_as_occupation(card: CardId) -> bool {
     card == CardId::ClockworkMan
-        || (card != CardId::JobSeeker && metadata(card).kind == CardKind::Occupation)
+        || (!matches!(card, CardId::JobSeeker | CardId::JourneymanThatcher)
+            && metadata(card).kind == CardKind::Occupation)
 }
 fn occupation_score_weight(card: CardId, player: &ScorePlayerContext<'_>) -> u32 {
     if !counts_as_occupation(card)
@@ -13685,6 +13720,10 @@ pub fn on_play_with_facts(
             },
             true,
         )),
+        CardId::JourneymanThatcher => Some((
+            GrantedAction::BuildRoomWithReedDiscount { discount: 1 },
+            false,
+        )),
         CardId::ExtraEffort => Some((
             GrantedAction::PlayMajorImprovement { major_food_cost: 0 },
             false,
@@ -15135,14 +15174,16 @@ fn matches_trigger(id: CardId, a: &Ability, ctx: &TriggerContext<'_>) -> bool {
                 !ctx.actor_is_owner
                     && ctx.played_card.is_some_and(|card| {
                         metadata(card).kind == CardKind::Occupation
-                            && (card != CardId::JobSeeker || ctx.boundary == Boundary::Before)
+                            && (!matches!(card, CardId::JobSeeker | CardId::JourneymanThatcher)
+                                || ctx.boundary == Boundary::Before)
                     })
             }
             Selector::OwnerOccupationPlay => {
                 ctx.actor_is_owner
                     && ctx.played_card.is_some_and(|card| {
                         metadata(card).kind == CardKind::Occupation
-                            && (card != CardId::JobSeeker || ctx.boundary == Boundary::Before)
+                            && (!matches!(card, CardId::JobSeeker | CardId::JourneymanThatcher)
+                                || ctx.boundary == Boundary::Before)
                     })
             }
             Selector::OwnerActionBranch { space, branch } => {
