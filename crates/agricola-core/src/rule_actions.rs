@@ -28816,6 +28816,69 @@ mod tests {
     }
 
     #[test]
+    fn fl_anatomist_guest_waits_for_its_household_and_uses_only_accumulation() {
+        let card = CardId::Anatomist;
+        let mut game = fixture(0, [vec![card], vec![], vec![], vec![], vec![]]);
+        apply(
+            &mut game,
+            Command::Place {
+                player: 0,
+                worker: 0,
+                space: "occupation".into(),
+            },
+        );
+        extra_card_play_select(&mut game, card);
+        finish_retention_take(&mut game);
+        assert_eq!(
+            game.state.players[0]
+                .guest_workers
+                .iter()
+                .map(|guest| guest.round)
+                .collect::<Vec<_>>(),
+            [7, 10, 13]
+        );
+
+        game.state.round = 7;
+        game.state.players[0].workers.fill(None);
+        let guest = |space: &str| Command::PlaceGuest {
+            player: 0,
+            guest: 0,
+            space: space.into(),
+        };
+        for (worker, space) in ["day_laborer", "grain_seeds"].into_iter().enumerate() {
+            game.state.current_player = Some(0);
+            assert!(!game.legal_actions().contains(&guest("forest")));
+            apply(
+                &mut game,
+                Command::Place {
+                    player: 0,
+                    worker,
+                    space: space.into(),
+                },
+            );
+            finish_retention_take(&mut game);
+        }
+        game.state.current_player = Some(0);
+        assert!(game.legal_actions().contains(&guest("forest")));
+        assert!(!game.legal_actions().contains(&guest("starting_player")));
+        assert!(
+            game.apply("anatomist-nonaccumulation", guest("starting_player"))
+                .is_err()
+        );
+        let before_wood = game.state.players[0].inventory[&Good::Wood];
+        apply(&mut game, guest("forest"));
+        finish_retention_take(&mut game);
+        assert_eq!(
+            game.state.players[0].guest_workers[0].space.as_deref(),
+            Some("forest")
+        );
+        assert_eq!(
+            game.state.players[0].inventory[&Good::Wood],
+            before_wood + 3
+        );
+    }
+
+    #[test]
     fn fl_pillar_biter_resolves_four_real_fences_for_three_wood_after_foreign_fencing() {
         let card = CardId::PillarBiter;
         let mut game = fixture(1, [vec![card], vec![], vec![], vec![], vec![]]);

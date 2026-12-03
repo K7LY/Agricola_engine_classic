@@ -11,7 +11,9 @@ impl Game {
         worker: WorkerRef,
         card: CardId,
     ) -> bool {
-        if self.oyster_requires_skip_before(player, worker) {
+        if self.oyster_requires_skip_before(player, worker)
+            || self.anatomist_guest_source(player, worker).is_some()
+        {
             return false;
         }
 

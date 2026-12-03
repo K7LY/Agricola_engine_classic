@@ -577,6 +577,23 @@ impl Game {
         }
         Ok(basic)
     }
+    pub(crate) fn anatomist_guest_source(
+        &self,
+        player: usize,
+        worker: WorkerRef,
+    ) -> Option<crate::occupation_sources::RuleSource> {
+        let WorkerRef::Guest { index } = worker else {
+            return None;
+        };
+        let guest = self.state.players.get(player)?.guest_workers.get(index)?;
+        match guest.timing {
+            GuestPlacementTiming::CardGranted { source } if source.card() == CardId::Anatomist => {
+                Some(source)
+            }
+            _ => None,
+        }
+    }
+
     pub fn person_availability(
         &self,
         player: usize,
@@ -612,6 +629,37 @@ impl Game {
         }
         if !basic.is_available() {
             return Ok(basic);
+        }
+        if let Some(source) = self.anatomist_guest_source(player, worker) {
+            let another_person = self.state.players[player]
+                .people()
+                .into_iter()
+                .any(|other| {
+                    other != worker
+                        && self
+                            .base_person_availability(player, other)
+                            .is_ok_and(|availability| {
+                                availability.is_available()
+                                    || availability == WorkerAvailability::AwaitingGuestDecision
+                            })
+                });
+            if another_person || self.has_committed_temporary_guest(player) {
+                return Ok(WorkerAvailability::WaitingForEarlierPeople);
+            }
+            if !self.state.spaces.iter().any(|space| {
+                !space.refill.is_empty()
+                    && space.implementation.usable()
+                    && self.action_space_fee(player, &space.id).is_ok()
+                    && self.placement_permission(player, worker, &space.id).is_ok()
+            }) {
+                return Ok(WorkerAvailability::CardRestricted {
+                    source: WorkerRestrictionSource {
+                        card: source.card(),
+                        owner: source.physical().owner,
+                        activation_event_id: source.activation_event_id(),
+                    },
+                });
+            }
         }
         let waiting = match worker {
             WorkerRef::ReedHut => self.state.players[player]
@@ -656,6 +704,7 @@ impl Game {
     pub(crate) fn is_delayed_guest(&self, player: usize, worker: WorkerRef) -> bool {
         matches!(worker, WorkerRef::Guest { index }
             if self.state.players[player].guest_workers[index].timing == GuestPlacementTiming::AfterOrdinaryPeople)
+            || self.anatomist_guest_source(player, worker).is_some()
     }
     pub(crate) fn has_remaining_placement_person(&self, player: usize) -> bool {
         self.has_committed_temporary_guest(player)

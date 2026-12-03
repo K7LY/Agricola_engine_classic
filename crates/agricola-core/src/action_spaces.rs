@@ -912,6 +912,15 @@ impl crate::Game {
                 "a work turn must be skipped before placing the last family member".into(),
             ));
         }
+        if self.anatomist_guest_source(player, worker).is_some()
+            && !self
+                .state
+                .spaces
+                .iter()
+                .any(|action| action.id == space && !action.refill.is_empty())
+        {
+            return Err(crate::RuleError::NoLegalAction(space.into()));
+        }
         self.validate_mink_breeder_food(player, worker, space)?;
         let first_person_rule = self
             .state

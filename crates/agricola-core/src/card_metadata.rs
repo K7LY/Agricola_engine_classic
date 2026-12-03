@@ -945,7 +945,9 @@ impl CardId {
     pub const ChansonSinger: Self = Self(112154);
     pub const Cockaigne: Self = Self(112125);
     pub const PillarBiter: Self = Self(112159);
-    pub const IMPLEMENTED: [Self; 786] = [
+    pub const Anatomist: Self = Self(112140);
+    pub const IMPLEMENTED: [Self; 787] = [
+        Self::Anatomist,
         Self::PillarBiter,
         Self::Cockaigne,
         Self::ChansonSinger,

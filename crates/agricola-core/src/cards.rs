@@ -3909,6 +3909,7 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
         CardId::WildBoarHunt => (CardKind::MinorImprovement, Inventory::new(), 0, 1),
         CardId::ShepherdWithFlock => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::ChansonSinger => (CardKind::Occupation, Inventory::new(), 0, 0),
+        CardId::Anatomist => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::PillarBiter => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::CafeSinger => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::RubenesqueWoman => (CardKind::Occupation, Inventory::new(), 0, 0),
@@ -7601,6 +7602,7 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
                 d.abilities.push(deferred_take);
             }
         }
+        CardId::Anatomist => {}
         CardId::ShepherdWithFlock => {
             use crate::action_spaces::{
                 AdditionalActionSpaceReward, AdditionalActionSpaceRule, SHEPHERD_FLOCK_SPACE,
@@ -15228,6 +15230,15 @@ pub fn on_play_with_facts(
                 .into_iter()
                 .map(|offset| round + offset)
                 .filter(|&round| round <= 14)
+                .collect(),
+        }]);
+    }
+    if id == CardId::Anatomist {
+        return Ok(vec![Effect::ReserveGuests {
+            source: id,
+            rounds: [7, 10, 13]
+                .into_iter()
+                .filter(|&due| facts.timing.includes_absolute_round(due, round))
                 .collect(),
         }]);
     }
