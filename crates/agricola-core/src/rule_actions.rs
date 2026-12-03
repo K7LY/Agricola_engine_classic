@@ -5128,6 +5128,18 @@ impl Game {
             .sum::<u64>() == 1
     }
 
+    fn well_food_received_at_round_start(&self, context: &TimingContext) -> bool {
+        context.target() == Some(Target::GoodsReceive)
+            && context.boundary == Boundary::After
+            && context.operation.parent_event_id == Some(self.state.round_context.round_id)
+            && self.state.phase == Phase::RoundStart
+            && context.goods_receipt.as_ref().is_some_and(|receipt| {
+                receipt.goods.get(&Good::Food).is_some_and(|food| *food > 0)
+                    && matches!(receipt.cause, cards::GoodsReceiptCause::Card { card }
+                        if cards::is_well_improvement(card))
+            })
+    }
+
     fn vegetable_reduction_for_ability(
         &self,
         player: usize,
@@ -5284,6 +5296,8 @@ impl Game {
                 u32::try_from(self.state.players[owner].workers.len())
                     .expect("a player cannot have more family members than u32"),
                 cards::TriggerFacts {
+                    well_food_received_at_round_start: card == CardId::MarlyMachine
+                        && self.well_food_received_at_round_start(context),
                     vegetable_food_reduction: self
                         .vegetable_reduction_for_ability(owner, card, ability),
                     owner_card_supply_food: if card == CardId::Pilgrim
@@ -7736,6 +7750,7 @@ impl Game {
                                     )
                                     .expect("a player cannot have more family members than u32"),
                                     cards::TriggerFacts {
+                                        well_food_received_at_round_start: binding.card() == CardId::MarlyMachine && self.well_food_received_at_round_start(&frame.context),
                                         vegetable_food_reduction: self.vegetable_reduction_for_ability(binding.owner(), binding.card(), ability),
                                         owner_card_supply_food: 0,
                                         family_took_one_accumulated_building_resource: false,

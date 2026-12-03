@@ -7848,6 +7848,72 @@ mod tests {
     }
 
     #[test]
+    fn wa_marly_machine_counts_any_well_receipt_once_even_when_the_owner_is_the_only_one() {
+        let mut game = work_end_fixture(1, 0);
+        let machine = CardId::MarlyMachine;
+        let fountain = CardId::LaGraceFountain;
+        game.state.card_table =
+            CardTable::new([vec![machine], vec![fountain], vec![], vec![], vec![]]).unwrap();
+        game.state.players[0].inventory.clear();
+        game.state.players[1].inventory = goods(&[(Good::Sheep, 1)]);
+        let prepare = |game: &Game, player: usize, card, stock| {
+            game.state.card_table.prepare_play_with_conditions_and_cost(
+                player,
+                card,
+                &stock,
+                cards::CostChoice::Resources,
+                crate::card_table::CardPlayConditions {
+                    occupation_food_cost: None,
+                    farm: game.card_farm_facts_for_play(player, card),
+                    owner_on_fishing: false,
+                },
+                Inventory::new(),
+                game.state.round,
+            )
+        };
+        let owned_well = prepare(
+            &game,
+            0,
+            CardId::Well,
+            goods(&[(Good::Wood, 1), (Good::Stone, 3)]),
+        )
+        .unwrap();
+        let activation = game.allocate_id().unwrap();
+        game.state
+            .card_table
+            .commit_play(owned_well, activation)
+            .unwrap();
+        let machine_cost = goods(&[(Good::Wood, 1), (Good::Food, 1)]);
+        assert!(prepare(&game, 0, machine, machine_cost.clone()).is_err());
+        let foreign_fountain = prepare(&game, 1, fountain, goods(&[(Good::Stone, 2)])).unwrap();
+        let activation = game.allocate_id().unwrap();
+        let farm = game.card_farm_facts_for_play(1, fountain);
+        game.state
+            .card_table
+            .commit_play_with_farm(
+                foreign_fountain,
+                activation,
+                farm,
+                cards::CardPlayTiming::Ordinary,
+            )
+            .unwrap();
+        let prepared = prepare(&game, 0, machine, machine_cost).unwrap();
+        let activation = game.allocate_id().unwrap();
+        let farm = game.card_farm_facts_for_play(0, machine);
+        game.state
+            .card_table
+            .commit_play_with_farm(prepared, activation, farm, cards::CardPlayTiming::Ordinary)
+            .unwrap();
+
+        finish_next_round_start(&mut game, "wa-marly");
+        assert_eq!(game.state.players[0].inventory.get(&Good::Food), Some(&2));
+        assert_eq!(game.state.players[1].inventory.get(&Good::Food), Some(&1));
+        finish_next_round_start(&mut game, "wa-marly");
+        assert_eq!(game.state.players[0].inventory.get(&Good::Food), Some(&4));
+        assert_eq!(game.state.players[1].inventory.get(&Good::Food), Some(&1));
+    }
+
+    #[test]
     fn wa_market_fountain_schedules_once_at_the_next_work_start_and_pays_in_later_rounds() {
         let source = CardId::MarketFountain;
         let mut game = work_end_fixture(1, 0);

@@ -397,6 +397,7 @@ impl Game {
         cards::FarmFacts {
             begging_cards: 0,
             owned_sheep: 0,
+            opponent_owns_well: false,
             back_door_possible: false,
             pig_wallow_possible: false,
             remodeling_possible: None,
@@ -495,6 +496,16 @@ impl Game {
         }
         if card == CardId::NoPotato {
             farm.begging_cards = self.state.players[player].begging;
+        }
+        if card == CardId::MarlyMachine {
+            farm.opponent_owns_well =
+                (0..PLAYER_COUNT)
+                    .filter(|&other| other != player)
+                    .any(|other| {
+                        self.state.card_table.owned(other).is_ok_and(|cards| {
+                            cards.iter().copied().any(cards::is_well_improvement)
+                        })
+                    });
         }
         if card == CardId::LaGraceFountain {
             farm.owned_sheep = self.state.players[player]

@@ -113,6 +113,7 @@ pub enum Prerequisite {
     UnusedFarmCells {
         maximum: u32,
     },
+    OpponentOwnsWell,
     PlayedCardsIncludingBegging {
         minimum: u32,
     },
@@ -360,6 +361,7 @@ pub enum Selector {
 pub enum Condition {
     SuccessfulFamilyGrowth,
     SuccessfulFamilyGrowthAction,
+    FoodReceivedFromWellAtRoundStart,
     FamilyFedNormallyInRound {
         round: u8,
     },
@@ -3776,6 +3778,12 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
         CardId::NoPotato => (CardKind::MinorImprovement, Inventory::new(), 0, 0),
         CardId::LaGraceFountain => (CardKind::MinorImprovement, goods(&[(Stone, 2)]), 0, 2),
         CardId::MarketFountain => (CardKind::MinorImprovement, goods(&[(Stone, 3)]), 0, 3),
+        CardId::MarlyMachine => (
+            CardKind::MinorImprovement,
+            goods(&[(Wood, 1), (Food, 1)]),
+            0,
+            0,
+        ),
         CardId::FrankiPile => (CardKind::MinorImprovement, Inventory::new(), 2, 0),
         CardId::BowlerHat => (CardKind::MinorImprovement, goods(&[(Reed, 1)]), 0, 0),
         CardId::SteamEngine => (CardKind::MinorImprovement, goods(&[(Wood, 2)]), 0, 1),
@@ -4657,6 +4665,7 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
             CardId::IslandsOfPeace => Prerequisite::PhysicalFields { minimum: 2 },
             CardId::IdealLandscape => Prerequisite::MinimumUnusedFarmCells { minimum: 8 },
             CardId::NoPotato => Prerequisite::PlayedCardsIncludingBegging { minimum: 5 },
+            CardId::MarlyMachine => Prerequisite::OpponentOwnsWell,
             CardId::EdibleRoots => Prerequisite::Fields { minimum: 3 },
             CardId::Haystack => Prerequisite::TotalAnimals { minimum: 6 },
             CardId::StarMeal => Prerequisite::HouseMaterial {
@@ -6742,6 +6751,16 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
             Selector::OwnerVegetableReceiptFromActionOrMinor,
             vec![gain(Grain, 2)],
         )),
+        CardId::MarlyMachine => {
+            let mut food = ability(
+                Target::GoodsReceive,
+                Selector::AnyPlayer,
+                vec![gain(Food, 1)],
+            );
+            food.condition = Condition::FoodReceivedFromWellAtRoundStart;
+            food.limit = Limit::OncePerRound;
+            d.abilities.push(food);
+        }
         CardId::MarketFountain => {
             let mut schedule = schedule_ability(
                 Target::WorkPhase,
@@ -10918,6 +10937,8 @@ pub struct FarmFacts {
     #[serde(default)]
     pub owned_sheep: u32,
     #[serde(default)]
+    pub opponent_owns_well: bool,
+    #[serde(default)]
     pub back_door_possible: bool,
     #[serde(default)]
     pub pig_wallow_possible: bool,
@@ -10958,6 +10979,7 @@ impl Default for FarmFacts {
         Self {
             begging_cards: 0,
             owned_sheep: 0,
+            opponent_owns_well: false,
             back_door_possible: false,
             pig_wallow_possible: false,
             remodeling_possible: None,
@@ -11326,6 +11348,9 @@ pub fn plan_play(
         Prerequisite::CultivatedFields { minimum } if ctx.farm.crop_plantings() < minimum => {
             return Err(CardError::PrerequisiteNotMet);
         }
+        Prerequisite::OpponentOwnsWell if !ctx.farm.opponent_owns_well => {
+            return Err(CardError::PrerequisiteNotMet);
+        }
         Prerequisite::PlayedCardsIncludingBegging { minimum }
             if ctx
                 .owned_cards
@@ -11408,6 +11433,7 @@ pub fn plan_play(
         | Prerequisite::RoundAtMost { .. }
         | Prerequisite::RoundRange { .. }
         | Prerequisite::UnusedFarmCells { .. }
+        | Prerequisite::OpponentOwnsWell
         | Prerequisite::PlayedCardsIncludingBegging { .. }
         | Prerequisite::MinimumUnusedFarmCells { .. }
         | Prerequisite::OwnerFamilyOnFishing => None,
@@ -14945,6 +14971,7 @@ pub enum WorkerActionRepeat {
 
 #[derive(Clone, Default)]
 pub struct TriggerFacts<'a> {
+    pub well_food_received_at_round_start: bool,
     pub vegetable_food_reduction: u32,
     pub village_school_offer: Option<(Vec<usize>, Vec<Good>, bool)>,
     pub village_school_funds_ability: bool,
@@ -15280,6 +15307,10 @@ const WELL_IMPROVEMENTS: &[CardId] = &[
     CardId::LaGraceFountain,
     CardId::MarketFountain,
 ];
+
+pub(crate) fn is_well_improvement(card: CardId) -> bool {
+    WELL_IMPROVEMENTS.contains(&card)
+}
 
 const OVENS: [CardId; 6] = [
     CardId::ClayOven,
@@ -15869,6 +15900,11 @@ pub fn trigger_effect(
         {
             return Ok(None);
         }
+        Condition::FoodReceivedFromWellAtRoundStart
+            if !ctx.card_facts.well_food_received_at_round_start =>
+        {
+            return Ok(None);
+        }
         Condition::FamilyFedNormallyInRound { round }
             if ctx.round != *round || !ctx.card_facts.normal_family_feed_completed =>
         {
@@ -16412,6 +16448,7 @@ pub fn trigger_effect(
         | Condition::OwnerUsedFamilyGrowthSpaceThisRound
         | Condition::SuccessfulFamilyGrowth
         | Condition::SuccessfulFamilyGrowthAction
+        | Condition::FoodReceivedFromWellAtRoundStart
         | Condition::FamilyFedNormallyInRound { .. }
         | Condition::NewPastureWithPreviouslyUnusedCell => {}
     }
