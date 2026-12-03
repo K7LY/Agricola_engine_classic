@@ -101,6 +101,13 @@ pub(crate) fn card_plow_plans(farm: &Farm, source: PlowSource, maximum: usize) -
     result
 }
 
+pub(crate) fn exact_plow_plans(farm: &Farm, fields: usize) -> Vec<FarmPlan> {
+    card_plow_plans(farm, PlowSource::Ordinary, fields)
+        .into_iter()
+        .filter(|plan| matches!(plan, FarmPlan::Plow { cells, .. } if cells.len() == fields))
+        .collect()
+}
+
 impl Game {
     fn available_ploughs(&self, player: usize) -> Vec<(PlowUseRef, PlowUpgradeRule)> {
         self.state

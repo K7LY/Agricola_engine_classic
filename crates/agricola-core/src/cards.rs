@@ -1508,6 +1508,10 @@ pub enum GrantedAction {
         maximum_fields: u32,
         cost: Inventory,
     },
+    PlowExactly {
+        fields: u8,
+        cost: Inventory,
+    },
     GroundPickaxePlow {
         slots: Vec<crate::ploughs::PickaxeSlot>,
         cost: Inventory,
@@ -1757,6 +1761,7 @@ impl GrantedAction {
             | Self::BuildFoundingFatherStable
             | Self::DevelopFarmCell { .. } => Some(&FREE),
             Self::Plow { cost, .. }
+            | Self::PlowExactly { cost, .. }
             | Self::GroundPickaxePlow { cost, .. }
             | Self::PlowOneOf { cost, .. }
             | Self::BuildStable { cost }
@@ -4602,6 +4607,7 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
             (CardKind::MinorImprovement, goods(&[(Stone, 1)]), 0, 1)
         }
         CardId::Grotto => (CardKind::MinorImprovement, Inventory::new(), 2, 0),
+        CardId::March => (CardKind::MinorImprovement, Inventory::new(), 0, 0),
         CardId::Heatwave => (CardKind::MinorImprovement, goods(&[(Stone, 1)]), 0, 0),
         CardId::GroundPickaxePlow => (CardKind::MinorImprovement, goods(&[(Wood, 1)]), 0, 0),
         CardId::KidsCorner => (CardKind::MinorImprovement, goods(&[(Reed, 1)]), 0, 1),
@@ -8162,6 +8168,20 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
             d.prerequisite = Prerequisite::HouseMaterialAtLeast {
                 material: HouseMaterial::Clay,
             };
+        }
+        CardId::March => {
+            let mut a = ability(Target::CardPlay, Selector::OwnerSourcePlay, vec![]);
+            a.execution = Execution::Optional;
+            a.effect = AbilityEffect::ChooseGrantAction {
+                actions: [(Sheep, Boar), (Sheep, Cattle), (Boar, Cattle)]
+                    .into_iter()
+                    .map(|(first, second)| GrantedAction::PlowExactly {
+                        fields: 2,
+                        cost: goods(&[(first, 1), (second, 1)]),
+                    })
+                    .collect(),
+            };
+            d.abilities.push(a);
         }
         CardId::WateringCan => {
             d.play_disposition = PlayDisposition::PassLeft;

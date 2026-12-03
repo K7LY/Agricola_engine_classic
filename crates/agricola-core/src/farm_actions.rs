@@ -341,6 +341,10 @@ impl Game {
                 },
             ) => !cells.is_empty() && cells.len() <= *maximum_fields as usize,
             (
+                cards::GrantedAction::PlowExactly { fields, .. },
+                FarmPlan::Plow { source: crate::PlowSource::Ordinary, cells },
+            ) => cells.len() == usize::from(*fields),
+            (
                 cards::GrantedAction::GroundPickaxePlow { slots, .. },
                 FarmPlan::Plow { source: crate::PlowSource::Ordinary, cells },
             ) => cells.len() == slots.len(),
@@ -616,11 +620,12 @@ impl Game {
             cards::GrantedAction::PlowOneOf { .. } | cards::GrantedAction::PlowThenSowGrain => {
                 crate::ploughs::card_plow_plans(&actor.farm, crate::PlowSource::Ordinary, 1)
             }
-            cards::GrantedAction::GroundPickaxePlow { slots, .. } =>
-                crate::ploughs::card_plow_plans(&actor.farm, crate::PlowSource::Ordinary, slots.len())
-                    .into_iter()
-                    .filter(|plan| matches!(plan, FarmPlan::Plow { cells, .. } if cells.len() == slots.len()))
-                    .collect(),
+            cards::GrantedAction::PlowExactly { fields, .. } => {
+                crate::ploughs::exact_plow_plans(&actor.farm, usize::from(*fields))
+            }
+            cards::GrantedAction::GroundPickaxePlow { slots, .. } => {
+                crate::ploughs::exact_plow_plans(&actor.farm, slots.len())
+            }
             cards::GrantedAction::Plow { maximum_fields, .. } => crate::ploughs::card_plow_plans(
                 &actor.farm,
                 crate::PlowSource::Ordinary,
@@ -2876,6 +2881,7 @@ impl Game {
         {
             match action.base_action() {
                 cards::GrantedAction::Plow { .. }
+                | cards::GrantedAction::PlowExactly { .. }
                 | cards::GrantedAction::GroundPickaxePlow { .. }
                 | cards::GrantedAction::DevelopFarmCell { .. }
                 | cards::GrantedAction::ReclaimStableSites

@@ -8646,6 +8646,62 @@ mod tests {
     }
 
     #[test]
+    fn fr_march_returns_two_different_animals_and_plows_exactly_two_fields() {
+        let mut game = fixture();
+        let card = CardId::March;
+        game.state.card_table =
+            CardTable::new([vec![card], vec![], vec![], vec![], vec![]]).unwrap();
+        game.state.players[0].inventory = goods(&[(Good::Sheep, 1), (Good::Boar, 1)]);
+        apply(
+            &mut game,
+            Command::Place {
+                player: 0,
+                worker: 0,
+                space: "starting_player".into(),
+            },
+        );
+        let play = Command::ChooseCard {
+            player: 0,
+            card,
+            cost: CostChoice::Resources,
+        };
+        run_until(&mut game, |g| g.legal_actions().contains(&play));
+        apply(&mut game, play);
+        let grant = |g: &Game| {
+            g.legal_actions().into_iter().find(|action| matches!(action,
+            Command::ChooseEffectOption { option: EffectOption::GrantAction { action: cards::GrantedAction::PlowExactly { fields: 2, cost } }, .. }
+            if cost == &goods(&[(Good::Sheep, 1), (Good::Boar, 1)])
+        ))
+        };
+        run_until(&mut game, |g| grant(g).is_some());
+        let choose = grant(&game).unwrap();
+        apply(&mut game, choose);
+        let fields = |g: &Game| {
+            g.legal_actions()
+                .into_iter()
+                .filter(|action| {
+                    matches!(
+                        action,
+                        Command::ChooseFarm {
+                            plan: FarmPlan::Plow { .. },
+                            ..
+                        }
+                    )
+                })
+                .collect::<Vec<_>>()
+        };
+        run_until(&mut game, |g| !fields(g).is_empty());
+        let plans = fields(&game);
+        assert!(plans.iter().all(|action| matches!(action, Command::ChooseFarm { plan: FarmPlan::Plow { cells, .. }, .. } if cells.len() == 2)));
+        apply(&mut game, plans.into_iter().next().unwrap());
+        run_until(&mut game, |g| {
+            g.state.pending.is_none() && g.state.lifecycle.is_empty()
+        });
+        assert!(game.state.players[0].inventory.is_empty());
+        assert_eq!(game.state.players[0].farm.fields().len(), 2);
+    }
+
+    #[test]
     fn fr_watering_can_feeds_plantings_then_passes_left() {
         use crate::farm::Crop;
         let mut game = fixture();
