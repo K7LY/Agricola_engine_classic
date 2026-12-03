@@ -453,6 +453,9 @@ pub enum Condition {
         good: Good,
         amount: u32,
     },
+    OwnerLacksGood {
+        good: Good,
+    },
     ActualTakenAtLeast {
         good: Good,
         amount: u32,
@@ -4532,6 +4535,7 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
             0,
         ),
         CardId::Badger => (CardKind::MinorImprovement, goods(&[(Clay, 1)]), 0, 0),
+        CardId::Brickyard => (CardKind::MinorImprovement, Inventory::new(), 2, 0),
         CardId::FishPond => (CardKind::MinorImprovement, goods(&[(Clay, 1)]), 0, 0),
         CardId::AbandonedWillow | CardId::PigWallow => {
             (CardKind::MinorImprovement, Inventory::new(), 0, 0)
@@ -5540,6 +5544,28 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
                 maximum: None,
             };
             d.abilities.extend([store, withdraw]);
+        }
+        CardId::Brickyard => {
+            let mut deposit = ability(Target::Round, Selector::Owner, vec![]);
+            deposit.trigger.boundary = Boundary::Start;
+            deposit.condition = Condition::OwnerLacksGood { good: Clay };
+            deposit.effect = AbilityEffect::DepositSupplyToCardStock {
+                good: Clay,
+                amount: std::num::NonZeroU32::MIN,
+            };
+            let mut withdraw = ability(Target::Game, Selector::Owner, vec![]);
+            withdraw.trigger.boundary = Boundary::During;
+            withdraw.execution = Execution::Optional;
+            withdraw.condition = Condition::CardStockCount {
+                minimum: 4,
+                maximum: None,
+            };
+            withdraw.effect = AbilityEffect::RemoveFromCardStock {
+                good: Clay,
+                destination: crate::stored_goods::CardStockDestination::Owner,
+                maximum: None,
+            };
+            d.abilities.extend([deposit, withdraw]);
         }
         CardId::GrainSilo => {
             use crate::stored_goods::CardStockDestination;
@@ -18350,6 +18376,11 @@ pub fn trigger_effect(
         {
             return Ok(None);
         }
+        Condition::OwnerLacksGood { good }
+            if ctx.owner_inventory.get(good).copied().unwrap_or(0) > 0 =>
+        {
+            return Ok(None);
+        }
         Condition::OwnerHasAtLeast { good, amount }
             if ctx.owner_inventory.get(good).copied().unwrap_or(0) < *amount =>
         {
@@ -18840,6 +18871,7 @@ pub fn trigger_effect(
         | Condition::OwnerHasBeeStable
         | Condition::OwnerHasBreadIconImprovement
         | Condition::OwnerHasAtLeast { .. }
+        | Condition::OwnerLacksGood { .. }
         | Condition::ActualTakenAtLeast { .. }
         | Condition::ActualTakenAtLeastEach { .. }
         | Condition::ActualTakenOnly { .. }

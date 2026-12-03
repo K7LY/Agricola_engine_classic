@@ -9211,6 +9211,62 @@ mod tests {
     }
 
     #[test]
+    fn fr_brickyard_stores_only_at_zero_personal_clay_and_withdraws_the_full_stock() {
+        let card = CardId::Brickyard;
+        let mut game = work_end_fixture(1, 0);
+        let played = [CardId::Tutor, CardId::Woodcutter, card];
+        game.state.card_table =
+            CardTable::new([played.to_vec(), vec![], vec![], vec![], vec![]]).unwrap();
+        for current in played {
+            let prepared = game
+                .state
+                .card_table
+                .prepare_play(
+                    0,
+                    current,
+                    &Inventory::new(),
+                    cards::CostChoice::Resources,
+                    (current != card).then_some(0),
+                    1,
+                )
+                .unwrap();
+            let activation = game.allocate_id().unwrap();
+            game.state
+                .card_table
+                .commit_play(prepared, activation)
+                .unwrap();
+        }
+        let source = game.stored_good_source(0, card).unwrap();
+        game.state.players[0].inventory.insert(Good::Clay, 1);
+        finish_next_round_start(&mut game, "brickyard-has-clay");
+        assert_eq!(game.stored_good_remaining(source, Good::Clay), 0);
+        game.state.players[0].inventory.remove(&Good::Clay);
+        for count in 1..=4 {
+            finish_next_round_start(&mut game, "brickyard-zero-clay");
+            assert_eq!(game.stored_good_remaining(source, Good::Clay), count);
+            assert_eq!(game.state.players[0].inventory.get(&Good::Clay), None);
+            let key =
+                game.during_ability_sources()
+                    .into_iter()
+                    .find_map(|(player, candidate, key)| {
+                        (player == 0 && candidate == card).then_some(key)
+                    });
+            assert_eq!(key.is_some(), count == 4);
+            if let Some(key) = key {
+                game.apply(
+                    "brickyard-withdraw",
+                    Command::ChooseEffect { player: 0, key },
+                )
+                .unwrap();
+                run_until(&mut game, "brickyard-withdrawal-receive", |g| {
+                    g.state.players[0].inventory.get(&Good::Clay) == Some(&4)
+                });
+            }
+        }
+        assert_eq!(game.stored_good_remaining(source, Good::Clay), 0);
+    }
+
+    #[test]
     fn fr_baguette_pays_wood_for_a_real_bake_at_the_start_of_feeding() {
         let card = CardId::Baguette;
         let oven = CardId::Fireplace2;

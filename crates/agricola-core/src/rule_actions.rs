@@ -3203,6 +3203,7 @@ impl Game {
                     matches!(
                         ability.effect,
                         cards::AbilityEffect::BuyCardStock { .. }
+                            | cards::AbilityEffect::RemoveFromCardStock { .. }
                             | cards::AbilityEffect::BuyPriceMarkerStock
                             | cards::AbilityEffect::StorehouseStock {
                                 operation: cards::StorehouseOperation::Withdraw
