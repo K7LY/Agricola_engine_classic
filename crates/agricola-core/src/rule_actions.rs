@@ -30833,6 +30833,45 @@ mod tests {
     }
 
     #[test]
+    fn fr_gardening_enthusiast_partial_repayment_closes_the_loan_and_scores_one_penalty() {
+        let card = CardId::GardeningEnthusiast;
+        let yeoman = CardId::YeomanFarmer;
+        let mut game = fixture(0, [vec![card, yeoman], vec![], vec![], vec![], vec![]]);
+        apply(
+            &mut game,
+            Command::Place {
+                player: 0,
+                worker: 0,
+                space: "occupation".into(),
+            },
+        );
+        extra_card_play_select(&mut game, card);
+        finish_retention_take(&mut game);
+        assert_eq!(game.state.players[0].inventory[&Good::Grain], 1);
+        assert_eq!(game.state.players[0].inventory[&Good::Vegetable], 1);
+        assert_eq!(game.calculate_outcome().scores[0].cards, -2);
+
+        game.state.current_player = Some(0);
+        let key = game
+            .state
+            .card_table
+            .rule_source(0, card)
+            .unwrap()
+            .boundary_key(1);
+        let repay = Command::ChooseEffect { player: 0, key };
+        assert!(game.legal_actions().contains(&repay));
+        apply(&mut game, repay);
+        finish_retention_take(&mut game);
+        assert!(!game.state.players[0].inventory.contains_key(&Good::Grain));
+        assert_eq!(game.state.players[0].inventory[&Good::Vegetable], 1);
+        assert_eq!(game.calculate_outcome().scores[0].cards, -1);
+        assert!(game.during_ability_choices().is_empty());
+
+        activate(&mut game, 0, yeoman);
+        assert_eq!(game.calculate_outcome().scores[0].cards, 0);
+    }
+
+    #[test]
     fn fr_good_friend_uses_only_actual_materials_for_a_major_played_as_a_minor() {
         let card = CardId::GoodFriend;
         let well_builder = CardId::WellBuilder;

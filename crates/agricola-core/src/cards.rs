@@ -1988,6 +1988,7 @@ pub enum EndScoreRule {
     StandingMaypole {
         points: u32,
     },
+    CropLoanPenalty,
     AnimalLoanPenalty {
         animals: [Animal; 3],
         suppressed_by: Option<CardId>,
@@ -5165,7 +5166,8 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
         | CardId::SailboatConstructor
         | CardId::StageStar
         | CardId::PasteurizationExpert
-        | CardId::CowboyAndMother => (CardKind::Occupation, Inventory::new(), 0, 0),
+        | CardId::CowboyAndMother
+        | CardId::GardeningEnthusiast => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::DoveHunter
         | CardId::HeadOfTheRevolution
         | CardId::ParquetSetter
@@ -11489,6 +11491,31 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
             };
             d.abilities.push(a);
         }
+        CardId::GardeningEnthusiast => {
+            d.modifiers.push(Modifier::EndScore {
+                rule: EndScoreRule::CropLoanPenalty,
+            });
+            for costs in [
+                &[(Grain, 1)][..],
+                &[(Vegetable, 1)],
+                &[(Grain, 1), (Vegetable, 1)],
+            ] {
+                for (target, boundary) in [
+                    (Target::FinalScoring, Boundary::Start),
+                    (Target::Game, Boundary::During),
+                ] {
+                    let mut repayment = ability(target, Selector::Owner, vec![]);
+                    repayment.trigger.boundary = boundary;
+                    repayment.execution = Execution::Optional;
+                    repayment.limit = Limit::OncePerSource;
+                    repayment.effect = AbilityEffect::PayThenReceive {
+                        cost: goods(costs),
+                        gains: vec![],
+                    };
+                    d.abilities.push(repayment);
+                }
+            }
+        }
         CardId::TenantFarmer => {
             d.modifiers.push(Modifier::EndScore {
                 rule: EndScoreRule::AnimalLoanPenalty {
@@ -15301,6 +15328,20 @@ fn end_score_points(
                 _ => 0,
             }
         }
+        EndScoreRule::CropLoanPenalty => {
+            if owner.owned_cards.contains(&CardId::YeomanFarmer) {
+                return Ok(0);
+            }
+            let repaid = state
+                .and_then(|state| match &state.holding {
+                    crate::card_animals::CardAnimalHolding::CropLoanReturned { crops } => {
+                        Some(crops)
+                    }
+                    _ => None,
+                })
+                .map_or(0, |crops| crops.len() as i32);
+            return Ok(repaid - 2);
+        }
         EndScoreRule::AnimalLoanPenalty {
             animals,
             suppressed_by,
@@ -17335,6 +17376,12 @@ pub fn on_play_with_facts(
         return Ok(vec![Effect::Receive {
             source: id,
             goods: goods(&[(animal, 1)]),
+        }]);
+    }
+    if id == CardId::GardeningEnthusiast {
+        return Ok(vec![Effect::Receive {
+            source: id,
+            goods: goods(&[(Good::Grain, 1), (Good::Vegetable, 1)]),
         }]);
     }
     if id == CardId::TenantFarmer {
