@@ -1857,6 +1857,7 @@ pub enum Modifier {
         spaces: &'static [&'static str],
         minimum_round: u8,
     },
+    FinalRoundForeignFamilyAccess,
     AdditionalActionSpace {
         rule: crate::action_spaces::AdditionalActionSpaceRule,
     },
@@ -3547,7 +3548,7 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
             (CardKind::Occupation, Inventory::new(), 0, 0)
         }
         CardId::ClearCutting => (CardKind::MinorImprovement, goods(&[(Wood, 1)]), 1, 0),
-        CardId::DebrisDealer => (CardKind::Occupation, Inventory::new(), 0, 0),
+        CardId::DebrisDealer | CardId::Diplomat => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::HillFarmer | CardId::BeeKeeper | CardId::Cowboy | CardId::FenceDealer => {
             (CardKind::Occupation, Inventory::new(), 0, 0)
         }
@@ -6165,6 +6166,7 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
         }
         CardId::Stonepiler => d.modifiers.push(Modifier::WoodStoneConstructionPayment),
         CardId::Understudy => d.modifiers.push(Modifier::SecondFamilyOnOwnSpace),
+        CardId::Diplomat => d.modifiers.push(Modifier::FinalRoundForeignFamilyAccess),
         CardId::Helper => d.modifiers.push(Modifier::OccupiedActionSpaces {
             spaces: &[
                 "build_rooms_or_stables",
@@ -12362,6 +12364,7 @@ pub fn evaluate_end_score(
                 | Modifier::SecondFamilyOnOwnSpace
                 | Modifier::FirstPersonOccupiedAccess { .. }
                 | Modifier::OccupiedActionSpaces { .. }
+                | Modifier::FinalRoundForeignFamilyAccess
                 | Modifier::AdditionalActionSpace { .. }
                 | Modifier::ActionSpaceFoodFee { .. } => Ok(sum),
                 Modifier::EndScore { rule } => sum

@@ -49,6 +49,10 @@ fn settled(game: &Game) -> bool {
     game.state.pending.is_none() && game.state.lifecycle.is_empty()
 }
 fn fixture(card: CardId) -> Game {
+    fixture_with_activation_round(card, 1)
+}
+
+fn fixture_with_activation_round(card: CardId, round: u8) -> Game {
     let mut game = Game::new(23, 0).unwrap();
     game.state.card_table = CardTable::new([vec![card], vec![], vec![], vec![], vec![]]).unwrap();
     let prepared = game
@@ -60,7 +64,7 @@ fn fixture(card: CardId) -> Game {
             &Inventory::new(),
             CostChoice::Resources,
             Some(0),
-            1,
+            round,
         )
         .unwrap();
     let event = game.allocate_id().unwrap();
@@ -165,6 +169,43 @@ fn cowboy_takes_one_animal_from_supply_and_keeps_one_single_species_unused_cell(
             .iter()
             .all(|capacity| capacity.pen != AnimalPen::CowboyCell { cell: stale_site })
     );
+}
+
+#[test]
+fn diplomat_counts_only_real_final_round_placements_using_its_permission() {
+    let card = CardId::Diplomat;
+    let spaces = ["day_laborer", "grain_seeds", "starting_player"];
+    for (played_round, maximum_uses) in [(7, 2), (8, 1)] {
+        let mut game = fixture_with_activation_round(card, played_round);
+        game.state.players[0].workers.resize(3, None);
+        game.state.players[1].workers = vec![Some(spaces[0].into()), Some(spaces[1].into())];
+        game.state.players[2].workers[0] = Some(spaces[2].into());
+        let source = game.state.card_table.rule_source(0, card).unwrap();
+        let permission =
+            |g: &Game, space| g.placement_permission(0, WorkerRef::Family { index: 2 }, space);
+        game.state.round = 13;
+        assert!(permission(&game, spaces[0]).is_err());
+
+        game.state.round = 14;
+        let mut only_guest = guest(Some("fishing"));
+        only_guest.round = 14;
+        game.state.players[1].guest_workers.push(only_guest);
+        assert!(permission(&game, "fishing").is_err());
+        assert!(permission(&game, "reed_bank").unwrap().is_none());
+        for (worker, space) in spaces.into_iter().take(maximum_uses).enumerate() {
+            game.state.current_player = Some(0);
+            let command = Command::Place {
+                player: 0,
+                worker,
+                space: space.into(),
+            };
+            assert!(game.legal_actions().contains(&command));
+            apply(&mut game, command);
+            until(&mut game, settled);
+            assert_eq!(game.source_uses(source.use_key()), worker as u32 + 1);
+        }
+        assert!(permission(&game, spaces[maximum_uses]).is_err());
+    }
 }
 
 #[test]

@@ -557,6 +557,50 @@ impl crate::Game {
         }
     }
 
+    fn final_round_foreign_family_access(
+        &self,
+        player: usize,
+        occupants: &[crate::WorkerPlacement],
+    ) -> Option<crate::occupation_sources::RuleSource> {
+        if self.state.round != 14
+            || !occupants.iter().any(|occupant| {
+                occupant.player != player
+                    && matches!(occupant.worker, crate::WorkerRef::Family { .. })
+            })
+        {
+            return None;
+        }
+        let source = self
+            .state
+            .card_table
+            .rule_cards(player)
+            .ok()?
+            .iter()
+            .find_map(|&card| {
+                crate::cards::card(card)
+                    .ok()?
+                    .modifiers
+                    .iter()
+                    .any(|modifier| {
+                        matches!(
+                            modifier,
+                            crate::cards::Modifier::FinalRoundForeignFamilyAccess
+                        )
+                    })
+                    .then(|| self.state.card_table.rule_source(player, card))
+                    .flatten()
+            })?;
+        let early = matches!(
+            source,
+            crate::occupation_sources::RuleSource::Physical { .. }
+        ) && self
+            .state
+            .card_table
+            .activation(source.card())
+            .is_some_and(|activation| activation.round <= 7);
+        (self.source_uses(source.use_key()) < 1 + u32::from(early)).then_some(source)
+    }
+
     pub(crate) fn placement_permission(
         &self,
         player: usize,
@@ -746,6 +790,7 @@ impl crate::Game {
                     .filter(|_| first_person)
                     .map(|(source, _)| source)
             })
+            .or_else(|| self.final_round_foreign_family_access(player, &occupants))
             .map(crate::stored_goods::PlacementPermission::SourceAccess)
             .or(stored_permission)
             .map(Some)
