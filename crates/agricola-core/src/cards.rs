@@ -1246,6 +1246,8 @@ pub enum AbilityEffect {
     ClaimFishingFood,
     HouseBoatFishing,
     UndertakeMonasticVow,
+    JoyHouseLodging,
+    JoyHouseLowerSpace,
     Irrigate,
     HarvestWinterRoom,
     ExtraFieldHarvest,
@@ -4511,6 +4513,12 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
         CardId::HouseBoat => (CardKind::MinorImprovement, goods(&[(Wood, 2)]), 0, 1),
         CardId::MonasticVows => (CardKind::MinorImprovement, Inventory::new(), 0, 0),
         CardId::Cypress => (CardKind::MinorImprovement, Inventory::new(), 0, 5),
+        CardId::JoyHouse => (
+            CardKind::MinorImprovement,
+            goods(&[(Wood, 1), (Stone, 1), (Grain, 1)]),
+            0,
+            1,
+        ),
         CardId::TavernKeeper => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::BoundaryStones => (CardKind::MinorImprovement, goods(&[(Stone, 1)]), 0, 0),
         CardId::Birdcage => (CardKind::MinorImprovement, goods(&[(Wood, 2)]), 0, 0),
@@ -7484,6 +7492,27 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
         }
         CardId::Cypress => {
             d.prerequisite = Prerequisite::ExactFamilyMembersUsingFamily { count: 3 }
+        }
+        CardId::JoyHouse => {
+            for (target, effect, limit) in [
+                (
+                    Target::WorkPhase,
+                    AbilityEffect::JoyHouseLodging,
+                    Limit::OncePerRound,
+                ),
+                (
+                    Target::ActionUse,
+                    AbilityEffect::JoyHouseLowerSpace,
+                    Limit::OncePerWorkTurn,
+                ),
+            ] {
+                let mut choice = ability(target, Selector::Owner, vec![]);
+                choice.trigger.boundary = Boundary::End;
+                choice.execution = Execution::Optional;
+                choice.effect = effect;
+                choice.limit = limit;
+                d.abilities.push(choice);
+            }
         }
         CardId::MonasticVows => {
             let mut vow = ability(Target::WorkPhase, Selector::Owner, vec![]);
@@ -14273,6 +14302,8 @@ pub enum Effect {
     },
     HouseBoatFishing,
     UndertakeMonasticVow,
+    JoyHouseLodging,
+    JoyHouseLowerSpace,
     CreateReedHutResident {
         source: CardId,
     },
@@ -16311,6 +16342,17 @@ fn has_owned_adjacency(spaces: &[String], rounds: &[String], green: Option<&[Str
 /// Original board columns have unequal heights. Their orthogonal neighbours
 /// are therefore modeled as explicit undirected edges, rather than inferred
 /// from coordinates.
+pub(crate) fn action_space_directly_above(
+    upper: &str,
+    lower: &str,
+    rounds: &[String],
+    green: Option<&[String; 6]>,
+) -> bool {
+    action_space_position(upper, rounds, green).is_some_and(|(board, x, y)| {
+        action_space_position(lower, rounds, green) == Some((board, x, y + 1))
+    })
+}
+
 pub(crate) fn topology_edge(
     left: &str,
     right: &str,
@@ -17980,6 +18022,8 @@ pub fn trigger_effect(
         AbilityEffect::ClaimFishingFood => Effect::ClaimFishingFood { source: id },
         AbilityEffect::HouseBoatFishing => Effect::HouseBoatFishing,
         AbilityEffect::UndertakeMonasticVow => Effect::UndertakeMonasticVow,
+        AbilityEffect::JoyHouseLodging => Effect::JoyHouseLodging,
+        AbilityEffect::JoyHouseLowerSpace => Effect::JoyHouseLowerSpace,
         AbilityEffect::TakeFirstWorkTurn { fee } => {
             let Some(recipient) = ctx.card_facts.round_starting_player else {
                 return Ok(None);

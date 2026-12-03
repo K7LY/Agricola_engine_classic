@@ -268,6 +268,12 @@ pub enum LifecycleResult {
     FamilyMemberRemoved {
         removed: crate::cypress::FamilyMemberRemoved,
     },
+    JoyHouseLodging {
+        lodging: crate::joy_house::JoyHouseLodging,
+    },
+    JoyHousePair {
+        pair: crate::joy_house::JoyHousePair,
+    },
     GovernorDraw {
         count: usize,
     },
@@ -1001,6 +1007,8 @@ pub(crate) struct RoundContext {
     pub(crate) crown_prince: Option<crate::crown_prince::CrownPrinceTour>,
     pub(crate) harvest_id: Option<u64>,
     harvest_skips: Vec<HarvestSkipFact>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) joy_house_pair: Option<crate::joy_house::JoyHousePair>,
 }
 /// Scope belongs to a breeding opportunity, not a global round flag.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -1272,6 +1280,12 @@ pub(crate) enum LifecycleEffect {
     },
     RemovePlayingWorker {
         removed: crate::cypress::FamilyMemberRemoved,
+    },
+    LodgeInJoyHouse {
+        lodging: crate::joy_house::JoyHouseLodging,
+    },
+    UseJoyHouseLowerSpace {
+        pair: crate::joy_house::JoyHousePair,
     },
     DrawGovernorOccupations {
         player: usize,
@@ -3594,6 +3608,7 @@ impl Game {
             grand_pensionary_marks: Vec::new(),
             harvest_id: None,
             harvest_skips: Vec::new(),
+            joy_house_pair: None,
         };
         let mut queue = VecDeque::new();
         Self::queue_boundary(&mut queue, Phase::RoundStart, r, &round, Boundary::Before);
@@ -6183,6 +6198,14 @@ impl Game {
             LifecycleEffect::ReturnDiscovererWorker { source, worker } => {
                 self.return_discoverer_worker(source, worker, &step.event.operation)?;
                 step.event.result = Some(LifecycleResult::DiscovererArrival { source, worker });
+            }
+            LifecycleEffect::LodgeInJoyHouse { lodging } => {
+                self.validate_joy_house_lodging(&lodging, &step.event)?;
+                step.event.result = Some(LifecycleResult::JoyHouseLodging { lodging });
+            }
+            LifecycleEffect::UseJoyHouseLowerSpace { pair } => {
+                self.enter_joy_house_lower_space(&pair, &step.event)?;
+                step.event.result = Some(LifecycleResult::JoyHousePair { pair });
             }
             LifecycleEffect::RemovePlayingWorker { removed } => {
                 self.remove_cypress_family(&removed, &step.event)?;

@@ -739,6 +739,7 @@ impl crate::Game {
                     })
                 })
             })
+            .chain(self.joy_house_upper_occupant(space))
             .collect()
     }
 
