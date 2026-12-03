@@ -398,6 +398,11 @@ impl Game {
             || self.claimed_space_used(claim.player, destination)
             || self.claim_person(claim).is_some_and(|person| {
                 self.caregiver_restricts_space(claim.player, person, destination)
+                    || (destination == crate::action_spaces::TINKERER_SPACE
+                        && !self
+                            .work_person_placements(claim.player)
+                            .first()
+                            .is_some_and(|(_, first)| *first == person))
             })
         {
             return Err(RuleError::OccupiedSpace(destination.into()));

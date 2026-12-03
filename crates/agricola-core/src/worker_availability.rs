@@ -597,6 +597,15 @@ impl Game {
         {
             return false;
         }
+        let placements = self.work_person_placements(player);
+        placements.len() < 2
+            || placements
+                .iter()
+                .take(2)
+                .any(|(_, placed)| *placed == worker)
+    }
+
+    pub(crate) fn work_person_placements(&self, player: usize) -> Vec<(u64, WorkerRef)> {
         let board = self.state.trace[self.state.round_context.work_trace_start..]
             .iter()
             .filter_map(|event| {
@@ -630,11 +639,7 @@ impl Game {
             });
         let mut placements: Vec<_> = board.chain(cards).collect();
         placements.sort_unstable_by_key(|(event, _)| *event);
-        placements.len() < 2
-            || placements
-                .iter()
-                .take(2)
-                .any(|(_, placed)| *placed == worker)
+        placements
     }
 
     pub(crate) fn unused_people_at_home(&self, player: usize) -> usize {

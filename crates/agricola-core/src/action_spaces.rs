@@ -12,6 +12,7 @@ pub const CHAPEL_SPACE: &str = "chapel";
 pub const CLAY_DIGGER_SPACE: &str = "clay_digger";
 pub const MASTER_FORESTER_SPACE: &str = "master_forester";
 pub const CLAY_DEPOSIT_SPACE: &str = "clay_deposit";
+pub const TINKERER_SPACE: &str = "tinkerer";
 pub const TAVERN_SPACE: &str = "tavern";
 pub const SPIELEFEST_SPACE: &str = "spielefest";
 pub const COFFEE_HOUSE_SPACE: &str = "coffee_house";
@@ -32,6 +33,9 @@ pub enum AdditionalActionSpaceReward {
         occupation_food_cost: u32,
     },
     ReturnBegging,
+    ReceiveBundle {
+        goods: &'static [(Good, u32)],
+    },
     ReceiveForUserAndOwner {
         good: Good,
         amount: u32,
@@ -159,6 +163,9 @@ impl crate::Game {
                 | AdditionalActionSpaceReward::PlayOccupation { .. }
                 | AdditionalActionSpaceReward::BonusPoints { .. } => {
                     (Inventory::new(), Inventory::new(), Inventory::new())
+                }
+                AdditionalActionSpaceReward::ReceiveBundle { goods } => {
+                    (Inventory::new(), Inventory::new(), crate::goods(goods))
                 }
                 AdditionalActionSpaceReward::Accumulate {
                     good,
@@ -341,6 +348,9 @@ impl crate::Game {
             }
             ActionSpaceSource::Card { source } => {
                 self.validate_owned_action_source(source)?;
+                if source.card == CardId::Tinkerer && player != source.owner {
+                    return Err(crate::RuleError::NoLegalAction(space_id.into()));
+                }
                 let definition = crate::cards::card(source.card)
                     .map_err(|error| crate::RuleError::InvalidDecision(format!("card: {error}")))?;
                 let rule = definition
@@ -625,7 +635,9 @@ impl crate::Game {
         worker: crate::WorkerRef,
         space: &str,
     ) -> Result<Option<crate::stored_goods::PlacementPermission>, crate::RuleError> {
-        if self.caregiver_restricts_space(player, worker, space) {
+        if self.caregiver_restricts_space(player, worker, space)
+            || (space == TINKERER_SPACE && self.has_placed_person_this_round(player))
+        {
             return Err(crate::RuleError::NoLegalAction(space.into()));
         }
         let first_person_rule = self

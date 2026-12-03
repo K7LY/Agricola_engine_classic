@@ -21656,6 +21656,47 @@ mod tests {
     }
 
     #[test]
+    fn tinkerer_offers_its_placement_only_to_the_owners_first_person() {
+        let card = CardId::Tinkerer;
+        let destination = crate::action_spaces::TINKERER_SPACE;
+        let mut game = fixture(0, [vec![card], vec![], vec![], vec![], vec![]]);
+        activate(&mut game, 0, card);
+        let event_id = game.state.card_table.activation(card).unwrap().event_id;
+        game.create_card_action_space(0, card, event_id).unwrap();
+        assert!(game.action_space_fee(1, destination).is_err());
+        let placement = |worker| Command::Place {
+            player: 0,
+            worker,
+            space: destination.into(),
+        };
+        assert!(game.legal_actions().contains(&placement(0)));
+        let mut later = game.clone();
+        apply(
+            &mut later,
+            Command::Place {
+                player: 0,
+                worker: 0,
+                space: "forest".into(),
+            },
+        );
+        until(&mut later, |game| game.state.pending.is_none());
+        later.state.current_player = Some(0);
+        assert!(!later.legal_actions().contains(&placement(1)));
+        game.state.players[0].inventory.clear();
+        apply(&mut game, placement(0));
+        until(&mut game, |game| game.state.pending.is_none());
+        assert_eq!(
+            game.state.players[0].inventory,
+            goods(&[
+                (Good::Stone, 1),
+                (Good::Reed, 1),
+                (Good::Clay, 1),
+                (Good::Wood, 1)
+            ])
+        );
+    }
+
+    #[test]
     fn surrealist_builds_a_lower_row_major_with_nine_actual_build_points() {
         let card = CardId::Surrealist;
         let mut game = fixture(0, [vec![card], vec![], vec![], vec![], vec![]]);

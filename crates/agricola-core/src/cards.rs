@@ -4333,7 +4333,7 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
         CardId::SodaProducer | CardId::GoodsFraudster => {
             (CardKind::Occupation, Inventory::new(), 0, 0)
         }
-        CardId::StreetChansonnier | CardId::Surrealist => {
+        CardId::StreetChansonnier | CardId::Surrealist | CardId::Tinkerer => {
             (CardKind::Occupation, Inventory::new(), 0, 0)
         }
         CardId::SixthSenseAcademy => (CardKind::MinorImprovement, goods(&[(Food, 2)]), 1, 0),
@@ -6696,6 +6696,16 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
             a.effect = AbilityEffect::OfferGrainSale;
             d.abilities.push(a);
         }
+        CardId::Tinkerer => d.modifiers.push(Modifier::AdditionalActionSpace {
+            rule: crate::action_spaces::AdditionalActionSpaceRule {
+                id: crate::action_spaces::TINKERER_SPACE,
+                name: crate::action_spaces::TINKERER_SPACE,
+                reward: crate::action_spaces::AdditionalActionSpaceReward::ReceiveBundle {
+                    goods: &[(Stone, 1), (Reed, 1), (Clay, 1), (Wood, 1)],
+                },
+                other_player_food_fee: 0,
+            },
+        }),
         CardId::MasterForester => d.modifiers.push(Modifier::AdditionalActionSpace {
             rule: crate::action_spaces::AdditionalActionSpaceRule {
                 id: crate::action_spaces::MASTER_FORESTER_SPACE,
