@@ -8380,6 +8380,49 @@ mod tests {
     }
 
     #[test]
+    fn fr_stone_reconstruction_charges_the_renovation_without_spending_a_placement() {
+        use crate::farm::{HouseMaterial, RenovationRoute};
+        let mut game = fixture();
+        let card = CardId::StoneHouseReconstruction;
+        game.state.card_table =
+            CardTable::new([vec![card], vec![], vec![], vec![], vec![]]).unwrap();
+        game.state.players[0].inventory = goods(&[(Good::Stone, 3), (Good::Reed, 1)]);
+        game.state.players[0].farm = game.state.players[0]
+            .farm
+            .plan(FarmPlan::Renovate {
+                route: RenovationRoute::NextMaterial,
+            })
+            .unwrap()
+            .0;
+        acquire_at(&mut game, "starting_player", card, CostChoice::Resources);
+        let workers = game.state.players[0].workers.clone();
+        let choice = game.during_ability_choices().into_iter().next().unwrap();
+        apply(&mut game, choice);
+        let plan = game
+            .legal_actions()
+            .into_iter()
+            .find(|action| {
+                matches!(
+                    action,
+                    Command::ChooseFarm {
+                        plan: FarmPlan::Renovate {
+                            route: RenovationRoute::NextMaterial
+                        },
+                        ..
+                    }
+                )
+            })
+            .unwrap();
+        apply(&mut game, plan);
+        run_until(&mut game, |g| {
+            g.state.pending.is_none() && g.state.lifecycle.is_empty()
+        });
+        assert_eq!(game.state.players[0].farm.material(), HouseMaterial::Stone);
+        assert_eq!(game.state.players[0].workers, workers);
+        assert!(game.state.players[0].inventory.is_empty());
+    }
+
+    #[test]
     fn fr_sofa_scores_its_final_physical_room_threshold_once() {
         let mut game = fixture();
         let card = CardId::Sofa;

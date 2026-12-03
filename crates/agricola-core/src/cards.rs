@@ -4585,6 +4585,9 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
         CardId::Goblet => (CardKind::MinorImprovement, goods(&[(Wood, 1)]), 0, 0),
         CardId::GoldenRose => (CardKind::MinorImprovement, Inventory::new(), 0, 1),
         CardId::Sofa => (CardKind::MinorImprovement, goods(&[(Reed, 1)]), 0, 0),
+        CardId::StoneHouseReconstruction => {
+            (CardKind::MinorImprovement, goods(&[(Stone, 1)]), 0, 1)
+        }
         CardId::Grotto => (CardKind::MinorImprovement, Inventory::new(), 2, 0),
         CardId::KidsCorner => (CardKind::MinorImprovement, goods(&[(Reed, 1)]), 0, 1),
         CardId::Lighthouse => (
@@ -6066,8 +6069,8 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
                 d.abilities.push(other);
             }
         }
-        CardId::BuildersTrowel | CardId::StoneBreaker => {
-            let from = if id == CardId::StoneBreaker {
+        CardId::BuildersTrowel | CardId::StoneBreaker | CardId::StoneHouseReconstruction => {
+            let from = if matches!(id, CardId::StoneBreaker | CardId::StoneHouseReconstruction) {
                 HouseMaterial::Clay
             } else {
                 HouseMaterial::Wood
