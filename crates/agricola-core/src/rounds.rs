@@ -2721,12 +2721,9 @@ impl Game {
         let card = CardId::CountryDoctor;
         let source = self.state.card_table.rule_source(player, card)?;
         let definition = cards::card(card).expect("Country Doctor definition");
-        let grain = self.state.players[player]
-            .farm
-            .planted_field_count(farm::Crop::Grain)
-            + self.planted_card_field_count(player, farm::Crop::Grain);
+        let planted = self.card_farm_facts(player).crop_plantings();
         (self.source_uses(source.use_key()) == 0 && definition.modifiers.iter().any(|modifier| {
-            matches!(modifier, cards::Modifier::NextBoardFamilyGrowthWithGrainFields { minimum } if grain >= *minimum)
+            matches!(modifier, cards::Modifier::NextBoardFamilyGrowthWithPlantedFields { minimum } if planted >= *minimum)
         })).then_some(source)
     }
 

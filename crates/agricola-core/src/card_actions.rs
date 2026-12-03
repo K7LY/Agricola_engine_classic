@@ -9914,13 +9914,15 @@ mod tests {
     }
 
     #[test]
-    fn fr_country_doctor_checks_three_live_grain_fields_and_releases_one_room_requirement() {
+    fn fr_country_doctor_checks_three_live_planted_fields_and_releases_one_room_requirement() {
         let card = CardId::CountryDoctor;
+        let card_field = CardId::Acreage;
         let space = "family_growth_then_minor";
         let mut game = fixture();
         game.state.card_table =
-            CardTable::new([vec![card], vec![], vec![], vec![], vec![]]).unwrap();
+            CardTable::new([vec![card, card_field], vec![], vec![], vec![], vec![]]).unwrap();
         setup_owned(&mut game, card);
+        setup_owned(&mut game, card_field);
         game.state.round = 5;
         crate::set_current_round_space_for_test(&mut game, space);
         let fields = [(2, 0), (2, 1), (3, 1)].map(|(x, y)| CellId::new(x, y).unwrap());
@@ -9935,12 +9937,12 @@ mod tests {
                 .0;
         }
         let empty = game.state.players[0].farm.clone();
-        let plant = |crops: [Crop; 3]| {
+        let plant = |crops: &[Crop]| {
             empty
                 .plan(FarmPlan::Sow {
                     plantings: fields
                         .into_iter()
-                        .zip(crops)
+                        .zip(crops.iter().copied())
                         .map(|(cell, crop)| Planting {
                             site: cell.into(),
                             crop,
@@ -9955,9 +9957,16 @@ mod tests {
             worker: 0,
             space: space.into(),
         };
-        game.state.players[0].farm = plant([Crop::Grain, Crop::Vegetable, Crop::Grain]);
+        game.state.players[0].farm = plant(&[Crop::Grain, Crop::Vegetable]);
         assert!(!game.legal_actions().contains(&place));
-        game.state.players[0].farm = plant([Crop::Grain; 3]);
+        let mut with_card_field = game.clone();
+        let field_source = game.state.card_table.rule_source(0, card_field).unwrap();
+        with_card_field.state.players[0]
+            .card_crops
+            .sow(field_source, 0, Crop::Grain, 0)
+            .unwrap();
+        assert!(with_card_field.legal_actions().contains(&place));
+        game.state.players[0].farm = plant(&[Crop::Grain, Crop::Vegetable, Crop::Grain]);
         assert!(game.legal_actions().contains(&place));
         let mut with_room = game.clone();
         with_room.state.players[0].farm = with_room.state.players[0]
