@@ -10,6 +10,54 @@ pub enum TemporaryGuestRule {
 }
 
 impl Game {
+    pub(crate) fn marriage_counselor_eligible(&self, player: usize) -> bool {
+        let owner = self.state.players[player].family_count();
+        let mut others = self
+            .state
+            .players
+            .iter()
+            .filter(|other| other.id != player)
+            .map(Player::family_count);
+        others.clone().any(|n| n >= owner + 2) || others.all(|n| n > owner)
+    }
+
+    pub(crate) fn create_paid_guest(
+        &mut self,
+        source: RuleSource,
+        payment: &OperationRef,
+        cause: Option<ActionUseCause>,
+        timing: worker_availability::GuestPlacementTiming,
+    ) -> Result<(), RuleError> {
+        let player = source.user();
+        let round = self.state.round;
+        let operation = self.operation("guest-create", Some(payment.event_id))?;
+        let guest_workers = &mut self.state.players[player].guest_workers;
+        let index = guest_workers.len();
+        guest_workers.push(GuestWorker {
+            timing,
+            use_decision: worker_availability::GuestUseDecision::Accepted,
+            round,
+            space: None,
+        });
+        let mut event = LifecycleStep::new(
+            self.state.phase,
+            round,
+            &operation,
+            None,
+            Some(player),
+            rounds::LifecycleEffect::None,
+        )
+        .event;
+        event.action_cause = cause;
+        event.result = Some(LifecycleResult::TemporaryGuestCreated {
+            source,
+            worker: WorkerIdentity::Guest { index, round },
+            returned_animal: None,
+        });
+        self.state.lifecycle_trace.push(event);
+        Ok(())
+    }
+
     pub(crate) fn has_committed_temporary_guest(&self, player: usize) -> bool {
         if self.crown_prince_work_finished(player).is_some() {
             return false;

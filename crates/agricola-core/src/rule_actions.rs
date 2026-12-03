@@ -199,6 +199,9 @@ pub enum EffectOption {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum TimingEffect {
+    HireRoundGuest {
+        cost: Inventory,
+    },
     RetainOneGood {
         options: Vec<Good>,
     },
@@ -5512,6 +5515,9 @@ impl Game {
         {
             return Ok(None);
         }
+        if card == CardId::MarriageCounselor && !self.marriage_counselor_eligible(owner) {
+            return Ok(None);
+        }
         if card == CardId::GemHunter
             && !self.state.spaces.iter().any(|space| {
                 context.action_space.as_deref() == Some(space.id.as_str())
@@ -7909,6 +7915,11 @@ impl Game {
                     Effect::ReturnPriceMarker { remaining, .. } => {
                         TimingEffect::ReturnPriceMarker { remaining }
                     }
+                    Effect::PayThenReceive {
+                        source: CardId::MarriageCounselor,
+                        cost,
+                        ..
+                    } => TimingEffect::HireRoundGuest { cost },
                     Effect::PayThenReceive { cost, goods, .. } => {
                         TimingEffect::PayThenReceive { cost, goods }
                     }
@@ -14421,6 +14432,7 @@ impl Game {
                 | TimingEffect::ReceiveForPlayer { .. }
                 | TimingEffect::ReceiveOwnerAndOthers { .. }
                 | TimingEffect::StoreStockCrop { .. }
+                | TimingEffect::HireRoundGuest { .. }
                 | TimingEffect::PayThenReceive { .. }
                 | TimingEffect::ReturnPriceMarker { .. }
                 | TimingEffect::StoreSupplyConversionGoods { .. }
@@ -27705,6 +27717,71 @@ mod tests {
         }
     }
 
+    #[test]
+    fn pi_marriage_counselor_compares_families_and_buys_one_guest_for_this_round() {
+        let card = CardId::MarriageCounselor;
+        let check = |sizes: [usize; PLAYER_COUNT], food: u32, offered: bool| {
+            let mut game = fixture(0, [vec![card], vec![], vec![], vec![], vec![]]);
+            activate(&mut game, 0, card);
+            game.state.players[0].inventory = goods(&[(Good::Food, food)]);
+            let round = 3;
+            for (player, size) in game.state.players.iter_mut().zip(sizes) {
+                player.workers.resize(size, None);
+            }
+            game.state.players[4].guest_workers.push(GuestWorker {
+                round,
+                timing: worker_availability::GuestPlacementTiming::Ordinary,
+                use_decision: worker_availability::GuestUseDecision::Accepted,
+                space: None,
+            });
+            enter_round_start(&mut game, round);
+            let offer = game
+                .timing_observation()
+                .and_then(|w| w.choices.into_iter().find(|c| c.source_card == card));
+            assert_eq!(offer.is_some(), offered);
+            if let Some(choice) = offer {
+                assert_eq!(
+                    choice.effect,
+                    TimingEffect::HireRoundGuest {
+                        cost: goods(&[(Good::Food, 1)])
+                    }
+                );
+                apply(
+                    &mut game,
+                    Command::ChooseEffect {
+                        player: 0,
+                        key: choice.key,
+                    },
+                );
+                finish_selected(&mut game);
+                assert_eq!(
+                    game.state.players[0].inventory,
+                    goods(&[(Good::Food, food - 1)])
+                );
+                assert_eq!(game.state.players[0].family_count(), sizes[0]);
+                assert_eq!(game.state.players[0].guest_workers.len(), 1);
+                let guest = Command::PlaceGuest {
+                    player: 0,
+                    guest: 0,
+                    space: "forest".into(),
+                };
+                assert!(game.legal_actions().contains(&guest));
+                let mut later = game.clone();
+                later.state.round += 1;
+                assert!(!later.legal_actions().contains(&guest));
+                apply(&mut game, guest);
+                finish_retention_take(&mut game);
+                assert_eq!(
+                    game.state.players[0].guest_workers[0].space.as_deref(),
+                    Some("forest")
+                );
+            }
+        };
+        check([2, 3, 2, 2, 2], 1, false);
+        check([2, 3, 3, 3, 3], 1, true);
+        check([2, 2, 4, 2, 2], 1, true);
+        check([2, 4, 2, 2, 2], 0, false);
+    }
     #[test]
     fn pi_landscape_design_scores_isolated_fields_and_preserves_them_after_a_return() {
         use crate::farm::{CellId, FarmPlan};

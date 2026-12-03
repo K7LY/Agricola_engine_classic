@@ -3740,7 +3740,9 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
             0,
         ),
         CardId::LandscapeDesign => (CardKind::MinorImprovement, Inventory::new(), 0, 0),
-        CardId::WoundedVeteran => (CardKind::Occupation, Inventory::new(), 0, 0),
+        CardId::MarriageCounselor | CardId::WoundedVeteran => {
+            (CardKind::Occupation, Inventory::new(), 0, 0)
+        }
         CardId::FishingPier => (CardKind::MinorImprovement, goods(&[(Wood, 2)]), 1, 1),
         CardId::WoodenDraisine => (CardKind::MinorImprovement, goods(&[(Wood, 2)]), 0, 0),
         CardId::GiftTable => (CardKind::MinorImprovement, goods(&[(Wood, 1)]), 0, 0),
@@ -7695,6 +7697,17 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
         CardId::LandscapeDesign => d.modifiers.push(Modifier::EndScore {
             rule: EndScoreRule::IsolatedFields,
         }),
+        CardId::MarriageCounselor => {
+            let mut hire = ability(Target::Round, Selector::Owner, vec![]);
+            hire.trigger.boundary = Boundary::Start;
+            hire.execution = Execution::Optional;
+            hire.limit = Limit::OncePerRound;
+            hire.effect = AbilityEffect::PayThenReceive {
+                cost: goods(&[(Food, 1)]),
+                gains: vec![],
+            };
+            d.abilities.push(hire);
+        }
         CardId::WoundedVeteran => {
             let mut food = ability(Target::Round, Selector::Owner, vec![gain(Food, 2)]);
             food.trigger.boundary = Boundary::Start;

@@ -5909,6 +5909,14 @@ impl Game {
                         "ability payment no longer has an active effect".into(),
                     ));
                 }
+                if source.card() == CardId::MarriageCounselor
+                    && (goods != crate::goods(&[(Good::Food, 1)])
+                        || !self.marriage_counselor_eligible(player))
+                {
+                    return Err(RuleError::InvalidDecision(
+                        "paid guest requires a qualifying household".into(),
+                    ));
+                }
                 if source.card() == CardId::MotherOfTwins
                     && (goods != crate::goods(&[(Good::Food, 3)])
                         || !self.can_have_twins(player)
@@ -6025,6 +6033,14 @@ impl Game {
                 farm_actions::pay_inventory(&mut self.state.players[player].inventory, &personal)?;
                 if stored_crop || oak {
                     self.record_source_use(source.use_key(), None)?;
+                }
+                if source.card() == CardId::MarriageCounselor {
+                    self.create_paid_guest(
+                        source.source,
+                        &step.event.operation,
+                        step.event.action_cause,
+                        worker_availability::GuestPlacementTiming::Ordinary,
+                    )?;
                 }
                 if source.card() == CardId::MotherOfTwins {
                     self.state
