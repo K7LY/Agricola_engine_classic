@@ -1800,6 +1800,41 @@ pub(crate) fn successful_renovation_rank(
 }
 
 impl Game {
+    fn extra_improvement_materials(
+        &self,
+        card: CardId,
+        owner: usize,
+        context: &TimingContext,
+    ) -> Vec<Inventory> {
+        if card != CardId::AwardWinner
+            || context.target() != Some(cards::Target::CardPlay)
+            || context.boundary != Boundary::After
+            || context.actor != Some(owner)
+            || !context.played_card.is_some_and(|played| {
+                matches!(
+                    cards::metadata(played).kind,
+                    cards::CardKind::MajorImprovement | cards::CardKind::MinorImprovement
+                )
+            })
+        {
+            return vec![];
+        }
+        let Some(paid) = self.completed_card_payment(context.operation.event_id) else {
+            return vec![];
+        };
+        let stock = self.fraudster_materials_stock(owner, &self.state.players[owner].inventory);
+        [Good::Wood, Good::Clay, Good::Reed, Good::Stone]
+            .into_iter()
+            .filter(|good| paid.get(good).is_some_and(|amount| *amount > 0))
+            .filter_map(|good| {
+                let cost = goods(&[(good, 1)]);
+                (stock.get(&good).is_some_and(|amount| *amount > 0)
+                    || self.can_discount_ability_payment(owner, context.action_cause, &cost))
+                .then_some(cost)
+            })
+            .collect()
+    }
+
     pub(crate) fn personal_return_payment_timing_active(&self) -> bool {
         self.state
             .timing_frames
@@ -6097,6 +6132,7 @@ impl Game {
                         .is_some_and(|source| context.occupation_fee_discount_used(source)),
                     owner_renovated_this_round: card == CardId::HomeGarden
                         && self.owner_renovated_this_round(owner),
+                    extra_improvement_materials: self.extra_improvement_materials(card, owner, context),
                     actual_card_payment: tax_window
                         .then(|| self.completed_card_payment(operation_event_id))
                         .flatten(),
@@ -9301,6 +9337,7 @@ impl Game {
                                             .context
                                             .occupation_fee_discount_used(binding.source),
                                         owner_renovated_this_round: binding.card() == CardId::HomeGarden && self.owner_renovated_this_round(binding.owner()),
+                                        extra_improvement_materials: self.extra_improvement_materials(binding.card(), binding.owner(), &frame.context),
                                         actual_card_payment: (binding.card() == CardId::TaxCollector
                                             && frame.context.tax_collector_window(binding.owner()))
                                             .then(|| self.completed_card_payment(frame.context.operation.event_id))
@@ -13446,7 +13483,12 @@ impl Game {
                     goods: output,
                 }),
             ) if output.is_empty() && costs.contains(cost) => {
-                if other_receipt.is_empty() && source != CardId::RavensbergerSpinningMill {
+                if other_receipt.is_empty()
+                    && !matches!(
+                        source,
+                        CardId::AwardWinner | CardId::RavensbergerSpinningMill
+                    )
+                {
                     (
                         vec![],
                         None,
@@ -34473,6 +34515,53 @@ mod tests {
                 .accumulation,
             goods(&[(Good::Stone, 1)])
         );
+    }
+
+    #[test]
+    fn fr_award_winner_only_pays_a_material_used_for_the_improvement() {
+        let award = CardId::AwardWinner;
+        let mut game = fixture(0, [vec![award], vec![], vec![], vec![], vec![]]);
+        activate(&mut game, 0, award);
+        crate::schedule_round_space_for_test(&mut game, "major_or_minor");
+        game.state.spaces.push(round_space("major_or_minor"));
+        let clay = game.state.players[0].inventory[&Good::Clay];
+        apply(
+            &mut game,
+            Command::Place {
+                player: 0,
+                worker: 0,
+                space: "major_or_minor".into(),
+            },
+        );
+        extra_card_play_select(&mut game, CardId::Fireplace2);
+        let key = extra_card_play_offer(&mut game, award);
+        let payments: Vec<_> = game
+            .legal_actions()
+            .into_iter()
+            .filter_map(|cmd| match cmd {
+                Command::ChooseEffectOption {
+                    key: option_key,
+                    option: EffectOption::PayThenReceive { cost, .. },
+                    ..
+                } if key == option_key => Some(cost),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(payments, [goods(&[(Good::Clay, 1)])]);
+        apply(
+            &mut game,
+            Command::ChooseEffectOption {
+                player: 0,
+                key,
+                option: EffectOption::PayThenReceive {
+                    cost: payments[0].clone(),
+                    goods: Inventory::new(),
+                },
+            },
+        );
+        finish_retention_take(&mut game);
+        assert_eq!(game.state.players[0].inventory[&Good::Clay], clay - 3);
+        assert_eq!(game.calculate_outcome().scores[0].cards, 2);
     }
 
     #[test]

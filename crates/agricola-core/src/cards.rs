@@ -1444,6 +1444,7 @@ pub enum AbilityEffect {
     ChooseReceive {
         options: Vec<GainOption>,
     },
+    PayAnotherImprovementMaterial,
     CollectPaidMajorResource {
         additional: bool,
     },
@@ -4238,7 +4239,7 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
         | CardId::MarriageCounselor
         | CardId::WoundedVeteran => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::ShelterInTheField => (CardKind::MinorImprovement, Inventory::new(), 0, 1),
-        CardId::Reformer | CardId::MasterCarpenter => {
+        CardId::AwardWinner | CardId::Reformer | CardId::MasterCarpenter => {
             (CardKind::Occupation, Inventory::new(), 0, 0)
         }
         CardId::MeetingPost => (CardKind::MinorImprovement, Inventory::new(), 0, 1),
@@ -5852,6 +5853,13 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
             a.limit = Limit::OncePerRound;
             a.effect = AbilityEffect::SeekOccupation;
             d.abilities.push(a);
+        }
+        CardId::AwardWinner => {
+            let mut reward = ability(Target::CardPlay, Selector::OwnerImprovementPlay, vec![]);
+            reward.execution = Execution::Optional;
+            reward.limit = Limit::OncePerRound;
+            reward.effect = AbilityEffect::PayAnotherImprovementMaterial;
+            d.abilities.push(reward);
         }
         CardId::TaxCollector => {
             for additional in [false, true] {
@@ -18989,6 +18997,7 @@ pub struct TriggerFacts<'a> {
     pub can_pay_willow_wood: bool,
     pub owner_renovated_this_round: bool,
     pub actual_card_payment: Option<&'a Inventory>,
+    pub extra_improvement_materials: Vec<Inventory>,
     pub family_took_one_accumulated_building_resource: bool,
     pub owner_unused_people_at_home: usize,
     pub first_paid_resource_claim: Option<Good>,
@@ -21248,6 +21257,18 @@ pub fn trigger_effect(
                     .iter()
                     .map(|&good| goods(&[(good, 1)]))
                     .collect(),
+            }
+        }
+        AbilityEffect::PayAnotherImprovementMaterial => {
+            let costs = &ctx.card_facts.extra_improvement_materials;
+            if costs.is_empty() {
+                return Ok(None);
+            }
+            Effect::PayForPointsWithGoods {
+                source: id,
+                costs: costs.clone(),
+                points: 1,
+                other_receipt: Inventory::new(),
             }
         }
         AbilityEffect::CollectPaidMajorResource { additional } => {
