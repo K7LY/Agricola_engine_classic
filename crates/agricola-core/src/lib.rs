@@ -2,7 +2,7 @@
 //!
 //! This is deliberately not a complete Agricola engine. Unsupported action
 //! branches remain visible and reject execution. The trace exposes extension
-//! points. Ten majors and 627 handcards execute through explicit effects;
+//! points. Ten majors and 648 handcards execute through explicit effects;
 //! the remaining physical cards are dealt but reject unsupported play.
 
 use serde::{Deserialize, Serialize};
@@ -11,6 +11,11 @@ use std::fmt;
 
 pub mod abilities;
 mod adult_family_growth;
+mod back_door;
+mod gold_medal;
+mod raspberries;
+pub use gold_medal::MedalCategory;
+pub use raspberries::RaspberryPatch;
 mod animal_actions;
 mod animal_purchases;
 pub mod auctions;
@@ -58,6 +63,8 @@ pub mod z_animal_fences;
 use z_animal_fences::FarmCardMovement;
 mod card_actions;
 pub mod card_animals;
+mod reed_nursery;
+mod storehouse_minder;
 use card_animals::{CardAnimalMovement, CardAnimalState};
 mod compound_actions;
 pub use compound_actions::{ActionBranch, ActionProgress, ActionUseFact, WorkerPlacementFact};
@@ -194,6 +201,7 @@ use cards::{CardId, CostChoice};
 use farm::Farm;
 use farm_actions::FarmStep;
 pub use farm_actions::{FarmFact, FarmPaymentDomain, FarmResult};
+pub use reed_nursery::ReedNurseryPayment;
 pub use sow_domain::SowDomain;
 pub mod construction_payments;
 pub use construction_payments::ConstructionPayment;
@@ -216,10 +224,16 @@ pub const WORKERS_PER_PLAYER: usize = 2;
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum ImmediateCardOption {
+    BackDoorFamily { worker: WorkerRef },
+    LeaveWildAnimals,
+    TakeWildAnimal { space: String, animal: farm::Animal },
+    RaspberrySites { cells: Vec<farm::CellId> },
+    MedalCategory { category: MedalCategory },
     Receive { goods: Inventory },
     DiscardBegging { amount: u32 },
     ScheduleGoods { order: [Good; 4] },
     PlaceMail { good: Good, space: String },
+    ReserveStableDeliveries { rounds: Vec<u8> },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
@@ -1334,6 +1348,8 @@ pub struct Player {
     pub id: usize,
     pub inventory: Inventory,
     pub farm: Farm,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub raspberries: Option<RaspberryPatch>,
     #[serde(default)]
     pub card_crops: CardCropState,
     /// Board locations; successful card-placement bodies separately qualify placed families.
@@ -1461,6 +1477,10 @@ pub struct TraceEntry {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 enum PendingCompletion {
+    BackDoor {
+        activation_event_id: u64,
+        turn_event_id: u64,
+    },
     WorkHandoff,
     WorkMovement {
         source: crate::occupation_sources::RuleSource,
@@ -1488,6 +1508,7 @@ impl PendingCompletion {
         matches!(
             self,
             Self::WorkHandoff
+                | Self::BackDoor { .. }
                 | Self::PersonPairSecond { .. }
                 | Self::WorkMovement { .. }
                 | Self::RepeatedAction { .. }
@@ -1542,6 +1563,8 @@ struct Pending {
     original_improvements: Option<cards::OriginalImprovementPlan>,
     granted_action: Option<cards::GrantedAction>,
     suspended_pending: Option<Box<Pending>>,
+    #[serde(default, skip_serializing_if = "std::collections::VecDeque::is_empty")]
+    suspended_lifecycle: std::collections::VecDeque<rounds::LifecycleStep>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -2063,6 +2086,7 @@ impl Game {
                 inventory: goods(&[(Good::Food, if id == starting_player { 2 } else { 3 })]),
                 workers: vec![None; WORKERS_PER_PLAYER],
                 farm: Farm::new(),
+                raspberries: None,
                 card_crops: CardCropState::default(),
                 newborns: BTreeSet::new(),
                 guest_workers: Vec::new(),
@@ -2654,6 +2678,9 @@ impl Game {
                 Vec::new()
             }
         };
+        if !matches!(command, Command::Undo { .. }) {
+            self.collect_used_raspberries(&events, lifecycle_start)?;
+        }
         let current_round_action_space = self
             .state
             .round
@@ -2868,14 +2895,18 @@ impl Game {
                 .map(|repeat| (repeat.work_turn_event_id, repeat.worker_event_id))
         });
         let space_id = space.id.clone();
-        let (work_turn_event_id, worker_event_id) = if let Some(ids) = existing_placement {
-            ids
-        } else {
-            // The attempt covers the physical person's complete pair of uses.
-            self.begin_attempt(player);
-            (self.allocate_id()?, self.allocate_id()?)
-        };
-        if existing_placement.is_none() {
+        let (work_turn_event_id, worker_event_id) =
+            if let PendingCompletion::BackDoor { turn_event_id, .. } = completion {
+                (turn_event_id, self.allocate_id()?)
+            } else if let Some(ids) = existing_placement {
+                ids
+            } else {
+                // The attempt covers the physical person's complete pair of uses.
+                self.begin_attempt(player);
+                (self.allocate_id()?, self.allocate_id()?)
+            };
+        if existing_placement.is_none() && !matches!(completion, PendingCompletion::BackDoor { .. })
+        {
             self.state.card_table.bind_occupation_lease_turn(
                 self.state.round_context.work_id,
                 player,
@@ -3000,6 +3031,7 @@ impl Game {
             original_improvements: None,
             granted_action: None,
             suspended_pending: None,
+            suspended_lifecycle: Default::default(),
         });
         Ok(())
     }
@@ -3299,7 +3331,11 @@ impl Game {
                         self.refresh_lifecycle_state();
                         return Ok(event);
                     }
-                    PendingCompletion::ImmediateCardEffect { .. } => {
+                    PendingCompletion::BackDoor { .. }
+                    | PendingCompletion::ImmediateCardEffect { .. } => {
+                        self.state
+                            .lifecycle
+                            .append(&mut pending.suspended_lifecycle);
                         self.state.trace.push(event.clone());
                         self.state.pending = pending.suspended_pending.map(|pending| *pending);
                         self.refresh_lifecycle_state();
@@ -3984,6 +4020,9 @@ impl Game {
     pub fn validate(&self) -> Result<(), RuleError> {
         let legacy = rules_revision::is_legacy_revision(self.rules_revision.as_deref())?;
         for (player, actor) in self.state.players.iter().enumerate() {
+            if let Some(patch) = &actor.raspberries {
+                patch.validate(self, player)?;
+            }
             if actor.farm.detached_pasture_sources().any(|source| {
                 source.owner != player
                     || !self.state.card_table.successful_plays().any(|played| {

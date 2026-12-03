@@ -6,6 +6,8 @@ use crate::farm::FarmPlan;
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FarmFact {
     pub plan: FarmPlan,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rooms_before_remodeler: Option<u32>,
     pub borrowed_modifier_source: Option<crate::occupation_sources::BorrowedRuleSource>,
     pub sow_sources: Vec<crate::crop_fields::SowSourceRef>,
     pub plow_source: Option<crate::ploughs::PlowUseRef>,
@@ -20,6 +22,13 @@ pub struct FarmFact {
     pub stored_reed: Option<cards::StoredReedPayment>,
     pub cost: Inventory,
     pub result: Option<Box<FarmResult>>,
+}
+
+struct RenovationRemodelQuote {
+    farm: Farm,
+    cost: Inventory,
+    stored_reed: Option<cards::StoredReedPayment>,
+    borrowed_modifier_source: Option<crate::occupation_sources::BorrowedRuleSource>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -177,6 +186,7 @@ impl Pending {
         if let Some(FarmStep::Boundary { fact, .. }) = self.farm_steps.get_mut(self.farm_step_index)
         {
             *fact = Some(FarmFact {
+                rooms_before_remodeler: None,
                 decline_hedge_keeper: false,
                 stored_reed,
                 construction_payment: None,
@@ -307,9 +317,19 @@ impl Game {
                 FarmPlan::ReplaceStablesWithFields { .. },
             ) => true,
             (
-                cards::GrantedAction::BuildStable { .. } | cards::GrantedAction::BuildBeeStable,
+                cards::GrantedAction::BuildStable { .. }
+                | cards::GrantedAction::BuildBeeStable
+                | cards::GrantedAction::StableDelivery { .. },
                 FarmPlan::Build { rooms, stables },
-            ) => rooms.is_empty() && stables.len() == 1,
+            ) => {
+                rooms.is_empty()
+                    && stables.len() == 1
+                    && self.available_stable_pieces(
+                        player,
+                        &self.state.players[player].farm,
+                        Some(action),
+                    ) > 0
+            }
             (
                 cards::GrantedAction::BuildRoom {
                     forbidden_material, ..
@@ -1262,7 +1282,7 @@ impl Game {
             })
             .collect();
         let stable_wood_costs = std::array::from_fn(|count| self.stable_wood_cost(player, count));
-        let stable_choices = (0usize..=4)
+        let stable_choices = (0..=self.available_stable_pieces(player, farm, None))
             .map(|count| {
                 cards::wood_replacement_choices(
                     &goods(&[(Good::Wood, stable_wood_costs[count])]),
@@ -1341,6 +1361,7 @@ impl Game {
                         | cards::GrantedAction::CopyRenovation { .. }
                         | cards::GrantedAction::BuildStable { .. }
                         | cards::GrantedAction::BuildBeeStable
+                        | cards::GrantedAction::StableDelivery { .. }
                         | cards::GrantedAction::BuildRoom { .. }
                         | cards::GrantedAction::BuildRoomAtOrdinaryCost { .. }
                         | cards::GrantedAction::BuildRoomAfterRenovation { .. }
@@ -1469,6 +1490,60 @@ impl Game {
                         _ => None,
                     })
             })
+    }
+
+    pub(crate) fn available_stable_pieces(
+        &self,
+        player: usize,
+        farm: &Farm,
+        grant: Option<&cards::GrantedAction>,
+    ) -> usize {
+        let use_delivery = matches!(
+            grant.map(cards::GrantedAction::base_action),
+            Some(cards::GrantedAction::StableDelivery { .. }),
+        );
+        // The farm already counts this piece while its reservation awaits the grant's handoff.
+        let placed_delivery = std::iter::successors(self.state.pending.as_ref(), |pending| {
+            pending.suspended_pending.as_deref()
+        })
+        .find_map(|pending| {
+            if pending.player != player
+                || !matches!(
+                    pending
+                        .granted_action
+                        .as_ref()
+                        .map(cards::GrantedAction::base_action),
+                    Some(cards::GrantedAction::StableDelivery { .. }),
+                )
+            {
+                return None;
+            }
+            let PendingCompletion::TimingEffect {
+                key: crate::abilities::BoundaryKey::Reservation { id },
+                ..
+            } = pending.completion
+            else {
+                return None;
+            };
+            pending
+                .farm_steps
+                .iter()
+                .any(|step| matches!(step, FarmStep::Operation { fact, .. } if fact.result.is_some()))
+                .then_some(id)
+        });
+        let held = self
+            .state
+            .card_table
+            .reservations()
+            .filter(|reservation| {
+                reservation.owner == player
+                    && reservation.source == CardId::StableDeliveryman
+                    && reservation.status == crate::card_table::ReservationStatus::Pending
+                    && Some(reservation.id) != placed_delivery
+                    && !(use_delivery && reservation.round == self.state.round)
+            })
+            .count();
+        crate::farm::STABLE_PIECE_LIMIT.saturating_sub(farm.used_stable_pieces() + held)
     }
 
     /// The reservation itself owns held pieces; no parallel stock ledger.
@@ -2158,23 +2233,30 @@ impl Game {
             }
             return Ok(());
         }
-        if matches!(
-            pending
-                .granted_action
-                .as_ref()
-                .map(cards::GrantedAction::base_action),
-            Some(cards::GrantedAction::RenovateAtFixedCost { .. })
-        ) {
+        if let Some(cards::GrantedAction::RenovateAtFixedCost { from, rooms, .. }) = pending
+            .granted_action
+            .as_ref()
+            .map(cards::GrantedAction::base_action)
+        {
             if !self.immediate_renovation_source_live(pending) {
                 return Err(RuleError::InvalidDecision(
                     "immediate renovation lost its active card body".into(),
                 ));
             }
-            if !self.granted_farm_plan_matches(
-                pending.player,
-                pending.granted_action.as_ref().expect("checked grant"),
-                plan,
-            ) {
+            let farm = &self.state.players[pending.player].farm;
+            let original_rooms = pending
+                .farm_fact()
+                .and_then(|fact| fact.rooms_before_remodeler)
+                .unwrap_or(farm.room_count() as u32);
+            if farm.material() != *from
+                || original_rooms != *rooms
+                || !matches!(
+                    plan,
+                    FarmPlan::Renovate {
+                        route: farm::RenovationRoute::NextMaterial
+                    }
+                )
+            {
                 return Err(RuleError::InvalidFarmPlan(
                     "plan no longer matches its granted renovation".into(),
                 ));
@@ -2319,6 +2401,13 @@ impl Game {
         else {
             return false;
         };
+        let mut farm = self.card_farm_facts(pending.player);
+        if let Some(rooms) = pending
+            .farm_fact()
+            .and_then(|fact| fact.rooms_before_remodeler)
+        {
+            farm.rooms = rooms;
+        }
         self.state
             .card_table
             .physical_rule_source(pending.player, card)
@@ -2327,7 +2416,7 @@ impl Game {
                 card,
                 self.state.round,
                 cards::OnPlayFacts {
-                    farm: self.card_farm_facts(pending.player),
+                    farm,
                     active_ploughs: 0,
                     uniquely_fewest_occupations: false,
                     timing: cards::CardPlayTiming::Ordinary,
@@ -2778,6 +2867,7 @@ impl Game {
                 operation,
                 payment,
                 fact: FarmFact {
+                    rooms_before_remodeler: None,
                     borrowed_modifier_source: game.borrowed_farm_modifier_source(
                         player,
                         &farm,
@@ -2903,6 +2993,172 @@ impl Game {
         self.state.pending = Some(pending);
         Ok(())
     }
+    fn renovation_for_remodeler(
+        &self,
+        player: usize,
+        renovation: u64,
+    ) -> Option<(&Pending, &FarmFact, &Option<OperationRef>)> {
+        let pending = self
+            .state
+            .pending
+            .as_ref()
+            .filter(|pending| pending.player == player)?;
+        let FarmStep::Operation {
+            operation,
+            payment,
+            fact,
+        } = pending.farm_steps.get(pending.farm_step_index)?
+        else {
+            return None;
+        };
+        (operation.target == "house-renovate"
+            && operation.event_id == renovation
+            && fact.rooms_before_remodeler.is_none()
+            && (pending.stage == Stage::PaymentBefore
+                || pending.stage == Stage::FarmBody && payment.is_none()))
+        .then_some((pending, fact, payment))
+    }
+
+    fn quote_renovation_remodel(
+        &self,
+        player: usize,
+        renovation: u64,
+        choice: crate::remodeling::RemodelChoice,
+    ) -> Option<RenovationRemodelQuote> {
+        let (pending, fact, _) = self.renovation_for_remodeler(player, renovation)?;
+        let actor = &self.state.players[player];
+        let farm = actor
+            .farm
+            .remodel_stable_to_room(choice.stable, choice.room)
+            .ok()?;
+        let context = FarmCostContext {
+            decline_hedge_keeper: fact.decline_hedge_keeper,
+            wood_substitution: fact.wood_substitution,
+            grant: pending.granted_action.as_ref(),
+            work_turn: Some(pending.work_turn_event_id),
+        };
+        let cost = self
+            .quote_farm_payment(
+                player,
+                &farm,
+                &fact.plan,
+                &fact.room_costs,
+                fact.renovation_cost,
+                context,
+                fact.wood_carver,
+                fact.construction_payment,
+            )
+            .ok()?;
+        let stored_reed = self
+            .stored_reed_payment(player, &fact.room_costs, fact.renovation_cost, &cost)
+            .ok()?;
+        let personal = pelt_roof::personal_cost(cost.clone(), stored_reed).ok()?;
+        if !affordable(&actor.inventory, &personal)
+            && !self.village_school_projected_farm_cost(
+                player,
+                &fact.plan,
+                &actor.inventory,
+                &personal,
+            )
+        {
+            return None;
+        }
+        let borrowed_modifier_source = self.borrowed_farm_modifier_source(
+            player,
+            &farm,
+            &fact.plan,
+            &fact.room_costs,
+            fact.renovation_cost,
+            context,
+        );
+        Some(RenovationRemodelQuote {
+            farm,
+            cost,
+            stored_reed,
+            borrowed_modifier_source,
+        })
+    }
+
+    pub(crate) fn renovation_remodel_choices(
+        &self,
+        player: usize,
+        renovation: u64,
+    ) -> Vec<crate::remodeling::RemodelChoice> {
+        crate::remodeling::remodel_choices(&self.state.players[player].farm)
+            .into_iter()
+            .filter(|&choice| {
+                self.quote_renovation_remodel(player, renovation, choice)
+                    .is_some()
+            })
+            .collect()
+    }
+
+    pub(crate) fn build_renovation_remodel(
+        &mut self,
+        player: usize,
+        source: &AbilityReceiptSource,
+        choice: crate::remodeling::RemodelChoice,
+    ) -> Result<LifecycleResult, RuleError> {
+        if source.card() != CardId::Remodeler || !self.ability_payment_active(player, source) {
+            return Err(RuleError::InvalidDecision(
+                "Remodeler requires its current renovation".into(),
+            ));
+        }
+        let renovation = source.trigger_event_id;
+        let physical = source.source.physical();
+        let played = self
+            .state
+            .card_table
+            .successful_plays()
+            .find(|play| {
+                play.card == physical.card
+                    && play.owner == physical.owner
+                    && play.event_id == physical.activation_event_id
+            })
+            .ok_or_else(|| RuleError::InvalidDecision("Remodeler lost its card play".into()))?;
+        let quote = self
+            .quote_renovation_remodel(player, renovation, choice)
+            .ok_or_else(|| {
+                RuleError::InvalidDecision("the enlarged renovation cannot be paid".into())
+            })?;
+        let (_, _, existing_payment) = self
+            .renovation_for_remodeler(player, renovation)
+            .expect("quoted renovation");
+        let payment = if quote.cost.is_empty() {
+            None
+        } else if let Some(payment) = existing_payment {
+            Some(payment.clone())
+        } else {
+            Some(self.operation("goods-pay", Some(renovation))?)
+        };
+        let before = std::mem::replace(&mut self.state.players[player].farm, quote.farm.clone());
+        let pending = self.state.pending.as_mut().expect("quoted renovation");
+        pending.stage = if payment.is_some() {
+            Stage::PaymentBefore
+        } else {
+            Stage::FarmBody
+        };
+        let FarmStep::Operation {
+            payment: scheduled,
+            fact,
+            ..
+        } = &mut pending.farm_steps[pending.farm_step_index]
+        else {
+            unreachable!("quoted renovation operation")
+        };
+        *scheduled = payment;
+        fact.rooms_before_remodeler = Some(before.room_count() as u32);
+        fact.cost = quote.cost;
+        fact.stored_reed = quote.stored_reed;
+        fact.borrowed_modifier_source = quote.borrowed_modifier_source;
+        Ok(LifecycleResult::Remodeling {
+            source: played,
+            choice,
+            before: Box::new(before),
+            after: Box::new(quote.farm),
+        })
+    }
+
     pub(crate) fn advance_farm(&mut self, pending: &mut Pending) -> Result<Stage, RuleError> {
         let step = pending.farm_steps[pending.farm_step_index].clone();
         match pending.stage {

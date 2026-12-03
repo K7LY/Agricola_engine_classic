@@ -536,7 +536,7 @@ impl crate::Game {
             .collect()
     }
 
-    fn has_placed_person_this_round(&self, player: usize) -> bool {
+    pub(crate) fn has_placed_person_this_round(&self, player: usize) -> bool {
         self.state.trace.iter().any(|entry| {
             entry.actor == player
                 && entry.stage == Stage::WorkerPlaceBody
@@ -563,7 +563,7 @@ impl crate::Game {
         worker: crate::WorkerRef,
         space: &str,
     ) -> Result<Option<crate::stored_goods::PlacementPermission>, crate::RuleError> {
-        let first_person_source = self
+        let first_person_rule = self
             .state
             .card_table
             .rule_source(player, CardId::Freeloader)
@@ -580,9 +580,17 @@ impl crate::Game {
                             _ => None,
                         })?;
                 Some((source, forbidden))
-            })
-            .filter(|_| !self.has_placed_person_this_round(player));
-        if let Some((_, forbidden)) = first_person_source {
+            });
+        let first_person =
+            first_person_rule.is_some() && !self.has_placed_person_this_round(player);
+        let inherited_first_person = first_person_rule.is_some()
+            && matches!(worker, crate::WorkerRef::Guest { index }
+            if self.state.players[player].guest_workers.get(index).is_some_and(|guest| {
+                guest.round == self.state.round && matches!(guest.timing, crate::worker_availability::GuestPlacementTiming::Chef { first_person: true, .. })
+            }));
+        if (first_person || inherited_first_person)
+            && let Some((_, forbidden)) = first_person_rule
+        {
             let action = self
                 .state
                 .spaces
@@ -733,7 +741,11 @@ impl crate::Game {
                 self.active_action_space_claim(space)
                     .map(|claim| claim.source.physical_rule_source())
             })
-            .or_else(|| first_person_source.map(|(source, _)| source))
+            .or_else(|| {
+                first_person_rule
+                    .filter(|_| first_person)
+                    .map(|(source, _)| source)
+            })
             .map(crate::stored_goods::PlacementPermission::SourceAccess)
             .or(stored_permission)
             .map(Some)

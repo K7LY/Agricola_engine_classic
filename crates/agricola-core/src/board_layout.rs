@@ -217,6 +217,9 @@ impl Game {
         first: PersonPlacementDestination<'_>,
         second: PersonPlacementDestination<'_>,
     ) -> Option<crate::occupation_sources::RuleSource> {
+        if [first, second].contains(&PersonPlacementDestination::Card(CardId::Chef)) {
+            return None;
+        }
         let owned = self.state.card_table.rule_cards(player).ok()?;
         let card = cards::person_pair_card(
             &owned,

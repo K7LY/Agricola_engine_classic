@@ -47,6 +47,11 @@ pub enum GuestPlacementTiming {
     CardGranted {
         source: crate::occupation_sources::RuleSource,
     },
+    Chef {
+        source: crate::occupation_sources::RuleSource,
+        family_index: usize,
+        first_person: bool,
+    },
     AfterOrdinaryPeople,
     RoomResident {
         activation_event_id: u64,
@@ -89,6 +94,11 @@ impl GuestWorker {
                 || self.use_decision != GuestUseDecision::Accepted)
         {
             return Err("round-granted guests require an accepted late-sleeper source");
+        }
+        if let GuestPlacementTiming::Chef { source, .. } = self.timing
+            && (source.card() != CardId::Chef || self.use_decision != GuestUseDecision::Accepted)
+        {
+            return Err("Chef guests require an accepted Chef placement");
         }
         if (self.timing == GuestPlacementTiming::Ordinary || self.is_room_resident())
             && self.use_decision != GuestUseDecision::Accepted
@@ -338,8 +348,28 @@ impl Game {
         {
             let definition = crate::cards::card(card)
                 .map_err(|error| RuleError::InvalidDecision(format!("card: {error}")))?;
-            let restricted = definition.modifiers.iter().any(|modifier| {
-                matches!(modifier, crate::cards::Modifier::OwnerPeopleRestriction { rounds } if rounds.contains(&self.state.round))
+            let restricted = definition.modifiers.iter().any(|modifier| match modifier {
+                crate::cards::Modifier::OwnerPeopleRestriction { rounds } => {
+                    rounds.contains(&self.state.round)
+                }
+                crate::cards::Modifier::KeepFamilyHome { round, minimum }
+                    if self.state.round == *round && matches!(worker, WorkerRef::Family { .. }) =>
+                {
+                    actor
+                        .workers
+                        .iter()
+                        .enumerate()
+                        .filter(|(index, location)| {
+                            location.is_none()
+                                && !actor.newborns.contains(index)
+                                && self
+                                    .person_on_card(player, WorkerRef::Family { index: *index })
+                                    .is_none()
+                        })
+                        .count()
+                        <= usize::from(*minimum)
+                }
+                _ => false,
             });
             if restricted {
                 let activation = self
@@ -396,6 +426,8 @@ impl Game {
                     WorkerAvailability::AwaitingGuestDecision
                 } else if guest.use_decision == GuestUseDecision::Declined {
                     WorkerAvailability::DeclinedGuest
+                } else if let GuestPlacementTiming::Chef { family_index, .. } = guest.timing {
+                    return self.family_placement_restriction(player, family_index);
                 } else {
                     WorkerAvailability::Available
                 });
@@ -404,6 +436,15 @@ impl Game {
         if actor.newborns.contains(&family_worker) {
             return Ok(WorkerAvailability::Newborn);
         }
+        self.family_placement_restriction(player, family_worker)
+    }
+
+    fn family_placement_restriction(
+        &self,
+        player: usize,
+        family_worker: usize,
+    ) -> Result<WorkerAvailability, RuleError> {
+        let actor = &self.state.players[player];
         for owner in 0..self.state.players.len() {
             if player == owner {
                 continue;

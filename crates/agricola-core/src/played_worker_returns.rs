@@ -274,7 +274,7 @@ impl Game {
                     self.worker_identity(player, returned.worker)
                 }
                 Some(LifecycleResult::CardWorkerPlacement { source, person, .. })
-                    if source.user() == player =>
+                    if source.user() == player && source.card() != CardId::Chef =>
                 {
                     Some(*person)
                 }

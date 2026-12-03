@@ -4,6 +4,29 @@ use crate::occupation_sources::RuleSource;
 use crate::rounds::LifecycleEffect;
 use crate::*;
 impl Game {
+    pub(crate) fn card_person_eligible(
+        &self,
+        player: usize,
+        worker: WorkerRef,
+        card: CardId,
+    ) -> bool {
+        if card != CardId::Chef {
+            return true;
+        }
+        matches!(worker, WorkerRef::Family { .. })
+            && !self.state.trace[self.state.round_context.work_trace_start..].iter().any(|entry| {
+                entry.actor == player && entry.stage == Stage::WorkerPlaceBody
+                    && entry.action_use.as_ref().and_then(|action| action.placement)
+                        .is_some_and(|placement| matches!(placement.worker, WorkerRef::Family { .. }))
+            })
+            && !self.state.lifecycle_trace.iter().rev().take_while(|event| event.round == self.state.round).any(|event| {
+                event.boundary.is_none() && matches!(event.result,
+                    Some(LifecycleResult::CardWorkerPlacement { source, person: WorkerIdentity::Family { .. }, .. }) if source.user() == player
+                )
+            })
+            && self.state.players.iter().any(|other| other.id != player && self.has_work_turn_opportunity(other.id))
+    }
+
     pub(crate) fn card_worker_quote(
         &self,
         player: usize,
@@ -122,6 +145,11 @@ impl Game {
                 "early turn requires its authorized person".into(),
             ));
         }
+        if !self.card_person_eligible(player, worker, card) {
+            return Err(RuleError::InvalidDecision(
+                "Chef requires the first Family member and a separate turn".into(),
+            ));
+        }
         let (source, bonus_points) = self.card_worker_quote(player, card)?;
         let person = self
             .worker_identity(player, worker)
@@ -186,6 +214,7 @@ impl Game {
                         self.person_availability(player, worker)
                             .is_ok_and(|availability| availability.is_available())
                             && self.early_work_worker_allowed(player, worker)
+                            && self.card_person_eligible(player, worker, card)
                     })
                     .map(move |worker| Command::PlacePersonOnCard {
                         player,
@@ -221,5 +250,84 @@ impl Game {
                 },
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::worker_availability::WorkerAvailability;
+
+    #[test]
+    fn chef_uses_the_first_family_turn_and_restricts_the_replacement_guest() {
+        let mut game = Game::new(107, 0).unwrap();
+        game.state.card_table = CardTable::new([
+            vec![CardId::Chef, CardId::Freeloader, CardId::Lasso],
+            vec![],
+            vec![],
+            vec![],
+            vec![],
+        ])
+        .unwrap();
+        game.state.players[0].inventory =
+            goods(&[(Good::Food, 2), (Good::Wood, 3), (Good::Reed, 3)]);
+        for card in [CardId::Chef, CardId::Freeloader, CardId::Lasso] {
+            let play = game
+                .state
+                .card_table
+                .prepare_play(
+                    0,
+                    card,
+                    &game.state.players[0].inventory,
+                    CostChoice::Resources,
+                    (card != CardId::Lasso).then_some(0),
+                    1,
+                )
+                .unwrap();
+            let event = game.allocate_id().unwrap();
+            game.state.card_table.commit_play(play, event).unwrap();
+        }
+        assert!(
+            game.person_pair_source(
+                0,
+                cards::PersonPlacementDestination::Card(CardId::Chef),
+                cards::PersonPlacementDestination::ActionSpace("day_laborer"),
+            )
+            .is_none()
+        );
+        let family = WorkerRef::Family { index: 0 };
+        let place = Command::PlacePersonOnCard {
+            player: 0,
+            worker: family,
+            card: CardId::Chef,
+        };
+        assert!(game.legal_actions().contains(&place));
+        game.apply("chef-placement", place).unwrap();
+        for index in 0..12 {
+            if game.state.lifecycle.is_empty() {
+                break;
+            }
+            game.apply(&format!("chef-step-{index}"), Command::Advance)
+                .unwrap();
+        }
+        assert!(matches!(
+            game.person_availability(0, family).unwrap(),
+            WorkerAvailability::PlacedOnCard { .. }
+        ));
+        assert_eq!(game.state.players[0].inventory[&Good::Food], 4);
+        assert_eq!(game.state.current_player, Some(1));
+        assert!(game.state.trace.is_empty());
+        assert_eq!(game.worked_people_at_end(0), 0);
+        let guest = WorkerRef::Guest { index: 0 };
+        assert!(game.person_availability(0, guest).unwrap().is_available());
+        assert!(
+            game.placement_permission(0, guest, "starting_player")
+                .is_err()
+        );
+        assert!(
+            game.placement_permission(0, WorkerRef::Family { index: 1 }, "starting_player")
+                .is_ok()
+        );
+        assert!(!game.card_person_eligible(0, WorkerRef::Family { index: 1 }, CardId::Chef));
     }
 }

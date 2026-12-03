@@ -796,7 +796,28 @@ impl CardId {
     pub const Politician: Self = Self(110041);
     pub const FenceDealer: Self = Self(110021);
     pub const VillageSchool: Self = Self(110112);
-    pub const IMPLEMENTED: [Self; 637] = [
+    pub const Kindling: Self = Self(110093);
+    pub const GlassblowersShop: Self = Self(110086);
+    pub const SiloGirl: Self = Self(110044);
+    pub const BargainingBaker: Self = Self(110004);
+    pub const IronPlow: Self = Self(110091);
+    pub const FestivalHall: Self = Self(110079);
+    pub const GemHunter: Self = Self(110024);
+    pub const HomeGarden: Self = Self(110089);
+    pub const Honeymoon: Self = Self(110090);
+    pub const GoldMedal: Self = Self(110087);
+    pub const Raspberries: Self = Self(110103);
+    pub const Chef: Self = Self(110036);
+    pub const TavernKeeper: Self = Self(110051);
+    pub const WildBreeding: Self = Self(110113);
+    pub const FishHook: Self = Self(110080);
+    pub const StorehouseMinder: Self = Self(110047);
+    pub const LivestockKeeper: Self = Self(110034);
+    pub const ReedNursery: Self = Self(110104);
+    pub const StableDeliveryman: Self = Self(110045);
+    pub const BackDoor: Self = Self(110061);
+    pub const Remodeler: Self = Self(110042);
+    pub const IMPLEMENTED: [Self; 658] = [
         Self::VillageSchool,
         Self::FenceDealer,
         Self::Politician,
@@ -818,6 +839,27 @@ impl CardId {
         Self::HumbleFarmboy,
         Self::PettingZoo,
         Self::SteelPlow,
+        Self::Remodeler,
+        Self::BackDoor,
+        Self::StableDeliveryman,
+        Self::ReedNursery,
+        Self::LivestockKeeper,
+        Self::StorehouseMinder,
+        Self::FishHook,
+        Self::WildBreeding,
+        Self::TavernKeeper,
+        Self::Chef,
+        Self::Raspberries,
+        Self::GoldMedal,
+        Self::Honeymoon,
+        Self::HomeGarden,
+        Self::GemHunter,
+        Self::FestivalHall,
+        Self::IronPlow,
+        Self::BargainingBaker,
+        Self::SiloGirl,
+        Self::GlassblowersShop,
+        Self::Kindling,
         Self::Cookies,
         Self::Attic,
         Self::Hoarder,
@@ -1532,7 +1574,7 @@ mod tests {
         assert_eq!(counts, [(53, 73), (43, 48), (43, 48)]);
         assert_eq!(Deck::ALL_ACTIVE.len(), 18);
         assert_eq!(all_metadata().len(), 1033);
-        assert_eq!(CardId::IMPLEMENTED.len(), 637);
+        assert_eq!(CardId::IMPLEMENTED.len(), 658);
         assert_eq!(CardId::MAJORS.len(), 10);
         assert_eq!(
             CardId::IMPLEMENTED
@@ -1558,6 +1600,8 @@ mod tests {
         );
         for (deck, occupations) in [
             (Deck::Alpha, 11),
+            (Deck::Beta, 11),
+            (Deck::Gamma, 11),
             (Deck::O, 12),
             (Deck::Cz, 12),
             (Deck::Z, 12),
@@ -1598,16 +1642,16 @@ mod tests {
                 .iter()
                 .filter(|&&id| metadata(id).kind == CardKind::Occupation)
                 .count(),
-            333
+            342
         );
         assert_eq!(
             CardId::IMPLEMENTED
                 .iter()
                 .filter(|&&id| metadata(id).kind == CardKind::MinorImprovement)
                 .count(),
-            294
+            306
         );
-        assert_eq!(CardId::IMPLEMENTED.len() - CardId::MAJORS.len(), 627);
+        assert_eq!(CardId::IMPLEMENTED.len() - CardId::MAJORS.len(), 648);
         for id in CardId::MAJORS {
             assert_eq!(metadata(id).kind, CardKind::MajorImprovement);
         }

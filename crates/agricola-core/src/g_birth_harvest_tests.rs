@@ -368,8 +368,15 @@ fn partial_harvest(game: &mut Game) {
         &field,
         Boundary::Start,
     );
-    game.queue_player_crop_harvest(&mut queue, Phase::Harvest, game.state.round, &field, 0)
-        .unwrap();
+    game.queue_player_crop_harvest(
+        &mut queue,
+        Phase::Harvest,
+        game.state.round,
+        &field,
+        0,
+        true,
+    )
+    .unwrap();
     Game::queue_boundary(
         &mut queue,
         Phase::Harvest,
