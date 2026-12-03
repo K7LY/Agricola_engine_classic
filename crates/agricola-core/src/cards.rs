@@ -1649,6 +1649,7 @@ pub enum EndScoreRule {
     },
     HopsFencePieces,
     UniformFarmColumns,
+    UnusedHomeNeighbors,
     SheepAndBoarPairsWithAllAnimals,
     RoomMarkers,
     OwnedCardBonus {
@@ -3501,6 +3502,7 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
         ),
         CardId::GrainMarket => (CardKind::MinorImprovement, Inventory::new(), 0, 1),
         CardId::HolidayPresent => (CardKind::MinorImprovement, Inventory::new(), 0, 0),
+        CardId::FrontGarden => (CardKind::MinorImprovement, goods(&[(Stone, 1)]), 0, 0),
         CardId::Caravan => (CardKind::MinorImprovement, goods(&[(Wood, 3)]), 0, 0),
         CardId::TreeHouse => (
             CardKind::MinorImprovement,
@@ -4875,6 +4877,9 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
             d.abilities.push(a);
         }
         CardId::HolidayPresent => {}
+        CardId::FrontGarden => d.modifiers.push(Modifier::EndScore {
+            rule: EndScoreRule::UnusedHomeNeighbors,
+        }),
         CardId::Caravan => d.modifiers.push(Modifier::FamilyRoomCapacity {
             materials: &[
                 HouseMaterial::Wood,
@@ -11903,6 +11908,21 @@ fn end_score_points(
                 0
             }
         }
+        EndScoreRule::UnusedHomeNeighbors => {
+            use crate::farm::{Cell, CellId};
+            owner
+                .farm
+                .empty_cells()
+                .into_iter()
+                .filter(|cell| {
+                    CellId::all().any(|room| {
+                        matches!(owner.farm.cell(room), Cell::Room)
+                            && cell.x().abs_diff(room.x()) <= 1
+                            && cell.y().abs_diff(room.y()) <= 1
+                    })
+                })
+                .count() as u32
+        }
         EndScoreRule::UniformFarmColumns => {
             use crate::farm::{Cell, CellId};
 
@@ -18273,6 +18293,44 @@ mod tests {
             quote_play(CardId::Keys, &context, swap(Good::Stone)),
             Err(CardError::InvalidCostChoice)
         );
+    }
+
+    #[test]
+    fn front_garden_counts_each_unused_home_neighbor_once_and_preserves_its_penalty() {
+        use crate::farm::{CellId, FarmPlan};
+
+        let starting = Farm::new();
+        let (developed, _) = starting
+            .plan(FarmPlan::Build {
+                rooms: vec![],
+                stables: vec![CellId::new(0, 1).unwrap()],
+            })
+            .unwrap();
+        let (developed, _) = developed
+            .plan(FarmPlan::Plow {
+                cells: vec![CellId::new(2, 1).unwrap()],
+                source: crate::PlowSource::Ordinary,
+            })
+            .unwrap();
+        let inventory = Inventory::new();
+        for (farm, bonus, unused) in [(&starting, 4, -13), (&developed, 2, -11)] {
+            let context = ScoreContext {
+                players: &[ScorePlayerContext {
+                    family_members: 2,
+                    worked_people_in_round14: 0,
+                    external_crops: Inventory::new(),
+                    farm,
+                    inventory: &inventory,
+                    housing: &[],
+                    owned_cards: &[CardId::FrontGarden],
+                    played_cards: &[(CardId::FrontGarden, 1)],
+                }],
+                card_animal_states: &[],
+            };
+            let result = evaluate_end_score(&context, 0, base_score(farm, &inventory)).unwrap();
+            assert_eq!(result.cards, bonus);
+            assert_eq!(farm.score(&inventory).unused_cells, unused);
+        }
     }
 
     #[test]
