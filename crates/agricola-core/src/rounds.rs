@@ -134,6 +134,10 @@ pub enum LifecycleResult {
     VegetableLoan {
         change: crate::vegetable_loans::VegetableLoanChange,
     },
+    VirtuousFenceTransfer {
+        source: AbilityReceiptSource,
+        change: crate::virtuous_hero::VirtuousFenceChange,
+    },
     RoomMarkerPlacement {
         source: AbilityReceiptSource,
         room: crate::farm::CellId,
@@ -642,6 +646,9 @@ pub enum LifecycleResult {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum LifecycleSubject {
+    VirtuousFenceTransfer {
+        source: AbilityReceiptSource,
+    },
     FarmFieldStock {
         cell: crate::farm::CellId,
     },
@@ -1525,6 +1532,10 @@ pub(crate) enum LifecycleEffect {
     ChangeVegetableLoan {
         player: usize,
         change: crate::vegetable_loans::VegetableLoanChange,
+    },
+    TransferVirtuousFence {
+        source: AbilityReceiptSource,
+        change: crate::virtuous_hero::VirtuousFenceChange,
     },
     VillageSchoolDiscount {
         player: usize,
@@ -6391,6 +6402,22 @@ impl Game {
                 {
                     self.queue_overdue_vegetable_loans(&step.event.operation)?;
                 }
+            }
+            LifecycleEffect::TransferVirtuousFence { source, change } => {
+                use crate::virtuous_hero::VirtuousFenceChange;
+                match change {
+                    VirtuousFenceChange::Distribute => {
+                        self.distribute_virtuous_fences(&source, &step.event.operation)?
+                    }
+                    VirtuousFenceChange::Reclaim { holder, good } => self.reclaim_virtuous_fence(
+                        &source,
+                        holder,
+                        good,
+                        &step.event.operation,
+                        step.event.action_cause,
+                    )?,
+                }
+                step.event.result = Some(LifecycleResult::VirtuousFenceTransfer { source, change });
             }
             LifecycleEffect::ChangeVegetableLoan { player, change } => {
                 self.change_vegetable_loan(player, change, &step.event.operation)?;

@@ -214,6 +214,7 @@ pub mod stored_goods;
 mod temporary_guests;
 pub mod vegetable_loans;
 mod village_school;
+mod virtuous_hero;
 mod wine_closet;
 mod work_turn_skips;
 pub use action_spaces::CardActionSpaceChoice;
@@ -1942,6 +1943,8 @@ struct State {
     spaces: Vec<ActionSpace>,
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     wood_worker_food: BTreeMap<String, u32>,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    virtuous_hero_fences: BTreeMap<usize, BTreeSet<usize>>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     returnee_grain: Vec<returnee::ReturneeGrain>,
 
@@ -1981,6 +1984,8 @@ struct StateWire {
     spaces: Vec<ActionSpace>,
     #[serde(default)]
     wood_worker_food: BTreeMap<String, u32>,
+    #[serde(default)]
+    virtuous_hero_fences: BTreeMap<usize, BTreeSet<usize>>,
     #[serde(default)]
     returnee_grain: Vec<returnee::ReturneeGrain>,
     pending: Option<Pending>,
@@ -2023,6 +2028,7 @@ impl From<StateWire> for State {
             spaces: wire.spaces,
             wood_worker_food: wire.wood_worker_food,
             returnee_grain: wire.returnee_grain,
+            virtuous_hero_fences: wire.virtuous_hero_fences,
             pending: wire.pending,
             trace: wire.trace,
             private_round_view: wire.private_round_view,
@@ -2301,6 +2307,7 @@ impl Game {
                 spaces,
                 wood_worker_food: BTreeMap::new(),
                 returnee_grain: Vec::new(),
+                virtuous_hero_fences: BTreeMap::new(),
                 pending: None,
                 trace: Vec::new(),
                 private_round_view: None,

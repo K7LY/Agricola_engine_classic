@@ -1765,6 +1765,7 @@ impl Game {
         15_u32
             .saturating_sub(self.state.players[player].farm.used_fence_pieces() as u32)
             .saturating_sub(held)
+            .saturating_sub(self.held_virtuous_fences(player))
             .saturating_sub(u32::from(
                 self.state.card_table.fence_marker(player).is_some(),
             ))

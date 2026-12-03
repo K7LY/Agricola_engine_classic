@@ -7,6 +7,7 @@ use crate::card_table::{ReservationBatch, ReservationStatus};
 use crate::cards::{Effect, Target, TriggerContext};
 use crate::rounds::LifecycleEffect;
 use crate::stored_goods::ElderAction;
+use crate::virtuous_hero::VirtuousFenceChange;
 use std::collections::VecDeque;
 
 fn same_crop_bonus_target(a: CropStackRef, b: CropStackRef) -> bool {
@@ -102,6 +103,9 @@ pub enum EffectOption {
     },
     AdditionalPersonPlacement {
         placement: AdditionalPersonPlacement,
+    },
+    VirtuousFenceReward {
+        good: Good,
     },
     ArchiveHandCard {
         position: usize,
@@ -291,6 +295,10 @@ pub enum TimingEffect {
     },
     AdditionalPersonPlacements {
         choices: Vec<AdditionalPersonPlacement>,
+    },
+    DistributeVirtuousFences,
+    ReclaimVirtuousFence {
+        goods: Vec<Good>,
     },
     ClaimMinerStone {
         spaces: Vec<String>,
@@ -1363,6 +1371,9 @@ impl HandBinding {
 }
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum TimingChildEffect {
+    VirtuousFenceTransfer {
+        change: VirtuousFenceChange,
+    },
     RevealNextRoundForOwner,
     RowToFishing {
         worker: WorkerRef,
@@ -3379,6 +3390,7 @@ impl Game {
     }
     fn terminal_effect_available(&self, player: usize, effect: &Effect) -> bool {
         match effect {
+            Effect::DistributeVirtuousFences => self.can_distribute_virtuous_fences(player),
             Effect::WithdrawPlantedCrops { .. } => !self.fish_farm_crop_sites(player).is_empty(),
             Effect::StorehouseStock { operation, .. } => {
                 !self.storehouse_options(player, *operation).is_empty()
@@ -5585,6 +5597,12 @@ impl Game {
                         .copied()
                         .any(cards::is_building_resource)
             })
+        {
+            return Ok(None);
+        }
+        if card == CardId::VirtuousHero
+            && context.target() == Some(Target::GoodsTake)
+            && self.virtuous_fence_goods(owner, context).is_empty()
         {
             return Ok(None);
         }
@@ -8021,6 +8039,10 @@ impl Game {
                             &frame.context,
                         ),
                     },
+                    Effect::DistributeVirtuousFences => TimingEffect::DistributeVirtuousFences,
+                    Effect::ReclaimVirtuousFence => TimingEffect::ReclaimVirtuousFence {
+                        goods: self.virtuous_fence_goods(candidate.owner, &frame.context),
+                    },
                     Effect::ElderAction => TimingEffect::ElderAction {
                         actions: self.elder_actions(candidate.owner),
                     },
@@ -10086,6 +10108,56 @@ impl Game {
         }
     }
 
+    fn virtuous_fence_goods(&self, owner: usize, context: &TimingContext) -> Vec<Good> {
+        let Some(holder) = context.actor.filter(|&holder| holder != owner) else {
+            return vec![];
+        };
+        if context.target() != Some(Target::GoodsTake)
+            || context.boundary != Boundary::After
+            || !self
+                .state
+                .virtuous_hero_fences
+                .get(&owner)
+                .is_some_and(|holders| holders.contains(&holder))
+            || !self.state.spaces.iter().any(|space| {
+                context.action_space.as_deref() == Some(space.id.as_str())
+                    && !space.refill.is_empty()
+            })
+            || self.state.players[owner]
+                .inventory
+                .get(&Good::Food)
+                .copied()
+                == Some(u32::MAX)
+        {
+            return vec![];
+        }
+        context
+            .taken_from_action_space
+            .iter()
+            .filter_map(|(&good, &amount)| {
+                (good != Good::Food
+                    && amount > 0
+                    && self.state.players[holder].inventory.get(&good).copied() != Some(u32::MAX))
+                .then_some(good)
+            })
+            .collect()
+    }
+
+    pub(crate) fn virtuous_fence_return_live(
+        &self,
+        source: &AbilityReceiptSource,
+        holder: usize,
+        good: Good,
+    ) -> bool {
+        self.state.timing_frames.last().is_some_and(|frame| {
+            frame.context.operation.event_id == source.trigger_event_id
+                && frame.context.actor == Some(holder)
+                && self
+                    .virtuous_fence_goods(source.source.user(), &frame.context)
+                    .contains(&good)
+        })
+    }
+
     fn extra_person_placements(
         &self,
         card: CardId,
@@ -11862,6 +11934,33 @@ impl Game {
             (Effect::Receive { goods, .. }, None) => {
                 (vec![(player, goods)], None, None, None, None)
             }
+            (Effect::DistributeVirtuousFences, None) => (
+                vec![],
+                None,
+                None,
+                Some(TimingChildEffect::VirtuousFenceTransfer {
+                    change: VirtuousFenceChange::Distribute,
+                }),
+                None,
+            ),
+            (Effect::ReclaimVirtuousFence, Some(EffectOption::VirtuousFenceReward { good }))
+                if self
+                    .virtuous_fence_goods(player, &frame.context)
+                    .contains(good) =>
+            {
+                (
+                    vec![],
+                    None,
+                    None,
+                    Some(TimingChildEffect::VirtuousFenceTransfer {
+                        change: VirtuousFenceChange::Reclaim {
+                            holder: frame.context.actor.expect("qualifying fence holder"),
+                            good: *good,
+                        },
+                    }),
+                    None,
+                )
+            }
             (
                 Effect::AccountantTrade { options },
                 Some(EffectOption::PayThenReceive { cost, goods }),
@@ -13163,6 +13262,10 @@ impl Game {
                     | TimingChildEffect::DepositSupplyToCardStock { .. }
                     | TimingChildEffect::DepositBountifulHarvest { .. } => "card-stock",
                     TimingChildEffect::AccountantPurchase { .. } => "goods-pay",
+                    TimingChildEffect::VirtuousFenceTransfer { change } => match change {
+                        VirtuousFenceChange::Distribute => "fence-distribute",
+                        VirtuousFenceChange::Reclaim { .. } => "fence-return",
+                    },
                     TimingChildEffect::RemoveFromCardStock { destination, .. } => match destination
                     {
                         crate::stored_goods::CardStockDestination::Owner => "goods-receive",
@@ -13706,6 +13809,16 @@ impl Game {
                     },
                     workers: workers.clone(),
                 },
+                TimingChildEffect::VirtuousFenceTransfer { change } => {
+                    LifecycleEffect::TransferVirtuousFence {
+                        source: AbilityReceiptSource {
+                            key,
+                            source: binding.source,
+                            trigger_event_id: trigger.event_id,
+                        },
+                        change: *change,
+                    }
+                }
                 TimingChildEffect::ExchangeMinorForOccupation { minor } => {
                     LifecycleEffect::ExchangeMinorForOccupation {
                         player,
@@ -14207,6 +14320,15 @@ impl Game {
                                 trigger_event_id: trigger.event_id,
                             },
                             goods: goods(&[(Good::Food, workers.len() as u32)]),
+                        }
+                    }
+                    TimingChildEffect::VirtuousFenceTransfer { .. } => {
+                        LifecycleSubject::VirtuousFenceTransfer {
+                            source: AbilityReceiptSource {
+                                key,
+                                source: binding.source,
+                                trigger_event_id: trigger.event_id,
+                            },
                         }
                     }
                     TimingChildEffect::ExchangeMinorForOccupation { .. }
@@ -14873,6 +14995,7 @@ impl Game {
                 | TimingEffect::StoreStockCrop { .. }
                 | TimingEffect::PayThenReceive { .. }
                 | TimingEffect::SkipHarvestPhases { .. }
+                | TimingEffect::DistributeVirtuousFences
                 | TimingEffect::ReturnPriceMarker { .. }
                 | TimingEffect::StoreSupplyConversionGoods { .. }
                 | TimingEffect::StoreDistinctMarker { .. }
@@ -14973,6 +15096,13 @@ impl Game {
                             });
                         }
                     }
+                }
+                TimingEffect::ReclaimVirtuousFence { goods } => {
+                    actions.extend(goods.iter().map(|&good| Command::ChooseEffectOption {
+                        player: timing.player,
+                        key: choice.key,
+                        option: EffectOption::VirtuousFenceReward { good },
+                    }));
                 }
                 TimingEffect::AdditionalPersonPlacements { choices } => {
                     actions.extend(choices.iter().cloned().map(|placement| {
@@ -29344,6 +29474,67 @@ mod tests {
                 (4, ReservationStatus::Cancelled),
             ]
         );
+    }
+
+    #[test]
+    fn fl_virtuous_hero_escrows_real_fences_and_rewards_the_accumulation_user() {
+        let card = CardId::VirtuousHero;
+        let mut game = fixture(0, [vec![card], vec![], vec![], vec![], vec![]]);
+        let forest = game
+            .state
+            .spaces
+            .iter_mut()
+            .find(|space| space.id == "forest")
+            .unwrap();
+        forest.accumulation = goods(&[(Good::Wood, 2)]);
+        activate(&mut game, 0, card);
+        let offer = game.during_ability_choices().into_iter().find(|command| {
+            matches!(command, Command::ChooseEffect { player: 0, key } if key.ability_index() == Some(0))
+        }).expect("four unused fences can be distributed");
+        assert_eq!(game.available_fence_pieces(0, None), 15);
+        apply(&mut game, offer.clone());
+        finish_retention_take(&mut game);
+        assert_eq!(game.available_fence_pieces(0, None), 11);
+        assert_eq!(
+            game.state.virtuous_hero_fences[&0],
+            BTreeSet::from([1, 2, 3, 4])
+        );
+        assert!(!game.during_ability_choices().contains(&offer));
+
+        game.state.current_player = Some(1);
+        apply(
+            &mut game,
+            Command::Place {
+                player: 1,
+                worker: 0,
+                space: "forest".into(),
+            },
+        );
+        let key = extra_card_play_offer(&mut game, card);
+        let reward = Command::ChooseEffectOption {
+            player: 0,
+            key,
+            option: EffectOption::VirtuousFenceReward { good: Good::Wood },
+        };
+        assert!(game.legal_actions().contains(&reward));
+        assert!(
+            !game.legal_actions().contains(&Command::ChooseEffectOption {
+                player: 0,
+                key,
+                option: EffectOption::VirtuousFenceReward { good: Good::Food },
+            })
+        );
+        apply(&mut game, reward);
+        finish_retention_take(&mut game);
+        assert_eq!(game.available_fence_pieces(0, None), 12);
+        assert_eq!(
+            game.state.virtuous_hero_fences[&0],
+            BTreeSet::from([2, 3, 4])
+        );
+        assert_eq!(game.state.players[0].inventory[&Good::Food], 21);
+        assert_eq!(game.state.players[0].inventory[&Good::Wood], 20);
+        assert_eq!(game.state.players[1].inventory[&Good::Wood], 23);
+        assert_eq!(game.state.players[1].inventory[&Good::Food], 20);
     }
 
     #[test]

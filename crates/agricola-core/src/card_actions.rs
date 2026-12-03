@@ -127,6 +127,8 @@ pub struct CardObservation {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub mail_lots: Vec<MailLot>,
     pub fence_markers: [Option<String>; PLAYER_COUNT],
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub virtuous_hero_fences: BTreeMap<usize, BTreeSet<usize>>,
     pub conversion_usage: Vec<ConversionUsage>,
     pub stocks: Vec<CardStockObservation>,
     pub major_food_markers: Vec<crate::major_food_markers::MajorFoodMarkerObservation>,
@@ -1189,6 +1191,7 @@ impl Game {
                 })
                 .filter(|&card| !self.state.card_table.effect_is_active(card))
                 .collect(),
+            virtuous_hero_fences: self.state.virtuous_hero_fences.clone(),
             fence_markers: std::array::from_fn(|player| {
                 self.state
                     .card_table

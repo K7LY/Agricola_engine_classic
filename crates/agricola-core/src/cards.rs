@@ -1174,6 +1174,8 @@ pub enum AbilityEffect {
     AccountantTrade,
     ElderAction,
     AdditionalPersonPlacement,
+    DistributeVirtuousFences,
+    ReclaimVirtuousFence,
     DepositSupplyToCardStock {
         good: Good,
         amount: std::num::NonZeroU32,
@@ -3949,7 +3951,8 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
         | CardId::Cosmographer
         | CardId::FarmLawyer
         | CardId::SchoolDropout
-        | CardId::Chaplain => (CardKind::Occupation, Inventory::new(), 0, 0),
+        | CardId::Chaplain
+        | CardId::VirtuousHero => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::FlemishPatriot => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::TrappistBeer => (CardKind::MinorImprovement, Inventory::new(), 0, 0),
         CardId::GoldWeigher => (CardKind::Occupation, Inventory::new(), 0, 0),
@@ -7757,6 +7760,16 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
             let mut reward = ability(Target::ActionUse, Selector::Owner, vec![]);
             reward.effect = AbilityEffect::ExtraAccumulationOnPlacement { ordinal: 2 };
             d.abilities.push(reward);
+        }
+        CardId::VirtuousHero => {
+            let mut give = ability(Target::Game, Selector::Owner, vec![]);
+            give.trigger.boundary = Boundary::During;
+            give.execution = Execution::Optional;
+            give.effect = AbilityEffect::DistributeVirtuousFences;
+            let mut reclaim = ability(Target::GoodsTake, Selector::OtherPlayer, vec![]);
+            reclaim.execution = Execution::Optional;
+            reclaim.effect = AbilityEffect::ReclaimVirtuousFence;
+            d.abilities.extend([give, reclaim]);
         }
         CardId::Chaplain => {
             let mut extra = ability(Target::FamilyGrowth, Selector::OtherPlayer, vec![]);
@@ -14580,6 +14593,8 @@ pub enum Effect {
     },
     ElderAction,
     AdditionalPersonPlacement,
+    DistributeVirtuousFences,
+    ReclaimVirtuousFence,
     DepositSupplyToCardStock {
         source: CardId,
         good: Good,
@@ -18661,6 +18676,8 @@ pub fn trigger_effect(
         AbilityEffect::DepositPineForest => Effect::DepositPineForest { source: id },
         AbilityEffect::ElderAction => Effect::ElderAction,
         AbilityEffect::AdditionalPersonPlacement => Effect::AdditionalPersonPlacement,
+        AbilityEffect::DistributeVirtuousFences => Effect::DistributeVirtuousFences,
+        AbilityEffect::ReclaimVirtuousFence => Effect::ReclaimVirtuousFence,
         AbilityEffect::AccountantTrade => {
             let options = accountant_offers(ctx.card_facts.finite_stock_remaining);
             if options.is_empty() {
