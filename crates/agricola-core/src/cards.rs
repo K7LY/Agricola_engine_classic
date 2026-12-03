@@ -5082,7 +5082,9 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
         CardId::Recluse => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::Necklace => (CardKind::MinorImprovement, goods(&[(Stone, 1)]), 1, 0),
         CardId::AnimalWelfarist => (CardKind::Occupation, Inventory::new(), 0, 0),
-        CardId::ParquetSetter => (CardKind::Occupation, Inventory::new(), 0, 0),
+        CardId::DoveHunter | CardId::ParquetSetter => {
+            (CardKind::Occupation, Inventory::new(), 0, 0)
+        }
         CardId::OldMaster => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::Grafter => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::FieldMessenger
@@ -6502,6 +6504,13 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
                 rounds: vec![5, 8, 10, 12, 14],
             };
             d.abilities.push(a);
+        }
+        CardId::DoveHunter => {
+            for (animal, food) in [(Sheep, 4), (Cattle, 6)] {
+                let mut conversion = recipe(animal, food, Target::HarvestFeeding, None);
+                conversion.limit = Limit::InputPerCardOpportunity { maximum: 1 };
+                d.conversions.push(conversion);
+            }
         }
         CardId::Studio => {
             for (good, food) in [(Wood, 2), (Clay, 2), (Stone, 3)] {

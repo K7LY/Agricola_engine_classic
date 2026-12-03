@@ -8254,6 +8254,60 @@ mod tests {
     }
 
     #[test]
+    fn fr_dove_hunter_uses_one_animal_per_feeding_and_supplies_pelts() {
+        use crate::rule_actions::{EffectOption, TimingChoice};
+
+        let mut game = fixture();
+        let card = CardId::DoveHunter;
+        let pelts = CardId::Pelts;
+        let sources = [card, CardId::Woodcutter, CardId::ClayMixer, pelts];
+        game.state.card_table =
+            CardTable::new([sources.to_vec(), vec![], vec![], vec![], vec![]]).unwrap();
+        for source in sources {
+            direct_play(&mut game, 0, source, CostChoice::Resources);
+        }
+        game.state.players[0].inventory = goods(&[(Good::Sheep, 1), (Good::Cattle, 1)]);
+        let cook = |recipe_index| Command::ConvertCard {
+            player: 0,
+            card,
+            recipe_index,
+            units: 1,
+        };
+        assert!(!game.legal_actions().contains(&cook(0)));
+        enter_harvest(&mut game, 4);
+        assert!(game.legal_actions().contains(&cook(0)));
+        assert!(game.legal_actions().contains(&cook(1)));
+        let pelt_receipt = |game: &Game| -> Option<TimingChoice> {
+            game.timing_observation()?
+                .choices
+                .into_iter()
+                .find(|choice| choice.source_card == pelts)
+        };
+
+        apply(&mut game, cook(1));
+        run_until(&mut game, |game| pelt_receipt(game).is_some());
+        let key = pelt_receipt(&game).unwrap().key;
+        assert_eq!(
+            game.state.players[0].inventory,
+            goods(&[(Good::Sheep, 1), (Good::Food, 6)])
+        );
+        apply(
+            &mut game,
+            Command::ChooseEffectOption {
+                player: 0,
+                key,
+                option: EffectOption::StoreConversionGoods { amount: 1 },
+            },
+        );
+        run_until(&mut game, |game| game.feeding_observation().is_some());
+        assert_eq!(
+            game.state.players[0].inventory,
+            goods(&[(Good::Sheep, 1), (Good::Food, 5)])
+        );
+        assert!(!game.legal_actions().contains(&cook(0)));
+    }
+
+    #[test]
     fn epsilon_brazier_uses_one_food_conversion_across_all_ingredients_per_feeding() {
         let mut game = fixture();
         let card = CardId::Brazier;
