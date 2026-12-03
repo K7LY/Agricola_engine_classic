@@ -8,6 +8,8 @@ use crate::cards::{ConversionContext, ConversionQuote, Limit, Target};
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CardPlayResult {
     pub bonus_points: u32,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub improvement_payment_sources: Vec<crate::occupation_sources::PhysicalRuleSource>,
     pub original_improvements: Option<cards::OriginalImprovementFact>,
     pub card: CardId,
     pub returned_cards: Vec<CardId>,
@@ -2516,16 +2518,23 @@ impl Game {
                         };
                 }
                 let play_timing = self.card_play_timing(pending);
+                let prepared = pending.card_play.as_ref().expect("selected card");
+                let farm = self.card_farm_facts_for_play(pending.player, prepared.card());
+                let improvement_payment_sources = if self.records_improvement_payment_sources() {
+                    self.state
+                        .card_table
+                        .improvements_used_for_payment(prepared, farm)
+                        .map_err(card_error)?
+                } else {
+                    vec![]
+                };
                 let outcome = self
                     .state
                     .card_table
                     .commit_play_with_farm(
-                        pending.card_play.as_ref().expect("selected card").clone(),
+                        prepared.clone(),
                         pending.card_event_id.expect("card activation ID"),
-                        self.card_farm_facts_for_play(
-                            pending.player,
-                            pending.card_play.as_ref().expect("selected card").card(),
-                        ),
+                        farm,
                         play_timing,
                     )
                     .map_err(card_error)?;
@@ -2990,6 +2999,13 @@ impl Game {
                             self.state.players[pending.player].fruitcake_harvest = (round..=14)
                                 .find(|&candidate| rounds::is_harvest_round(candidate) && (candidate!=round || !started));
                         }
+                        cards::Effect::ReceiveUnusedImprovementWood { source } => {
+                            let wood = self.unused_improvement_functions(pending.player, source);
+                            if wood > 0 {
+                                self.queue_card_receipts(source, source_activation_event_id, source_activation_event_id,
+                                    vec![(pending.player, goods(&[(Good::Wood, wood)]))], pending.action_cause())?;
+                            }
+                        }
                         cards::Effect::PlaceBackDoorFamily => {
                             let options = self.back_door_people(pending.player).into_iter().map(|worker| ImmediateCardOption::BackDoorFamily {worker}).collect();
                             self.queue_immediate_card_choice(pending.player, CardId::BackDoor, source_activation_event_id, options, pending.action_event_id, pending.action_cause());
@@ -3171,6 +3187,7 @@ impl Game {
                         });
                 pending.card_result = Some(CardPlayResult {
                     bonus_points: bonus_points - u32::from(current_harvest_started),
+                    improvement_payment_sources,
                     original_improvements: self.successful_improvement_fact(pending),
                     card: outcome.quote.card,
                     returned_cards: outcome.quote.return_cards,
@@ -5598,6 +5615,73 @@ mod tests {
                 .iter()
                 .any(|s| s.source.card == pond && s.goods == goods(&[(Good::Food, 3)]))
         );
+    }
+
+    #[test]
+    fn wa_grey_matter_counts_an_unused_oven_but_not_a_cooked_fireplace_or_spent_discount() {
+        let mut game = fixture();
+        let grey = CardId::GreyMatter;
+        let tray = CardId::BakingTray;
+        let fireplace = CardId::Fireplace2;
+        game.state.card_table =
+            CardTable::new([vec![grey, tray], vec![], vec![], vec![], vec![]]).unwrap();
+        game.state.players[0].inventory = goods(&[
+            (Good::Wood, 1),
+            (Good::Clay, 4),
+            (Good::Stone, 1),
+            (Good::Vegetable, 1),
+        ]);
+        direct_play(&mut game, 0, tray, CostChoice::Resources);
+        direct_play(&mut game, 0, fireplace, CostChoice::Resources);
+        acquire_at(
+            &mut game,
+            "major_or_minor",
+            CardId::ClayOven,
+            CostChoice::ResourceReduction {
+                goods: goods(&[(Good::Clay, 1)]),
+                base: Box::new(CostChoice::Resources),
+            },
+        );
+        game.state.current_player = Some(0);
+        let recipe = cards::card(fireplace)
+            .unwrap()
+            .conversions
+            .iter()
+            .position(|recipe| recipe.input_per_unit.contains_key(&Good::Vegetable))
+            .unwrap();
+        apply(
+            &mut game,
+            Command::ConvertCard {
+                player: 0,
+                card: fireplace,
+                recipe_index: recipe,
+                units: 1,
+            },
+        );
+        run_until(&mut game, |game| game.state.lifecycle.is_empty());
+        assert_eq!(game.unused_improvement_functions(0, grey), 1);
+
+        apply(
+            &mut game,
+            Command::Place {
+                player: 0,
+                worker: 1,
+                space: "starting_player".into(),
+            },
+        );
+        let play = Command::ChooseCard {
+            player: 0,
+            card: grey,
+            cost: CostChoice::Resources,
+        };
+        run_until(&mut game, |game| game.legal_actions().contains(&play));
+        apply(&mut game, play);
+        run_until(&mut game, |game| game.state.pending.is_none());
+        assert_eq!(
+            game.state.players[0].inventory,
+            goods(&[(Good::Food, 2), (Good::Wood, 1)])
+        );
+        assert!(game.state.card_table.hand(1).unwrap().contains(&grey));
     }
 
     #[test]

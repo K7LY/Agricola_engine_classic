@@ -1234,6 +1234,80 @@ impl CardTable {
             })
             .collect()
     }
+    pub(crate) fn improvements_used_for_payment(
+        &self,
+        prepared: &PreparedPlay,
+        farm: FarmFacts,
+    ) -> Result<Vec<crate::occupation_sources::PhysicalRuleSource>, TableError> {
+        if cards::metadata(prepared.card).kind == CardKind::Occupation {
+            return Ok(vec![]);
+        }
+        let owner = prepared.player;
+        let cards: Vec<_> = self.rule_cards(owner)?.into_iter().collect();
+        let occupation_count = self.occupation_count(owner)?;
+        let others = self.other_player_minor_occupation_counts(owner);
+        let mut sources = Vec::new();
+        for source in cards
+            .iter()
+            .copied()
+            .filter_map(|card| self.physical_rule_source(owner, card))
+        {
+            if cards::metadata(source.card).kind == CardKind::Occupation {
+                continue;
+            }
+            if prepared
+                .resource_reduction_sources
+                .iter()
+                .any(|selected| selected.physical() == source)
+            {
+                sources.push(source);
+                continue;
+            }
+            if !cards::card(source.card)?.modifiers.iter().any(|modifier| {
+                matches!(
+                    modifier,
+                    cards::Modifier::CostReduction { .. }
+                        | cards::Modifier::FreeImprovement { .. }
+                        | cards::Modifier::ImprovementResourceSubstitution { .. }
+                )
+            }) {
+                continue;
+            }
+            let others_owned: Vec<_> = cards
+                .iter()
+                .copied()
+                .filter(|&card| card != source.card)
+                .collect();
+            let other_payment = self.quote_with_context(
+                prepared.card,
+                &PlayPlanContext {
+                    owned_cards: &others_owned,
+                    occupations: occupation_count,
+                    other_player_occupations: &others,
+                    farm,
+                    occupation_food_cost: prepared.occupation_food_cost,
+                    round: prepared.round,
+                },
+                prepared.cost_choice.clone(),
+                &prepared.contextual_play_cost,
+            );
+            let used = match other_payment {
+                Ok(mut quote) => {
+                    if let Some(resource) = prepared.village_school_discount {
+                        crate::village_school::reduce(&mut quote.pay, resource);
+                    }
+                    quote.pay != prepared.quote.pay
+                }
+                Err(TableError::Card(CardError::InvalidCostChoice)) => true,
+                Err(_) => false,
+            };
+            if used {
+                sources.push(source);
+            }
+        }
+        Ok(sources)
+    }
+
     pub(crate) fn validate_resource_reduction_sources(
         &self,
         prepared: &PreparedPlay,

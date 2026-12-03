@@ -3780,6 +3780,7 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
         CardId::CatTongue => (CardKind::MinorImprovement, goods(&[(Food, 1)]), 0, 0),
         CardId::NoSonOfMan => (CardKind::MinorImprovement, Inventory::new(), 1, 0),
         CardId::NoPotato => (CardKind::MinorImprovement, Inventory::new(), 0, 0),
+        CardId::GreyMatter => (CardKind::MinorImprovement, Inventory::new(), 0, 0),
         CardId::LaGraceFountain => (CardKind::MinorImprovement, goods(&[(Stone, 2)]), 0, 2),
         CardId::MarketFountain => (CardKind::MinorImprovement, goods(&[(Stone, 3)]), 0, 3),
         CardId::MaterneJam => (CardKind::MinorImprovement, Inventory::new(), 1, 0),
@@ -4812,6 +4813,7 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
                 | CardId::ClayHutExtension
                 | CardId::HolidayPresent
                 | CardId::NoSonOfMan
+                | CardId::GreyMatter
         ) {
             PlayDisposition::PassLeft
         } else {
@@ -10324,6 +10326,7 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
         | CardId::Bureaucrat
         | CardId::Well
         | CardId::LaGraceFountain
+        | CardId::GreyMatter
         | CardId::MadonnaStatue
         | CardId::VillageWell
         | CardId::StrawberryPatch
@@ -13473,6 +13476,9 @@ pub enum Effect {
     ReturnEmptyField,
     DiscountNextFamilyFeeding,
     PlaceBackDoorFamily,
+    ReceiveUnusedImprovementWood {
+        source: CardId,
+    },
     PopulateWildAnimals,
     PlaceRaspberries {
         source: CardId,
@@ -13682,6 +13688,10 @@ pub fn on_play_with_facts(
     round: u8,
     facts: OnPlayFacts,
 ) -> Result<Vec<Effect>, CardError> {
+    if id == CardId::GreyMatter {
+        check_round(round)?;
+        return Ok(vec![Effect::ReceiveUnusedImprovementWood { source: id }]);
+    }
     if id == CardId::HarvestFeast {
         card(id)?;
         check_round(round)?;

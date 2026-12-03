@@ -8499,6 +8499,7 @@ impl Game {
                 .as_mut()
                 .expect("started Fishing action")
                 .suspended_pending = suspended_pending;
+            self.record_source_use(source.use_key(), None)?;
             self.refresh_lifecycle_state();
             return Ok(());
         }
