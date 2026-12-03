@@ -245,9 +245,17 @@ impl Game {
                 | "p5_build_room_or_traveling_players"
         )
     }
-    pub(crate) fn farm_plan_matches(space: &str, plan: &FarmPlan) -> bool {
+    pub(crate) fn farm_plan_matches(&self, player: usize, space: &str, plan: &FarmPlan) -> bool {
         match (space, plan) {
             ("build_rooms_or_stables", FarmPlan::Build { .. }) => true,
+            (
+                "build_rooms_or_stables" | "p5_build_room_or_traveling_players",
+                FarmPlan::Renovate { .. },
+            ) => self.glasses_maker_active(player),
+            (
+                "renovate_then_improvement" | "renovate_then_fences",
+                FarmPlan::Build { rooms, stables },
+            ) => !rooms.is_empty() && stables.is_empty() && self.glasses_maker_active(player),
             ("p5_build_room_or_traveling_players", FarmPlan::Build { rooms, stables }) => {
                 rooms.len() == 1 && stables.is_empty()
             }
@@ -1262,7 +1270,13 @@ impl Game {
         plans
     }
 
-    fn build_choices(&self, player: usize, stock: &Inventory) -> Vec<FarmChoice> {
+    fn build_choices(
+        &self,
+        player: usize,
+        stock: &Inventory,
+        allow_rooms: bool,
+        allow_stables: bool,
+    ) -> Vec<FarmChoice> {
         let farm = &self.state.players[player].farm;
         let owned: Vec<_> = self
             .state
@@ -1282,7 +1296,12 @@ impl Game {
             })
             .collect();
         let stable_wood_costs = std::array::from_fn(|count| self.stable_wood_cost(player, count));
-        let stable_choices = (0..=self.available_stable_pieces(player, farm, None))
+        let stable_limit = if allow_stables {
+            self.available_stable_pieces(player, farm, None)
+        } else {
+            0
+        };
+        let stable_choices = (0..=stable_limit)
             .map(|count| {
                 cards::wood_replacement_choices(
                     &goods(&[(Good::Wood, stable_wood_costs[count])]),
@@ -1310,7 +1329,11 @@ impl Game {
                     wood_carver: self.wood_carver_available(player).is_some(),
                     stable_stone_payment: self.construction_payment_source(player).is_some(),
                     stable_wood_costs: Some(&stable_wood_costs),
-                    maximum_rooms: farm.empty_cells().len(),
+                    maximum_rooms: if allow_rooms {
+                        farm.empty_cells().len()
+                    } else {
+                        0
+                    },
                     compact_designer: owned.contains(&CardId::AlternativeDesigner),
                     stored_reed: Some(crate::farm::StoredReedBudget {
                         room_amounts: &room_reed,
@@ -2577,7 +2600,9 @@ impl Game {
             .into_iter()
             .flat_map(|plan| self.farm_cost_choices(player, &actor.farm, plan, granted))
             .collect();
-        if space == "build_rooms_or_stables"
+        if (space == "build_rooms_or_stables"
+            || (matches!(space, "renovate_then_improvement" | "renovate_then_fences")
+                && self.glasses_maker_active(player)))
             && !granted.is_some_and(|action| {
                 matches!(
                     action.base_action(),
@@ -2585,7 +2610,31 @@ impl Game {
                 )
             })
         {
-            choices.extend(self.build_choices(player, &actor.inventory));
+            let progress = self
+                .state
+                .pending
+                .as_ref()
+                .filter(|pending| pending.player == player && pending.space == space)
+                .map(|pending| &pending.progress);
+            let (allow_rooms, allow_stables) = match progress {
+                Some(ActionProgress::RenovateOrBuildThenStables {
+                    main_completed,
+                    built_stables,
+                }) => (!main_completed, !built_stables),
+                Some(
+                    ActionProgress::RenovateThenImprovement { renovated }
+                    | ActionProgress::RenovateThenFences { renovated, .. },
+                ) => (!renovated, false),
+                _ => (true, space == "build_rooms_or_stables"),
+            };
+            if allow_rooms || allow_stables {
+                choices.extend(self.build_choices(
+                    player,
+                    &actor.inventory,
+                    allow_rooms,
+                    allow_stables,
+                ));
+            }
         }
         if let Some(action) = granted
             && matches!(
@@ -2604,7 +2653,7 @@ impl Game {
             .filter(|choice| {
                 let plan = &choice.plan;
                 granted.map_or_else(
-                    || Self::farm_plan_matches(space, plan),
+                    || self.farm_plan_matches(player, space, plan),
                     |action| self.granted_farm_plan_matches(player, action, plan),
                 ) && self
                     .state
@@ -2620,7 +2669,10 @@ impl Game {
                     .as_ref()
                     .filter(|p| p.player == player && p.space == space)
                     .map_or_else(
-                        || ActionProgress::initial(space).allows_farm(plan),
+                        || {
+                            self.initial_action_progress(player, space)
+                                .allows_farm(plan)
+                        },
                         |p| p.progress.allows_farm(plan),
                     )
             })
@@ -2695,7 +2747,7 @@ impl Game {
             ));
         }
         let plan_matches = pending.granted_action.as_ref().map_or_else(
-            || Self::farm_plan_matches(&pending.space, &plan),
+            || self.farm_plan_matches(player, &pending.space, &plan),
             |action| self.granted_farm_plan_matches(player, action, &plan),
         );
         if !plan_matches {

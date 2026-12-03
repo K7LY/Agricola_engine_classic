@@ -1933,6 +1933,7 @@ pub enum Modifier {
     HouseReedExemption,
     ReplaceOriginalImprovementOpportunity,
     WholeReedForWood,
+    ExchangeRoomConstructionAndRenovation,
     FrameMaterialSubstitution {
         room_material: u32,
         renovation_material: u32,
@@ -3561,7 +3562,8 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
         | CardId::Collector
         | CardId::Suffragette
         | CardId::FlyingHousewife
-        | CardId::IceSkateSharpener => (CardKind::Occupation, Inventory::new(), 0, 0),
+        | CardId::IceSkateSharpener
+        | CardId::GlassesMaker => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::ClearCutting => (CardKind::MinorImprovement, goods(&[(Wood, 1)]), 1, 0),
         CardId::DebrisDealer => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::HillFarmer
@@ -6841,6 +6843,9 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
             maximum: 2,
         }),
         CardId::BrushwoodCollector => d.modifiers.push(Modifier::WholeReedForWood),
+        CardId::GlassesMaker => d
+            .modifiers
+            .push(Modifier::ExchangeRoomConstructionAndRenovation),
         CardId::FrameBuilder => d.modifiers.push(Modifier::FrameMaterialSubstitution {
             room_material: 2,
             renovation_material: 1,
@@ -12559,6 +12564,7 @@ pub fn evaluate_end_score(
                 | Modifier::EndScoreProvider { .. }
                 | Modifier::ReedSubstitution { .. }
                 | Modifier::WholeReedForWood
+                | Modifier::ExchangeRoomConstructionAndRenovation
                 | Modifier::FrameMaterialSubstitution { .. }
                 | Modifier::TemporaryGuest { .. }
                 | Modifier::ReturnPersonalResources
@@ -13218,6 +13224,12 @@ pub fn on_play_with_facts(
     check_round(round)?;
     if id == CardId::Mailman {
         return Ok(vec![Effect::PlaceMail { source: id }]);
+    }
+    if id == CardId::GlassesMaker {
+        return Ok(vec![Effect::Receive {
+            source: id,
+            goods: goods(&[(Good::Reed, 1), (Good::Food, 1)]),
+        }]);
     }
     if id == CardId::LadyInWaiting && round <= 4 {
         return Ok(vec![Effect::ReserveAdult {

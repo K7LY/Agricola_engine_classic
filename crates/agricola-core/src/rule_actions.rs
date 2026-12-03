@@ -24665,6 +24665,131 @@ mod tests {
     }
 
     #[test]
+    fn glasses_maker_swaps_main_building_actions_and_keeps_their_followups() {
+        use crate::farm::{FarmPlan, HouseMaterial};
+        let card = CardId::GlassesMaker;
+        let mut game = fixture(0, [vec![card], vec![], vec![], vec![], vec![]]);
+        let food = game.state.players[0].inventory[&Good::Food];
+        let reed = game.state.players[0].inventory[&Good::Reed];
+        apply(
+            &mut game,
+            Command::Place {
+                player: 0,
+                worker: 0,
+                space: "occupation".into(),
+            },
+        );
+        let play = Command::ChooseCard {
+            player: 0,
+            card,
+            cost: CostChoice::Resources,
+        };
+        until(&mut game, |game| game.legal_actions().contains(&play));
+        apply(&mut game, play);
+        finish_retention_take(&mut game);
+        assert_eq!(game.state.players[0].inventory[&Good::Food], food + 1);
+        assert_eq!(game.state.players[0].inventory[&Good::Reed], reed + 1);
+        game.state.current_player = Some(0);
+        let open = |game: &mut Game, space: &str| {
+            apply(
+                game,
+                Command::Place {
+                    player: 0,
+                    worker: 1,
+                    space: space.into(),
+                },
+            );
+            until(game, |game| {
+                game.state
+                    .pending
+                    .as_ref()
+                    .is_some_and(|pending| pending.stage == Stage::ActionChoice)
+            });
+        };
+
+        let mut extension = game.clone();
+        extension.state.players[0].inventory =
+            goods(&[(Good::Clay, 2), (Good::Reed, 1), (Good::Wood, 2)]);
+        open(&mut extension, "build_rooms_or_stables");
+        let renovate = extension
+            .legal_actions()
+            .into_iter()
+            .find(|command| {
+                matches!(
+                    command,
+                    Command::ChooseFarm {
+                        plan: FarmPlan::Renovate { .. },
+                        ..
+                    }
+                )
+            })
+            .unwrap();
+        apply(&mut extension, renovate);
+        until(&mut extension, |game| {
+            game.state
+                .pending
+                .as_ref()
+                .is_some_and(|pending| pending.stage == Stage::ActionChoice)
+        });
+        assert_eq!(
+            extension.state.players[0].farm.material(),
+            HouseMaterial::Clay
+        );
+        let builds: Vec<_> = extension
+            .legal_actions()
+            .into_iter()
+            .filter(|command| {
+                matches!(
+                    command,
+                    Command::ChooseFarm {
+                        plan: FarmPlan::Build { .. },
+                        ..
+                    }
+                )
+            })
+            .collect();
+        assert!(builds.iter().all(|command| matches!(command,
+            Command::ChooseFarm { plan: FarmPlan::Build { rooms, stables }, .. }
+            if rooms.is_empty() && !stables.is_empty()
+        )));
+        apply(&mut extension, builds[0].clone());
+        finish_retention_take(&mut extension);
+        assert!(!extension.state.players[0].farm.stables().is_empty());
+
+        game.state.round = 5;
+        game.state.players[0].inventory =
+            goods(&[(Good::Wood, 7), (Good::Reed, 2), (Good::Stone, 2)]);
+        crate::set_current_round_space_for_test(&mut game, "renovate_then_improvement");
+        open(&mut game, "renovate_then_improvement");
+        let room = game
+            .legal_actions()
+            .into_iter()
+            .find(|command| {
+                matches!(command,
+                    Command::ChooseFarm { plan: FarmPlan::Build { rooms, stables }, .. }
+                    if rooms.len() == 1 && stables.is_empty()
+                )
+            })
+            .unwrap();
+        apply(&mut game, room);
+        until(&mut game, |game| {
+            game.state
+                .pending
+                .as_ref()
+                .is_some_and(|pending| pending.stage == Stage::ActionChoice)
+        });
+        assert_eq!(game.state.players[0].farm.room_count(), 3);
+        assert_eq!(game.state.players[0].farm.material(), HouseMaterial::Wood);
+        assert!(game.legal_actions().iter().any(|command| matches!(
+            command,
+            Command::ChooseCard {
+                card: CardId::Joinery,
+                ..
+            }
+        )));
+    }
+
+    #[test]
     fn ice_skate_sharpener_pays_after_full_harvest_and_uses_a_space_without_a_person() {
         let card = CardId::IceSkateSharpener;
         let mut game = fixture(0, [vec![card], vec![], vec![], vec![], vec![]]);
