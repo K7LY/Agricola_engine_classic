@@ -5487,6 +5487,49 @@ mod tests {
     }
 
     #[test]
+    fn wa_bowler_hat_collects_personal_food_before_fishing_and_refills_at_return_home() {
+        let card = CardId::BowlerHat;
+        let mut game = fixture();
+        game.state.card_table =
+            CardTable::new([vec![card], vec![], vec![], vec![], vec![]]).unwrap();
+        direct_play(&mut game, 0, card, CostChoice::Resources);
+        game.state.current_player = Some(1);
+        game.state.players[1].inventory.remove(&Good::Food);
+        let fish = Command::Place {
+            player: 1,
+            worker: 0,
+            space: "fishing".into(),
+        };
+        assert!(!game.legal_actions().contains(&fish));
+        assert!(game.apply("bowler-hat-unfunded", fish.clone()).is_err());
+        game.state.players[1].inventory.insert(Good::Food, 1);
+        apply(&mut game, fish);
+        run_until(&mut game, |game| {
+            game.state.players[0].inventory.get(&Good::Food) == Some(&1)
+        });
+        assert_eq!(game.state.players[1].inventory.get(&Good::Food), None);
+        let pile = |game: &Game| {
+            game.state
+                .spaces
+                .iter()
+                .find(|space| space.id == "fishing")
+                .unwrap()
+                .accumulation
+                .get(&Good::Food)
+                .copied()
+                .unwrap_or(0)
+        };
+        assert_eq!(pile(&game), 1);
+        run_until(&mut game, |game| game.state.pending.is_none());
+        assert_eq!(game.state.players[1].inventory.get(&Good::Food), Some(&1));
+        assert_eq!(pile(&game), 0);
+        game.state.phase = Phase::WorkPhaseComplete;
+        game.state.current_player = None;
+        run_until(&mut game, |game| pile(game) == 2);
+        assert_eq!(game.state.phase, Phase::ReturnHome);
+    }
+
+    #[test]
     fn wa_steam_engine_offers_baking_only_after_a_last_persons_accumulation_action() {
         let card = CardId::SteamEngine;
         let mut game = fixture();

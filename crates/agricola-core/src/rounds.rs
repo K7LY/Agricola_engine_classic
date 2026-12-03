@@ -2407,6 +2407,58 @@ impl Game {
                             ))
             })
     }
+    fn queue_bowler_hat_refill(
+        &mut self,
+        queue: &mut VecDeque<LifecycleStep>,
+        home: &OperationRef,
+    ) -> Result<(), RuleError> {
+        if !self.state.card_table.has_been_played(CardId::BowlerHat) {
+            return Ok(());
+        }
+        let fishing_actions: BTreeSet<_> = self
+            .state
+            .trace
+            .iter()
+            .skip(self.state.round_context.work_trace_start)
+            .filter(|entry| entry.space == "fishing" && entry.stage == Stage::ActionUseAfter)
+            .filter_map(|entry| entry.operation.as_ref().map(|operation| operation.event_id))
+            .collect();
+        let visits = self
+            .state
+            .lifecycle_trace
+            .iter()
+            .rev()
+            .take_while(|event| event.round == self.state.round)
+            .filter(|event| {
+                event.boundary.is_none()
+                    && event
+                        .operation
+                        .parent_event_id
+                        .is_some_and(|id| fishing_actions.contains(&id))
+                    && matches!((&event.subject, &event.result),
+                    (Some(LifecycleSubject::ActionSpaceFee { fee }),
+                     Some(LifecycleResult::PlayerTransfer { recipient, goods }))
+                     if fee.space == "fishing" && fee.source.card == CardId::BowlerHat
+                        && fee.source.owner == *recipient && fee.goods == *goods)
+            })
+            .count();
+        if visits > 0 {
+            let operation = self.operation("action-space-goods-place", Some(home.event_id))?;
+            Self::queue_operation(
+                queue,
+                Phase::ReturnHome,
+                self.state.round,
+                &operation,
+                None,
+                LifecycleEffect::PlaceGoodsOnActionSpace {
+                    goods: goods(&[(Good::Food, 2 * visits as u32)]),
+                    space: "fishing".into(),
+                },
+            );
+        }
+        Ok(())
+    }
+
     fn plan_round_finish(&mut self) -> Result<(), RuleError> {
         let r = self.state.round;
         let round = OperationRef {
@@ -2458,6 +2510,7 @@ impl Game {
             }
         }
         self.queue_mail_coach_receipts(&mut queue, r)?;
+        self.queue_bowler_hat_refill(&mut queue, &home)?;
         Self::queue_boundary(&mut queue, Phase::ReturnHome, r, &home, Boundary::End);
         if is_harvest_round(r) {
             let harvest = self.operation("harvest", Some(round.event_id))?;

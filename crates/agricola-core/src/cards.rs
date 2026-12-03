@@ -3667,6 +3667,7 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
         CardId::AnimalHolder => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::BeerTable => (CardKind::MinorImprovement, goods(&[(Wood, 2)]), 0, 0),
         CardId::BeerParlor => (CardKind::MinorImprovement, goods(&[(Clay, 2)]), 0, 0),
+        CardId::BowlerHat => (CardKind::MinorImprovement, goods(&[(Reed, 1)]), 0, 0),
         CardId::SteamEngine => (CardKind::MinorImprovement, goods(&[(Wood, 2)]), 0, 1),
         CardId::ComicShop => (
             CardKind::MinorImprovement,
@@ -9519,6 +9520,10 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
             };
             d.abilities.push(a);
         }
+        CardId::BowlerHat => d.modifiers.push(Modifier::ActionSpaceFoodFee {
+            space: "fishing",
+            amount: 1,
+        }),
         CardId::SteamEngine => {
             let mut a = ability(Target::ActionUse, Selector::Owner, vec![]);
             a.condition = Condition::OwnerLastPersonPlacement;
