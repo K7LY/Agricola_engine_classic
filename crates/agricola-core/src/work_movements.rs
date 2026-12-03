@@ -163,6 +163,9 @@ impl Game {
         let current_work = &self.state.trace[trace_start..];
         let mut claims = Vec::new();
         for player in 0..self.state.players.len() {
+            if self.crown_prince_work_finished(player).is_some() {
+                continue;
+            }
             for &source in &self
                 .state
                 .card_table
@@ -847,6 +850,9 @@ impl Game {
 
     pub(crate) fn move_family_body(&mut self, pending: &mut Pending) -> Result<(), RuleError> {
         self.validate_early_round_permission(pending)?;
+        if let PendingCompletion::CrownPrinceAction { source, .. } = pending.completion {
+            return self.move_crown_prince_body(pending, source);
+        }
         if let PendingCompletion::MovedAction { source, .. } = pending.completion {
             return self.fly_family_body(pending, source);
         }

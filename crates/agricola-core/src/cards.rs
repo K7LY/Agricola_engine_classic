@@ -1034,6 +1034,7 @@ pub enum AbilityEffect {
     CollectDistinctGoods,
     MoveAfterFamilyGrowth,
     MoveToTravelingPlayers,
+    CrownPrinceActions,
     UseSpaceAfterHarvest {
         cost: Inventory,
     },
@@ -3576,7 +3577,8 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
         | CardId::Matchmaker
         | CardId::ChoirBoy
         | CardId::PotatoEater
-        | CardId::DancerAndSpy => (CardKind::Occupation, Inventory::new(), 0, 0),
+        | CardId::DancerAndSpy
+        | CardId::CrownPrince => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::ClearCutting => (CardKind::MinorImprovement, goods(&[(Wood, 1)]), 1, 0),
         CardId::DebrisDealer => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::HillFarmer
@@ -7580,6 +7582,13 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
             movement.execution = Execution::Optional;
             movement.effect = AbilityEffect::MoveAfterFamilyGrowth;
             d.abilities.push(movement);
+        }
+        CardId::CrownPrince => {
+            let mut sequence = ability(Target::WorkPhase, Selector::Owner, vec![]);
+            sequence.trigger.boundary = Boundary::Start;
+            sequence.execution = Execution::Optional;
+            sequence.effect = AbilityEffect::CrownPrinceActions;
+            d.abilities.push(sequence);
         }
         CardId::DancerAndSpy => {
             for selector in [
@@ -12735,6 +12744,9 @@ pub enum Effect {
     MoveToTravelingPlayers {
         source: CardId,
     },
+    CrownPrinceActions {
+        source: CardId,
+    },
     UseSpaceAfterHarvest {
         source: CardId,
         cost: Inventory,
@@ -17101,6 +17113,7 @@ pub fn trigger_effect(
         AbilityEffect::ChooseMoochPeer => Effect::ChooseMoochPeer { source: id },
         AbilityEffect::MoveAfterFamilyGrowth => Effect::MoveAfterFamilyGrowth { source: id },
         AbilityEffect::MoveToTravelingPlayers => Effect::MoveToTravelingPlayers { source: id },
+        AbilityEffect::CrownPrinceActions => Effect::CrownPrinceActions { source: id },
         AbilityEffect::UseSpaceAfterHarvest { cost } => {
             Effect::UseSpaceAfterHarvest { source: id, cost }
         }

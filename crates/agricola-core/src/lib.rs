@@ -2,7 +2,7 @@
 //!
 //! This is deliberately not a complete Agricola engine. Unsupported action
 //! branches remain visible and reject execution. The trace exposes extension
-//! points. Ten majors and 668 handcards execute through explicit effects;
+//! points. Ten majors and 669 handcards execute through explicit effects;
 //! the remaining physical cards are dealt but reject unsupported play.
 
 use serde::{Deserialize, Serialize};
@@ -44,6 +44,7 @@ mod opportunist;
 mod personal_returns;
 pub use personal_returns::PersonalReturnDomain;
 mod played_worker_returns;
+pub use crown_prince::CrownPrinceChoice;
 pub use played_worker_returns::FamilyAbsence;
 pub use work_movements::TravelingPlayersMovement;
 mod random_occupation;
@@ -79,6 +80,7 @@ pub mod card_table;
 mod card_worker_placements;
 pub mod cards;
 pub mod crop_fields;
+mod crown_prince;
 pub mod deferred_conversions;
 mod early_work_turns;
 mod earned_points;
@@ -1535,6 +1537,11 @@ enum PendingCompletion {
         frame_id: u64,
         key: BoundaryKey,
     },
+    CrownPrinceAction {
+        frame_id: u64,
+        key: BoundaryKey,
+        source: occupation_sources::RuleSource,
+    },
     ImmediateCardEffect {
         optional: bool,
     },
@@ -1552,6 +1559,7 @@ impl PendingCompletion {
                 | Self::MovedAction { .. }
                 | Self::WorkerlessAction { .. }
                 | Self::AdditionalTimingPlacement { .. }
+                | Self::CrownPrinceAction { .. }
         )
     }
 }
@@ -2954,6 +2962,7 @@ impl Game {
                 if !matches!(
                     completion,
                     PendingCompletion::AdditionalTimingPlacement { .. }
+                        | PendingCompletion::CrownPrinceAction { .. }
                 ) {
                     self.begin_attempt(player);
                 }
@@ -3384,7 +3393,13 @@ impl Game {
                     | PendingCompletion::RepeatedAction { frame_id, key }
                     | PendingCompletion::MovedAction { frame_id, key, .. }
                     | PendingCompletion::WorkerlessAction { frame_id, key }
-                    | PendingCompletion::AdditionalTimingPlacement { frame_id, key } => {
+                    | PendingCompletion::AdditionalTimingPlacement { frame_id, key }
+                    | PendingCompletion::CrownPrinceAction { frame_id, key, .. } => {
+                        if let PendingCompletion::CrownPrinceAction { source, .. } =
+                            pending.completion
+                        {
+                            self.complete_crown_prince_action(&pending, source)?;
+                        }
                         if matches!(
                             pending.completion,
                             PendingCompletion::AdditionalTimingPlacement { .. }

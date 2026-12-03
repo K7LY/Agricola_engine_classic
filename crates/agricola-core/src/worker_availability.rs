@@ -359,6 +359,15 @@ impl Game {
                 space: space.clone(),
             });
         }
+        if let Some(source) = self.crown_prince_work_finished(player) {
+            return Ok(WorkerAvailability::CardRestricted {
+                source: WorkerRestrictionSource {
+                    card: source.card(),
+                    owner: source.physical().owner,
+                    activation_event_id: source.activation_event_id(),
+                },
+            });
+        }
         if let Some(source) = self.person_on_card(player, worker) {
             return Ok(WorkerAvailability::PlacedOnCard { source });
         }

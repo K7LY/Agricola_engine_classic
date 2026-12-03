@@ -60,6 +60,9 @@ pub enum EffectOption {
     MoveToTravelingPlayers {
         choice: crate::work_movements::TravelingPlayersMovement,
     },
+    CrownPrinceAction {
+        choice: CrownPrinceChoice,
+    },
     UseSpaceAfterHarvest {
         space: String,
     },
@@ -194,6 +197,9 @@ pub enum TimingEffect {
     },
     MoveToTravelingPlayers {
         choices: Vec<crate::work_movements::TravelingPlayersMovement>,
+    },
+    CrownPrinceActions {
+        choices: Vec<CrownPrinceChoice>,
     },
     UseSpaceAfterHarvest {
         spaces: Vec<String>,
@@ -5190,6 +5196,9 @@ impl Game {
                             .flying_housewife_destinations(source, operation_event_id)
                             .is_empty()
                     }),
+                    Effect::CrownPrinceActions { .. } => {
+                        source.is_some_and(|source| !self.crown_prince_choices(source).is_empty())
+                    }
                     Effect::MoveToTravelingPlayers { .. } => source.is_some_and(|source| {
                         self.traveling_players_movement_origins(source, operation_event_id)
                             .next()
@@ -6647,6 +6656,16 @@ impl Game {
                             ),
                         }
                     }
+                    Effect::CrownPrinceActions { .. } => {
+                        let binding = frame
+                            .bindings
+                            .iter()
+                            .find(|binding| binding.key == candidate.key)
+                            .expect("Crown Prince activation");
+                        TimingEffect::CrownPrinceActions {
+                            choices: self.crown_prince_choices(binding.source),
+                        }
+                    }
                     Effect::MoveToTravelingPlayers { .. } => {
                         let binding = frame
                             .bindings
@@ -7044,8 +7063,10 @@ impl Game {
                     key: candidate.key,
                     source_card,
                     source_activation_event_id,
-                    execution: if source_card == CardId::Thresher
-                        && self.thresher_purchase_required(&frame.context, candidate.owner)
+                    execution: if (source_card == CardId::Thresher
+                        && self.thresher_purchase_required(&frame.context, candidate.owner))
+                        || (source_card == CardId::CrownPrince
+                            && self.crown_prince_continues(candidate.owner, frame.id))
                     {
                         Execution::Mandatory
                     } else {
@@ -8576,6 +8597,45 @@ impl Game {
         Ok(())
     }
 
+    fn choose_crown_prince_action(
+        &mut self,
+        player: usize,
+        key: BoundaryKey,
+        choice: &CrownPrinceChoice,
+    ) -> Result<(), RuleError> {
+        let frame = self
+            .active_timing_frame()
+            .expect("Crown Prince timing frame");
+        let source = frame
+            .bindings
+            .iter()
+            .find(|binding| binding.key == key)
+            .ok_or_else(|| invalid("Crown Prince source is unavailable"))?
+            .source;
+        let frame_id = frame.id;
+        if !self.crown_prince_choices(source).contains(choice) {
+            return Err(RuleError::NoLegalAction(choice.space.clone()));
+        }
+        let live = self.live_timing_keys(frame);
+        let applicable = self.applicable_timing_keys(frame)?;
+        self.close_foreign_timing_checkpoint(player);
+        if self.state.round_context.crown_prince.is_none() {
+            self.begin_attempt(player);
+        }
+        self.state.lifecycle.pop_front();
+        let frame = self
+            .state
+            .timing_frames
+            .last_mut()
+            .expect("Crown Prince frame");
+        frame
+            .window
+            .choose(key, &live, |candidate| applicable.contains(&candidate.key))
+            .map_err(invalid)?;
+        frame.suspended_lifecycle = std::mem::take(&mut self.state.lifecycle);
+        self.begin_crown_prince_action(source, frame_id, key, choice)
+    }
+
     fn choose_traveling_players_movement(
         &mut self,
         player: usize,
@@ -8859,6 +8919,12 @@ impl Game {
                 return Err(invalid("select a destination for the family member"));
             };
             return self.choose_flying_housewife_destination(player, key, space);
+        }
+        if matches!(effect, Effect::CrownPrinceActions { .. }) {
+            let Some(EffectOption::CrownPrinceAction { choice }) = option else {
+                return Err(invalid("select a Crown Prince action"));
+            };
+            return self.choose_crown_prince_action(player, key, choice);
         }
         if matches!(effect, Effect::MoveToTravelingPlayers { .. }) {
             let Some(EffectOption::MoveToTravelingPlayers { choice }) = option else {
@@ -11674,6 +11740,11 @@ impl Game {
         {
             return Err(invalid("the grain purchase is needed for this action"));
         }
+        if self.crown_prince_continues(player, frame.id) {
+            return Err(invalid(
+                "Crown Prince must continue using available round spaces",
+            ));
+        }
         let live = self.live_timing_keys(frame);
         let applicable = self.applicable_timing_keys(frame)?;
         let declined = self.pending_reservations_for_current_timing_owner();
@@ -11721,6 +11792,12 @@ impl Game {
             .find(|binding| binding.key == key)
             .map(Binding::card);
         let remaining = match card {
+            Some(CardId::CrownPrince) => self
+                .state
+                .round_context
+                .crown_prince
+                .as_ref()
+                .is_some_and(|tour| !tour.finished),
             Some(CardId::Miner) => matches!(
                 self.timing_effect(frame, key)?,
                 Some(Effect::ClaimMinerStone { .. })
@@ -11885,6 +11962,15 @@ impl Game {
                             player: timing.player,
                             key: choice.key,
                             option: EffectOption::MoveAfterFamilyGrowth { space },
+                        }
+                    }));
+                }
+                TimingEffect::CrownPrinceActions { choices } => {
+                    actions.extend(choices.iter().cloned().map(|selected| {
+                        Command::ChooseEffectOption {
+                            player: timing.player,
+                            key: choice.key,
+                            option: EffectOption::CrownPrinceAction { choice: selected },
                         }
                     }));
                 }

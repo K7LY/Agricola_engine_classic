@@ -871,6 +871,8 @@ pub(crate) struct RoundContext {
     harvest_holding: BTreeMap<usize, Inventory>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub(crate) potato_feeding_food: BTreeMap<usize, u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) crown_prince: Option<crate::crown_prince::CrownPrinceTour>,
     pub(crate) harvest_id: Option<u64>,
     harvest_skips: Vec<HarvestSkipFact>,
 }
@@ -3116,6 +3118,7 @@ impl Game {
             work_movements: Default::default(),
             harvest_holding: BTreeMap::new(),
             potato_feeding_food: BTreeMap::new(),
+            crown_prince: None,
             terminal_animal_receipts: BTreeMap::new(),
             harvest_id: None,
             harvest_skips: Vec::new(),
@@ -10856,6 +10859,140 @@ mod tests {
         assert_eq!(game.feeding_required(0), 8);
         game.state.players[1].workers = vec![Some("forest".into()); 4];
         assert_eq!(game.feeding_required(1), 6);
+    }
+
+    #[test]
+    fn crown_prince_uses_four_scheduled_spaces_and_leaves_the_family_on_the_last() {
+        let mut game = harvest_card_fixture(CardId::CrownPrince);
+        game.state.round = 13;
+        for player in &mut game.state.players {
+            player.workers.fill(None);
+        }
+        let stone_round = game
+            .round_order
+            .iter()
+            .position(|space| space == "stone_2")
+            .unwrap();
+        game.round_order.swap(10, stone_round);
+        for id in &game.round_order[..13] {
+            if !game.state.spaces.iter().any(|space| space.id == *id) {
+                game.state.spaces.push(round_space(id));
+            }
+        }
+        let quarry = game
+            .state
+            .spaces
+            .iter_mut()
+            .find(|space| space.id == "stone_2")
+            .unwrap();
+        quarry.accumulation = goods(&[(Good::Stone, 1)]);
+        game.state.players[0].farm = game.state.players[0]
+            .farm
+            .plan(FarmPlan::Renovate {
+                route: farm::RenovationRoute::default(),
+            })
+            .unwrap()
+            .0;
+        game.state.players[0].inventory = goods(&[(Good::Reed, 1)]);
+        game.plan_next_round().unwrap();
+        run_until(&mut game, "crown-work-start", |g| {
+            g.timing_observation().is_some()
+        });
+        let window = game.timing_observation().unwrap();
+        assert_eq!(
+            (window.round, window.player, window.boundary),
+            (14, 0, Boundary::Start)
+        );
+        assert_eq!(window.operation.target, "work-phase");
+        let key = window.choices[0].key;
+        let action = |space: &str| Command::ChooseEffectOption {
+            player: 0,
+            key,
+            option: EffectOption::CrownPrinceAction {
+                choice: CrownPrinceChoice {
+                    worker: 0,
+                    space: space.to_owned(),
+                },
+            },
+        };
+        let finish = Command::FinishTiming { player: 0 };
+        assert!(game.legal_actions().contains(&finish));
+        assert!(
+            !game
+                .legal_actions()
+                .contains(&action("renovate_then_fences"))
+        );
+
+        for space in [
+            "family_growth_without_room",
+            "stone_2",
+            "plow_and_sow",
+            "renovate_then_fences",
+        ] {
+            let command = action(space);
+            assert!(game.legal_actions().contains(&command), "{space}");
+            game.apply(&format!("crown-{space}"), command).unwrap();
+            for step in 0..80 {
+                if game.state.pending.is_none()
+                    && (game.timing_observation().is_some() || game.state.lifecycle.is_empty())
+                {
+                    break;
+                }
+                let legal = game.legal_actions();
+                let command = legal
+                    .iter()
+                    .find(|command| {
+                        matches!(
+                            command,
+                            Command::ChooseFarm {
+                                plan: FarmPlan::Plow { .. } | FarmPlan::Renovate { .. },
+                                ..
+                            }
+                        )
+                    })
+                    .cloned()
+                    .unwrap_or_else(|| game.recommend().unwrap_or(Command::Advance));
+                game.apply(&format!("crown-{space}-{step}"), command)
+                    .unwrap();
+            }
+            assert!(game.state.pending.is_none());
+            assert!(!game.legal_actions().contains(&finish));
+        }
+        assert_eq!(
+            game.state.players[0].farm.material(),
+            farm::HouseMaterial::Stone
+        );
+        assert!(!game.state.players[0].farm.fields().is_empty());
+        assert_eq!(
+            game.state.players[0].workers,
+            [
+                Some("renovate_then_fences".into()),
+                None,
+                Some("renovate_then_fences".into()),
+            ]
+        );
+        for space in ["family_growth_without_room", "stone_2", "plow_and_sow"] {
+            assert!(game.space_occupants(space).is_empty());
+        }
+        let actions: Vec<_> = game
+            .state
+            .trace
+            .iter()
+            .filter(|entry| entry.actor == 0 && entry.stage == Stage::ActionUseAfter)
+            .collect();
+        assert_eq!(actions.len(), 4);
+        assert!(
+            actions
+                .iter()
+                .all(|entry| entry.work_turn == actions[0].work_turn)
+        );
+        assert!(!game.has_work_turn_opportunity(0));
+        assert_eq!(game.state.current_player, Some(1));
+        assert!(
+            game.legal_actions()
+                .iter()
+                .any(|command| matches!(command, Command::Place { player: 1, .. }))
+        );
     }
 
     #[test]
