@@ -4239,6 +4239,15 @@ impl Game {
                 } = completion
                 {
                     self.finish_phase_guest_action(source.user(), guest_index, frame_id, key)?;
+                } else if let PendingCompletion::AdditionalTimingPlacement { frame_id, key } =
+                    completion
+                {
+                    self.state.card_table.expire_occupation_lease(
+                        crate::occupation_sources::LeaseExpiry::WorkTurnEnd {
+                            event_id: step.event.operation.event_id,
+                        },
+                    );
+                    self.resume_granted_timing_effect(frame_id, key)?;
                 } else {
                     self.retire_speculoos_card_guest(source.user(), step.event.operation.event_id);
                     self.finish_lifecycle_work_turn(&step, source.user(), completion)?;

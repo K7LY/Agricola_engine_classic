@@ -207,6 +207,7 @@ mod rules_revision;
 mod schoolhouse;
 mod sow_domain;
 pub use schoolhouse::SchoolReplacement;
+pub mod additional_persons;
 mod cut_willows;
 mod setup;
 pub mod stored_goods;

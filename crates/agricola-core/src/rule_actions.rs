@@ -2,6 +2,7 @@
 //! then resume the same window. Scheduled receipts share round.start ordering.
 use super::*;
 use crate::abilities::{BoundaryKey, BoundaryWindow, Candidate, Execution};
+use crate::additional_persons::AdditionalPersonPlacement;
 use crate::card_table::{ReservationBatch, ReservationStatus};
 use crate::cards::{Effect, Target, TriggerContext};
 use crate::rounds::LifecycleEffect;
@@ -98,6 +99,9 @@ pub enum EffectOption {
     },
     ElderAction {
         action: ElderAction,
+    },
+    AdditionalPersonPlacement {
+        placement: AdditionalPersonPlacement,
     },
     ArchiveHandCard {
         position: usize,
@@ -284,6 +288,9 @@ pub enum TimingEffect {
     },
     ElderAction {
         actions: Vec<ElderAction>,
+    },
+    AdditionalPersonPlacements {
+        choices: Vec<AdditionalPersonPlacement>,
     },
     ClaimMinerStone {
         spaces: Vec<String>,
@@ -5581,6 +5588,11 @@ impl Game {
         {
             return Ok(None);
         }
+        if card == CardId::SchoolDropout
+            && self.school_dropout_placements(owner, context).is_empty()
+        {
+            return Ok(None);
+        }
         if card == CardId::TrappistBeer
             && (self.state.round_context.harvest_id != Some(context.operation.event_id)
                 || self.harvest_phases_skipped(owner, context.operation.event_id))
@@ -8000,6 +8012,9 @@ impl Game {
                     Effect::ReceiveForPlayer { player, goods, .. } => {
                         TimingEffect::ReceiveForPlayer { player, goods }
                     }
+                    Effect::AdditionalPersonPlacement => TimingEffect::AdditionalPersonPlacements {
+                        choices: self.school_dropout_placements(candidate.owner, &frame.context),
+                    },
                     Effect::ElderAction => TimingEffect::ElderAction {
                         actions: self.elder_actions(candidate.owner),
                     },
@@ -8356,6 +8371,7 @@ impl Game {
                         TimingEffect::ChooseGrantAction { .. }
                             | TimingEffect::ArchiveHandCard { .. }
                             | TimingEffect::ExchangeMinorForOccupation { .. }
+                            | TimingEffect::AdditionalPersonPlacements { .. }
                             | TimingEffect::VillageSchoolDiscount { .. }
                     )
                     && !(matches!(
@@ -10064,6 +10080,100 @@ impl Game {
         }
     }
 
+    fn school_dropout_placements(
+        &self,
+        player: usize,
+        context: &TimingContext,
+    ) -> Vec<AdditionalPersonPlacement> {
+        if self.state.phase != Phase::Work || context.actor != Some(player) {
+            return vec![];
+        }
+        let genuine_turn = match (context.target(), context.boundary) {
+            (Some(Target::ActionUse), Boundary::End) => {
+                self.state.pending.as_ref().is_some_and(|pending| {
+                    pending.player == player
+                        && pending.action_event_id == context.operation.event_id
+                        && (pending.action_use.placement.is_some()
+                            || pending.action_use.movement.is_some())
+                })
+            }
+            (Some(Target::WorkerPlace), Boundary::After) => {
+                self.state.lifecycle_trace.iter().rev().any(|event| {
+                    event.operation.event_id == context.operation.event_id
+                        && matches!(
+                            event.result,
+                            Some(LifecycleResult::CardWorkerPlacement { .. })
+                        )
+                })
+            }
+            _ => false,
+        };
+        if !genuine_turn {
+            return vec![];
+        }
+        self.school_dropout_newborns(player)
+            .into_iter()
+            .flat_map(|worker| self.additional_person_placements(player, Some(worker)))
+            .collect()
+    }
+
+    fn choose_additional_person_placement(
+        &mut self,
+        player: usize,
+        key: BoundaryKey,
+        placement: &AdditionalPersonPlacement,
+    ) -> Result<(), RuleError> {
+        let frame = self
+            .active_timing_frame()
+            .ok_or(RuleError::DecisionRequired)?;
+        if !self
+            .school_dropout_placements(player, &frame.context)
+            .contains(placement)
+        {
+            return Err(invalid("additional person or destination is unavailable"));
+        }
+        let live = self.live_timing_keys(frame);
+        let applicable = self.applicable_timing_keys(frame)?;
+        let (_, frame_id) = self.accept_phase_action_effect(player, key, &live, &applicable)?;
+        let completion = PendingCompletion::AdditionalTimingPlacement { frame_id, key };
+        let worker = placement.worker;
+        if let WorkerRef::Family { index } = worker {
+            self.release_newborn_for_placement(player, index);
+        }
+        self.state.current_player = Some(player);
+        self.state
+            .timing_frames
+            .last_mut()
+            .expect("additional placement timing")
+            .suspended_lifecycle = std::mem::take(&mut self.state.lifecycle);
+        let original = self.state.pending.take();
+        match &placement.destination {
+            PhaseGuestDestination::ActionSpace { space } => {
+                let board = self
+                    .state
+                    .spaces
+                    .iter()
+                    .find(|board| board.id == *space)
+                    .expect("qualified board destination")
+                    .clone();
+                let permission = self.placement_permission(player, worker, space)?;
+                let fee = self.action_space_fee(player, space)?;
+                self.begin_person_action(player, worker, board, permission, fee, completion)?;
+                self.state
+                    .pending
+                    .as_mut()
+                    .expect("additional person action")
+                    .suspended_pending = original.map(Box::new);
+            }
+            PhaseGuestDestination::Card { card } => {
+                self.begin_card_person_turn(player, worker, *card, completion)?;
+                self.state.pending = original;
+            }
+        }
+        self.refresh_lifecycle_state();
+        Ok(())
+    }
+
     pub(crate) fn elder_actions(&self, player: usize) -> Vec<ElderAction> {
         let Some(source) = self.stored_good_source(player, CardId::Elder) else {
             return vec![];
@@ -10873,6 +10983,12 @@ impl Game {
                 cause,
             )?;
             return Ok(());
+        }
+        if matches!(effect, Effect::AdditionalPersonPlacement) {
+            let Some(EffectOption::AdditionalPersonPlacement { placement }) = option else {
+                return Err(invalid("select an additional person and destination"));
+            };
+            return self.choose_additional_person_placement(player, key, placement);
         }
         if matches!(effect, Effect::ElderAction) {
             let Some(EffectOption::ElderAction { action }) = option else {
@@ -14815,6 +14931,15 @@ impl Game {
                             });
                         }
                     }
+                }
+                TimingEffect::AdditionalPersonPlacements { choices } => {
+                    actions.extend(choices.iter().cloned().map(|placement| {
+                        Command::ChooseEffectOption {
+                            player: timing.player,
+                            key: choice.key,
+                            option: EffectOption::AdditionalPersonPlacement { placement },
+                        }
+                    }));
                 }
                 TimingEffect::ElderAction { actions: options } => {
                     actions.extend(options.iter().map(|&action| Command::ChooseEffectOption {
@@ -29177,6 +29302,89 @@ mod tests {
                 (4, ReservationStatus::Cancelled),
             ]
         );
+    }
+
+    #[test]
+    fn fl_school_dropout_requires_no_later_round_space_and_matures_the_placed_newborn() {
+        let card = CardId::SchoolDropout;
+        let mut game = fixture(0, [vec![card], vec![], vec![], vec![], vec![]]);
+        activate(&mut game, 0, card);
+        let growth = "family_growth_without_room";
+        game.state.round = game.scheduled_space_round(growth).unwrap();
+        crate::set_current_round_space_for_test(&mut game, growth);
+        begin_retention_take(&mut game, growth);
+        finish_retention_take(&mut game);
+        assert!(game.state.players[0].newborns.contains(&2));
+        assert!(game.school_dropout_newborns(0).is_empty());
+
+        let mut used_round_space = game.clone();
+        used_round_space.state.current_player = Some(0);
+        crate::set_current_round_space_for_test(&mut used_round_space, "vegetable");
+        apply(
+            &mut used_round_space,
+            Command::Place {
+                player: 0,
+                worker: 1,
+                space: "vegetable".into(),
+            },
+        );
+        finish_retention_take(&mut used_round_space);
+        assert!(used_round_space.state.players[0].newborns.contains(&2));
+        assert!(used_round_space.school_dropout_newborns(0).is_empty());
+
+        game.state.current_player = Some(0);
+        apply(
+            &mut game,
+            Command::Place {
+                player: 0,
+                worker: 1,
+                space: "forest".into(),
+            },
+        );
+        until(&mut game, |game| {
+            game.state
+                .pending
+                .as_ref()
+                .is_some_and(|pending| pending.stage == Stage::ActionUseEnd)
+        });
+        let pending = game.state.pending.as_ref().unwrap();
+        let context = TimingContext::from_work(&pending.trace(), game.state.round, None).unwrap();
+        assert_eq!(game.school_dropout_newborns(0), BTreeSet::from([2]));
+        assert!(!game.school_dropout_placements(0, &context).is_empty());
+        assert!(
+            game.bound_card_effect(
+                card,
+                0,
+                0,
+                game.state.card_table.rule_source(0, card),
+                &context,
+                false
+            )
+            .unwrap()
+            .is_some()
+        );
+        let key = extra_card_play_offer(&mut game, card);
+        let child = Command::ChooseEffectOption {
+            player: 0,
+            key,
+            option: EffectOption::AdditionalPersonPlacement {
+                placement: AdditionalPersonPlacement {
+                    worker: WorkerRef::Family { index: 2 },
+                    destination: PhaseGuestDestination::ActionSpace {
+                        space: "day_laborer".into(),
+                    },
+                },
+            },
+        };
+        assert!(game.legal_actions().contains(&child));
+        apply(&mut game, child);
+        finish_retention_take(&mut game);
+        assert!(!game.state.players[0].newborns.contains(&2));
+        assert_eq!(
+            game.state.players[0].workers[2].as_deref(),
+            Some("day_laborer")
+        );
+        assert_eq!(game.state.players[0].inventory[&Good::Food], 22);
     }
 
     #[test]

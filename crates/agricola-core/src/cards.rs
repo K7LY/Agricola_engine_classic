@@ -1173,6 +1173,7 @@ pub enum AbilityEffect {
     DepositPineForest,
     AccountantTrade,
     ElderAction,
+    AdditionalPersonPlacement,
     DepositSupplyToCardStock {
         good: Good,
         amount: std::num::NonZeroU32,
@@ -3946,7 +3947,8 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
         | CardId::Elder
         | CardId::VegetableSeller
         | CardId::Cosmographer
-        | CardId::FarmLawyer => (CardKind::Occupation, Inventory::new(), 0, 0),
+        | CardId::FarmLawyer
+        | CardId::SchoolDropout => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::FlemishPatriot => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::TrappistBeer => (CardKind::MinorImprovement, Inventory::new(), 0, 0),
         CardId::GoldWeigher => (CardKind::Occupation, Inventory::new(), 0, 0),
@@ -7754,6 +7756,19 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
             let mut reward = ability(Target::ActionUse, Selector::Owner, vec![]);
             reward.effect = AbilityEffect::ExtraAccumulationOnPlacement { ordinal: 2 };
             d.abilities.push(reward);
+        }
+        CardId::SchoolDropout => {
+            for (target, boundary) in [
+                (Target::ActionUse, Boundary::End),
+                (Target::WorkerPlace, Boundary::After),
+            ] {
+                let mut extra = ability(target, Selector::Owner, vec![]);
+                extra.trigger.boundary = boundary;
+                extra.execution = Execution::Optional;
+                extra.limit = Limit::OncePerRound;
+                extra.effect = AbilityEffect::AdditionalPersonPlacement;
+                d.abilities.push(extra);
+            }
         }
         CardId::Cosmographer => {
             for good in [Reed, Stone] {
@@ -14557,6 +14572,7 @@ pub enum Effect {
         options: Vec<GoodsExchange>,
     },
     ElderAction,
+    AdditionalPersonPlacement,
     DepositSupplyToCardStock {
         source: CardId,
         good: Good,
@@ -18637,6 +18653,7 @@ pub fn trigger_effect(
         }
         AbilityEffect::DepositPineForest => Effect::DepositPineForest { source: id },
         AbilityEffect::ElderAction => Effect::ElderAction,
+        AbilityEffect::AdditionalPersonPlacement => Effect::AdditionalPersonPlacement,
         AbilityEffect::AccountantTrade => {
             let options = accountant_offers(ctx.card_facts.finite_stock_remaining);
             if options.is_empty() {
