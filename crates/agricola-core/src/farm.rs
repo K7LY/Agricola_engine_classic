@@ -1333,6 +1333,24 @@ impl Farm {
             })
             .collect()
     }
+    pub(crate) fn largest_adjacent_stable_group(&self) -> u32 {
+        let mut remaining = self.stables();
+        let mut largest = 0;
+        while let Some(first) = remaining.pop_first() {
+            let mut group = 1;
+            let mut visit = vec![first];
+            while let Some(cell) = visit.pop() {
+                for neighbor in cell.neighbors() {
+                    if remaining.remove(&neighbor) {
+                        group += 1;
+                        visit.push(neighbor);
+                    }
+                }
+            }
+            largest = largest.max(group);
+        }
+        largest
+    }
     pub fn shared_wall_source(&self) -> Option<crate::occupation_sources::RuleSource> {
         self.0.shared_wall_source
     }

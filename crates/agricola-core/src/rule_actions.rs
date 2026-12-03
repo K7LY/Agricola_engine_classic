@@ -28909,6 +28909,63 @@ mod tests {
     }
 
     #[test]
+    fn bi_systems_theorist_rewards_each_build_once_and_scores_the_largest_connected_group() {
+        use crate::farm::{CellId, FarmPlan};
+
+        let card = CardId::SystemsTheorist;
+        let mut game = fixture(0, [vec![card], vec![], vec![], vec![], vec![]]);
+        activate(&mut game, 0, card);
+        game.state.players[0].inventory = goods(&[(Good::Wood, 8)]);
+        let cell = |x, y| CellId::new(x, y).unwrap();
+        for (worker, stables, points) in [
+            (0, vec![cell(2, 0), cell(3, 0), cell(4, 1)], 1),
+            (1, vec![cell(4, 0)], 3),
+        ] {
+            game.state.current_player = Some(0);
+            if worker > 0 {
+                game.state.players[0].workers[0] = None;
+                game.state.round += 1;
+            }
+            apply(
+                &mut game,
+                Command::Place {
+                    player: 0,
+                    worker,
+                    space: "build_rooms_or_stables".into(),
+                },
+            );
+            until(&mut game, |game| {
+                game.state
+                    .pending
+                    .as_ref()
+                    .is_some_and(|pending| pending.stage == Stage::ActionChoice)
+            });
+            apply(
+                &mut game,
+                Command::ChooseFarm {
+                    player: 0,
+                    plan: FarmPlan::Build {
+                        rooms: vec![],
+                        stables,
+                    },
+                    room_costs: vec![],
+                    renovation_cost: None,
+                    wood_substitution: None,
+                    wood_carver: None,
+                    decline_hedge_keeper: false,
+                    construction_payment: None,
+                },
+            );
+            finish_retention_take(&mut game);
+            assert_eq!(
+                game.state.players[0].inventory[&Good::Food],
+                worker as u32 + 1
+            );
+            assert_eq!(game.calculate_outcome().scores[0].cards, points);
+        }
+    }
+
+    #[test]
     fn bi_chief_editor_scores_two_then_one_for_using_fishing_with_a_person() {
         let card = CardId::ChiefEditor;
         let mut game = fixture(0, [vec![card], vec![], vec![], vec![], vec![]]);

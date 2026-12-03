@@ -1860,6 +1860,7 @@ pub enum EndScoreRule {
     SheepAndBoarPairsWithAllAnimals,
     RoomMarkers,
     Skybridges,
+    LargestAdjacentStableGroup,
     OwnedCardBonus {
         any_of: &'static [CardId],
         points: u32,
@@ -3829,6 +3830,7 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
         CardId::Survivalist => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::ChiefEditor => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::ProtestSinger => (CardKind::Occupation, Inventory::new(), 0, 0),
+        CardId::SystemsTheorist => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::SchlachterChurch => (
             CardKind::MinorImprovement,
             goods(&[(Wood, 1), (Clay, 1), (Stone, 1)]),
@@ -11467,6 +11469,14 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
         CardId::ProtestSinger => d.modifiers.push(Modifier::FarmCellAnimalPen {
             rule: FarmCellAnimalPenRule::UnusedOneAnimalNoBreeding,
         }),
+        CardId::SystemsTheorist => {
+            let mut reward = ability(Target::StableBuild, Selector::Owner, vec![gain(Food, 1)]);
+            reward.condition = Condition::ActualStablesBuiltAtLeast { amount: 1 };
+            d.abilities.push(reward);
+            d.modifiers.push(Modifier::EndScore {
+                rule: EndScoreRule::LargestAdjacentStableGroup,
+            });
+        }
         CardId::Alm => {
             d.modifiers.push(Modifier::CardAnimalPen {
                 rule: CardAnimalPenRule::SingleSpecies {
@@ -14081,6 +14091,9 @@ fn end_score_points(
         }
         EndScoreRule::StableCountThresholds { thresholds } => {
             threshold_points(owner.farm.stables().len() as u32, thresholds)
+        }
+        EndScoreRule::LargestAdjacentStableGroup => {
+            owner.farm.largest_adjacent_stable_group().saturating_sub(1)
         }
         EndScoreRule::MostOfEveryAnimal {
             points_by_player_count,
