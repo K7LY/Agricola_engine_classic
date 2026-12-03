@@ -5576,6 +5576,13 @@ impl Game {
             | cards::AbilityEffect::PayThenReceive { cost, .. } => {
                 self.can_discount_ability_payment(owner, context.action_cause, cost)
             }
+            cards::AbilityEffect::PayForPointsWithGoods { costs, .. }
+                if card == CardId::RavensbergerSpinningMill =>
+            {
+                costs.iter().any(|cost| {
+                    self.can_discount_ability_payment(owner, context.action_cause, cost)
+                })
+            }
             _ => false,
         });
         let mut farm = self.card_farm_facts(owner);
@@ -5973,6 +5980,11 @@ impl Game {
                                 &goods(&[(Good::Food, trade.food)]),
                             )
                     }
+                    Effect::PayForPointsWithGoods {
+                        source: CardId::RavensbergerSpinningMill,
+                        ..
+                    } => activation
+                        .is_some_and(|event_id| self.spinning_mill_has_unclaimed_bonus(event_id)),
                     Effect::StorehouseStock { operation, .. } => {
                         let triggered = match operation {
                             cards::StorehouseOperation::Replenish => {
@@ -11795,22 +11807,40 @@ impl Game {
                 None,
             ),
             (
-                Effect::PayForPointsWithGoods { costs, points, .. },
+                Effect::PayForPointsWithGoods {
+                    source,
+                    costs,
+                    points,
+                },
                 Some(EffectOption::PayThenReceive {
                     cost,
                     goods: output,
                 }),
-            ) if output.is_empty() && costs.contains(cost) => (
-                vec![],
-                None,
-                None,
-                Some(TimingChildEffect::Convert {
-                    bonus_points: points,
-                    input: cost.clone(),
-                    output: Inventory::new(),
-                }),
-                None,
-            ),
+            ) if output.is_empty() && costs.contains(cost) => {
+                if source == CardId::RavensbergerSpinningMill {
+                    (
+                        vec![],
+                        Some(cost.clone()),
+                        None,
+                        Some(TimingChildEffect::AwardPoints {
+                            bonus_points: points,
+                        }),
+                        None,
+                    )
+                } else {
+                    (
+                        vec![],
+                        None,
+                        None,
+                        Some(TimingChildEffect::Convert {
+                            bonus_points: points,
+                            input: cost.clone(),
+                            output: Inventory::new(),
+                        }),
+                        None,
+                    )
+                }
+            }
             (Effect::PayForTwins { .. }, None) => {
                 (vec![], Some(goods(&[(Good::Food, 3)])), None, None, None)
             }
@@ -28804,6 +28834,70 @@ mod tests {
                 }
                 _ => unreachable!("Carriage Trip placement"),
             }
+        }
+    }
+
+    #[test]
+    fn bi_spinning_mill_awards_only_accepted_offers_with_distinct_materials() {
+        let card = CardId::RavensbergerSpinningMill;
+        let mut game = fixture(0, [vec![card], vec![], vec![], vec![], vec![]]);
+        let actor = &mut game.state.players[0];
+        actor.inventory.insert(Good::Sheep, 1);
+        actor.housing.push(farm::AnimalPlacement {
+            animal: farm::Animal::Sheep,
+            count: 1,
+            pen: farm::AnimalPen::House {},
+        });
+        let food = actor.inventory[&Good::Food];
+        let wood = actor.inventory[&Good::Wood];
+        let clay = actor.inventory[&Good::Clay];
+        apply(
+            &mut game,
+            Command::Place {
+                player: 0,
+                worker: 0,
+                space: "starting_player".into(),
+            },
+        );
+        extra_card_play_select(&mut game, card);
+        for (player, accept) in [(1, true), (2, false), (3, true), (4, false)] {
+            extra_card_play_until(&mut game, |game| {
+                game.immediate_card_choice_observation().is_some()
+            });
+            let offer = game.immediate_card_choice_observation().unwrap();
+            assert_eq!((offer.player, offer.source_card), (player, card));
+            apply(
+                &mut game,
+                Command::ChooseImmediateCardEffect {
+                    player,
+                    source_card: card,
+                    option: ImmediateCardOption::AcceptSpinningMillFood { accept },
+                },
+            );
+        }
+        let pay = |game: &Game, material| {
+            game.legal_actions().into_iter().find(|command| matches!(
+            command,
+            Command::ChooseEffectOption { player: 0, option: EffectOption::PayThenReceive { cost, goods: output }, .. }
+                if cost == &goods(&[(material, 1)]) && output.is_empty()
+        ))
+        };
+        extra_card_play_until(&mut game, |game| pay(game, Good::Wood).is_some());
+        let wood_payment = pay(&game, Good::Wood).unwrap();
+        apply(&mut game, wood_payment);
+        extra_card_play_until(&mut game, |game| pay(game, Good::Clay).is_some());
+        assert!(pay(&game, Good::Wood).is_none());
+        let clay_payment = pay(&game, Good::Clay).unwrap();
+        apply(&mut game, clay_payment);
+        finish_retention_take(&mut game);
+        assert_eq!(game.calculate_outcome().scores[0].cards, 2);
+        assert_eq!(game.state.players[0].inventory[&Good::Wood], wood - 1);
+        assert_eq!(game.state.players[0].inventory[&Good::Clay], clay - 1);
+        for player in 1..PLAYER_COUNT {
+            assert_eq!(
+                game.state.players[player].inventory[&Good::Food],
+                food + if player % 2 == 1 { 2 } else { 0 }
+            );
         }
     }
 

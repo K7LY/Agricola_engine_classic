@@ -702,7 +702,8 @@ impl Game {
                 | ImmediateCardOption::ScheduleGoods { .. }
                 | ImmediateCardOption::HarvestCropRotatorField { .. }
                 | ImmediateCardOption::PlaceMail { .. }
-                | ImmediateCardOption::RetireFamily { .. } => true,
+                | ImmediateCardOption::RetireFamily { .. }
+                | ImmediateCardOption::AcceptSpinningMillFood { .. } => true,
                 ImmediateCardOption::ReserveStableDeliveries { rounds } => {
                     available_stables.is_some_and(|pieces| rounds.len() <= pieces)
                 }
@@ -861,6 +862,15 @@ impl Game {
         let parent_event_id = marker.event.operation.parent_event_id;
         self.state.lifecycle_trace.push(marker.event);
         match option {
+            ImmediateCardOption::AcceptSpinningMillFood { accept } => {
+                self.resolve_spinning_mill_food(
+                    player,
+                    source_card,
+                    activation_event_id,
+                    action_cause,
+                    accept,
+                )?;
+            }
             ImmediateCardOption::PlaceMail { good, space } => {
                 let source = self
                     .state
@@ -2999,6 +3009,7 @@ impl Game {
                                 self.state.lifecycle.push_front(step);
                             }
                         }
+                        cards::Effect::OfferSpinningMillFood => self.offer_spinning_mill_food(pending),
                         cards::Effect::DrawSpielwieseOccupations => {
                             self.queue_spielwiese_draw(pending)?;
                         }

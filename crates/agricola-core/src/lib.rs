@@ -2,7 +2,7 @@
 //!
 //! This is deliberately not a complete Agricola engine. Unsupported action
 //! branches remain visible and reject execution. The trace exposes extension
-//! points. Ten majors and 789 handcards execute through explicit effects;
+//! points. Ten majors and 790 handcards execute through explicit effects;
 //! the remaining physical cards are dealt but reject unsupported play.
 
 use serde::{Deserialize, Serialize};
@@ -266,6 +266,7 @@ pub enum ImmediateCardOption {
     ReserveStableDeliveries { rounds: Vec<u8> },
     HarvestCropRotatorField { source: CropStackRef },
     RetireFamily { worker: usize },
+    AcceptSpinningMillFood { accept: bool },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
@@ -4972,6 +4973,7 @@ mod bielefeld_cards;
 mod cz_individual_feeding_tests;
 mod home_zoo;
 mod spielwiese;
+mod spinning_mill;
 
 #[cfg(test)]
 mod cz_venus_tests;

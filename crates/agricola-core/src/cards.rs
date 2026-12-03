@@ -3775,6 +3775,7 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
         CardId::BakingPowder => (CardKind::MinorImprovement, Inventory::new(), 0, 0),
         CardId::Spielwiese => (CardKind::MinorImprovement, goods(&[(Food, 1)]), 0, 0),
         CardId::Conspiracy => (CardKind::MinorImprovement, Inventory::new(), 0, 0),
+        CardId::RavensbergerSpinningMill => (CardKind::MinorImprovement, Inventory::new(), 0, 0),
         CardId::HomeZoo => (
             CardKind::MinorImprovement,
             goods(&[(Wood, 1), (Clay, 1)]),
@@ -11328,6 +11329,21 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
         CardId::LoversTryst => d.prerequisite = Prerequisite::Occupations { minimum: 2 },
         CardId::BielefeldCards => d.prerequisite = Prerequisite::NoOccupations,
         CardId::Spielwiese => d.prerequisite = Prerequisite::AtMostOccupations { maximum: 1 },
+        CardId::RavensbergerSpinningMill => {
+            d.prerequisite = Prerequisite::InventoryGood {
+                good: Sheep,
+                minimum: 1,
+            };
+            for good in [Wood, Clay, Reed, Stone] {
+                let mut reward = ability(Target::CardPlay, Selector::OwnerSourcePlay, vec![]);
+                reward.execution = Execution::Optional;
+                reward.effect = AbilityEffect::PayForPointsWithGoods {
+                    costs: vec![goods(&[(good, 1)])],
+                    points: 1,
+                };
+                d.abilities.push(reward);
+            }
+        }
         CardId::Conspiracy => {
             d.prerequisite = Prerequisite::OwnedBielefeldCard;
             let mut food = ability(
@@ -14603,6 +14619,7 @@ pub enum Effect {
     RemovePlayingFamily,
     DrawGovernorOccupations,
     DrawSpielwieseOccupations,
+    OfferSpinningMillFood,
     DrawFieldMessengerCell,
     ReturnPriceMarker {
         source: CardId,
@@ -15187,6 +15204,9 @@ pub fn on_play_with_facts(
     }
     if id == CardId::Spielwiese {
         return Ok(vec![Effect::DrawSpielwieseOccupations]);
+    }
+    if id == CardId::RavensbergerSpinningMill {
+        return Ok(vec![Effect::OfferSpinningMillFood]);
     }
     if id == CardId::Hero {
         return Ok(vec![Effect::Receive {
@@ -18988,7 +19008,10 @@ pub fn trigger_effect(
         AbilityEffect::PayForPointsWithGoods { costs, points } => {
             let costs = costs
                 .into_iter()
-                .filter(|cost| affordable(ctx.owner_inventory, cost).is_ok())
+                .filter(|cost| {
+                    affordable(ctx.owner_inventory, cost).is_ok()
+                        || ctx.card_facts.village_school_funds_ability
+                })
                 .collect::<Vec<_>>();
             if costs.is_empty() {
                 return Ok(None);
