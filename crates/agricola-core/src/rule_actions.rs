@@ -5727,6 +5727,35 @@ impl Game {
             .map(|index| index + 1)
     }
 
+    fn round_construction_wood_paid(&self, player: usize) -> u32 {
+        self.state.trace[self.state.round_context.round_trace_start..]
+            .iter()
+            .filter(|event| event.actor == player)
+            .filter_map(|event| match event.stage {
+                Stage::CardBody => {
+                    let fact = event.card.as_ref()?;
+                    (fact.result.is_some()
+                        && cards::metadata(fact.card).kind != cards::CardKind::Occupation)
+                        .then(|| fact.payment.get(&Good::Wood))
+                        .flatten()
+                        .copied()
+                }
+                Stage::FarmAfter => {
+                    let fact = event.farm.as_ref()?;
+                    (fact.result.is_some()
+                        && matches!(
+                            fact.plan,
+                            farm::FarmPlan::Build { .. } | farm::FarmPlan::Fence { .. }
+                        ))
+                    .then(|| fact.cost.get(&Good::Wood))
+                    .flatten()
+                    .copied()
+                }
+                _ => None,
+            })
+            .fold(0, u32::saturating_add)
+    }
+
     fn round_building_receipts(&self, player: usize) -> BTreeSet<Good> {
         let mut materials = BTreeSet::new();
         let mut credit = |stock: &Inventory| {
@@ -6102,6 +6131,11 @@ impl Game {
                     owner_occupation_play_ordinal: (card == CardId::ImmigrantsSon)
                         .then(|| self.occupation_play_ordinal(owner, context.operation.event_id))
                         .flatten(),
+                    owner_construction_wood_paid: if card == CardId::WoodGatherers {
+                        self.round_construction_wood_paid(owner)
+                    } else {
+                        0
+                    },
                     only_round_building_material: if card == CardId::ManualLabourer {
                         let materials = self.round_building_receipts(owner);
                         (materials.len() == 1).then(|| *materials.first().expect("one received material"))
@@ -9173,6 +9207,7 @@ impl Game {
                                             .flatten(),
                                         largest_action_space_goods: vec![],
                                         only_round_building_material: None,
+                                        owner_construction_wood_paid: 0,
                                         owner_occupation_play_ordinal: (binding.card() == CardId::ImmigrantsSon)
                                             .then(|| self.occupation_play_ordinal(binding.owner(), frame.context.operation.event_id))
                                             .flatten(),
@@ -30620,6 +30655,84 @@ mod tests {
             !last_minor
                 .card_choices_for_card_at(0, "starting_player", broom)
                 .is_empty()
+        );
+    }
+
+    #[test]
+    fn fr_wood_gatherers_combines_improvement_and_stable_payments_before_it_was_played() {
+        use crate::farm::{CellId, FarmPlan};
+
+        let card = CardId::WoodGatherers;
+        let cart = CardId::Cart;
+        let mut game = fixture(0, [vec![card, cart], vec![], vec![], vec![], vec![]]);
+        let initial = game.state.players[0].inventory[&Good::Wood];
+        apply(
+            &mut game,
+            Command::Place {
+                player: 0,
+                worker: 0,
+                space: "starting_player".into(),
+            },
+        );
+        extra_card_play_select(&mut game, cart);
+        finish_retention_take(&mut game);
+        let mut below_threshold = game.clone();
+
+        game.state.current_player = Some(0);
+        apply(
+            &mut game,
+            Command::Place {
+                player: 0,
+                worker: 1,
+                space: "build_rooms_or_stables".into(),
+            },
+        );
+        until(&mut game, |game| {
+            game.state
+                .pending
+                .as_ref()
+                .is_some_and(|pending| pending.stage == Stage::ActionChoice)
+        });
+        apply(
+            &mut game,
+            Command::ChooseFarm {
+                player: 0,
+                plan: FarmPlan::Build {
+                    rooms: Vec::new(),
+                    stables: vec![CellId::new(2, 0).unwrap()],
+                },
+                room_costs: Vec::new(),
+                wood_substitution: None,
+                wood_carver: None,
+                decline_hedge_keeper: false,
+                renovation_cost: None,
+                construction_payment: None,
+            },
+        );
+        finish_retention_take(&mut game);
+        assert_eq!(game.state.players[0].inventory[&Good::Wood], initial - 5);
+        for state in [&mut game, &mut below_threshold] {
+            activate(state, 0, card);
+            state.state.phase = Phase::RoundEnd;
+            let op = state.operation("round", None).unwrap();
+            let event = LifecycleStep::new(
+                Phase::RoundEnd,
+                state.state.round,
+                &op,
+                Some(Boundary::End),
+                None,
+                LifecycleEffect::None,
+            )
+            .event;
+            state
+                .enter_timing(TimingContext::from_lifecycle(&event).unwrap())
+                .unwrap();
+            finish_retention_take(state);
+        }
+        assert_eq!(game.state.players[0].inventory[&Good::Wood], initial - 3);
+        assert_eq!(
+            below_threshold.state.players[0].inventory[&Good::Wood],
+            initial - 3
         );
     }
 

@@ -583,6 +583,9 @@ pub enum Condition {
     OwnerOtherOccupationPlayOrdinal {
         ordinals: Vec<usize>,
     },
+    OwnerSpentConstructionWood {
+        minimum: u32,
+    },
     PlannedCardPrintedCostIncludes {
         good: Good,
     },
@@ -5106,7 +5109,8 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
         | CardId::ChildCareWorker
         | CardId::CattleDealer
         | CardId::DrawingGenius
-        | CardId::PearPeeler => (CardKind::Occupation, Inventory::new(), 0, 0),
+        | CardId::PearPeeler
+        | CardId::WoodGatherers => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::DoveHunter
         | CardId::HeadOfTheRevolution
         | CardId::ParquetSetter
@@ -6568,6 +6572,12 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
                 cost: Inventory::new(),
             },
         )),
+        CardId::WoodGatherers => {
+            let mut reward = ability(Target::Round, Selector::Owner, vec![gain(Wood, 2)]);
+            reward.trigger.boundary = Boundary::End;
+            reward.condition = Condition::OwnerSpentConstructionWood { minimum: 4 };
+            d.abilities.push(reward);
+        }
         CardId::DrawingGenius => d.abilities.push(granted_action_ability(
             Target::ActionUse,
             Boundary::After,
@@ -18283,6 +18293,7 @@ pub struct TriggerFacts<'a> {
     pub first_paid_resource_claim: Option<Good>,
     pub largest_action_space_goods: Vec<Good>,
     pub only_round_building_material: Option<Good>,
+    pub owner_construction_wood_paid: u32,
     /// Actual Food retained on cards whose stock is part of personal supply.
     pub owner_card_supply_food: u32,
     pub bountiful_harvest: Option<crate::bountiful_harvest::BountifulHarvestFacts>,
@@ -19610,6 +19621,11 @@ pub fn trigger_effect(
             return Ok(None);
         }
         Condition::RoundIn { rounds } if !rounds.contains(&ctx.round) => return Ok(None),
+        Condition::OwnerSpentConstructionWood { minimum }
+            if ctx.card_facts.owner_construction_wood_paid < *minimum =>
+        {
+            return Ok(None);
+        }
         Condition::OwnerOtherOccupationPlayOrdinal { ordinals }
             if ctx.played_card == Some(id)
                 || !ctx
@@ -19890,6 +19906,7 @@ pub fn trigger_effect(
         | Condition::RoundAtLeastAndSharedCardNotPlayed { .. }
         | Condition::RoundIn { .. }
         | Condition::OwnerOtherOccupationPlayOrdinal { .. }
+        | Condition::OwnerSpentConstructionWood { .. }
         | Condition::BorrowedRoundGrant { .. }
         | Condition::OwnerGoodExactly { .. }
         | Condition::CardStockCount { .. }
