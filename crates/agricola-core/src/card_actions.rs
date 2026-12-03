@@ -499,8 +499,7 @@ impl Game {
             farm.pig_wallow_possible = self.pig_wallow_fields(player).next().is_some();
         }
         if card == CardId::GardenWood {
-            farm.unused_house_neighbors =
-                self.state.players[player].farm.legal_room_cells().len() as u32;
+            farm.unused_house_neighbors = self.state.players[player].farm.unused_house_neighbors();
         }
         if card == CardId::BackDoor {
             farm.back_door_possible = !self.back_door_people(player).is_empty();
@@ -6241,6 +6240,12 @@ mod tests {
         let farm = &game.state.players[0].farm;
         let farm: farm::Farm = serde_json::from_value(serde_json::to_value(farm).unwrap()).unwrap();
         assert_eq!(farm.poppy_fields(), &[target].into_iter().collect());
+        assert_eq!(
+            game.card_farm_facts_for_play(0, CardId::GardenWood)
+                .unused_house_neighbors,
+            3
+        );
+        assert!(!farm.legal_room_cells().contains(&target));
         assert!(farm.unused_cells().contains(&target));
         assert_eq!(farm.unused_cells().len(), 13);
         let plow = farm::FarmPlan::Plow {
