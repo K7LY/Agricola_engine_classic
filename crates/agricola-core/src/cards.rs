@@ -533,6 +533,7 @@ pub enum Condition {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum FarmCountFact {
+    FamilyMembers,
     Rooms,
     StoneRooms,
     VegetableFields,
@@ -3630,6 +3631,7 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
         CardId::KitchenMaid => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::Plumber => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::FarmersDaughter => (CardKind::Occupation, Inventory::new(), 0, 0),
+        CardId::BasketmakersSon => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::WellInspector => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::ArdennesForest => (CardKind::MinorImprovement, Inventory::new(), 0, 0),
         CardId::GuestWorker => (CardKind::MinorImprovement, Inventory::new(), 0, 1),
@@ -8026,6 +8028,21 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
                 d.conversions.push(recipe(animal, rate, Target::Game, None));
             }
         }
+        CardId::BasketmakersSon => {
+            let mut reward = ability(
+                Target::GoodsConvert,
+                Selector::OwnerGoodToFoodConversionByCards {
+                    good: Reed,
+                    cards: vec![CardId::BasketmakersWorkshop],
+                },
+                vec![gain(Grain, 2)],
+            );
+            reward.condition = Condition::OwnerFarmCountAtLeast {
+                fact: FarmCountFact::FamilyMembers,
+                minimum: 3,
+            };
+            d.abilities.push(reward);
+        }
         CardId::Basketmaker | CardId::Potter | CardId::StoneCarver | CardId::Cabinetmaker => {
             let (input, rate) = match id {
                 CardId::Basketmaker => (Reed, 3),
@@ -10584,6 +10601,7 @@ impl FarmFacts {
 
     fn count(self, fact: FarmCountFact) -> u32 {
         match fact {
+            FarmCountFact::FamilyMembers => self.family_members,
             FarmCountFact::Rooms => self.rooms,
             FarmCountFact::StoneRooms => {
                 if self.house_material == HouseMaterial::Stone {

@@ -10716,6 +10716,47 @@ mod tests {
     }
 
     #[test]
+    fn nl_basketmakers_son_requires_three_family_members_and_the_actual_workshop() {
+        let mut game = fixture();
+        let son = CardId::BasketmakersSon;
+        let workshop = CardId::BasketmakersWorkshop;
+        game.state.card_table = CardTable::new([
+            vec![son, CardId::Basketmaker],
+            vec![],
+            vec![],
+            vec![],
+            vec![],
+        ])
+        .unwrap();
+        activate_from_hand(&mut game, son);
+        activate_from_hand(&mut game, CardId::Basketmaker);
+        setup_owned(&mut game, workshop);
+
+        for (family, equipment, grain) in [
+            (2, workshop, 0),
+            (3, CardId::Basketmaker, 0),
+            (3, workshop, 2),
+        ] {
+            let mut branch = game.clone();
+            branch.state.players[0].workers.resize(family, None);
+            enter_harvest(&mut branch, 4);
+            apply(
+                &mut branch,
+                Command::ConvertCard {
+                    player: 0,
+                    card: equipment,
+                    recipe_index: 0,
+                    units: 1,
+                },
+            );
+            run_until(&mut branch, |game| game.feeding_observation().is_some());
+            let inventory = &branch.state.players[0].inventory;
+            assert_eq!(inventory.get(&Good::Grain).copied().unwrap_or(0), grain);
+            assert_eq!(inventory[&Good::Food], 3);
+        }
+    }
+
+    #[test]
     fn harvest_conversion_limit_belongs_to_actual_harvest_id_and_is_restored_by_undo() {
         for card in [
             CardId::Joinery,
