@@ -465,11 +465,9 @@ impl Game {
             eligible_family_action: false,
             remaining_harvests_at_most_players: false,
             normal_growth_space_in_play: false,
-            vacant_family_rooms: player
-                .farm
-                .family_room_count()
-                .saturating_sub(player.room_occupant_count())
-                as u32,
+            vacant_family_rooms: (player.farm.family_room_count() as u32
+                + self.carpenter_family_rooms(player.id))
+            .saturating_sub(player.room_occupant_count() as u32),
             unused_cells: unused_cells.len() as u32,
             unused_house_neighbors: 0,
             vegetable_fields: player.farm.planted_field_count(farm::Crop::Vegetable),

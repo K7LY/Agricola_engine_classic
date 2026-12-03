@@ -1705,8 +1705,10 @@ impl crate::Game {
             .map_err(crate::RuleError::InvalidFarmPlan)?;
             Ok((outcome.farm.clone(), outcome.cost.clone(), Some(outcome)))
         } else {
+            let may_fence_room = matches!(plan, FarmPlan::Fence { .. })
+                && self.carpenter_available(player).is_some();
             let (mut farm, cost) = farm
-                .plan(plan.clone())
+                .plan_with_room_fencing(plan.clone(), may_fence_room)
                 .map_err(|e| crate::RuleError::InvalidFarmPlan(e.to_string()))?;
             if matches!(
                 grant.map(crate::cards::GrantedAction::base_action),

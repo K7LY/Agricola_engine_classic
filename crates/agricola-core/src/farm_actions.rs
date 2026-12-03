@@ -505,7 +505,7 @@ impl Game {
                     && Self::paddocks_interior_edges(&self.state.players[player].farm, edges)
             }
             (cards::GrantedAction::FenceNewStable { eligible_cells }, FarmPlan::Fence { .. }) => {
-                Self::free_single_pasture_base(
+                self.free_single_pasture_base(player,
                     &self.state.players[player].farm,
                     plan,
                     Some(eligible_cells),
@@ -517,7 +517,7 @@ impl Game {
                     .any(|candidate| matches!(candidate, FarmPlan::Fence { edges: required } if edges.len()==required.len() && required.iter().all(|e|edges.contains(e))))
             }
             (cards::GrantedAction::FenceSingleSpace, FarmPlan::Fence { .. }) => {
-                Self::free_single_pasture_base(&self.state.players[player].farm, plan, None)
+                self.free_single_pasture_base(player, &self.state.players[player].farm, plan, None)
                     .is_some()
             }
             (
@@ -688,7 +688,8 @@ impl Game {
             | cards::GrantedAction::FenceWithDiscount { .. }
             | cards::GrantedAction::FenceDelivery { .. }
             | cards::GrantedAction::FenceSingleSpace
-            | cards::GrantedAction::FenceNewStable { .. } => actor.farm.legal_fence_plans(
+            | cards::GrantedAction::FenceNewStable { .. } => self.player_fence_plans(
+                player,
                 self.fence_piece_budget(player, stock, Some(action), self.farm_work_turn()),
             ),
             _ => actor.farm.legal_single_plans(),
@@ -1900,6 +1901,32 @@ impl Game {
         }
     }
 
+    pub(crate) fn carpenter_available(
+        &self,
+        player: usize,
+    ) -> Option<crate::occupation_sources::RuleSource> {
+        self.state
+            .card_table
+            .rule_source(player, CardId::MasterCarpenter)
+            .filter(|source| !self.source_used_in_round(source.use_key()))
+    }
+
+    fn player_fence_plans(&self, player: usize, maximum: u32) -> Vec<FarmPlan> {
+        let farm = &self.state.players[player].farm;
+        if self.carpenter_available(player).is_some() {
+            farm.carpenter_fence_plans(maximum)
+        } else {
+            farm.legal_fence_plans(maximum)
+        }
+    }
+
+    pub(crate) fn has_player_fence_plan(&self, player: usize, maximum: u32) -> bool {
+        let farm = &self.state.players[player].farm;
+        (self.carpenter_available(player).is_some()
+            && farm.room_fence_plans(maximum).next().is_some())
+            || farm.has_legal_fence_plan(maximum)
+    }
+
     pub(crate) fn fence_piece_budget(
         &self,
         player: usize,
@@ -2077,6 +2104,8 @@ impl Game {
     /// Select a newly enclosed single cell from the immutable final geometry.
     /// Shared existing perimeter pieces need no new piece and no free allowance.
     fn free_single_pasture_base(
+        &self,
+        player: usize,
         farm: &Farm,
         plan: &FarmPlan,
         eligible: Option<&[crate::farm::CellId]>,
@@ -2084,7 +2113,9 @@ impl Game {
         let FarmPlan::Fence { edges } = plan else {
             return None;
         };
-        let (after, _) = farm.plan(plan.clone()).ok()?;
+        let (after, _) = farm
+            .plan_with_room_fencing(plan.clone(), self.carpenter_available(player).is_some())
+            .ok()?;
         after
             .pastures()
             .into_iter()
@@ -2179,11 +2210,12 @@ impl Game {
                 }
                 _ => None,
             });
-            Self::free_single_pasture_base(farm, plan, eligible).ok_or_else(|| {
-                RuleError::InvalidFarmPlan(
-                    "free pasture requires a newly enclosed eligible single space".into(),
-                )
-            })?
+            self.free_single_pasture_base(player, farm, plan, eligible)
+                .ok_or_else(|| {
+                    RuleError::InvalidFarmPlan(
+                        "free pasture requires a newly enclosed eligible single space".into(),
+                    )
+                })?
         } else if let Some(cards::GrantedAction::FenceWithDiscount {
             minimum,
             maximum,
@@ -2933,12 +2965,10 @@ impl Game {
             plans.extend(self.legal_sow_plans(player, &stock, None));
         }
         if matches!(space, "fences" | "renovate_then_fences") {
-            plans.extend(actor.farm.legal_fence_plans(self.fence_piece_budget(
+            plans.extend(self.player_fence_plans(
                 player,
-                &stock,
-                None,
-                self.farm_work_turn(),
-            )));
+                self.fence_piece_budget(player, &stock, None, self.farm_work_turn()),
+            ));
         }
         if let Some(action) = self
             .state
@@ -2978,12 +3008,15 @@ impl Game {
                 | cards::GrantedAction::FenceDelivery { .. }
                 | cards::GrantedAction::FenceSingleSpace
                 | cards::GrantedAction::FenceNewStable { .. } => {
-                    plans.extend(actor.farm.legal_fence_plans(self.fence_piece_budget(
+                    plans.extend(self.player_fence_plans(
                         player,
-                        &stock,
-                        Some(action),
-                        self.farm_work_turn(),
-                    )));
+                        self.fence_piece_budget(
+                            player,
+                            &stock,
+                            Some(action),
+                            self.farm_work_turn(),
+                        ),
+                    ));
                 }
                 _ => {}
             }
@@ -3806,6 +3839,14 @@ impl Game {
                         &fact.plan,
                         pending.granted_action.as_ref(),
                     )?;
+                    if after.fenced_room_count() > before.fenced_room_count() {
+                        let source = self.carpenter_available(pending.player).ok_or_else(|| {
+                            RuleError::InvalidFarmPlan(
+                                "room fencing requires an unused Master Carpenter".into(),
+                            )
+                        })?;
+                        self.record_source_use(source.use_key(), Some(pending.work_turn_event_id))?;
+                    }
                     if let Some(source) = altruist {
                         self.record_source_use(source.use_key(), Some(pending.work_turn_event_id))?;
                     }
@@ -5160,6 +5201,72 @@ mod tests {
         game.state.players[0].inventory.clear();
         assert!(!game.has_farm_action(0, "fences"));
         assert!(game.farm_choices(0, "fences").is_empty());
+    }
+
+    #[test]
+    fn pi_master_carpenter_encloses_one_room_and_a_real_pasture_with_seven_fences() {
+        let mut game = fixture("fences", goods(&[(Good::Wood, 7)]));
+        let carpenter = CardId::MasterCarpenter;
+        game.state.card_table =
+            CardTable::new([vec![carpenter], vec![], vec![], vec![], vec![]]).unwrap();
+        activate(&mut game, carpenter);
+        let room = CellId::new(0, 0).unwrap();
+        let neighbor = CellId::new(1, 0).unwrap();
+        let pasture = CellId::new(0, 1).unwrap();
+        let plan = |cells: &[CellId]| FarmPlan::Fence {
+            edges: cells
+                .iter()
+                .flat_map(|cell| cell.edges())
+                .collect::<std::collections::BTreeSet<_>>()
+                .into_iter()
+                .collect(),
+        };
+        assert!(
+            game.plan_farm_with_crops(
+                0,
+                &game.state.players[0].farm,
+                &plan(&[room, neighbor]),
+                None
+            )
+            .is_err()
+        );
+        start(&mut game, "fences");
+        let mixed = plan(&[room, pasture]);
+        let command = game
+            .legal_actions()
+            .into_iter()
+            .find(|command| matches!(command, Command::ChooseFarm {plan, ..} if *plan == mixed))
+            .expect("combined room and pasture");
+        game.apply("enclose-room-and-pasture", command).unwrap();
+        finish(&mut game);
+        let farm = &game.state.players[0].farm;
+        assert_eq!(farm.used_fence_pieces(), 7);
+        assert_eq!(farm.fenced_room_count(), 1);
+        assert_eq!(farm.pastures().len(), 1);
+        assert_eq!(farm.pastures()[0].cells, [pasture].into());
+        assert_eq!(farm.score(&Inventory::new()).pastures, 1);
+        assert_eq!(game.vacant_family_rooms(0), 1);
+        assert!(game.state.players[0].inventory.is_empty());
+        let next_room = FarmPlan::Fence {
+            edges: neighbor
+                .edges()
+                .into_iter()
+                .filter(|edge| !farm.fences().contains(edge))
+                .collect(),
+        };
+        assert!(
+            game.plan_farm_with_crops(0, farm, &next_room, None)
+                .is_err()
+        );
+        let mut next_game: Game =
+            serde_json::from_str(&serde_json::to_string(&game).unwrap()).unwrap();
+        next_game.state.round += 1;
+        let (after, cost, _) = next_game
+            .plan_farm_with_crops(0, farm, &next_room, None)
+            .unwrap();
+        assert_eq!(cost, goods(&[(Good::Wood, 3)]));
+        assert_eq!(after.fenced_room_count(), 2);
+        assert_eq!(after.pastures(), farm.pastures());
     }
 
     fn mini_pasture_grant() -> cards::GrantedAction {

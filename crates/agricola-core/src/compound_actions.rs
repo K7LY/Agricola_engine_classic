@@ -317,12 +317,10 @@ impl Game {
             || (matches!(space, "sow_and_bake" | "plow_and_sow")
                 && self.has_legal_sow_plan(player, &stock, None))
             || (space == "fences"
-                && actor.farm.has_legal_fence_plan(self.fence_piece_budget(
+                && self.has_player_fence_plan(
                     player,
-                    &stock,
-                    None,
-                    self.farm_work_turn(),
-                )))
+                    self.fence_piece_budget(player, &stock, None, self.farm_work_turn()),
+                ))
             || (space == "sow_and_bake" && !self.begin_bake_candidates(player).is_empty())
             || self
                 .next_visitor_projection(player, space)

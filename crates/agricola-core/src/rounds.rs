@@ -8127,7 +8127,21 @@ impl Game {
                 _ => None,
             })
             .sum();
-        actor.farm.family_room_count() as u32 + extra
+        actor.farm.family_room_count() as u32 + self.carpenter_family_rooms(player) + extra
+    }
+    pub(crate) fn carpenter_family_rooms(&self, player: usize) -> u32 {
+        let count = self.state.players[player].farm.fenced_room_count();
+        if count > 0
+            && self
+                .state
+                .card_table
+                .rule_source(player, CardId::MasterCarpenter)
+                .is_some()
+        {
+            count as u32
+        } else {
+            0
+        }
     }
     pub(crate) fn feeding_modifiers(&self, player: usize) -> Vec<cards::Modifier> {
         self.state

@@ -4174,6 +4174,7 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
         | CardId::PestExterminator
         | CardId::MarriageCounselor
         | CardId::WoundedVeteran => (CardKind::Occupation, Inventory::new(), 0, 0),
+        CardId::MasterCarpenter => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::MeetingPost => (CardKind::MinorImprovement, Inventory::new(), 0, 1),
         CardId::MarketSquare => (CardKind::MinorImprovement, goods(&[(Wood, 2)]), 0, 1),
         CardId::FishingPier => (CardKind::MinorImprovement, goods(&[(Wood, 2)]), 1, 1),
@@ -8746,7 +8747,8 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
             a.effect = AbilityEffect::GrowFromHousedOffspring;
             d.abilities.push(a);
         }
-        CardId::MeetingPost
+        CardId::MasterCarpenter
+        | CardId::MeetingPost
         | CardId::Professor
         | CardId::Geode
         | CardId::Spars
