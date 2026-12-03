@@ -1228,8 +1228,9 @@ pub enum AbilityEffect {
     BuyGoodsSequence {
         top_first: &'static [Good],
     },
-    TakeTopCardGood {
-        top_first: &'static [Good],
+    TakeOrderedCardGoods {
+        top_first: &'static [(Good, u32)],
+        after_depleted: Option<(Good, u32)>,
     },
     ChoosePayOrReceive {
         free_gains: Vec<Gain>,
@@ -4316,7 +4317,9 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
         CardId::FrescoPainter | CardId::FoundingFather | CardId::NeedleworkTeacher => {
             (CardKind::Occupation, Inventory::new(), 0, 0)
         }
-        CardId::MilitaryLeader => (CardKind::Occupation, Inventory::new(), 0, 0),
+        CardId::MilitaryLeader | CardId::Songwriter => {
+            (CardKind::Occupation, Inventory::new(), 0, 0)
+        }
         CardId::SixthSenseAcademy => (CardKind::MinorImprovement, goods(&[(Food, 2)]), 1, 0),
         CardId::Archway => (CardKind::MinorImprovement, goods(&[(Clay, 2)]), 0, 4),
         CardId::RiverPort => (CardKind::MinorImprovement, goods(&[(Food, 1)]), 0, 1),
@@ -5415,7 +5418,14 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
             d.abilities.push(a);
         }
         CardId::FoodConnoisseur => {
-            let top_first = &[Reed, Wood, Grain, Stone, Vegetable, Clay];
+            let top_first = &[
+                (Reed, 1),
+                (Wood, 1),
+                (Grain, 1),
+                (Stone, 1),
+                (Vegetable, 1),
+                (Clay, 1),
+            ];
             let mut reward = ability(
                 Target::GoodsReceive,
                 Selector::OwnerActionFoodReceipt {
@@ -5431,7 +5441,10 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
             reward.limit = Limit::TimesPerSource {
                 maximum: top_first.len() as u32,
             };
-            reward.effect = AbilityEffect::TakeTopCardGood { top_first };
+            reward.effect = AbilityEffect::TakeOrderedCardGoods {
+                top_first,
+                after_depleted: None,
+            };
             d.abilities.push(reward);
         }
         CardId::Grocer => {
@@ -7857,6 +7870,24 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
             );
             a.condition = Condition::OwnerUnusedPeopleAtHome { minimum: 2 };
             d.abilities.push(a);
+        }
+        CardId::Songwriter => {
+            for selector in [
+                Selector::OtherPlayerActionBranch {
+                    space: "p5_build_room_or_traveling_players",
+                    branch: ActionBranch::TravelingPlayers,
+                },
+                Selector::OtherPlayerActionSpace {
+                    space: "traveling_players",
+                },
+            ] {
+                let mut a = ability(Target::ActionUse, selector, vec![]);
+                a.effect = AbilityEffect::TakeOrderedCardGoods {
+                    top_first: &[(Food, 1), (Grain, 1), (Food, 2)],
+                    after_depleted: Some((Vegetable, 1)),
+                };
+                d.abilities.push(a);
+            }
         }
         CardId::Puppeteer => d.abilities.push(granted_action_ability(
             Target::ActionUse,
@@ -16940,13 +16971,20 @@ pub fn trigger_effect(
                 }
             }
         }
-        AbilityEffect::TakeTopCardGood { top_first } => {
-            let Some(&good) = top_first.get(ctx.card_facts.source_uses as usize) else {
+        AbilityEffect::TakeOrderedCardGoods {
+            top_first,
+            after_depleted,
+        } => {
+            let Some(bundle) = top_first
+                .get(ctx.card_facts.source_uses as usize)
+                .copied()
+                .or(after_depleted)
+            else {
                 return Ok(None);
             };
             Effect::Receive {
                 source: id,
-                goods: goods(&[(good, 1)]),
+                goods: goods(&[bundle]),
             }
         }
         AbilityEffect::BuyGoodsSequence { top_first } => {

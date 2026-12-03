@@ -2120,32 +2120,39 @@ impl Game {
                             selection: CardStockSelection::Any,
                         });
                     }
-                    let top_first =
-                        definition
-                            .abilities
-                            .iter()
-                            .find_map(|ability| match &ability.effect {
-                                cards::AbilityEffect::BuyGoodsSequence { top_first }
-                                | cards::AbilityEffect::ReceiveGoodsSequence { top_first }
-                                | cards::AbilityEffect::TakeTopCardGood { top_first } => {
-                                    Some(*top_first)
-                                }
-                                _ => None,
-                            })?;
                     let source = self
                         .state
                         .card_table
                         .rule_source(owner, card)
                         .expect("owned card activation");
+                    let used = self.source_uses(source.use_key()) as usize;
+                    let goods =
+                        definition
+                            .abilities
+                            .iter()
+                            .find_map(|ability| match &ability.effect {
+                                cards::AbilityEffect::BuyGoodsSequence { top_first }
+                                | cards::AbilityEffect::ReceiveGoodsSequence { top_first } => {
+                                    Some(top_first.iter().copied().skip(used).collect())
+                                }
+                                cards::AbilityEffect::TakeOrderedCardGoods {
+                                    top_first, ..
+                                } => Some(
+                                    top_first
+                                        .iter()
+                                        .skip(used)
+                                        .flat_map(|&(good, count)| {
+                                            std::iter::repeat_n(good, count as usize)
+                                        })
+                                        .collect(),
+                                ),
+                                _ => None,
+                            })?;
                     Some(CardStockObservation {
                         selection: CardStockSelection::TopFirst,
                         owner,
                         card,
-                        goods: top_first
-                            .iter()
-                            .copied()
-                            .skip(self.source_uses(source.use_key()) as usize)
-                            .collect(),
+                        goods,
                     })
                 })
             })
@@ -10471,14 +10478,20 @@ impl Game {
                     | cards::AbilityEffect::VillageSchoolDiscount
                     | cards::AbilityEffect::BuyPriceMarkerStock
             )
-            && matches!(
-                cards::card(binding.card()).map_err(invalid)?.abilities[usize::from(ability_index)]
-                    .limit,
-                cards::Limit::OncePerSource
-                    | cards::Limit::TimesPerSource { .. }
-                    | cards::Limit::OncePerWorkTurn
-                    | cards::Limit::OncePerRound
-            )
+            && {
+                let definition = cards::card(binding.card()).map_err(invalid)?;
+                let ability = &definition.abilities[usize::from(ability_index)];
+                matches!(
+                    ability.effect,
+                    cards::AbilityEffect::TakeOrderedCardGoods { .. }
+                ) || matches!(
+                    ability.limit,
+                    cards::Limit::OncePerSource
+                        | cards::Limit::TimesPerSource { .. }
+                        | cards::Limit::OncePerWorkTurn
+                        | cards::Limit::OncePerRound
+                )
+            }
         {
             self.record_source_use(binding.source.use_key(), work_turn_event_id)?;
         }
@@ -10683,11 +10696,14 @@ impl Game {
                 BoundaryKey::Ability { ability_index, .. }
                 | BoundaryKey::BorrowedAbility { ability_index, .. } => cards::card(binding.card())
                     .is_ok_and(|definition| {
-                        matches!(
-                            definition.abilities[usize::from(ability_index)].effect,
-                            cards::AbilityEffect::BuyCardStock { .. }
-                                | cards::AbilityEffect::TakeTopCardGood { .. }
-                        )
+                        match &definition.abilities[usize::from(ability_index)].effect {
+                            cards::AbilityEffect::BuyCardStock { .. } => true,
+                            cards::AbilityEffect::TakeOrderedCardGoods { top_first, .. } => {
+                                self.source_uses(binding.source.use_key()) as usize
+                                    <= top_first.len()
+                            }
+                            _ => false,
+                        }
                     }),
                 _ => false,
             };
@@ -21548,6 +21564,89 @@ mod tests {
         assert!(game.state.players[0].inventory.is_empty());
         assert_eq!(game.state.card_table.occupation_count(0).unwrap(), 0);
         assert!(game.state.card_table.hand(1).unwrap().contains(&card));
+    }
+
+    #[test]
+    fn songwriter_uses_three_card_stock_bundles_then_general_supply() {
+        let card = CardId::Songwriter;
+        let mut game = fixture(0, [vec![card], vec![], vec![], vec![], vec![]]);
+        activate(&mut game, 0, card);
+        let space = "p5_build_room_or_traveling_players";
+        let traveling = |game: &mut Game, player| {
+            game.state.current_player = Some(player);
+            game.state
+                .spaces
+                .iter_mut()
+                .find(|action| action.id == space)
+                .unwrap()
+                .accumulation
+                .insert(Good::Food, 1);
+            let actor = &mut game.state.players[player];
+            actor.workers[0] = None;
+            apply(
+                game,
+                Command::Place {
+                    player,
+                    worker: 0,
+                    space: space.into(),
+                },
+            );
+            until(game, |g| {
+                g.state.lifecycle.is_empty()
+                    && g.state
+                        .pending
+                        .as_ref()
+                        .is_some_and(|p| p.stage == Stage::ActionChoice)
+            });
+            apply(game, Command::ChooseTravelingPlayers { player });
+            for _ in 0..40 {
+                if game.state.pending.is_none() && game.state.lifecycle.is_empty() {
+                    break;
+                }
+                let command = game.recommend().expect("Traveling Players continuation");
+                apply(game, command);
+            }
+            assert!(game.state.pending.is_none());
+            game.state.players[player].workers[0] = None;
+        };
+        traveling(&mut game, 0);
+        for _ in 0..5 {
+            traveling(&mut game, 1);
+        }
+        let received: Vec<_> = game
+            .state
+            .lifecycle_trace
+            .iter()
+            .filter_map(|e| match (&e.result, e.boundary) {
+                (
+                    Some(LifecycleResult::AbilityReceipt {
+                        source,
+                        goods,
+                        from,
+                        ..
+                    }),
+                    None,
+                ) if source.card() == card => {
+                    Some((goods.clone(), matches!(from, GoodsSource::CardStock { .. })))
+                }
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            received,
+            [
+                (goods(&[(Good::Food, 1)]), true),
+                (goods(&[(Good::Grain, 1)]), true),
+                (goods(&[(Good::Food, 2)]), true),
+                (goods(&[(Good::Vegetable, 1)]), false),
+                (goods(&[(Good::Vegetable, 1)]), false),
+            ]
+        );
+        assert!(
+            game.card_stock_observations()
+                .iter()
+                .any(|stock| stock.card == card && stock.goods.is_empty())
+        );
     }
 
     #[test]
