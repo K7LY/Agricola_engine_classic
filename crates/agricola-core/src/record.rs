@@ -1335,7 +1335,10 @@ impl Game {
             OccupationFeeReference::Physical { source } => source.card,
             OccupationFeeReference::Borrowed { copied, .. } => copied.card,
         };
-        if !matches!(card, CardId::TeacherOfNations | CardId::Headmaster) {
+        if !matches!(
+            card,
+            CardId::TeacherOfNations | CardId::Headmaster | CardId::Investor
+        ) {
             return Err(invalid_record("unsupported occupation payment source"));
         }
         let mut sources = (0..PLAYER_COUNT)

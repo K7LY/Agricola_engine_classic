@@ -734,6 +734,12 @@ impl CardTable {
         check_player(player)?;
         Ok(&self.hands[player])
     }
+    pub(crate) fn archive_hand(&mut self, player: usize) -> Result<(), TableError> {
+        check_player(player)?;
+        self.discarded.append(&mut self.hands[player]);
+        Ok(())
+    }
+
     pub(crate) fn archive_hand_card(
         &mut self,
         player: usize,
@@ -845,6 +851,23 @@ impl CardTable {
         }
         Ok(())
     }
+    fn validate_investor_price_source(
+        &self,
+        player: usize,
+        choice: &CostChoice,
+    ) -> Result<(), TableError> {
+        if choice.uses_investor_price()
+            && !matches!(choice, CostChoice::Investor { source }
+                if self.physical_rule_source(player, CardId::Investor)
+                    .is_some_and(|physical| *source == crate::occupation_sources::RuleSource::Physical { source: physical }))
+        {
+            return Err(TableError::InvalidState(
+                "Investor price requires its active occupation",
+            ));
+        }
+        Ok(())
+    }
+
     pub(crate) fn validate_occupation_fee_discount(
         &self,
         choice: &CostChoice,
@@ -959,6 +982,7 @@ impl CardTable {
         } = conditions;
         self.validate_play_source(player, id)?;
         self.validate_occupation_fee_discount(&choice)?;
+        self.validate_investor_price_source(player, &choice)?;
         check_round(round)?;
         if matches!(
             cards::card(id)?.prerequisite,
@@ -1160,6 +1184,7 @@ impl CardTable {
         } = prepared;
         self.validate_play_source(player, id)?;
         self.validate_occupation_fee_discount(&cost_choice)?;
+        self.validate_investor_price_source(player, &cost_choice)?;
         check_round(round)?;
         if matches!(timing, CardPlayTiming::RoundStart { round_event_id: 0 }) {
             return Err(TableError::InvalidState(

@@ -1438,6 +1438,9 @@ pub enum GrantedAction {
     PlayMajorImprovement {
         major_food_cost: u32,
     },
+    InvestorMajors {
+        purchased: u8,
+    },
     OriginalImprovementSequence {
         opportunities: Vec<ImprovementOpportunity>,
         index: usize,
@@ -1547,6 +1550,7 @@ impl GrantedAction {
             | Self::PlayCard { .. }
             | Self::PlayImprovement { .. }
             | Self::PlayMajorImprovement { .. }
+            | Self::InvestorMajors { .. }
             | Self::OriginalImprovementSequence { .. }
             | Self::AdditionalImprovementSequence { .. } => "card_grant",
             _ => "farm_grant",
@@ -1576,6 +1580,10 @@ impl GrantedAction {
             Self::AfterPayingSupply { action, .. }
             | Self::AfterPayingTriggerActor { action, .. }
             | Self::AfterPayingSourceOwner { action, .. } => action.advance_improvement_sequence(),
+            Self::InvestorMajors { purchased } if *purchased == 0 => {
+                *purchased = 1;
+                true
+            }
             Self::OriginalImprovementSequence {
                 opportunities,
                 index,
@@ -4262,9 +4270,10 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
         CardId::ParquetSetter => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::OldMaster => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::Grafter => (CardKind::Occupation, Inventory::new(), 0, 0),
-        CardId::FieldMessenger | CardId::GovernorGeneral | CardId::GrandPensionary => {
-            (CardKind::Occupation, Inventory::new(), 0, 0)
-        }
+        CardId::FieldMessenger
+        | CardId::GovernorGeneral
+        | CardId::GrandPensionary
+        | CardId::Investor => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::CheeseCarrier => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::MilkingShed => (
             CardKind::MinorImprovement,
@@ -10070,7 +10079,7 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
             grow.limit = Limit::OncePerSource;
             d.abilities.push(grow);
         }
-        CardId::FieldMessenger | CardId::Governor | CardId::Nicholas => {}
+        CardId::FieldMessenger | CardId::Governor | CardId::Nicholas | CardId::Investor => {}
         CardId::JackOfAllTrades => {
             for (target, boundary) in [
                 (Target::Game, Boundary::During),
@@ -10202,6 +10211,9 @@ pub enum CostChoiceWithSource<S> {
         base: Box<CostChoiceWithSource<S>>,
     },
     Resources,
+    Investor {
+        source: S,
+    },
     OccupationFeeDiscount {
         source: S,
     },
@@ -10240,6 +10252,9 @@ impl<'de, S: Deserialize<'de>> Deserialize<'de> for CostChoiceWithSource<S> {
                 base: Box<CostChoiceWithSource<S>>,
             },
             Resources {},
+            Investor {
+                source: S,
+            },
             OccupationFeeDiscount {
                 source: S,
             },
@@ -10269,6 +10284,7 @@ impl<'de, S: Deserialize<'de>> Deserialize<'de> for CostChoiceWithSource<S> {
         Ok(match Input::<S>::deserialize(deserializer)? {
             Input::OccupationCardFood { budget, base } => Self::OccupationCardFood { budget, base },
             Input::Resources {} => Self::Resources,
+            Input::Investor { source } => Self::Investor { source },
             Input::OccupationFeeDiscount { source } => Self::OccupationFeeDiscount { source },
             Input::WoodCarver { base } => Self::WoodCarver { base },
             Input::ResourceSubstitution {
@@ -10303,6 +10319,9 @@ impl<S> CostChoiceWithSource<S> {
                 base: Box::new((*base).try_map_source(map)?),
             },
             Self::Resources => CostChoiceWithSource::Resources,
+            Self::Investor { source } => CostChoiceWithSource::Investor {
+                source: map(source)?,
+            },
             Self::OccupationFeeDiscount { source } => CostChoiceWithSource::OccupationFeeDiscount {
                 source: map(source)?,
             },
@@ -10333,6 +10352,17 @@ impl<S> CostChoiceWithSource<S> {
             }
         })
     }
+    pub(crate) fn uses_investor_price(&self) -> bool {
+        match self {
+            Self::Investor { .. } => true,
+            Self::OccupationCardFood { base, .. }
+            | Self::WoodCarver { base }
+            | Self::ResourceSubstitution { base, .. }
+            | Self::ResourceReduction { base, .. } => base.uses_investor_price(),
+            _ => false,
+        }
+    }
+
     pub(crate) fn uses_wood_carver(&self) -> bool {
         match self {
             Self::WoodCarver { .. } => true,
@@ -11202,6 +11232,20 @@ pub fn plan_play(
         | Prerequisite::UnusedFarmCells { .. }
         | Prerequisite::OwnerFamilyOnFishing => None,
     };
+    if let CostChoice::Investor { source } = choice {
+        if d.kind != CardKind::MajorImprovement
+            || source.card() != CardId::Investor
+            || !ctx.owned_cards.contains(&CardId::Investor)
+        {
+            return Err(CardError::InvalidCostChoice);
+        }
+        return Ok(PlayQuote {
+            card: id,
+            pay: goods(&[(Good::Food, 1)]),
+            card_food: None,
+            return_cards: vec![],
+        });
+    }
     let validate_return = |one_of: ImprovementGroup, card: CardId| {
         if !one_of.contains(card) {
             return Err(CardError::InvalidCostChoice);
@@ -13644,6 +13688,7 @@ pub fn on_play_with_facts(
             },
             true,
         )),
+        CardId::Investor => Some((GrantedAction::InvestorMajors { purchased: 0 }, true)),
         CardId::ExtraEffort => Some((
             GrantedAction::PlayMajorImprovement { major_food_cost: 0 },
             false,

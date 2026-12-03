@@ -1344,6 +1344,43 @@ impl Game {
                 .rule_source(pending.player, CardId::Merchant),
         })
     }
+    fn investor_cost(&self, player: usize) -> Option<CostChoice> {
+        let source = self
+            .state
+            .card_table
+            .physical_rule_source(player, CardId::Investor)?;
+        Some(CostChoice::Investor {
+            source: crate::occupation_sources::RuleSource::Physical { source },
+        })
+    }
+
+    fn validate_investor_cost(
+        &self,
+        pending: &Pending,
+        cost: &CostChoice,
+    ) -> Result<(), RuleError> {
+        let valid = if let Some(cards::GrantedAction::InvestorMajors { purchased }) =
+            pending.granted_action.as_ref()
+        {
+            *purchased <= 1
+                && matches!(pending.completion, PendingCompletion::ImmediateCardEffect { .. })
+                && pending.suspended_pending.as_ref().is_some_and(|parent| {
+                    parent.player == pending.player
+                        && parent.card_play.as_ref().is_some_and(|play| play.card() == CardId::Investor)
+                        && self.investor_cost(pending.player).as_ref() == Some(cost)
+                        && matches!(cost, CostChoice::Investor { source } if Some(source.activation_event_id()) == parent.card_event_id)
+                })
+        } else {
+            !cost.uses_investor_price()
+        };
+        if !valid {
+            return Err(RuleError::InvalidDecision(
+                "Investor price requires its actual immediate major purchase".into(),
+            ));
+        }
+        Ok(())
+    }
+
     fn validate_granted_card_source(&self, pending: &Pending) -> Result<(), RuleError> {
         let action = pending
             .granted_action
@@ -1428,6 +1465,9 @@ impl Game {
                     }
                 }
             }
+            cards::GrantedAction::InvestorMajors { .. } => (cards::metadata(card).kind
+                == cards::CardKind::MajorImprovement)
+                .then(|| (None, Inventory::new())),
             cards::GrantedAction::PlayMajorImprovement { major_food_cost } => {
                 (cards::metadata(card).kind == cards::CardKind::MajorImprovement)
                     .then(|| (None, goods(&[(Good::Food, *major_food_cost)])))
@@ -1780,6 +1820,22 @@ impl Game {
     ) -> Vec<Command> {
         self.granted_card_choices_for_stock(player, action, &self.state.players[player].inventory)
     }
+    fn granted_card_cost_choices(
+        &self,
+        player: usize,
+        action: &cards::GrantedAction,
+        card: CardId,
+        owned: &[CardId],
+    ) -> Vec<CostChoice> {
+        if matches!(
+            action.base_action(),
+            cards::GrantedAction::InvestorMajors { .. }
+        ) {
+            return self.investor_cost(player).into_iter().collect();
+        }
+        self.card_cost_choices(player, card, owned)
+    }
+
     pub(crate) fn granted_card_choices_for_stock(
         &self,
         player: usize,
@@ -1837,7 +1893,7 @@ impl Game {
             for cost in self.occupation_card_food_choices(
                 player,
                 card,
-                self.card_cost_choices(player, card, &owned),
+                self.granted_card_cost_choices(player, action, card, &owned),
                 occupation_food_cost,
                 &contextual_play_cost,
             ) {
@@ -1896,7 +1952,7 @@ impl Game {
                 let costs = self.occupation_card_food_choices(
                     player,
                     card,
-                    self.card_cost_choices(player, card, &owned_cards),
+                    self.granted_card_cost_choices(player, action, card, &owned_cards),
                     occupation_food_cost,
                     &contextual_play_cost,
                 );
@@ -1971,6 +2027,7 @@ impl Game {
             ));
         }
         self.validate_granted_card_source(&pending)?;
+        self.validate_investor_cost(&pending, &cost)?;
         if pending.original_improvements.is_none()
             && matches!(
                 pending
@@ -2166,6 +2223,14 @@ impl Game {
     pub(crate) fn advance_card(&mut self, pending: &mut Pending) -> Result<Stage, RuleError> {
         if pending.card_result.is_none() {
             self.validate_granted_card_source(pending)?;
+            self.validate_investor_cost(
+                pending,
+                pending
+                    .card_play
+                    .as_ref()
+                    .expect("selected card")
+                    .cost_choice(),
+            )?;
         }
         // A committed play can discard its permission source before cleanup.
         if pending.card_result.is_none()
@@ -2364,6 +2429,15 @@ impl Game {
                     .map_err(card_error)?;
                 if let Some(activation) = pending.wood_carver_activation {
                     self.record_source_use(activation.use_key(), Some(pending.work_turn_event_id))?;
+                }
+                if matches!(
+                    pending.granted_action.as_ref(),
+                    Some(cards::GrantedAction::InvestorMajors { purchased: 0 })
+                ) {
+                    self.state
+                        .card_table
+                        .archive_hand(pending.player)
+                        .map_err(card_error)?;
                 }
                 for &returned in &outcome.quote.return_cards {
                     self.state.players[pending.player]
@@ -7819,6 +7893,94 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn nl_investor_discards_once_and_buys_at_most_two_majors_for_one_food_each() {
+        let card = CardId::Investor;
+        let private_hand = [CardId::Woodcutter, CardId::Field];
+        let mut game = fixture();
+        game.state.card_table = CardTable::new([
+            [vec![card], private_hand.to_vec()].concat(),
+            vec![],
+            vec![],
+            vec![],
+            vec![],
+        ])
+        .unwrap();
+        game.state.players[0].inventory = goods(&[(Good::Food, 3)]);
+        apply(
+            &mut game,
+            Command::Place {
+                player: 0,
+                worker: 0,
+                space: "occupation".into(),
+            },
+        );
+        run_until(&mut game, |game| {
+            game.state
+                .pending
+                .as_ref()
+                .is_some_and(|pending| pending.stage == Stage::ActionChoice)
+        });
+        apply(
+            &mut game,
+            Command::ChooseCard {
+                player: 0,
+                card,
+                cost: CostChoice::Resources,
+            },
+        );
+        let choosing_major = |game: &Game, index| {
+            game.state.pending.as_ref().is_some_and(|pending| pending.stage == Stage::ActionChoice
+                && matches!(pending.granted_action, Some(cards::GrantedAction::InvestorMajors { purchased }) if purchased == index))
+        };
+        run_until(&mut game, |game| choosing_major(game, 0));
+        let mut decline = game.clone();
+        apply(&mut decline, Command::FinishAction { player: 0 });
+        run_until(&mut decline, |game| game.state.pending.is_none());
+        assert_eq!(
+            decline.state.card_table.hand(0).unwrap(),
+            &private_hand.into()
+        );
+        assert_eq!(
+            decline.state.players[0].inventory,
+            goods(&[(Good::Food, 3)])
+        );
+
+        let buy = |game: &Game, major| {
+            game.legal_actions().into_iter().find(|choice|
+            matches!(choice, Command::ChooseCard { card, cost: CostChoice::Investor { .. }, .. } if *card == major)
+        ).expect("Investor major option")
+        };
+        let first = buy(&game, CardId::Well);
+        let recorded = game
+            .record_decision(&first)
+            .unwrap()
+            .expect("recorded purchase");
+        assert_eq!(recorded.resolve(&game).unwrap(), first);
+        apply(&mut game, first);
+        run_until(&mut game, |game| choosing_major(game, 1));
+        assert!(game.state.card_table.hand(0).unwrap().is_empty());
+        assert_eq!(game.state.players[0].inventory, goods(&[(Good::Food, 2)]));
+        assert!(
+            game.state
+                .card_table
+                .reservations()
+                .any(|reservation| reservation.source == CardId::Well)
+        );
+
+        let second = buy(&game, CardId::Joinery);
+        apply(&mut game, second);
+        run_until(&mut game, |game| game.state.pending.is_none());
+        assert_eq!(game.state.players[0].inventory, goods(&[(Good::Food, 1)]));
+        assert!(
+            game.state
+                .card_table
+                .owned(0)
+                .unwrap()
+                .is_superset(&[card, CardId::Well, CardId::Joinery].into())
+        );
     }
 
     #[test]

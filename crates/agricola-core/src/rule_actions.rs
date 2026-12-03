@@ -7706,6 +7706,7 @@ impl Game {
             | cards::GrantedAction::PlayCard { .. }
             | cards::GrantedAction::PlayImprovement { .. }
             | cards::GrantedAction::PlayMajorImprovement { .. }
+            | cards::GrantedAction::InvestorMajors { .. }
             | cards::GrantedAction::OriginalImprovementSequence { .. }
             | cards::GrantedAction::AdditionalImprovementSequence { .. } => {
                 self.granted_card_choices_for_stock(player, action, &stock)
@@ -7754,6 +7755,7 @@ impl Game {
             | cards::GrantedAction::PlayCard { .. }
             | cards::GrantedAction::PlayImprovement { .. }
             | cards::GrantedAction::PlayMajorImprovement { .. }
+            | cards::GrantedAction::InvestorMajors { .. }
             | cards::GrantedAction::OriginalImprovementSequence { .. }
             | cards::GrantedAction::AdditionalImprovementSequence { .. } => {
                 self.has_structural_granted_card_choice(player, action.base_action())
