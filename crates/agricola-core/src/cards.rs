@@ -1120,6 +1120,7 @@ impl ConversionStoreRule {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum CropBonusRule {
+    Bathroom,
     NewlySown,
     PlantedByAnimalSpecies,
 }
@@ -1306,6 +1307,9 @@ pub enum AbilityEffect {
     StoreSupplyGood {
         good: Good,
         amount: std::num::NonZeroU32,
+    },
+    StoreConvertedCrop {
+        crop: Good,
     },
     BuyFishingItems,
     DoubleActionFood,
@@ -4520,7 +4524,7 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
         CardId::Absinthe | CardId::ArtistsGarden => {
             (CardKind::MinorImprovement, Inventory::new(), 3, 1)
         }
-        CardId::Baguette => (CardKind::MinorImprovement, Inventory::new(), 0, 0),
+        CardId::Baguette | CardId::Bathroom => (CardKind::MinorImprovement, Inventory::new(), 0, 0),
         CardId::BarberShop => (
             CardKind::MinorImprovement,
             goods(&[(Wood, 3), (Reed, 1)]),
@@ -5170,6 +5174,7 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
                 Prerequisite::MinimumUnusedFarmCells { minimum: 1 }
             }
             CardId::AbandonedWillow => Prerequisite::EmptyPhysicalFields { minimum: 1 },
+            CardId::Bathroom => Prerequisite::PhysicalFields { minimum: 1 },
             CardId::PigWallow => Prerequisite::ReturnableFieldAndSinglePasture,
             CardId::BackDoor => Prerequisite::RevealedFamilyGrowthAndAvailablePerson,
             CardId::Remodeling => Prerequisite::WoodenHouseAndRemovableStable,
@@ -7759,6 +7764,20 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
         }
         CardId::SharedWall => d.modifiers.push(Modifier::HouseBoundaryForPastures),
         CardId::Scythe => d.modifiers.push(Modifier::ResowExistingCrops),
+        CardId::Bathroom => {
+            for crop in [Grain, Vegetable] {
+                let mut store = ability(Target::GoodsConvert, Selector::Owner, vec![]);
+                store.execution = Execution::Optional;
+                store.effect = AbilityEffect::StoreConvertedCrop { crop };
+                d.abilities.push(store);
+            }
+            let mut sow = ability(Target::CropSow, Selector::Owner, vec![]);
+            sow.execution = Execution::Optional;
+            sow.effect = AbilityEffect::ChooseCropBonus {
+                rule: CropBonusRule::Bathroom,
+            };
+            d.abilities.push(sow);
+        }
         CardId::ArtistsGarden => {
             let mut harvest = ability(Target::ReturnHome, Selector::Owner, vec![]);
             harvest.trigger.boundary = Boundary::Start;
@@ -18963,6 +18982,27 @@ pub fn trigger_effect(
             Effect::BuyReceivedAnimal {
                 source: id,
                 animals,
+            }
+        }
+        AbilityEffect::StoreConvertedCrop { crop } => {
+            let has_food = ctx
+                .actual_conversion_output
+                .get(&Good::Food)
+                .copied()
+                .unwrap_or(0)
+                > 0
+                || ctx
+                    .card_facts
+                    .deferred_conversion_output
+                    .is_some_and(|output| output.get(&Good::Food).copied().unwrap_or(0) > 0);
+            let amount = ctx.actual_conversion_input.get(&crop).copied().unwrap_or(0);
+            let Some(amount) = std::num::NonZeroU32::new(amount).filter(|_| has_food) else {
+                return Ok(None);
+            };
+            Effect::StoreSupplyGood {
+                source: id,
+                good: crop,
+                amount,
             }
         }
         AbilityEffect::StoreSupplyGood { good, amount } => Effect::StoreSupplyGood {

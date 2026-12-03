@@ -1599,6 +1599,59 @@ impl crate::Game {
         (amount > 0).then(|| (stacks.clone(), amount))
     }
 
+    fn bathroom_sown_stacks(
+        &self,
+        player: usize,
+        operation: &crate::OperationRef,
+    ) -> Vec<CropStackRef> {
+        let Some(sow) = self.actual_sow_result(player, operation) else {
+            return vec![];
+        };
+        let Some(source) = self.state.card_table.rule_source(player, CardId::Bathroom) else {
+            return vec![];
+        };
+        let Some(stock) = self.stored_materials(source) else {
+            return vec![];
+        };
+        let used_sites: BTreeSet<_> = self
+            .state
+            .lifecycle_trace
+            .iter()
+            .filter_map(|event| {
+                if event.boundary.is_some() || event.actor != Some(player) {
+                    return None;
+                }
+                match event.result.as_ref()? {
+                    crate::LifecycleResult::CropPlacement {
+                        source: actual,
+                        stacks,
+                        ..
+                    } if actual.source == source
+                        && actual.trigger_event_id == operation.event_id =>
+                    {
+                        stacks
+                            .first()
+                            .and_then(|&stack| self.crop_site(player, stack))
+                    }
+                    _ => None,
+                }
+            })
+            .collect();
+        sow.stacks
+            .iter()
+            .copied()
+            .filter(|&stack| {
+                !matches!(stack, CropStackRef::Card { card, .. } if !is_card_field(card))
+                    && self
+                        .crop_good(player, stack)
+                        .is_ok_and(|good| stock.get(&good).copied().unwrap_or(0) > 0)
+                    && self
+                        .crop_site(player, stack)
+                        .is_some_and(|site| !used_sites.contains(&site))
+            })
+            .collect()
+    }
+
     pub(crate) fn crop_bonus_choices(
         &self,
         player: usize,
@@ -1606,6 +1659,9 @@ impl crate::Game {
         rule: crate::cards::CropBonusRule,
     ) -> Option<(Vec<CropStackRef>, usize)> {
         let (stacks, maximum) = match rule {
+            crate::cards::CropBonusRule::Bathroom => {
+                (self.bathroom_sown_stacks(player, operation), 1)
+            }
             crate::cards::CropBonusRule::NewlySown => {
                 (self.actual_sow_result(player, operation)?.stacks.clone(), 1)
             }
@@ -1674,6 +1730,33 @@ impl crate::Game {
             return Err(crate::RuleError::InvalidDecision(
                 "stale crop placement ability source".into(),
             ));
+        }
+        if source.card() == CardId::Bathroom {
+            let [crop] = stacks.as_slice() else {
+                return Err(crate::RuleError::InvalidDecision(
+                    "Bathroom adds one crop to one field".into(),
+                ));
+            };
+            let eligible = self
+                .in_flight_ability_operation(&source)
+                .is_some_and(|trigger| self.bathroom_sown_stacks(player, trigger).contains(crop));
+            if amount != 1 || source.source.user() != player || !eligible {
+                return Err(crate::RuleError::InvalidDecision(
+                    "Bathroom sowing choice changed".into(),
+                ));
+            }
+            let good = self.crop_good(player, *crop)?;
+            let holding = &mut self
+                .state
+                .card_animal_states
+                .iter_mut()
+                .find(|state| state.source == source.source)
+                .expect("qualified Bathroom stock")
+                .holding;
+            let crate::card_animals::CardAnimalHolding::StoredGoods { goods } = holding else {
+                unreachable!("qualified Bathroom stock");
+            };
+            crate::farm_actions::pay_inventory(goods, &crate::goods(&[(good, 1)]))?;
         }
         let before = self.state.players[player].farm.clone();
         let before_card_crops = self.state.players[player].card_crops.clone();

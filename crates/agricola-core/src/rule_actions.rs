@@ -4142,6 +4142,22 @@ impl Game {
         })
     }
 
+    pub(crate) fn in_flight_ability_operation(
+        &self,
+        source: &AbilityReceiptSource,
+    ) -> Option<&OperationRef> {
+        self.ability_payment_active(source.source.user(), source)
+            .then(|| {
+                &self
+                    .state
+                    .timing_frames
+                    .last()
+                    .expect("validated timing frame")
+                    .context
+                    .operation
+            })
+    }
+
     fn close_occupation_lease_boundary(&mut self, context: &TimingContext) {
         use crate::occupation_sources::LeaseExpiry;
         if context.boundary != Boundary::End {
@@ -14551,6 +14567,10 @@ impl Game {
                 self.timing_effect(frame, key)?,
                 Some(Effect::StoreConvertedAnimals { maximum: 1.., .. })
             ),
+            Some(CardId::Bathroom) => matches!(
+                self.timing_effect(frame, key)?,
+                Some(Effect::ChooseCropBonus { .. })
+            ),
             Some(CardId::Attic | CardId::Cookies) => matches!(
                 self.timing_effect(frame, key)?,
                 Some(Effect::PlaceRoomMarker { .. })
@@ -24919,6 +24939,124 @@ mod tests {
                 (Good::Wood, 1)
             ])
         );
+    }
+
+    #[test]
+    fn fr_bathroom_saves_a_converted_grain_and_adds_it_to_the_actual_sowing() {
+        use crate::farm::{CellId, Crop, FarmPlan, Planting};
+        let card = CardId::Bathroom;
+        let mut game = fixture(0, [vec![card], vec![], vec![], vec![], vec![]]);
+        let cell = CellId::new(0, 1).unwrap();
+        game.state.players[0].farm = game.state.players[0]
+            .farm
+            .plan(FarmPlan::Plow {
+                cells: vec![cell],
+                source: crate::PlowSource::Ordinary,
+            })
+            .unwrap()
+            .0;
+        let conditions = game.card_play_conditions(0, None);
+        let prepared = game
+            .state
+            .card_table
+            .prepare_play_with_conditions(
+                0,
+                card,
+                &Inventory::new(),
+                CostChoice::Resources,
+                conditions,
+                game.state.round,
+            )
+            .unwrap();
+        let activation = game.allocate_id().unwrap();
+        game.state
+            .card_table
+            .commit_play_with_farm(
+                prepared,
+                activation,
+                conditions.farm,
+                cards::CardPlayTiming::Ordinary,
+            )
+            .unwrap();
+        game.state.players[0].inventory = goods(&[(Good::Grain, 2)]);
+        apply(
+            &mut game,
+            Command::ConvertRaw {
+                player: 0,
+                good: Good::Grain,
+                amount: 1,
+            },
+        );
+        until(&mut game, |g| g.timing_observation().is_some());
+        let timing = game.timing_observation().unwrap();
+        let choice = timing
+            .choices
+            .iter()
+            .find(|choice| choice.source_card == card)
+            .unwrap();
+        apply(
+            &mut game,
+            Command::ChooseEffect {
+                player: 0,
+                key: choice.key,
+            },
+        );
+        until(&mut game, |g| g.state.lifecycle.is_empty());
+        let source = game.state.card_table.rule_source(0, card).unwrap();
+        assert_eq!(
+            game.stored_materials(source),
+            Some(&goods(&[(Good::Grain, 1)]))
+        );
+        assert_eq!(game.state.players[0].inventory[&Good::Food], 1);
+        assert_eq!(game.state.players[0].inventory[&Good::Grain], 1);
+        let destination = "sow_and_bake";
+        crate::schedule_round_space_for_test(&mut game, destination);
+        if !game
+            .state
+            .spaces
+            .iter()
+            .any(|space| space.id == destination)
+        {
+            game.state.spaces.push(round_space(destination));
+        }
+        apply(
+            &mut game,
+            Command::Place {
+                player: 0,
+                worker: 0,
+                space: destination.into(),
+            },
+        );
+        let plan = FarmPlan::Sow {
+            plantings: vec![Planting {
+                site: cell.into(),
+                crop: Crop::Grain,
+            }],
+        };
+        let is_sow = |candidate: &Command| matches!(candidate, Command::ChooseFarm { plan: actual, .. } if *actual == plan);
+        until(&mut game, |g| g.legal_actions().iter().any(is_sow));
+        let sow = game.legal_actions().into_iter().find(is_sow).unwrap();
+        apply(&mut game, sow);
+        until(&mut game, |g| g.timing_observation().is_some());
+        let bonus = game
+            .legal_actions()
+            .into_iter()
+            .find(|cmd| {
+                matches!(
+                    cmd,
+                    Command::ChooseEffectOption {
+                        option: EffectOption::PlaceCrops { .. },
+                        ..
+                    }
+                )
+            })
+            .unwrap();
+        apply(&mut game, bonus);
+        until(&mut game, |g| {
+            g.state.players[0].farm.field_stacks(cell)[0].count == 4
+        });
+        assert_eq!(game.stored_materials(source), Some(&Inventory::new()));
+        assert!(!game.state.players[0].inventory.contains_key(&Good::Grain));
     }
 
     #[test]
