@@ -43,17 +43,25 @@ impl Game {
             return true;
         }
         matches!(worker, WorkerRef::Family { .. })
-            && !self.state.trace[self.state.round_context.work_trace_start..].iter().any(|entry| {
+            && !self.placed_family_this_round(player)
+            && self
+                .state
+                .players
+                .iter()
+                .any(|other| other.id != player && self.has_work_turn_opportunity(other.id))
+    }
+
+    pub(crate) fn placed_family_this_round(&self, player: usize) -> bool {
+        self.state.trace[self.state.round_context.work_trace_start..].iter().any(|entry| {
                 entry.actor == player && entry.stage == Stage::WorkerPlaceBody
                     && entry.action_use.as_ref().and_then(|action| action.placement)
                         .is_some_and(|placement| matches!(placement.worker, WorkerRef::Family { .. }))
             })
-            && !self.state.lifecycle_trace.iter().rev().take_while(|event| event.round == self.state.round).any(|event| {
+            || self.state.lifecycle_trace.iter().rev().take_while(|event| event.round == self.state.round).any(|event| {
                 event.boundary.is_none() && matches!(event.result,
                     Some(LifecycleResult::CardWorkerPlacement { source, person: WorkerIdentity::Family { .. }, .. }) if source.user() == player
                 )
             })
-            && self.state.players.iter().any(|other| other.id != player && self.has_work_turn_opportunity(other.id))
     }
 
     pub(crate) fn deposit_golden_earring_grain(

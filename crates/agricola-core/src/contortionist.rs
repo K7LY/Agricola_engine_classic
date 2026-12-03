@@ -112,7 +112,10 @@ impl Game {
             .iter()
             .rev()
             .find_map(|event| {
-                if event.operation != *draw || event.boundary.is_some() || event.actor != Some(player) {
+                if event.operation != *draw
+                    || event.boundary.is_some()
+                    || event.actor != Some(player)
+                {
                     return None;
                 }
                 match &event.result {

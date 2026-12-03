@@ -3815,7 +3815,8 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
         CardId::AngryDuck | CardId::LandscapeDesign => {
             (CardKind::MinorImprovement, Inventory::new(), 0, 0)
         }
-        CardId::Contortionist
+        CardId::SunriseHerder
+        | CardId::Contortionist
         | CardId::ChiselMaker
         | CardId::Altruist
         | CardId::Professor
@@ -10736,7 +10737,7 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
         }
         CardId::Scarecrow => d.modifiers.push(Modifier::PairedGrainSow),
         CardId::Herald => d.modifiers.push(Modifier::PrivateRoundOrder),
-        CardId::Robber => d.modifiers.push(Modifier::SkipWorkTurn),
+        CardId::Robber | CardId::SunriseHerder => d.modifiers.push(Modifier::SkipWorkTurn),
         CardId::Spices => {
             let mut a = ability(
                 Target::GoodsConvert,

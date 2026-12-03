@@ -564,7 +564,7 @@ impl CardTable {
         owner: usize,
         card: CardId,
     ) -> Option<crate::occupation_sources::PhysicalRuleSource> {
-        if !self.active_owned(owner).ok()?.contains(&card) {
+        if !self.owned(owner).ok()?.contains(&card) || !self.effect_is_active(card) {
             return None;
         }
         Some(crate::occupation_sources::PhysicalRuleSource {

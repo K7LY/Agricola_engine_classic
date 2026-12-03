@@ -1347,6 +1347,11 @@ pub(crate) enum LifecycleEffect {
         source: RuleSource,
         good: Good,
     },
+    PaySunriseCattle {
+        player: usize,
+        source: RuleSource,
+        skip_event_id: u64,
+    },
     ReceiveWorkTurnSkip {
         player: usize,
         bundle_id: u64,
@@ -4069,6 +4074,15 @@ impl Game {
                     &step.event.operation,
                 )?);
             }
+            LifecycleEffect::PaySunriseCattle {
+                player,
+                source,
+                skip_event_id,
+            } => {
+                step.event.result = Some(LifecycleResult::Payment {
+                    goods: self.pay_sunrise_cattle(player, source, skip_event_id)?,
+                });
+            }
             LifecycleEffect::ReceiveWorkTurnSkip {
                 player,
                 bundle_id,
@@ -4083,6 +4097,9 @@ impl Game {
                     good,
                     &step.event.operation,
                 )?;
+                if crate::animal_actions::has_animals(&goods) {
+                    self.open_housing(player, step.event.operation.clone(), 1, None);
+                }
                 step.event.result = Some(LifecycleResult::WorkTurnSkipReceipt {
                     bundle_id,
                     source,

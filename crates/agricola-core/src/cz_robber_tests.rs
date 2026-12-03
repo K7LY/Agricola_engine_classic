@@ -1449,3 +1449,87 @@ fn cz_robber_normal_e_cz_deal_save_retry_undo_and_public_record() {
     apply(&mut game, Command::Undo { player: owner });
     assert_eq!(game.state, before);
 }
+
+#[test]
+fn pi_sunrise_herder_pays_for_cattle_and_settles_housing_before_the_next_turn() {
+    let mut game = fixture_with(&[CardId::SunriseHerder], &[]);
+    let source = game
+        .state
+        .card_table
+        .rule_source(0, CardId::SunriseHerder)
+        .unwrap();
+    let reward = |good| Command::SkipWorkTurn {
+        player: 0,
+        source,
+        good,
+    };
+    game.state.players[0].inventory = goods(&[(Good::Food, 1)]);
+    let choices = game.skip_work_turn_choices(0);
+    for good in [Good::Sheep, Good::Boar, Good::Cattle] {
+        assert!(choices.contains(&reward(good)));
+    }
+    assert!(choices.contains(&skip(&game, Good::Wood)));
+    let mut ineligible = game.clone();
+    ineligible.state.players[4]
+        .workers
+        .fill(Some("forest".into()));
+    assert!(
+        !ineligible
+            .skip_work_turn_choices(0)
+            .contains(&reward(Good::Sheep))
+    );
+    assert!(
+        ineligible
+            .skip_work_turn_choices(0)
+            .contains(&skip(&ineligible, Good::Wood))
+    );
+    let mut already_placed = game.clone();
+    apply(
+        &mut already_placed,
+        Command::Place {
+            player: 0,
+            worker: 0,
+            space: "day_laborer".into(),
+        },
+    );
+    finish(&mut already_placed);
+    already_placed.state.current_player = Some(0);
+    assert!(
+        !already_placed
+            .skip_work_turn_choices(0)
+            .contains(&reward(Good::Sheep))
+    );
+    let mut unpaid = game.clone();
+    unpaid.state.players[0].inventory.clear();
+    assert!(
+        unpaid
+            .skip_work_turn_choices(0)
+            .contains(&reward(Good::Boar))
+    );
+    assert!(
+        !unpaid
+            .skip_work_turn_choices(0)
+            .contains(&reward(Good::Cattle))
+    );
+    reject(&mut unpaid, reward(Good::Cattle));
+
+    let workers = game.state.players[0].workers.clone();
+    apply(&mut game, reward(Good::Cattle));
+    until(&mut game, |g| g.state.players[0].housing_pending);
+    assert_eq!(game.state.current_player, Some(0));
+    assert_eq!(amount(&game, Good::Food), 0);
+    assert_eq!(amount(&game, Good::Cattle), 1);
+    game = serde_json::from_slice(&serde_json::to_vec(&game).unwrap()).unwrap();
+    finish(&mut game);
+    assert!(!game.state.players[0].housing_pending);
+    assert_eq!(amount(&game, Good::Cattle), 1);
+    assert_eq!(game.state.current_player, Some(1));
+    assert_eq!(game.state.players[0].workers, workers);
+    assert!(!game.placed_family_this_round(0));
+    game.state.current_player = Some(0);
+    assert!(!game.skip_work_turn_choices(0).contains(&reward(Good::Boar)));
+    assert!(
+        game.skip_work_turn_choices(0)
+            .contains(&skip(&game, Good::Wood))
+    );
+}
