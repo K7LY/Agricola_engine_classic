@@ -18,6 +18,9 @@ pub enum FamilyAbsence {
     Retired {
         source: CardPlayHistory,
     },
+    BackyardSupply {
+        source: CardPlayHistory,
+    },
     Traveling {
         source: CardPlayHistory,
         return_round: u8,
@@ -276,6 +279,10 @@ impl Game {
                 FamilyAbsence::Retired { source } => (
                     source,
                     source.card == CardId::Matchmaker && source.round <= self.state.round,
+                ),
+                FamilyAbsence::BackyardSupply { source } => (
+                    source,
+                    source.card == CardId::Backyard && source.round <= self.state.round,
                 ),
             };
             if !matches!(actor.workers.get(index), Some(None))

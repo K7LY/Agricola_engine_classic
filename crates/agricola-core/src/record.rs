@@ -163,6 +163,8 @@ pub enum RecordDecision {
     GrowAdultFamily {
         player: usize,
         source_card: CardId,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        backyard_corner: Option<crate::farm::CellId>,
     },
     ReturnChoirBoyResource {
         player: usize,
@@ -474,6 +476,8 @@ impl<'de> Deserialize<'de> for RecordDecision {
             GrowAdultFamily {
                 player: usize,
                 source_card: CardId,
+                #[serde(default)]
+                backyard_corner: Option<crate::farm::CellId>,
             },
             ReturnChoirBoyResource {
                 player: usize,
@@ -789,9 +793,11 @@ impl<'de> Deserialize<'de> for RecordDecision {
             Input::GrowAdultFamily {
                 player,
                 source_card,
+                backyard_corner,
             } => Self::GrowAdultFamily {
                 player,
                 source_card,
+                backyard_corner,
             },
             Input::ReturnChoirBoyResource {
                 player,
@@ -1514,9 +1520,14 @@ impl Game {
                 player: *player,
                 choice: *choice,
             },
-            Command::GrowAdultFamily { player, source } => RecordDecision::GrowAdultFamily {
+            Command::GrowAdultFamily {
+                player,
+                source,
+                backyard_corner,
+            } => RecordDecision::GrowAdultFamily {
                 player: *player,
                 source_card: source.card(),
+                backyard_corner: *backyard_corner,
             },
             Command::ActivateTemporaryGuest {
                 player,
@@ -2067,8 +2078,10 @@ impl RecordDecision {
             Self::GrowAdultFamily {
                 player,
                 source_card,
+                backyard_corner,
             } => Command::GrowAdultFamily {
                 player: *player,
+                backyard_corner: *backyard_corner,
                 source: game
                     .state
                     .card_table

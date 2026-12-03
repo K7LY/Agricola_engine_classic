@@ -168,12 +168,15 @@ enum Action {
         #[arg(long)]
         id: String,
     },
-    /// Choose a supply disc or admit the Reed Hut resident during family growth.
+    /// Choose a supply disc, Reed Hut resident, or Backyard site for family growth.
     FamilyGrowthDestination {
         #[arg(long)]
         player: usize,
-        #[arg(long, value_parser = ["supply", "reed-hut-resident"])]
+        #[arg(long, value_parser = ["supply", "reed-hut-resident", "backyard", "backyard-reed-hut"])]
         destination: String,
+        /// Row-major upper-left cell of the Backyard area.
+        #[arg(long, required_if_eq_any([("destination", "backyard"), ("destination", "backyard-reed-hut")]), value_parser = clap::value_parser!(u8).range(0..=14))]
+        corner: Option<u8>,
         #[arg(long)]
         id: String,
     },
@@ -1081,20 +1084,30 @@ fn run(cli: Cli) -> Result<Option<Value>> {
         Action::FamilyGrowthDestination {
             player,
             destination,
+            corner,
             id,
-        } => session.apply(
-            &store,
-            &id,
-            Command::ChooseFamilyGrowthDestination {
-                player,
-                destination: if destination == "supply" {
-                    agricola_core::FamilyGrowthDestination::Supply
-                } else {
-                    agricola_core::FamilyGrowthDestination::ReedHutResident
+        } => {
+            use agricola_core::FamilyGrowthDestination;
+            let destination = match destination.as_str() {
+                "supply" => FamilyGrowthDestination::Supply,
+                "reed-hut-resident" => FamilyGrowthDestination::ReedHutResident,
+                _ => FamilyGrowthDestination::Backyard {
+                    corner: agricola_core::farm::CellId::try_from(
+                        corner.ok_or("a Backyard corner is required")?,
+                    )?,
+                    reed_hut: destination == "backyard-reed-hut",
                 },
-            },
-            cli.viewer,
-        )?,
+            };
+            session.apply(
+                &store,
+                &id,
+                Command::ChooseFamilyGrowthDestination {
+                    player,
+                    destination,
+                },
+                cli.viewer,
+            )?
+        }
         Action::PlaceReedHut { player, space, id } => session.apply(
             &store,
             &id,
@@ -2491,6 +2504,27 @@ mod tests {
         assert!(
             matches!(cli.action,Action::PlaceReedHut{player:0,ref space,..} if space=="plow_field")
         );
+        let backyard = Cli::try_parse_from([
+            "agricola",
+            "family-growth-destination",
+            "--player",
+            "0",
+            "--destination",
+            "backyard",
+            "--corner",
+            "6",
+            "--id",
+            "backyard-admission",
+        ])
+        .unwrap();
+        assert!(matches!(
+            backyard.action,
+            Action::FamilyGrowthDestination {
+                player: 0,
+                corner: Some(6),
+                ..
+            }
+        ));
         for destination in ["supply", "reed-hut-resident"] {
             let cli = Cli::try_parse_from([
                 "agricola",

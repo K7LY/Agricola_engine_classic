@@ -1792,6 +1792,7 @@ pub enum Modifier {
     ForbidAnimalToFoodConversion,
     WoodConstructionSubstitution,
     BibleFeedingDiscount,
+    BackyardResidence,
     VegetableFeedingDiscount,
     StoredResourceEndBonus {
         good: Good,
@@ -3586,6 +3587,7 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
         | CardId::Cowboy
         | CardId::FenceDealer
         | CardId::Lawyer => (CardKind::Occupation, Inventory::new(), 0, 0),
+        CardId::Backyard => (CardKind::MinorImprovement, goods(&[(Wood, 1)]), 0, 0),
         CardId::JunkRoom => (
             CardKind::MinorImprovement,
             goods(&[(Wood, 1), (Clay, 1)]),
@@ -7606,6 +7608,7 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
                 d.abilities.push(movement);
             }
         }
+        CardId::Backyard => d.modifiers.push(Modifier::BackyardResidence),
         CardId::PotatoEater => d.modifiers.push(Modifier::VegetableFeedingDiscount),
         CardId::ChoirBoy => d.modifiers.extend([
             Modifier::ReturnPersonalResources,
@@ -12567,6 +12570,7 @@ pub fn evaluate_end_score(
                 Modifier::BreedingBeforeField
                 | Modifier::WoodConstructionSubstitution
                 | Modifier::BibleFeedingDiscount
+                | Modifier::BackyardResidence
                 | Modifier::VegetableFeedingDiscount
                 | Modifier::StoredResourceEndBonus { .. }
                 | Modifier::StoredCropEndBonus { .. }

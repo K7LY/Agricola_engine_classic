@@ -150,6 +150,15 @@ impl Player {
             .len()
             .saturating_sub(self.family_absences.len())
     }
+    pub(crate) fn used_family_pieces(&self) -> usize {
+        // A piece returned to supply can represent a different person later.
+        self.workers.len()
+            - self
+                .family_absences
+                .values()
+                .filter(|absence| matches!(absence, crate::FamilyAbsence::BackyardSupply { .. }))
+                .count()
+    }
     pub(crate) fn room_occupant_count(&self) -> usize {
         self.family_count()
             + self
@@ -338,7 +347,8 @@ impl Game {
                         return_round: *return_round,
                     }
                 }
-                crate::FamilyAbsence::Retired { .. } => WorkerAvailability::Removed,
+                crate::FamilyAbsence::Retired { .. }
+                | crate::FamilyAbsence::BackyardSupply { .. } => WorkerAvailability::Removed,
             });
         }
         if let WorkerRef::Guest { index } = worker {
