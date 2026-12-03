@@ -3078,6 +3078,7 @@ pub struct RoomBaseCostRule {
     pub material_amount: u32,
     pub wood: u32,
     pub reed: u32,
+    pub additional: &'static [(Good, u32)],
 }
 impl RoomBaseCostRule {
     fn matches(self, material: HouseMaterial) -> bool {
@@ -3091,6 +3092,7 @@ impl RoomBaseCostRule {
         if self.wood > 0 {
             *cost.entry(Good::Wood).or_default() += self.wood;
         }
+        crate::add_goods(&mut cost, &goods(self.additional));
         cost
     }
 }
@@ -4607,6 +4609,7 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
             (CardKind::MinorImprovement, goods(&[(Stone, 1)]), 0, 1)
         }
         CardId::Grotto => (CardKind::MinorImprovement, Inventory::new(), 2, 0),
+        CardId::StrawThatchedHut => (CardKind::MinorImprovement, Inventory::new(), 0, 0),
         CardId::ThreshingMachinePlow => (CardKind::MinorImprovement, goods(&[(Wood, 1)]), 0, 0),
         CardId::March => (CardKind::MinorImprovement, Inventory::new(), 0, 0),
         CardId::Heatwave => (CardKind::MinorImprovement, goods(&[(Stone, 1)]), 0, 0),
@@ -8457,6 +8460,18 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
                 },
             });
         }
+        CardId::StrawThatchedHut => {
+            d.prerequisite = Prerequisite::PhysicalFields { minimum: 2 };
+            d.modifiers.push(Modifier::RoomBaseCost {
+                rule: RoomBaseCostRule {
+                    material: Some(HouseMaterial::Clay),
+                    material_amount: 2,
+                    wood: 0,
+                    reed: 0,
+                    additional: &[(Grain, 1), (Food, 1)],
+                },
+            });
+        }
         CardId::ClayPlasterer => {
             d.modifiers.push(Modifier::RoomBaseCost {
                 rule: RoomBaseCostRule {
@@ -8464,6 +8479,7 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
                     material_amount: 3,
                     wood: 0,
                     reed: 2,
+                    additional: &[],
                 },
             });
             d.modifiers.push(Modifier::RenovationBaseCost {
@@ -8480,18 +8496,21 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
                     material_amount: 2,
                     wood: 0,
                     reed: 2,
+                    additional: &[],
                 },
                 CardId::Carpenter => RoomBaseCostRule {
                     material: None,
                     material_amount: 3,
                     wood: 0,
                     reed: 2,
+                    additional: &[],
                 },
                 CardId::ClaySupports => RoomBaseCostRule {
                     material: Some(HouseMaterial::Clay),
                     material_amount: 2,
                     wood: 1,
                     reed: 1,
+                    additional: &[],
                 },
                 _ => unreachable!(),
             };

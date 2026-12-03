@@ -8646,6 +8646,65 @@ mod tests {
     }
 
     #[test]
+    fn fr_straw_thatched_hut_composes_a_clay_room_base_with_bricklayer() {
+        use crate::farm::{HouseMaterial, RenovationRoute};
+        let mut game = fixture();
+        let card = CardId::StrawThatchedHut;
+        game.state.card_table = CardTable::new([
+            vec![card, CardId::Bricklayer],
+            vec![],
+            vec![],
+            vec![],
+            vec![],
+        ])
+        .unwrap();
+        let cells = [CellId::new(0, 1).unwrap(), CellId::new(1, 1).unwrap()];
+        game.state.players[0].farm = game.state.players[0]
+            .farm
+            .plan(FarmPlan::Renovate {
+                route: RenovationRoute::NextMaterial,
+            })
+            .unwrap()
+            .0
+            .plan(FarmPlan::Plow {
+                cells: cells.to_vec(),
+                source: crate::PlowSource::Ordinary,
+            })
+            .unwrap()
+            .0;
+        setup_owned(&mut game, CardId::Bricklayer);
+        game.state.players[0].inventory = goods(&[(Good::Grain, 1), (Good::Food, 1)]);
+        acquire_at(&mut game, "starting_player", card, CostChoice::Resources);
+        game.state.phase = Phase::WorkPhaseComplete;
+        game.state.current_player = None;
+        run_until(&mut game, |g| {
+            g.state.round == 2 && g.state.phase == Phase::Work && g.state.lifecycle.is_empty()
+        });
+        apply(
+            &mut game,
+            Command::Place {
+                player: 0,
+                worker: 0,
+                space: "build_rooms_or_stables".into(),
+            },
+        );
+        let choice = |g: &Game| {
+            g.legal_actions().into_iter().find(|action| matches!(action,
+            Command::ChooseFarm { plan: FarmPlan::Build { rooms, stables }, room_costs, .. }
+            if rooms.len() == 1 && stables.is_empty() && room_costs == &[cards::RoomCostChoice::Card { card }]))
+        };
+        run_until(&mut game, |g| choice(g).is_some());
+        let build = choice(&game).unwrap();
+        apply(&mut game, build);
+        run_until(&mut game, |g| {
+            g.state.pending.is_none() && g.state.lifecycle.is_empty()
+        });
+        assert_eq!(game.state.players[0].farm.material(), HouseMaterial::Clay);
+        assert_eq!(game.state.players[0].farm.room_count(), 3);
+        assert!(game.state.players[0].inventory.is_empty());
+    }
+
+    #[test]
     fn fr_threshing_machine_plow_uses_exact_interior_geometry_once() {
         let card = CardId::ThreshingMachinePlow;
         let mut game = fixture();
