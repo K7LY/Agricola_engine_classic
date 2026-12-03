@@ -3850,6 +3850,7 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
         CardId::TurnipField => (CardKind::MinorImprovement, Inventory::new(), 3, 1),
         CardId::Spinney => (CardKind::MinorImprovement, goods(&[(Wood, 1)]), 3, 1),
         CardId::SleepingCorner => (CardKind::MinorImprovement, goods(&[(Wood, 1)]), 0, 1),
+        CardId::VegetableGarden => (CardKind::MinorImprovement, Inventory::new(), 3, 0),
         CardId::Beanfield => (CardKind::MinorImprovement, Inventory::new(), 2, 1),
         CardId::LettucePatch => (CardKind::MinorImprovement, Inventory::new(), 3, 1),
         CardId::PotatoDibber => (CardKind::MinorImprovement, goods(&[(Wood, 1)]), 0, 0),
@@ -6727,7 +6728,7 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
             crop: crate::farm::Crop::Wood,
             slots: 2,
         }),
-        CardId::Beanfield => d.modifiers.push(Modifier::CardCropField {
+        CardId::Beanfield | CardId::VegetableGarden => d.modifiers.push(Modifier::CardCropField {
             crop: crate::farm::Crop::Vegetable,
             slots: 1,
         }),
@@ -12730,6 +12731,10 @@ pub fn evaluate_end_score(
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Effect {
+    PlantCardCrop {
+        source: CardId,
+        crop: crate::farm::Crop,
+    },
     PlaceMail {
         source: CardId,
     },
@@ -13342,6 +13347,12 @@ pub fn on_play_with_facts(
     }
     card(id)?;
     check_round(round)?;
+    if id == CardId::VegetableGarden {
+        return Ok(vec![Effect::PlantCardCrop {
+            source: id,
+            crop: crate::farm::Crop::Vegetable,
+        }]);
+    }
     if id == CardId::Mailman {
         return Ok(vec![Effect::PlaceMail { source: id }]);
     }

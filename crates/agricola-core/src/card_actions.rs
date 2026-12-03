@@ -2803,6 +2803,12 @@ impl Game {
                             },
                             pending.action_cause(),
                         )?,
+                        cards::Effect::PlantCardCrop { source, crop } => {
+                            let source = self.state.card_table.rule_source(pending.player, source)
+                                .expect("newly acquired card field");
+                            self.state.players[pending.player].card_crops.sow(source, 0, crop, 0)
+                                .map_err(RuleError::InvalidDecision)?;
+                        }
                         cards::Effect::Receive { source, ref goods } => {
                             self.queue_card_receipts(
                                 source,
@@ -9631,6 +9637,43 @@ mod tests {
                 && reservation.resolution == cards::ReservationResolution::Receive
         }));
     }
+    #[test]
+    fn vegetable_garden_starts_with_supply_crops_and_reopens_after_two_harvests() {
+        let mut game = fixture();
+        let card = CardId::VegetableGarden;
+        let occupations = [CardId::Tutor, CardId::Woodcutter, CardId::Fieldsman];
+        let hand = occupations.into_iter().chain([card]).collect();
+        game.state.card_table =
+            crate::card_table::CardTable::new([hand, vec![], vec![], vec![], vec![]]).unwrap();
+        for occupation in occupations {
+            activate_from_hand(&mut game, occupation);
+        }
+        game.state.players[0].inventory.remove(&Good::Vegetable);
+        acquire(&mut game, card, CostChoice::Resources);
+        let sources = game.harvest_sources(0);
+        assert_eq!(sources.len(), 1);
+        let source = game.state.card_table.rule_source(0, card).unwrap();
+        assert_eq!(game.state.players[0].farm.scoring_field_count(), 0);
+        assert!(
+            !game.state.players[0]
+                .inventory
+                .contains_key(&Good::Vegetable)
+        );
+        let crops = &mut game.state.players[0].card_crops;
+        assert_eq!(crops.vegetable_count(), 2);
+        assert_eq!(
+            crops.harvest(sources[0]).unwrap(),
+            goods(&[(Good::Vegetable, 1)])
+        );
+        assert!(crops.sow(source, 0, farm::Crop::Vegetable, 0).is_err());
+        crops.harvest(sources[0]).unwrap();
+        assert_eq!(crops.vegetable_count(), 0);
+        assert_ne!(
+            crops.sow(source, 0, farm::Crop::Vegetable, 0).unwrap(),
+            sources[0]
+        );
+    }
+
     #[test]
     fn passing_improvements_receive_before_moving_to_the_left_hand() {
         for (card, cost, payment, receipt) in [
