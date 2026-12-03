@@ -2,7 +2,7 @@
 //!
 //! This is deliberately not a complete Agricola engine. Unsupported action
 //! branches remain visible and reject execution. The trace exposes extension
-//! points. Ten majors and 837 handcards execute through explicit effects;
+//! points. Ten majors and 838 handcards execute through explicit effects;
 //! the remaining physical cards are dealt but reject unsupported play.
 
 use serde::{Deserialize, Serialize};
@@ -2001,6 +2001,8 @@ struct State {
         skip_serializing_if = "BTreeMap::is_empty"
     )]
     next_visitor_food: BTreeMap<String, u32>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    ground_pickaxe_wood: Vec<ploughs::PickaxeSlot>,
     pending: Option<Pending>,
     trace: Vec<TraceEntry>,
     private_round_view: Option<future_rounds::PrivateRoundView>,
@@ -2037,6 +2039,8 @@ struct StateWire {
     spaces: Vec<ActionSpace>,
     #[serde(default, rename = "wood_worker_food")]
     next_visitor_food: BTreeMap<String, u32>,
+    #[serde(default)]
+    ground_pickaxe_wood: Vec<ploughs::PickaxeSlot>,
     pending: Option<Pending>,
     trace: Vec<TraceEntry>,
     private_round_view: Option<future_rounds::PrivateRoundView>,
@@ -2076,6 +2080,7 @@ impl From<StateWire> for State {
             begging_origins: wire.begging_origins,
             spaces: wire.spaces,
             next_visitor_food: wire.next_visitor_food,
+            ground_pickaxe_wood: wire.ground_pickaxe_wood,
             pending: wire.pending,
             trace: wire.trace,
             private_round_view: wire.private_round_view,
@@ -2156,6 +2161,8 @@ pub struct Observation {
     pub governor: Option<governor::GovernorObservation>,
     pub private_rounds: Option<future_rounds::PrivateRoundObservation>,
     pub future_round_order: Option<future_rounds::FutureRoundOrderObservation>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub ground_pickaxe_wood: Vec<ploughs::PickaxeSlot>,
     pub immediate_card_choice: Option<ImmediateCardChoiceObservation>,
     pub auction: Option<auctions::AuctionObservation>,
     pub immediate_remodel: Option<remodeling::RemodelObservation>,
@@ -2354,6 +2361,7 @@ impl Game {
                 begging_origins: None,
                 spaces,
                 next_visitor_food: BTreeMap::new(),
+                ground_pickaxe_wood: Vec::new(),
                 pending: None,
                 trace: Vec::new(),
                 private_round_view: None,
@@ -3429,6 +3437,7 @@ impl Game {
                     self.action_round_stock_matches(pending.player, &pending.space);
                 self.queue_badger_food(&pending)?;
                 self.queue_next_visitor_food(&pending)?;
+                self.queue_pickaxe_wood(&pending)?;
                 self.queue_action_space_fee(&mut pending)?;
                 self.queue_marked_action_choice(&pending)?;
                 if Self::family_space(&pending.space)
@@ -3875,6 +3884,7 @@ impl Game {
             governor: self.governor_observation(viewer),
             private_rounds: self.private_round_observation(viewer),
             future_round_order: self.future_round_order_observation(),
+            ground_pickaxe_wood: self.state.ground_pickaxe_wood.clone(),
             immediate_card_choice: self.immediate_card_choice_for(viewer),
             auction: self.auction_observation(viewer),
             immediate_remodel: self.immediate_remodel_observation(),

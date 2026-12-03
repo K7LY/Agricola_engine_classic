@@ -122,6 +122,9 @@ pub enum EffectOption {
     Irrigate {
         choice: crate::irrigation::IrrigationChoice,
     },
+    GroundPickaxeSlots {
+        slots: Vec<crate::ploughs::PickaxeSlot>,
+    },
     PlaceCrops {
         stacks: Vec<CropStackRef>,
     },
@@ -308,6 +311,9 @@ pub enum TimingEffect {
     },
     Irrigate {
         choices: Vec<crate::irrigation::IrrigationChoice>,
+    },
+    GroundPickaxeSlots {
+        choices: Vec<Vec<crate::ploughs::PickaxeSlot>>,
     },
     WithdrawPlantedCrops,
     ClaimMajorFoodMarker {
@@ -1142,6 +1148,15 @@ impl TimingContext {
                             from: bundle.from.clone(),
                             cause: cards::GoodsReceiptCause::Action,
                         }),
+                    Some(LifecycleResult::GroundPickaxeWood { space, wood }) => {
+                        Some(cards::GoodsReceiveFact {
+                            goods: goods(&[(Good::Wood, *wood)]),
+                            from: GoodsSource::ActionSpace {
+                                space: space.clone(),
+                            },
+                            cause: cards::GoodsReceiptCause::Action,
+                        })
+                    }
                     Some(LifecycleResult::WoodWorkerFood { space, food }) => {
                         Some(cards::GoodsReceiveFact {
                             goods: goods(&[(Good::Food, *food)]),
@@ -5719,6 +5734,7 @@ impl Game {
 
         let operation_event_id = context.operation.event_id;
         let tax_window = card == CardId::TaxCollector && context.tax_collector_window(owner);
+        let timing_context = context;
         let timing_operation = context.operation.clone();
         let new_stables = self.newly_built_stables(context);
         let room_marker_choices = self.room_marker_choices(owner, card, context);
@@ -5774,7 +5790,7 @@ impl Game {
             }
             _ => false,
         });
-        let context = context
+        let mut context = context
             .card_context(
                 owner,
                 inventory,
@@ -6073,6 +6089,24 @@ impl Game {
                 },
             )
             .ok_or_else(|| invalid("unsupported trigger context"))?;
+        if card == CardId::Punner
+            && timing_context.target() == Some(Target::FieldPlow)
+            && context.farm_change.fields_plowed > 0
+            && let Some(Pending {
+                granted_action: Some(cards::GrantedAction::GroundPickaxePlow { .. }),
+                suspended_pending: Some(parent),
+                ..
+            }) = &self.state.pending
+        {
+            context.farm_change.plough_card = Some(CardId::GroundPickaxePlow);
+            if parent.farm_steps.iter().any(|step| {
+                matches!(step, FarmStep::Operation { fact, .. }
+                if fact.result.is_some() && matches!(fact.plan, farm::FarmPlan::Plow { .. }))
+            }) {
+                // Punner cares about the total plowed on the original action.
+                context.farm_change.fields_plowed += 1;
+            }
+        }
         let effect =
             cards::trigger_effect(card, usize::from(ability_index), &context).map_err(invalid)?;
         Ok(effect.filter(|effect| {
@@ -6172,6 +6206,9 @@ impl Game {
                                 .and_then(|location| location.as_deref())
                                 == Some(pending.space.as_str())
                     }),
+                    Effect::GroundPickaxePlow => {
+                        !self.pickaxe_choices(owner, timing_context).is_empty()
+                    }
                     Effect::Irrigate { .. } => self.has_irrigation_choice(owner, &timing_operation),
                     Effect::HarvestOneField => self.garden_harvest_crops(owner).next().is_some(),
                     Effect::MoveBadgerMarker => !self.badger_move_spaces(owner).is_empty(),
@@ -7944,6 +7981,9 @@ impl Game {
                                 .source,
                         ),
                     },
+                    Effect::GroundPickaxePlow => TimingEffect::GroundPickaxeSlots {
+                        choices: self.pickaxe_choices(candidate.owner, &frame.context),
+                    },
                     Effect::Irrigate { .. } => TimingEffect::Irrigate {
                         choices: self.irrigation_choices(candidate.owner, &frame.context.operation),
                     },
@@ -9033,6 +9073,60 @@ impl Game {
         };
         let placement = self.quote_board_placement(player, worker, "fishing", None)?;
         Ok((worker, placement))
+    }
+
+    fn pickaxe_choices(
+        &self,
+        player: usize,
+        context: &TimingContext,
+    ) -> Vec<Vec<crate::ploughs::PickaxeSlot>> {
+        let Some(pending) = self.state.pending.as_ref().filter(|pending| {
+            pending.player == player
+                && pending.action_cause() == context.action_cause
+                && pending.granted_action.is_none()
+                && matches!(pending.space.as_str(), "plow_field" | "plow_and_sow")
+        }) else {
+            return vec![];
+        };
+        let valid_boundary = match context.target() {
+            Some(Target::FieldPlow) => context.farm_change.fields_plowed > 0,
+            Some(Target::ActionUse) => matches!(
+                pending.progress,
+                ActionProgress::PlowAndSow {
+                    plowed: false,
+                    sown: true
+                }
+            ),
+            _ => false,
+        };
+        if !valid_boundary {
+            return vec![];
+        }
+        let slots = self.pickaxe_neighbors(&pending.space);
+        let mut choices = Vec::new();
+        for (index, first) in slots.iter().enumerate() {
+            for selected in std::iter::once(vec![first.clone()]).chain(
+                slots[index + 1..]
+                    .iter()
+                    .map(|second| vec![first.clone(), second.clone()]),
+            ) {
+                if self.can_begin_granted_action(
+                    player,
+                    &Self::pickaxe_grant(selected.clone()),
+                    context.action_cause,
+                ) {
+                    choices.push(selected);
+                }
+            }
+        }
+        choices
+    }
+
+    fn pickaxe_grant(slots: Vec<crate::ploughs::PickaxeSlot>) -> cards::GrantedAction {
+        cards::GrantedAction::GroundPickaxePlow {
+            cost: goods(&[(Good::Wood, slots.len() as u32)]),
+            slots,
+        }
     }
 
     fn can_begin_granted_action(
@@ -11502,6 +11596,18 @@ impl Game {
                     None,
                     Some(TimingChildEffect::PlaceCrops { stacks, amount }),
                     None,
+                )
+            }
+            (Effect::GroundPickaxePlow, Some(EffectOption::GroundPickaxeSlots { slots })) => {
+                if !self.pickaxe_choices(player, &frame.context).contains(slots) {
+                    return Err(invalid("Ground Pickaxe Plow slots are unavailable"));
+                }
+                (
+                    vec![],
+                    None,
+                    None,
+                    None,
+                    Some(Self::pickaxe_grant(slots.clone())),
                 )
             }
             (Effect::AddPlantedCropBonus { crops, amount, .. }, None) => {
@@ -14663,6 +14769,15 @@ impl Game {
                             space: space.clone(),
                         },
                     }))
+                }
+                TimingEffect::GroundPickaxeSlots { choices } => {
+                    actions.extend(choices.iter().map(|slots| Command::ChooseEffectOption {
+                        player: timing.player,
+                        key: choice.key,
+                        option: EffectOption::GroundPickaxeSlots {
+                            slots: slots.clone(),
+                        },
+                    }));
                 }
                 TimingEffect::Irrigate { choices } => {
                     actions.extend(choices.iter().map(|option| Command::ChooseEffectOption {

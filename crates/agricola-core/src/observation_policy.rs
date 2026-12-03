@@ -219,6 +219,7 @@ impl Game {
             governor: self.governor_observation(viewer),
             private_rounds: self.private_round_observation(viewer),
             future_round_order: self.future_round_order_observation(),
+            ground_pickaxe_wood: self.state.ground_pickaxe_wood.clone(),
             immediate_card_choice: self.immediate_card_choice_for(viewer),
             auction: self.auction_observation(viewer),
             immediate_remodel: self.immediate_remodel_observation(),

@@ -1303,6 +1303,7 @@ pub enum AbilityEffect {
     JoyHouseLodging,
     JoyHouseLowerSpace,
     Irrigate,
+    GroundPickaxePlow,
     HarvestOneField,
     HarvestWinterRoom,
     ExtraFieldHarvest,
@@ -1505,6 +1506,10 @@ pub enum GrantedAction {
     },
     Plow {
         maximum_fields: u32,
+        cost: Inventory,
+    },
+    GroundPickaxePlow {
+        slots: Vec<crate::ploughs::PickaxeSlot>,
         cost: Inventory,
     },
     BuildStable {
@@ -1750,6 +1755,7 @@ impl GrantedAction {
             | Self::BuildFoundingFatherStable
             | Self::DevelopFarmCell { .. } => Some(&FREE),
             Self::Plow { cost, .. }
+            | Self::GroundPickaxePlow { cost, .. }
             | Self::PlowOneOf { cost, .. }
             | Self::BuildStable { cost }
             | Self::StableDelivery { cost }
@@ -1959,7 +1965,7 @@ pub enum EndScoreRule {
     },
     FieldMinimum {
         ordinary_minimum: u32,
-        conflicting_cards: [CardId; 10],
+        conflicting_cards: [CardId; 11],
         conflicting_minimum: u32,
         points: u32,
     },
@@ -4593,6 +4599,7 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
             (CardKind::MinorImprovement, goods(&[(Stone, 1)]), 0, 1)
         }
         CardId::Grotto => (CardKind::MinorImprovement, Inventory::new(), 2, 0),
+        CardId::GroundPickaxePlow => (CardKind::MinorImprovement, goods(&[(Wood, 1)]), 0, 0),
         CardId::KidsCorner => (CardKind::MinorImprovement, goods(&[(Reed, 1)]), 0, 1),
         CardId::Lighthouse => (
             CardKind::MinorImprovement,
@@ -7250,6 +7257,7 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
                     CardId::Yoke,
                     CardId::StumpJumpPlow,
                     CardId::SteelPlow,
+                    CardId::GroundPickaxePlow,
                 ],
                 conflicting_minimum: 6,
                 points: 2,
@@ -7922,6 +7930,16 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
             slots: 3,
         }),
         CardId::LiquidManure => d.modifiers.push(Modifier::ExtraCropOnSow { amount: 1 }),
+        CardId::GroundPickaxePlow => {
+            d.modifiers.push(Modifier::PloughIdentity);
+            for target in [Target::FieldPlow, Target::ActionUse] {
+                let mut plow = ability(target, Selector::Owner, vec![]);
+                plow.execution = Execution::Optional;
+                plow.limit = Limit::OncePerSource;
+                plow.effect = AbilityEffect::GroundPickaxePlow;
+                d.abilities.push(plow);
+            }
+        }
         CardId::IrrigationCanal => {
             let mut irrigate = ability(Target::FieldPlow, Selector::Owner, vec![]);
             irrigate.condition = Condition::ActualFieldsPlowedAtLeast { amount: 1 };
@@ -15743,6 +15761,7 @@ pub enum Effect {
     Irrigate {
         source: CardId,
     },
+    GroundPickaxePlow,
     HarvestOneField,
     HarvestWinterRoom {
         source: CardId,
@@ -19315,6 +19334,7 @@ pub fn trigger_effect(
         }
         AbilityEffect::RowToFishing => Effect::RowToFishing,
         AbilityEffect::Irrigate => Effect::Irrigate { source: id },
+        AbilityEffect::GroundPickaxePlow => Effect::GroundPickaxePlow,
         AbilityEffect::HarvestOneField => Effect::HarvestOneField,
         AbilityEffect::MoveBadgerMarker => Effect::MoveBadgerMarker,
         AbilityEffect::HarvestWinterRoom => Effect::HarvestWinterRoom { source: id },

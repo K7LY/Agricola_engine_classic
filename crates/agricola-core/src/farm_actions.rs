@@ -341,6 +341,10 @@ impl Game {
                 },
             ) => !cells.is_empty() && cells.len() <= *maximum_fields as usize,
             (
+                cards::GrantedAction::GroundPickaxePlow { slots, .. },
+                FarmPlan::Plow { source: crate::PlowSource::Ordinary, cells },
+            ) => cells.len() == slots.len(),
+            (
                 cards::GrantedAction::CopyExtension {
                     maximum_rooms,
                     material,
@@ -612,6 +616,11 @@ impl Game {
             cards::GrantedAction::PlowOneOf { .. } | cards::GrantedAction::PlowThenSowGrain => {
                 crate::ploughs::card_plow_plans(&actor.farm, crate::PlowSource::Ordinary, 1)
             }
+            cards::GrantedAction::GroundPickaxePlow { slots, .. } =>
+                crate::ploughs::card_plow_plans(&actor.farm, crate::PlowSource::Ordinary, slots.len())
+                    .into_iter()
+                    .filter(|plan| matches!(plan, FarmPlan::Plow { cells, .. } if cells.len() == slots.len()))
+                    .collect(),
             cards::GrantedAction::Plow { maximum_fields, .. } => crate::ploughs::card_plow_plans(
                 &actor.farm,
                 crate::PlowSource::Ordinary,
@@ -2867,6 +2876,7 @@ impl Game {
         {
             match action.base_action() {
                 cards::GrantedAction::Plow { .. }
+                | cards::GrantedAction::GroundPickaxePlow { .. }
                 | cards::GrantedAction::DevelopFarmCell { .. }
                 | cards::GrantedAction::ReclaimStableSites
                 | cards::GrantedAction::PlowOneOf { .. }
@@ -3712,6 +3722,13 @@ impl Game {
                     )?;
                     if let Some(source) = fact.plow_source {
                         self.commit_plow_use(source)?;
+                    }
+                    if let Some(cards::GrantedAction::GroundPickaxePlow { slots, .. }) = pending
+                        .granted_action
+                        .as_ref()
+                        .map(cards::GrantedAction::base_action)
+                    {
+                        self.state.ground_pickaxe_wood.extend(slots.iter().cloned());
                     }
                     let sow = sow.map(|outcome| {
                         self.state.players[pending.player].card_crops = outcome.card_crops;

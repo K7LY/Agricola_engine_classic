@@ -122,6 +122,10 @@ pub enum LifecycleResult {
         space: String,
         food: u32,
     },
+    GroundPickaxeWood {
+        space: String,
+        wood: u32,
+    },
     WoodWorkerTrade {
         space: String,
     },
@@ -1131,6 +1135,10 @@ pub(crate) enum LifecycleEffect {
         player: usize,
         space: String,
         food: u32,
+    },
+    TakeGroundPickaxeWood {
+        player: usize,
+        space: String,
     },
     MoveBadgerMarker {
         source: AbilityReceiptSource,
@@ -5578,6 +5586,10 @@ impl Game {
                     space,
                     goods,
                 });
+            }
+            LifecycleEffect::TakeGroundPickaxeWood { player, space } => {
+                let wood = self.take_pickaxe_wood(player, &space, step.event.action_cause)?;
+                step.event.result = Some(LifecycleResult::GroundPickaxeWood { space, wood });
             }
             LifecycleEffect::TakeWoodWorkerFood {
                 player,

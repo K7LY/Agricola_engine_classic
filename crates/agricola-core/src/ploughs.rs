@@ -227,3 +227,110 @@ impl Game {
         Ok(())
     }
 }
+
+/// A round position identifies a board location without disclosing its card.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum PickaxeSlot {
+    Fixed { space: String },
+    Round { round: u8 },
+}
+
+impl Game {
+    pub(crate) fn pickaxe_neighbors(&self, source: &str) -> Vec<PickaxeSlot> {
+        let default_layout = crate::board_layout::GREEN_ACTIONS.map(str::to_owned);
+        let green = self.green_action_layout().unwrap_or(&default_layout);
+        let adjacent = |space: &str| {
+            crate::cards::topology_edge(source, space, &self.round_order, Some(green))
+        };
+        self.state
+            .spaces
+            .iter()
+            .filter(|space| {
+                space.implementation.usable()
+                    && matches!(space.source, crate::action_spaces::ActionSpaceSource::Board)
+                    && !self.round_order.contains(&space.id)
+                    && adjacent(&space.id)
+            })
+            .map(|space| PickaxeSlot::Fixed {
+                space: space.id.clone(),
+            })
+            .chain(
+                self.round_order
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, space)| adjacent(space))
+                    .map(|(index, _)| PickaxeSlot::Round {
+                        round: index as u8 + 1,
+                    }),
+            )
+            .collect()
+    }
+
+    fn pickaxe_marker_on(&self, slot: &PickaxeSlot, space: &str) -> bool {
+        match slot {
+            PickaxeSlot::Fixed { space: fixed } => fixed == space,
+            PickaxeSlot::Round { round } => self
+                .round_order
+                .get(usize::from(round.saturating_sub(1)))
+                .is_some_and(|revealed| revealed == space),
+        }
+    }
+
+    pub(crate) fn queue_pickaxe_wood(&mut self, pending: &crate::Pending) -> Result<(), RuleError> {
+        if !self
+            .state
+            .ground_pickaxe_wood
+            .iter()
+            .any(|slot| self.pickaxe_marker_on(slot, &pending.space))
+        {
+            return Ok(());
+        }
+        let operation = self.operation("goods-receive", Some(pending.action_event_id))?;
+        let mut steps = std::collections::VecDeque::new();
+        Self::queue_operation(
+            &mut steps,
+            self.state.phase,
+            self.state.round,
+            &operation,
+            Some(pending.player),
+            crate::rounds::LifecycleEffect::TakeGroundPickaxeWood {
+                player: pending.player,
+                space: pending.space.clone(),
+            },
+        );
+        for step in &mut steps {
+            step.event.action_cause = pending.action_cause();
+        }
+        self.state.lifecycle.extend(steps);
+        Ok(())
+    }
+
+    pub(crate) fn take_pickaxe_wood(
+        &mut self,
+        player: usize,
+        space: &str,
+        cause: Option<crate::ActionUseCause>,
+    ) -> Result<u32, RuleError> {
+        if self.state.pending.as_ref().is_none_or(|pending| {
+            pending.player != player || pending.space != space || pending.action_cause() != cause
+        }) {
+            return Err(invalid("Ground Pickaxe Plow receipt lost its actual visit"));
+        }
+        let mut stock = std::mem::take(&mut self.state.ground_pickaxe_wood);
+        let previous = stock.len();
+        stock.retain(|slot| !self.pickaxe_marker_on(slot, space));
+        let wood = (previous - stock.len()) as u32;
+        if wood == 0 {
+            return Err(invalid("Ground Pickaxe Plow marker has already been taken"));
+        }
+        self.state.ground_pickaxe_wood = stock;
+        let inventory = &mut self.state.players[player].inventory;
+        let balance = inventory.entry(crate::Good::Wood).or_default();
+        *balance = balance
+            .checked_add(wood)
+            .ok_or_else(|| invalid("Ground Pickaxe Plow receipt overflows"))?;
+        self.record_action_receipt(cause, player, &crate::goods(&[(crate::Good::Wood, wood)]));
+        Ok(wood)
+    }
+}

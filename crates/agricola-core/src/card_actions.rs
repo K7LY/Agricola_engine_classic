@@ -7985,6 +7985,117 @@ mod tests {
     }
 
     #[test]
+    fn fr_ground_pickaxe_plow_adds_fields_and_places_wood_for_the_next_visitor() {
+        use crate::ploughs::PickaxeSlot;
+        let card = CardId::GroundPickaxePlow;
+        let mut game = fixture();
+        game.state.card_table =
+            CardTable::new([vec![card], vec![], vec![], vec![], vec![]]).unwrap();
+        game.state.players[0].inventory = goods(&[(Good::Wood, 3)]);
+        setup_owned(&mut game, card);
+        let hidden = game.pickaxe_neighbors("plow_and_sow");
+        assert!(
+            hidden.iter().any(
+                |slot| matches!(slot, PickaxeSlot::Round { round } if *round > game.state.round)
+            )
+        );
+        apply(
+            &mut game,
+            Command::Place {
+                player: 0,
+                worker: 0,
+                space: "plow_field".into(),
+            },
+        );
+        run_until(&mut game, |g| {
+            g.legal_actions().iter().any(|action| {
+                matches!(
+                    action,
+                    Command::ChooseFarm {
+                        plan: FarmPlan::Plow { .. },
+                        ..
+                    }
+                )
+            })
+        });
+        let base = game
+            .legal_actions()
+            .into_iter()
+            .find(|action| {
+                matches!(
+                    action,
+                    Command::ChooseFarm {
+                        plan: FarmPlan::Plow { .. },
+                        ..
+                    }
+                )
+            })
+            .unwrap();
+        apply(&mut game, base);
+        let option = |g: &Game| {
+            g.legal_actions().into_iter().find(|action| {
+            matches!(action, Command::ChooseEffectOption { option: EffectOption::GroundPickaxeSlots { slots }, .. }
+                if matches!(slots.as_slice(), [PickaxeSlot::Fixed { .. }]))
+        })
+        };
+        run_until(&mut game, |g| option(g).is_some());
+        let option = option(&game).unwrap();
+        let Command::ChooseEffectOption {
+            option: EffectOption::GroundPickaxeSlots { slots },
+            ..
+        } = &option
+        else {
+            unreachable!()
+        };
+        let [PickaxeSlot::Fixed { space }] = slots.as_slice() else {
+            unreachable!()
+        };
+        let space = space.clone();
+        apply(&mut game, option);
+        run_until(&mut game, |g| {
+            g.legal_actions().iter().any(|action| {
+                matches!(
+                    action,
+                    Command::ChooseFarm {
+                        plan: FarmPlan::Plow { .. },
+                        ..
+                    }
+                )
+            })
+        });
+        let extra = game
+            .legal_actions()
+            .into_iter()
+            .find(|action| {
+                matches!(
+                    action,
+                    Command::ChooseFarm {
+                        plan: FarmPlan::Plow { .. },
+                        ..
+                    }
+                )
+            })
+            .unwrap();
+        apply(&mut game, extra);
+        run_until(&mut game, |g| {
+            g.state.pending.is_none() && g.state.lifecycle.is_empty()
+        });
+        assert_eq!(game.state.players[0].farm.fields().len(), 2);
+        assert_eq!(game.state.players[0].inventory[&Good::Wood], 1);
+        let visit = Command::Place {
+            player: 1,
+            worker: 0,
+            space: space.clone(),
+        };
+        apply(&mut game, visit);
+        run_until(&mut game, |g| g.state.ground_pickaxe_wood.is_empty());
+        assert!(game.state.lifecycle_trace.iter().any(|event| {
+            event.actor == Some(1) && matches!(&event.result,
+                Some(LifecycleResult::GroundPickaxeWood { space: actual, wood: 1 }) if actual == &space)
+        }));
+    }
+
+    #[test]
     fn fr_hay_rake_accepts_the_third_placed_person_and_keeps_prior_occupants() {
         let mut game = fixture();
         let card = CardId::HayRake;
