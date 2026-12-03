@@ -435,6 +435,11 @@ pub enum LifecycleResult {
     HideRound {
         space: String,
     },
+    StreetChansonnierPlacement {
+        source: RuleSource,
+        worker: WorkerRef,
+        space: String,
+    },
     FraudsterSettlement {
         source: RuleSource,
         forfeited: Inventory,
@@ -1494,6 +1499,10 @@ pub(crate) enum LifecycleEffect {
         source: crate::action_spaces::CardActionSpaceRef,
     },
     HideDetectiveRound,
+    PlaceStreetChansonnierPerson {
+        source: AbilityReceiptSource,
+        worker: WorkerRef,
+    },
     SettleFraudsterMaterials {
         source: RuleSource,
     },
@@ -5449,6 +5458,15 @@ impl Game {
                     source,
                     forfeited,
                     begging,
+                });
+            }
+            LifecycleEffect::PlaceStreetChansonnierPerson { source, worker } => {
+                let space =
+                    self.place_street_person(source.clone(), worker, &step.event.operation)?;
+                step.event.result = Some(LifecycleResult::StreetChansonnierPlacement {
+                    source: source.source,
+                    worker,
+                    space,
                 });
             }
             LifecycleEffect::HideDetectiveRound => {

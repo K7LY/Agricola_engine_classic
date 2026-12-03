@@ -48,6 +48,9 @@ pub enum EffectOption {
     PlaceSaxophoneFamily {
         choice: SaxophonePlacement,
     },
+    PlaceStreetChansonnierPerson {
+        worker: WorkerRef,
+    },
     PlaceRoomMarker {
         room: crate::farm::CellId,
     },
@@ -187,6 +190,9 @@ pub enum TimingEffect {
     },
     PlaceSaxophoneFamily {
         choices: Vec<SaxophonePlacement>,
+    },
+    PlaceStreetChansonnierPerson {
+        people: Vec<WorkerRef>,
     },
     ScheduleWine {
         first: u8,
@@ -1213,6 +1219,9 @@ impl HandBinding {
 }
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum TimingChildEffect {
+    PlaceStreetChansonnierPerson {
+        worker: WorkerRef,
+    },
     BuyMail {
         lot: MailLot,
     },
@@ -5511,6 +5520,9 @@ impl Game {
                                 && facts.goods.round_stock_matches.contains(&source.physical())
                         })
                     }),
+                    Effect::PlaceStreetChansonnierPerson { .. } => {
+                        !self.street_people(owner, operation_event_id).is_empty()
+                    }
                     Effect::PlaceSaxophoneFamily { .. } => {
                         let current = self
                             .state
@@ -7253,6 +7265,12 @@ impl Game {
                     } => TimingEffect::PlaceRoomMarker { material, rooms },
                     Effect::AwardPoints { bonus_points, .. } => {
                         TimingEffect::AwardPoints { bonus_points }
+                    }
+                    Effect::PlaceStreetChansonnierPerson { .. } => {
+                        TimingEffect::PlaceStreetChansonnierPerson {
+                            people: self
+                                .street_people(candidate.owner, frame.context.operation.event_id),
+                        }
                     }
                     Effect::PlaceSaxophoneFamily { .. } => TimingEffect::PlaceSaxophoneFamily {
                         choices: self
@@ -9519,6 +9537,21 @@ impl Game {
                 }),
                 None,
             ),
+            (
+                Effect::PlaceStreetChansonnierPerson { .. },
+                Some(EffectOption::PlaceStreetChansonnierPerson { worker }),
+            ) if self
+                .street_people(player, frame.context.operation.event_id)
+                .contains(worker) =>
+            {
+                (
+                    vec![],
+                    None,
+                    None,
+                    Some(TimingChildEffect::PlaceStreetChansonnierPerson { worker: *worker }),
+                    None,
+                )
+            }
             (Effect::HoldStablePiece { .. }, None) => (
                 vec![],
                 None,
@@ -10930,6 +10963,7 @@ impl Game {
                     TimingChildEffect::VillageSchoolDiscount { .. } => "discard-hand-card",
                     TimingChildEffect::SelectMoochPeer { .. } => "mooch-selection",
                     TimingChildEffect::PlaceRoomMarker { .. } => "room-marker-place",
+                    TimingChildEffect::PlaceStreetChansonnierPerson { .. } => "worker-place",
                     TimingChildEffect::AwardPoints { .. } => "bonus-points",
                     TimingChildEffect::ExchangeNurseryReed { .. } => "reed-nursery-exchange",
                     TimingChildEffect::DepositPineForest
@@ -11078,6 +11112,16 @@ impl Game {
                     },
                     lot: lot.clone(),
                 },
+                TimingChildEffect::PlaceStreetChansonnierPerson { worker } => {
+                    LifecycleEffect::PlaceStreetChansonnierPerson {
+                        source: AbilityReceiptSource {
+                            key,
+                            source: binding.source,
+                            trigger_event_id: trigger.event_id,
+                        },
+                        worker: *worker,
+                    }
+                }
                 TimingChildEffect::PlaceRoomMarker { room } => LifecycleEffect::PlaceRoomMarker {
                     source: AbilityReceiptSource {
                         key,
@@ -11563,6 +11607,19 @@ impl Game {
                     continue;
                 }
                 step.event.subject = Some(match &child_effect {
+                    TimingChildEffect::PlaceStreetChansonnierPerson { worker } => {
+                        LifecycleSubject::Worker {
+                            worker: *worker,
+                            from: "home".into(),
+                            to: self
+                                .state
+                                .pending
+                                .as_ref()
+                                .expect("confirmed Traveling Players action")
+                                .space
+                                .clone(),
+                        }
+                    }
                     TimingChildEffect::PlaceRoomMarker { room } => {
                         LifecycleSubject::RoomMarkerPlacement {
                             source: AbilityReceiptSource {
@@ -12181,6 +12238,15 @@ impl Game {
                         player: timing.player,
                         key: choice.key,
                         option: EffectOption::RemodelBeforeRenovation { choice: *remodel },
+                    }));
+                }
+                TimingEffect::PlaceStreetChansonnierPerson { people } => {
+                    actions.extend(people.iter().copied().map(|worker| {
+                        Command::ChooseEffectOption {
+                            player: timing.player,
+                            key: choice.key,
+                            option: EffectOption::PlaceStreetChansonnierPerson { worker },
+                        }
                     }));
                 }
                 TimingEffect::PlaceSaxophoneFamily { choices } => {
@@ -21587,6 +21653,70 @@ mod tests {
         assert!(game.state.players[0].inventory.is_empty());
         assert_eq!(game.state.card_table.occupation_count(0).unwrap(), 0);
         assert!(game.state.card_table.hand(1).unwrap().contains(&card));
+    }
+
+    #[test]
+    fn street_chansonnier_places_a_second_person_without_a_second_traveling_action() {
+        let card = CardId::StreetChansonnier;
+        let mut game = fixture(
+            0,
+            [vec![card], vec![CardId::Songwriter], vec![], vec![], vec![]],
+        );
+        activate(&mut game, 0, card);
+        activate(&mut game, 1, CardId::Songwriter);
+        let destination = "p5_build_room_or_traveling_players";
+        apply(
+            &mut game,
+            Command::Place {
+                player: 0,
+                worker: 0,
+                space: destination.into(),
+            },
+        );
+        until(&mut game, |g| {
+            g.state.lifecycle.is_empty()
+                && g.state
+                    .pending
+                    .as_ref()
+                    .is_some_and(|pending| pending.stage == Stage::ActionChoice)
+        });
+        apply(&mut game, Command::ChooseTravelingPlayers { player: 0 });
+        for _ in 0..100 {
+            if game.state.pending.is_none() && game.state.lifecycle.is_empty() {
+                break;
+            }
+            let select = game.timing_observation().and_then(|timing| {
+                timing
+                    .choices
+                    .into_iter()
+                    .find(|choice| choice.source_card == card)
+                    .map(|choice| Command::ChooseEffectOption {
+                        player: 0,
+                        key: choice.key,
+                        option: EffectOption::PlaceStreetChansonnierPerson {
+                            worker: WorkerRef::Family { index: 1 },
+                        },
+                    })
+            });
+            let next = select
+                .or_else(|| game.recommend())
+                .expect("Street Chansonnier continuation");
+            apply(&mut game, next);
+        }
+        assert_eq!(game.space_occupants(destination).len(), 2);
+        assert_eq!(game.state.players[0].inventory[&Good::Grain], 2);
+        assert_eq!(game.state.players[0].inventory[&Good::Vegetable], 1);
+        assert_eq!(
+            game.state
+                .trace
+                .iter()
+                .filter(|entry| entry.space == destination && entry.stage == Stage::ActionUseAfter)
+                .count(),
+            1
+        );
+        assert_eq!(game.state.lifecycle_trace.iter().filter(|event| event.boundary.is_none() && matches!(&event.result,
+            Some(LifecycleResult::AbilityReceipt { source, .. }) if source.card() == CardId::Songwriter
+        )).count(), 1);
     }
 
     #[test]

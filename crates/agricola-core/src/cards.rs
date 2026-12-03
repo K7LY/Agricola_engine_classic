@@ -1099,6 +1099,7 @@ pub enum AbilityEffect {
     AwardPointsForRemainingRounds,
     ReceiveMissingFarmGood,
     PlaceSaxophoneFamily,
+    PlaceStreetChansonnierPerson,
     PayForPoints {
         good: Good,
         cost_per_point: std::num::NonZeroU32,
@@ -4332,6 +4333,7 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
         CardId::SodaProducer | CardId::GoodsFraudster => {
             (CardKind::Occupation, Inventory::new(), 0, 0)
         }
+        CardId::StreetChansonnier => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::SixthSenseAcademy => (CardKind::MinorImprovement, goods(&[(Food, 2)]), 1, 0),
         CardId::Archway => (CardKind::MinorImprovement, goods(&[(Clay, 2)]), 0, 4),
         CardId::RiverPort => (CardKind::MinorImprovement, goods(&[(Food, 1)]), 0, 1),
@@ -7910,6 +7912,22 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
                     good: Stone,
                     amount: std::num::NonZeroU32::MIN,
                 };
+                d.abilities.push(a);
+            }
+        }
+        CardId::StreetChansonnier => {
+            for selector in [
+                Selector::OwnerActionBranch {
+                    space: "p5_build_room_or_traveling_players",
+                    branch: ActionBranch::TravelingPlayers,
+                },
+                Selector::OwnerActionSpace {
+                    space: "traveling_players",
+                },
+            ] {
+                let mut a = ability(Target::ActionUse, selector, vec![]);
+                a.execution = Execution::Optional;
+                a.effect = AbilityEffect::PlaceStreetChansonnierPerson;
                 d.abilities.push(a);
             }
         }
@@ -13277,6 +13295,9 @@ pub enum Effect {
     PlaceSaxophoneFamily {
         source: CardId,
     },
+    PlaceStreetChansonnierPerson {
+        source: CardId,
+    },
     PlaceRoomMarker {
         source: CardId,
         material: Good,
@@ -17228,6 +17249,9 @@ pub fn trigger_effect(
             }
         }
         AbilityEffect::PlaceSaxophoneFamily => Effect::PlaceSaxophoneFamily { source: id },
+        AbilityEffect::PlaceStreetChansonnierPerson => {
+            Effect::PlaceStreetChansonnierPerson { source: id }
+        }
         AbilityEffect::AwardPointsForRemainingRounds => {
             let bonus_points = u32::from(14u8.saturating_sub(ctx.round));
             if bonus_points == 0 {
