@@ -21567,6 +21567,82 @@ mod tests {
     }
 
     #[test]
+    fn pattern_maker_exchanges_exactly_two_wood_after_another_renovation() {
+        let card = CardId::PatternMaker;
+        let mut initial = fixture(0, [vec![card], vec![], vec![], vec![], vec![]]);
+        activate(&mut initial, 0, card);
+        let destination = "renovate_then_improvement";
+        initial.state.round = initial.scheduled_space_round(destination).unwrap();
+        initial.state.spaces.push(round_space(destination));
+        for actor in [0, 1] {
+            let mut game = initial.clone();
+            game.state.current_player = Some(actor);
+            let stock = game.state.players[0].inventory.clone();
+            apply(
+                &mut game,
+                Command::Place {
+                    player: actor,
+                    worker: 0,
+                    space: destination.into(),
+                },
+            );
+            until(&mut game, |g| {
+                g.state.lifecycle.is_empty()
+                    && g.state
+                        .pending
+                        .as_ref()
+                        .is_some_and(|p| p.stage == Stage::ActionChoice)
+            });
+            let renovation = game
+                .legal_actions()
+                .into_iter()
+                .find(|command| {
+                    matches!(
+                        command,
+                        Command::ChooseFarm {
+                            plan: crate::farm::FarmPlan::Renovate { .. },
+                            ..
+                        }
+                    )
+                })
+                .unwrap();
+            apply(&mut game, renovation);
+            until(&mut game, |g| {
+                g.timing_observation().is_some()
+                    || (g.state.players[actor].farm.material() == HouseMaterial::Clay
+                        && g.state
+                            .pending
+                            .as_ref()
+                            .is_some_and(|p| p.stage == Stage::ActionChoice))
+            });
+            if actor == 0 {
+                assert!(game.timing_observation().is_none());
+                assert_eq!(game.calculate_outcome().scores[0].cards, 0);
+                continue;
+            }
+            let timing = game.timing_observation().unwrap();
+            let choice = timing
+                .choices
+                .iter()
+                .find(|choice| choice.source_card == card)
+                .unwrap();
+            apply(
+                &mut game,
+                Command::ChooseEffect {
+                    player: 0,
+                    key: choice.key,
+                },
+            );
+            finish_selected(&mut game);
+            let final_stock = &game.state.players[0].inventory;
+            assert_eq!(final_stock[&Good::Wood], stock[&Good::Wood] - 2);
+            assert_eq!(final_stock[&Good::Food], stock[&Good::Food] + 1);
+            assert_eq!(final_stock[&Good::Grain], 1);
+            assert_eq!(game.calculate_outcome().scores[0].cards, 1);
+        }
+    }
+
+    #[test]
     fn master_detective_temporarily_moves_the_acting_person_to_the_third_future_space() {
         let card = CardId::MasterDetective;
         for destination in ["sheep", "fences"] {

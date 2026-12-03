@@ -4317,9 +4317,10 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
         CardId::FrescoPainter | CardId::FoundingFather | CardId::NeedleworkTeacher => {
             (CardKind::Occupation, Inventory::new(), 0, 0)
         }
-        CardId::MilitaryLeader | CardId::Songwriter | CardId::MasterDetective => {
-            (CardKind::Occupation, Inventory::new(), 0, 0)
-        }
+        CardId::MilitaryLeader
+        | CardId::Songwriter
+        | CardId::MasterDetective
+        | CardId::PatternMaker => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::SixthSenseAcademy => (CardKind::MinorImprovement, goods(&[(Food, 2)]), 1, 0),
         CardId::Archway => (CardKind::MinorImprovement, goods(&[(Clay, 2)]), 0, 4),
         CardId::RiverPort => (CardKind::MinorImprovement, goods(&[(Food, 1)]), 0, 1),
@@ -7869,6 +7870,16 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
                 vec![gain(Food, 2)],
             );
             a.condition = Condition::OwnerUnusedPeopleAtHome { minimum: 2 };
+            d.abilities.push(a);
+        }
+        CardId::PatternMaker => {
+            let mut a = ability(Target::HouseRenovate, Selector::OtherPlayer, vec![]);
+            a.execution = Execution::Optional;
+            a.effect = AbilityEffect::Convert {
+                input: goods(&[(Wood, 2)]),
+                output: goods(&[(Grain, 1), (Food, 1)]),
+                bonus_points: 1,
+            };
             d.abilities.push(a);
         }
         CardId::Songwriter => {
