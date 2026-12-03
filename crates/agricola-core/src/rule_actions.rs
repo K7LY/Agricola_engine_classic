@@ -29,6 +29,9 @@ fn same_crop_bonus_target(a: CropStackRef, b: CropStackRef) -> bool {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum EffectOption {
+    TakeStoredGoods {
+        amount: u32,
+    },
     VillageSchoolDiscount {
         position: usize,
         resource: Good,
@@ -3347,7 +3350,8 @@ impl Game {
                         destination: crate::stored_goods::CardStockDestination::Owner,
                         amount: available,
                         ..
-                    }) if offered == good && available.get() == amount
+                    }) if offered == good && (available.get() == amount
+                        || source.card == CardId::BeanBasket && (1..=available.get()).contains(&amount))
                 )
             })
         })
@@ -9109,6 +9113,25 @@ impl Game {
                 }),
                 None,
             ),
+            (
+                Effect::RemoveFromCardStock {
+                    source: CardId::BeanBasket,
+                    good,
+                    destination,
+                    amount: maximum,
+                },
+                Some(EffectOption::TakeStoredGoods { amount }),
+            ) if (1..=maximum.get()).contains(amount) => (
+                vec![],
+                None,
+                None,
+                Some(TimingChildEffect::RemoveFromCardStock {
+                    good,
+                    destination,
+                    amount: std::num::NonZeroU32::new(*amount).expect("positive withdrawal"),
+                }),
+                None,
+            ),
             (Effect::DepositSupplyToCardStock { good, amount, .. }, None) => (
                 vec![],
                 None,
@@ -11701,6 +11724,17 @@ impl Game {
                                 key: choice.key,
                                 option: EffectOption::OccupationGrantCardFood { payment },
                             }),
+                    );
+                }
+                TimingEffect::RemoveFromCardStock { amount, .. }
+                    if choice.source_card == CardId::BeanBasket =>
+                {
+                    actions.extend(
+                        (1..=amount.get()).map(|amount| Command::ChooseEffectOption {
+                            player: timing.player,
+                            key: choice.key,
+                            option: EffectOption::TakeStoredGoods { amount },
+                        }),
                     );
                 }
                 TimingEffect::ClaimMajorFoodMarker { .. }
@@ -23084,6 +23118,80 @@ mod tests {
                 .iter()
                 .all(|event| !matches!(event.result, Some(LifecycleResult::FamilyGrowth { .. })))
         );
+    }
+
+    #[test]
+    fn bean_basket_replenishes_from_grain_seeds_and_withdraws_up_to_the_actual_plow_count() {
+        let card = CardId::BeanBasket;
+        let mut game = fixture(
+            0,
+            [
+                vec![
+                    card,
+                    CardId::Bricklayer,
+                    CardId::Fisherman,
+                    CardId::TurnwrestPlow,
+                ],
+                vec![],
+                vec![],
+                vec![],
+                vec![],
+            ],
+        );
+        game.state.players[0].inventory.insert(Good::Vegetable, 1);
+        activate(&mut game, 0, CardId::Bricklayer);
+        activate(&mut game, 0, CardId::Fisherman);
+        activate(&mut game, 0, CardId::TurnwrestPlow);
+        activate(&mut game, 0, card);
+        game.state.players[0].inventory.clear();
+        let source = game.stored_good_source(0, card).unwrap();
+        assert_eq!(game.stored_good_remaining(source, Good::Vegetable), 2);
+        apply(
+            &mut game,
+            Command::Place {
+                player: 0,
+                worker: 0,
+                space: "grain_seeds".into(),
+            },
+        );
+        let key = extra_card_play_offer(&mut game, card);
+        apply(&mut game, Command::ChooseEffect { player: 0, key });
+        finish_retention_take(&mut game);
+        assert_eq!(game.stored_good_remaining(source, Good::Vegetable), 3);
+        assert_eq!(game.state.players[0].inventory, goods(&[(Good::Grain, 1)]));
+
+        game.state.current_player = Some(0);
+        apply(
+            &mut game,
+            Command::Place {
+                player: 0,
+                worker: 1,
+                space: "plow_field".into(),
+            },
+        );
+        until(&mut game, |game| {
+            game.state
+                .pending
+                .as_ref()
+                .is_some_and(|pending| pending.stage == Stage::ActionChoice)
+        });
+        let plow = game.legal_actions().into_iter().find(|command| matches!(command,
+            Command::ChooseFarm { plan: farm::FarmPlan::Plow { cells, .. }, .. } if cells.len() == 2)
+        ).unwrap();
+        apply(&mut game, plow);
+        let key = extra_card_play_offer(&mut game, card);
+        let take = |amount| Command::ChooseEffectOption {
+            player: 0,
+            key,
+            option: EffectOption::TakeStoredGoods { amount },
+        };
+        assert!(game.legal_actions().contains(&take(1)));
+        assert!(game.legal_actions().contains(&take(2)));
+        assert!(!game.legal_actions().contains(&take(3)));
+        apply(&mut game, take(1));
+        finish_retention_take(&mut game);
+        assert_eq!(game.stored_good_remaining(source, Good::Vegetable), 2);
+        assert_eq!(game.state.players[0].inventory[&Good::Vegetable], 1);
     }
 
     #[test]

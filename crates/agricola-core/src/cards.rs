@@ -4139,6 +4139,12 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
         CardId::Heiress => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::Chef => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::WoodenGable => (CardKind::MinorImprovement, goods(&[(Wood, 2)]), 0, 0),
+        CardId::BeanBasket => (
+            CardKind::MinorImprovement,
+            goods(&[(Reed, 1), (Vegetable, 1)]),
+            0,
+            0,
+        ),
         CardId::EastIndiaCompany => (
             CardKind::MinorImprovement,
             goods(&[(Clay, 2), (Stone, 1), (Reed, 1)]),
@@ -4743,6 +4749,30 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
             a.limit = Limit::OncePerRound;
             a.effect = AbilityEffect::ScheduleWine;
             d.abilities.push(a);
+        }
+        CardId::BeanBasket => {
+            use crate::stored_goods::CardStockDestination;
+            let mut store = ability(
+                Target::ActionUse,
+                Selector::OwnerActionSpace {
+                    space: "grain_seeds",
+                },
+                vec![],
+            );
+            store.execution = Execution::Optional;
+            store.effect = AbilityEffect::DepositSupplyToCardStock {
+                good: Vegetable,
+                amount: std::num::NonZeroU32::MIN,
+            };
+            let mut withdraw = ability(Target::FieldPlow, Selector::Owner, vec![]);
+            withdraw.execution = Execution::Optional;
+            withdraw.condition = Condition::ActualFieldsPlowedAtLeast { amount: 1 };
+            withdraw.effect = AbilityEffect::RemoveFromCardStock {
+                good: Vegetable,
+                destination: CardStockDestination::Owner,
+                maximum: None,
+            };
+            d.abilities.extend([store, withdraw]);
         }
         CardId::GrainSilo => {
             use crate::stored_goods::CardStockDestination;
@@ -16036,7 +16066,11 @@ pub fn trigger_effect(
             maximum,
         } => {
             let available = ctx.card_facts.finite_stock_remaining;
-            let amount = maximum.map_or(available, |limit| available.min(limit.get()));
+            let amount = if id == CardId::BeanBasket {
+                available.min(ctx.farm_change.fields_plowed)
+            } else {
+                maximum.map_or(available, |limit| available.min(limit.get()))
+            };
             let Some(amount) = std::num::NonZeroU32::new(amount) else {
                 return Ok(None);
             };

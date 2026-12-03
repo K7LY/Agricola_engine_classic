@@ -61,6 +61,7 @@ pub(crate) fn ledger_card_stock_good(card: CardId) -> Option<Good> {
     match card {
         CardId::Bureaucrat | CardId::BountifulHarvest | CardId::OakCask => Some(Good::Food),
         CardId::GrainSilo => Some(Good::Grain),
+        CardId::BeanBasket => Some(Good::Vegetable),
         CardId::Golem => Some(Good::Clay),
         CardId::PineForest => Some(Good::Wood),
         _ => None,
@@ -89,10 +90,10 @@ impl Game {
         Ok(())
     }
     pub(crate) fn stored_good_remaining(&self, source: CardPlayHistory, good: Good) -> u32 {
-        let mut balance = if source.card == CardId::Golem && good == Good::Clay {
-            self.golem_paid_clay(source)
-        } else {
-            0
+        let mut balance = match (source.card, good) {
+            (CardId::Golem, Good::Clay) => self.golem_paid_clay(source),
+            (CardId::BeanBasket, Good::Vegetable) => 2,
+            _ => 0,
         };
         for event in self
             .state
