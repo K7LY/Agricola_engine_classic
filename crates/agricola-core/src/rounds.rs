@@ -6070,6 +6070,7 @@ impl Game {
             }
             LifecycleEffect::Replenish => {
                 let mut added = BTreeMap::new();
+                let water_house = self.state.card_table.effect_is_active(CardId::WaterHouse);
                 let future: BTreeSet<_> = self
                     .round_order
                     .iter()
@@ -6080,9 +6081,13 @@ impl Game {
                     if future.contains(&space.id) {
                         continue;
                     }
-                    add_goods(&mut space.accumulation, &space.refill);
-                    if !space.refill.is_empty() {
-                        added.insert(space.id.clone(), space.refill.clone());
+                    let mut refill = space.refill.clone();
+                    if water_house && space.id == "fishing" {
+                        *refill.entry(Good::Food).or_default() += 1;
+                    }
+                    if !refill.is_empty() {
+                        add_goods(&mut space.accumulation, &refill);
+                        added.insert(space.id.clone(), refill);
                     }
                 }
                 step.event.result = Some(LifecycleResult::Replenishment { added });

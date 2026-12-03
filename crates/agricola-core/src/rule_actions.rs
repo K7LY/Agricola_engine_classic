@@ -1685,6 +1685,7 @@ impl Game {
                 cards::TriggerFacts {
                     completed_placement: None,
                     owner_card_supply_food: 0,
+                    divertible_pile: None,
                     disaster_dues_due: false,
                     grain_matched_birth: None,
                     bountiful_harvest: None,
@@ -3024,6 +3025,7 @@ impl Game {
                             self.state.players[owner].workers.len() as u32,
                             cards::TriggerFacts {
                                 owner_card_supply_food: 0,
+                                divertible_pile: None,
                                 disaster_dues_due: false,
                                 grain_matched_birth: None,
                                 bountiful_harvest: None,
@@ -3535,25 +3537,39 @@ impl Game {
             .map(|binding| binding.source.physical().owner)
     }
 
+    fn diversion_bundle(&self, owner: usize) -> Option<(&Pending, &Inventory)> {
+        let pending = self.state.pending.as_ref()?;
+        if pending.player == owner || pending.stage != Stage::GoodsTakeBefore || pending.taken {
+            return None;
+        }
+        let bundle = pending.bundles.iter().find(|bundle| {
+            bundle.base && matches!(&bundle.from, GoodsSource::ActionSpace { space } if *space == pending.space)
+        })?;
+        Some((pending, &bundle.goods))
+    }
+
+    fn divertible_pile(&self, owner: usize, card: CardId) -> Option<&Inventory> {
+        if !matches!(card, CardId::Spinney | CardId::WaterHouse) {
+            return None;
+        }
+        self.diversion_bundle(owner).map(|(_, goods)| goods)
+    }
+
     pub(crate) fn action_space_diversion(
         &self,
-        player: usize,
+        owner: usize,
         good: Good,
         amount: u32,
     ) -> Option<(usize, String)> {
-        // The main action has advanced to the next stage while its Before window is suspended.
-        let pending = self.state.pending.as_ref()?;
-        if pending.player == player || pending.stage != Stage::GoodsTakeBefore || pending.taken {
+        let (pending, goods) = self.diversion_bundle(owner)?;
+        if goods.get(&good).copied().unwrap_or(0) < amount {
             return None;
         }
-        let bundle = pending.bundles.iter().find(|bundle| bundle.base && matches!(&bundle.from, GoodsSource::ActionSpace { space } if space == &pending.space) && bundle.goods.get(&good).copied().unwrap_or(0) >= amount)?;
-        let GoodsSource::ActionSpace { space } = &bundle.from else {
-            return None;
-        };
         self.state.spaces.iter().find(|action| {
-            action.id == *space && action.accumulation.get(&good).copied().unwrap_or(0) >= amount
+            action.id == pending.space
+                && action.accumulation.get(&good).copied().unwrap_or(0) >= amount
         })?;
-        Some((pending.player, space.clone()))
+        Some((pending.player, pending.space.clone()))
     }
 
     fn animal_purchase_physical_budget(
@@ -5309,6 +5325,7 @@ impl Game {
                     } else {
                         0
                     },
+                    divertible_pile: self.divertible_pile(owner, card),
                     disaster_dues_due: self.disaster_dues_due(owner, card, context),
                     grain_matched_birth: self.grain_matched_birth(owner, card, context),
                     bountiful_harvest: (card == CardId::BountifulHarvest
@@ -6556,6 +6573,7 @@ impl Game {
                     .expect("a player cannot have more family members than u32"),
                 cards::TriggerFacts {
                     owner_card_supply_food: 0,
+                    divertible_pile: None,
                     disaster_dues_due: false,
                     grain_matched_birth: None,
                     bountiful_harvest: None,
@@ -7732,6 +7750,7 @@ impl Game {
                                         family_took_one_accumulated_building_resource: false,
                                         village_school_offer: None,
                                         village_school_funds_ability: false,
+                                        divertible_pile: self.divertible_pile(binding.owner(), binding.card()),
                                         disaster_dues_due: self.disaster_dues_due(binding.owner(), binding.card(), &frame.context),
                                         grain_matched_birth: self.grain_matched_birth(binding.owner(), binding.card(), &frame.context),
                                         bountiful_harvest: None,
@@ -20250,6 +20269,56 @@ mod tests {
         assert_eq!(game, restored);
         assert_eq!(game.state.players[0].inventory, goods(&[(Good::Wood, 2)]));
         assert_eq!(game.state.players[1].inventory, goods(&[(Good::Wood, 1)]));
+    }
+
+    #[test]
+    fn water_house_replenishes_fishing_and_divides_only_the_physical_pile() {
+        for (owner, replenish, expected) in
+            [(1, true, [2, 2]), (1, false, [1, 1]), (0, true, [4, 0])]
+        {
+            let mut hands = std::array::from_fn(|_| vec![]);
+            hands[owner].push(CardId::WaterHouse);
+            hands[0].push(CardId::FishingRod);
+            let mut game = fixture(0, hands);
+            activate(&mut game, owner, CardId::WaterHouse);
+            activate(&mut game, 0, CardId::FishingRod);
+            for player in &mut game.state.players {
+                player.inventory.clear();
+            }
+            if replenish {
+                let refill = game.operation("replenish-phase", None).unwrap();
+                game.state.lifecycle.push_back(LifecycleStep::new(
+                    Phase::Work,
+                    1,
+                    &refill,
+                    None,
+                    None,
+                    LifecycleEffect::Replenish,
+                ));
+                apply(&mut game, Command::Advance);
+                assert!(game.state.lifecycle_trace.iter().any(|event| matches!(&event.result,
+                    Some(LifecycleResult::Replenishment { added }) if added["fishing"] == goods(&[(Good::Food, 2)]))));
+            }
+            begin_retention_take(&mut game, "fishing");
+            finish_retention_take(&mut game);
+            let received: [u32; 2] = std::array::from_fn(|i| {
+                game.state.players[i]
+                    .inventory
+                    .get(&Good::Food)
+                    .copied()
+                    .unwrap_or(0)
+            });
+            assert_eq!(received, expected, "owner={owner}, replenish={replenish}");
+            assert!(
+                game.state
+                    .spaces
+                    .iter()
+                    .find(|s| s.id == "fishing")
+                    .unwrap()
+                    .accumulation
+                    .is_empty()
+            );
+        }
     }
 
     #[test]

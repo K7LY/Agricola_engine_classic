@@ -3862,6 +3862,12 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
         CardId::Copse => (CardKind::MinorImprovement, goods(&[(Wood, 2)]), 1, 1),
         CardId::Acreage => (CardKind::MinorImprovement, Inventory::new(), 1, 0),
         CardId::TurnipField => (CardKind::MinorImprovement, Inventory::new(), 3, 1),
+        CardId::WaterHouse => (
+            CardKind::MinorImprovement,
+            goods(&[(Stone, 1), (Clay, 1)]),
+            0,
+            0,
+        ),
         CardId::Spinney => (CardKind::MinorImprovement, goods(&[(Wood, 1)]), 3, 1),
         CardId::SleepingCorner => (CardKind::MinorImprovement, goods(&[(Wood, 1)]), 0, 1),
         CardId::VegetableGarden => (CardKind::MinorImprovement, Inventory::new(), 3, 0),
@@ -5967,17 +5973,18 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
             a.effect = AbilityEffect::DoubleActionFood;
             d.abilities.push(a);
         }
-        CardId::Spinney => {
+        CardId::Spinney | CardId::WaterHouse => {
+            let (space, good, amount) = match id {
+                CardId::WaterHouse => ("fishing", Food, 2),
+                _ => ("forest", Wood, 1),
+            };
             let mut a = ability(
                 Target::ActionUse,
-                Selector::OtherPlayerActionSpace { space: "forest" },
+                Selector::OtherPlayerActionSpace { space },
                 vec![],
             );
             a.trigger.boundary = Boundary::Before;
-            a.effect = AbilityEffect::DivertActionSpaceGoods {
-                good: Wood,
-                amount: 1,
-            };
+            a.effect = AbilityEffect::DivertActionSpaceGoods { good, amount };
             d.abilities.push(a);
         }
         CardId::Basket | CardId::MushroomCollector | CardId::Storyteller | CardId::PigCatcher => {
@@ -14707,6 +14714,7 @@ pub enum WorkerActionRepeat {
 
 #[derive(Clone, Default)]
 pub struct TriggerFacts<'a> {
+    pub divertible_pile: Option<&'a Inventory>,
     pub disaster_dues_due: bool,
     pub grain_matched_birth: Option<Animal>,
     pub village_school_offer: Option<(Vec<usize>, Vec<Good>, bool)>,
@@ -16214,6 +16222,13 @@ pub fn trigger_effect(
             }
         }
         AbilityEffect::DivertActionSpaceGoods { good, amount } => {
+            let amount = amount.min(
+                ctx.card_facts
+                    .divertible_pile
+                    .and_then(|pile| pile.get(&good))
+                    .copied()
+                    .unwrap_or(0),
+            );
             if !ctx.cause_is_action || amount == 0 {
                 return Ok(None);
             }
