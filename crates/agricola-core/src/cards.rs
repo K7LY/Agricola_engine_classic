@@ -1168,6 +1168,9 @@ pub struct GoodsExchange {
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum AbilityEffect {
     HoldBackpacker,
+    Footman {
+        resume: bool,
+    },
     ReturnRoundFence,
     RetainOneAnimalOrResource,
     BankOneStone,
@@ -4170,6 +4173,7 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
         | CardId::SunriseHerder
         | CardId::Contortionist
         | CardId::Backpacker
+        | CardId::Footman
         | CardId::ChiselMaker
         | CardId::Altruist
         | CardId::Professor
@@ -8720,6 +8724,23 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
             stay.limit = Limit::OncePerRound;
             stay.effect = AbilityEffect::HoldBackpacker;
             d.abilities.push(stay);
+        }
+        CardId::Footman => {
+            for (target, boundary, resume) in [
+                (Target::WorkerPlace, Boundary::After, false),
+                (Target::ActionUse, Boundary::End, true),
+            ] {
+                let mut delay = ability(target, Selector::Owner, vec![]);
+                delay.trigger.boundary = boundary;
+                delay.execution = Execution::Optional;
+                delay.limit = if resume {
+                    Limit::None
+                } else {
+                    Limit::OncePerRound
+                };
+                delay.effect = AbilityEffect::Footman { resume };
+                d.abilities.push(delay);
+            }
         }
         CardId::GardenersBothy => {
             let mut move_person = ability(
@@ -16030,6 +16051,9 @@ pub fn evaluate_end_score(
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Effect {
     HoldBackpacker,
+    Footman {
+        resume: bool,
+    },
     ReturnRoundFence {
         space: String,
     },
@@ -20071,6 +20095,7 @@ pub fn trigger_effect(
         AbilityEffect::MoveToBothy => Effect::MoveToBothy,
         AbilityEffect::RowToFishing => Effect::RowToFishing,
         AbilityEffect::HoldBackpacker => Effect::HoldBackpacker,
+        AbilityEffect::Footman { resume } => Effect::Footman { resume },
         AbilityEffect::Irrigate => Effect::Irrigate { source: id },
         AbilityEffect::HarvestWinterRoom => Effect::HarvestWinterRoom { source: id },
         AbilityEffect::ExtraFieldHarvest => Effect::ExtraFieldHarvest { source: id },

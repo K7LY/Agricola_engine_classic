@@ -79,6 +79,15 @@ impl FamilyGrowthFact {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum LifecycleResult {
+    FootmanDeferred {
+        worker: WorkerRef,
+        space: String,
+    },
+    FootmanResolved {
+        worker: WorkerRef,
+        space: String,
+        begging: bool,
+    },
     BackpackerStayed {
         worker: WorkerRef,
         space: String,
@@ -1078,6 +1087,8 @@ pub(crate) struct HarvestSkipFact {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub(crate) struct RoundContext {
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    footman: Option<FootmanTurn>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     backpacker: Option<BackpackerStay>,
     pub(crate) late_sleep: Vec<crate::late_sleep::LateSleepDecision>,
     pub(crate) action_space_claim: Option<crate::action_space_claims::ActionSpaceClaim>,
@@ -1124,6 +1135,14 @@ pub(crate) struct BackpackerStay {
     worker: WorkerRef,
     space: String,
 }
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct FootmanTurn {
+    source: RuleSource,
+    worker: WorkerRef,
+    space: String,
+    turn: u64,
+}
 /// Scope belongs to a breeding opportunity, not a global round flag.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
@@ -1146,6 +1165,11 @@ pub(crate) struct PastureReceiptPlacement {
 }
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) enum LifecycleEffect {
+    Footman {
+        source: AbilityReceiptSource,
+        resume: bool,
+    },
+    ExpireFootman,
     HoldBackpacker {
         source: AbilityReceiptSource,
         worker: WorkerRef,
@@ -3079,6 +3103,18 @@ impl Game {
             Boundary::End,
         );
         self.queue_returnee_grain_placements(&mut queue, &work)?;
+        if let Some(footman) = &self.state.round_context.footman {
+            let owner = footman.source.user();
+            let expire = self.operation("footman-expire", Some(work.event_id))?;
+            queue.push_back(LifecycleStep::new(
+                Phase::WorkPhaseComplete,
+                r,
+                &expire,
+                None,
+                Some(owner),
+                LifecycleEffect::ExpireFootman,
+            ));
+        }
         let home = self.operation("return-home-phase", Some(round.event_id))?;
         Self::queue_boundary(&mut queue, Phase::ReturnHome, r, &home, Boundary::Start);
         for offset in 0..PLAYER_COUNT {
@@ -3929,6 +3965,7 @@ impl Game {
         let refill = self.operation("replenish-phase", Some(round.event_id))?;
         let work = self.operation("work-phase", Some(round.event_id))?;
         self.state.round_context = RoundContext {
+            footman: None,
             backpacker: None,
             late_sleep: vec![],
             action_space_claim: None,
@@ -4133,47 +4170,12 @@ impl Game {
         let present = self.state.players[player]
             .person_location(worker)
             .is_some_and(|from| from.as_ref() == Some(&space));
-        let board = self
-            .state
-            .spaces
-            .iter()
-            .find(|candidate| candidate.id == space && candidate.implementation.usable())
-            .cloned();
-        let legal = present
-            && !self.state.round.is_multiple_of(2)
-            && (self.printed_space_action_available(player, worker, &space)
-                || self.marked_space_bake_available(player, &space));
-        let replay = board
-            .filter(|board| {
-                legal
-                    && (board.refill.is_empty()
-                        || !board.accumulation.is_empty()
-                        || space == "p5_build_room_or_traveling_players")
-            })
-            .and_then(|board| {
-                self.action_space_fee(player, &space)
-                    .ok()
-                    .map(|fee| (board, fee))
-            });
+        let replay = (!self.state.round.is_multiple_of(2))
+            .then(|| self.deferred_board_replay(player, worker, &space))
+            .flatten();
         let begging = replay.is_none();
-        if let Some((board, fee)) = replay {
-            let turn = self.allocate_id()?;
-            let placement = self.allocate_id()?;
-            let suspended = std::mem::take(&mut self.state.lifecycle);
-            self.begin_action_resolution(
-                WorkerPlacement { player, worker },
-                board,
-                None,
-                fee,
-                PendingCompletion::DeferredBoardAction,
-                None,
-                Some((turn, placement)),
-            )?;
-            self.state
-                .pending
-                .as_mut()
-                .expect("deferred board action")
-                .suspended_lifecycle = suspended;
+        if let Some(replay) = replay {
+            self.begin_deferred_board_replay(player, worker, replay)?;
         } else {
             self.receive_begging(player, crate::begging::BeggingOrigin::Other, 1)?;
             if present {
@@ -4187,6 +4189,96 @@ impl Game {
             space,
             begging,
         })
+    }
+
+    fn deferred_board_replay(
+        &self,
+        player: usize,
+        worker: WorkerRef,
+        space: &str,
+    ) -> Option<BoardPlacement> {
+        let placed = self.state.players[player]
+            .person_location(worker)?
+            .as_deref()?
+            == space;
+        let board = self
+            .state
+            .spaces
+            .iter()
+            .find(|board| board.id == space && board.implementation.usable())?;
+        if !placed
+            || (!board.refill.is_empty()
+                && board.accumulation.is_empty()
+                && space != "p5_build_room_or_traveling_players")
+            || !(self.printed_space_action_available(player, worker, space)
+                || self.marked_space_bake_available(player, space))
+        {
+            return None;
+        }
+        Some(BoardPlacement {
+            space: board.clone(),
+            permission: None,
+            fee: self.action_space_fee(player, space).ok()?,
+        })
+    }
+
+    fn begin_deferred_board_replay(
+        &mut self,
+        player: usize,
+        worker: WorkerRef,
+        replay: BoardPlacement,
+    ) -> Result<(), RuleError> {
+        let turn = self.allocate_id()?;
+        let placement = self.allocate_id()?;
+        let suspended = std::mem::take(&mut self.state.lifecycle);
+        let parent = self.state.pending.take().map(Box::new);
+        self.begin_action_resolution(
+            WorkerPlacement { player, worker },
+            replay.space,
+            replay.permission,
+            replay.fee,
+            PendingCompletion::DeferredBoardAction,
+            None,
+            Some((turn, placement)),
+        )?;
+        let pending = self.state.pending.as_mut().expect("deferred board action");
+        pending.suspended_lifecycle = suspended;
+        pending.suspended_pending = parent;
+        Ok(())
+    }
+
+    pub(crate) fn footman_person(
+        &self,
+        player: usize,
+        resume: bool,
+    ) -> Option<(WorkerRef, String)> {
+        let pending = self.state.pending.as_ref()?;
+        if pending.player != player || pending.completion != PendingCompletion::WorkHandoff {
+            return None;
+        }
+        if resume {
+            let delayed = self.state.round_context.footman.as_ref()?;
+            (pending.stage == Stage::Handoff
+                && delayed.source.user() == player
+                && pending.work_turn_event_id != delayed.turn)
+                .then(|| (delayed.worker, delayed.space.clone()))
+        } else {
+            (pending.stage == Stage::ActionUseBefore
+                && self.state.round_context.footman.is_none()
+                && matches!(pending.worker, WorkerRef::Family { .. })
+                && self.state.spaces.iter().any(|space| {
+                    space.id == pending.space
+                        && space.source == crate::action_spaces::ActionSpaceSource::Board
+                }))
+            .then(|| (pending.worker, pending.space.clone()))
+        }
+    }
+
+    pub(crate) fn footman_available(&self, player: usize, resume: bool) -> bool {
+        self.footman_person(player, resume)
+            .is_some_and(|(worker, space)| {
+                !resume || self.deferred_board_replay(player, worker, &space).is_some()
+            })
     }
 
     pub(crate) fn advance_rounds(&mut self) -> Result<(), RuleError> {
@@ -4835,6 +4927,56 @@ impl Game {
             }
             LifecycleEffect::ResolveBackpacker { stay } => {
                 step.event.result = Some(self.replay_backpacker(stay)?)
+            }
+            LifecycleEffect::Footman { source, resume } => {
+                let player = source.source.user();
+                let (worker, space) = self
+                    .footman_person(player, resume)
+                    .filter(|_| self.ability_payment_active(player, &source))
+                    .ok_or_else(|| {
+                        RuleError::InvalidDecision("Footman lost its active placement".into())
+                    })?;
+                if resume {
+                    let replay = self
+                        .deferred_board_replay(player, worker, &space)
+                        .ok_or_else(|| RuleError::NoLegalAction(space.clone()))?;
+                    self.state.round_context.footman = None;
+                    self.begin_deferred_board_replay(player, worker, replay)?;
+                    step.event.result = Some(LifecycleResult::FootmanResolved {
+                        worker,
+                        space,
+                        begging: false,
+                    });
+                } else {
+                    let pending = self
+                        .state
+                        .pending
+                        .as_mut()
+                        .expect("Footman qualifying placement");
+                    self.state.round_context.footman = Some(FootmanTurn {
+                        source: source.source,
+                        worker,
+                        space: space.clone(),
+                        turn: pending.work_turn_event_id,
+                    });
+                    pending.stage = Stage::Handoff;
+                    step.event.result = Some(LifecycleResult::FootmanDeferred { worker, space });
+                }
+            }
+            LifecycleEffect::ExpireFootman => {
+                let delayed = self.state.round_context.footman.take().ok_or_else(|| {
+                    RuleError::InvalidDecision("Footman has no action to expire".into())
+                })?;
+                self.receive_begging(
+                    delayed.source.user(),
+                    crate::begging::BeggingOrigin::Other,
+                    1,
+                )?;
+                step.event.result = Some(LifecycleResult::FootmanResolved {
+                    worker: delayed.worker,
+                    space: delayed.space,
+                    begging: true,
+                });
             }
             LifecycleEffect::PlaceRoomMarker { source, room } => {
                 self.commit_room_marker(&source, room)?;
@@ -9736,7 +9878,13 @@ mod tests {
             game.state.card_table.commit_play(prepared, id).unwrap();
             game.state.players[0].inventory.clear();
             game.state.players[0].workers[0] = Some(space.into());
-            game.state.spaces.iter_mut().find(|board| board.id == "forest").unwrap().accumulation.clear();
+            game.state
+                .spaces
+                .iter_mut()
+                .find(|board| board.id == "forest")
+                .unwrap()
+                .accumulation
+                .clear();
             run_until(&mut game, "backpacker-stay", |game| {
                 game.timing_observation().is_some_and(|timing| {
                     timing
