@@ -496,9 +496,6 @@ pub enum Condition {
         good: Good,
         amount: u32,
     },
-    OwnerGoodCountEqualsRound {
-        good: Good,
-    },
     CardStockCount {
         minimum: u32,
         maximum: Option<u32>,
@@ -5481,15 +5478,11 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
             };
             d.abilities.push(a);
         }
-        CardId::ClutchDrive => {
-            let mut a = ability(
-                Target::ActionUse,
-                Selector::OwnerCurrentRoundActionSpace,
-                vec![gain(Wood, 1)],
-            );
-            a.condition = Condition::OwnerGoodCountEqualsRound { good: Wood };
-            d.abilities.push(a);
-        }
+        CardId::ClutchDrive => d.abilities.push(ability(
+            Target::ActionUse,
+            Selector::Owner,
+            vec![gain(Wood, 1)],
+        )),
         CardId::CarrotMuseum => {
             let mut a = ability(
                 Target::Round,
@@ -15835,11 +15828,6 @@ pub fn trigger_effect(
         {
             return Ok(None);
         }
-        Condition::OwnerGoodCountEqualsRound { good }
-            if ctx.owner_inventory.get(good).copied().unwrap_or(0) != u32::from(ctx.round) =>
-        {
-            return Ok(None);
-        }
         Condition::CardStockCount { minimum, maximum }
             if ctx.card_facts.finite_stock_remaining < *minimum
                 || maximum
@@ -16058,7 +16046,6 @@ pub fn trigger_effect(
         | Condition::RoundIn { .. }
         | Condition::BorrowedRoundGrant { .. }
         | Condition::OwnerGoodExactly { .. }
-        | Condition::OwnerGoodCountEqualsRound { .. }
         | Condition::CardStockCount { .. }
         | Condition::FamilyTookOneAccumulatedBuildingResource
         | Condition::OwnerFamilyExactly { .. }

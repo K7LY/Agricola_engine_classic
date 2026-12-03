@@ -3119,8 +3119,8 @@ impl Game {
             }
             Stage::WorkerPlaceAfter => Stage::ActionUseBefore,
             Stage::ActionUseBefore => {
-                pending.action_use.hovering_stone =
-                    self.hovering_stone_source(pending.player, &pending.space);
+                pending.action_use.round_stock_matches =
+                    self.action_round_stock_matches(pending.player, &pending.space);
                 self.queue_wood_worker_food(&pending)?;
                 self.queue_action_space_fee(&mut pending)?;
                 self.queue_marked_action_choice(&pending)?;

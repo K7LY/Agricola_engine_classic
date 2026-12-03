@@ -1,28 +1,8 @@
-//! The personal stone count qualifies the action before any action goods arrive.
+//! Hovering Stone passes only after the recipient receives its stone.
 use crate::occupation_sources::PhysicalRuleSource;
 use crate::*;
 
 impl Game {
-    pub(crate) fn hovering_stone_source(
-        &self,
-        player: usize,
-        space: &str,
-    ) -> Option<PhysicalRuleSource> {
-        self.state.card_table.activation(CardId::HoveringStone)?;
-        let instant = self.scheduled_space_round(space)?;
-        let held = self.state.players[player]
-            .inventory
-            .get(&Good::Stone)
-            .copied()
-            .unwrap_or(0);
-        if held != u32::from(instant) {
-            return None;
-        }
-        self.state
-            .card_table
-            .physical_rule_source(player, CardId::HoveringStone)
-    }
-
     pub(crate) fn pass_hovering_stone_after_receipt(
         &mut self,
         source: PhysicalRuleSource,

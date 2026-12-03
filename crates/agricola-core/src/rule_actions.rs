@@ -5469,12 +5469,12 @@ impl Game {
             )) && self.terminal_effect_available(owner, effect)
                 && match effect {
                     Effect::Receive {
-                        source: CardId::HoveringStone,
+                        source: CardId::HoveringStone | CardId::ClutchDrive,
                         ..
                     } => source.is_some_and(|source| {
                         self.action_receipt_facts().is_some_and(|facts| {
                             facts.cause.action_event_id == operation_event_id
-                                && facts.goods.hovering_stone == Some(source.physical())
+                                && facts.goods.round_stock_matches.contains(&source.physical())
                         })
                     }),
                     Effect::PlaceSaxophoneFamily { .. } => {
@@ -13481,6 +13481,90 @@ mod tests {
                     .collect(),
             },
         }
+    }
+
+    #[test]
+    fn clutch_drive_checks_wood_against_the_numbered_action_before_spending_it() {
+        let card = CardId::ClutchDrive;
+        let mut game = fixture(
+            0,
+            [
+                vec![CardId::Conservator, card],
+                vec![],
+                vec![],
+                vec![],
+                vec![],
+            ],
+        );
+        activate(&mut game, 0, CardId::Conservator);
+        activate(&mut game, 0, card);
+        game.state.round = 8;
+        let index = game
+            .round_order
+            .iter()
+            .position(|space| space == "fences")
+            .unwrap();
+        game.round_order.swap(3, index);
+        if !game.state.spaces.iter().any(|space| space.id == "fences") {
+            game.state.spaces.push(crate::round_space("fences"));
+        }
+        game.state.players[0].inventory = goods(&[(Good::Wood, 4)]);
+        apply(
+            &mut game,
+            Command::Place {
+                player: 0,
+                worker: 0,
+                space: "fences".into(),
+            },
+        );
+        until(&mut game, |g| {
+            g.state
+                .pending
+                .as_ref()
+                .is_some_and(|p| p.stage == Stage::ActionChoice)
+        });
+        apply(
+            &mut game,
+            Command::ChooseFarm {
+                player: 0,
+                plan: farm::FarmPlan::Fence {
+                    edges: farm::CellId::new(4, 2).unwrap().edges().to_vec(),
+                },
+                room_costs: vec![],
+                wood_substitution: None,
+                wood_carver: None,
+                decline_hedge_keeper: false,
+                renovation_cost: None,
+                construction_payment: None,
+            },
+        );
+        until(&mut game, |g| g.timing_observation().is_some());
+        let timing = game.timing_observation().unwrap();
+        assert_eq!(timing.operation.target, "action-use");
+        assert_eq!(timing.boundary, Boundary::After);
+        assert_eq!(game.state.players[0].inventory.get(&Good::Wood), None);
+        let wood = timing
+            .choices
+            .iter()
+            .find(|choice| choice.source_card == card)
+            .unwrap();
+        apply(
+            &mut game,
+            Command::ChooseEffect {
+                player: 0,
+                key: wood.key,
+            },
+        );
+        until(&mut game, |g| g.state.pending.is_none());
+        assert!(
+            game.state
+                .card_table
+                .active_owned(0)
+                .unwrap()
+                .contains(&card)
+        );
+        assert_eq!(game.state.players[0].inventory[&Good::Wood], 1);
+        assert_eq!(game.state.players[0].farm.fences().len(), 4);
     }
 
     #[test]
