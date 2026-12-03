@@ -40,7 +40,72 @@ pub(crate) struct FutureRoundReveal {
     pub schedule: Vec<RoundCardSchedule>,
 }
 
+pub(crate) const NORMAL_GROWTH_SPACE: &str = "family_growth_then_minor";
+
 impl Game {
+    pub(crate) fn schedule_towhead_growth(&mut self) {
+        let original = self
+            .scheduled_space_round(NORMAL_GROWTH_SPACE)
+            .expect("round deck has a growth card");
+        if original > self.state.round && original != 6 {
+            if let Some(checkpoint) = &mut self.undo {
+                checkpoint
+                    .round_order_before
+                    .get_or_insert_with(|| self.round_order.clone());
+            }
+            self.round_order.swap(usize::from(original - 1), 5);
+        }
+    }
+
+    fn towhead_reserved(&self) -> bool {
+        self.state.round < 6
+            && self.state.card_table.has_been_played(CardId::Towhead)
+            && self
+                .round_order
+                .get(5)
+                .is_some_and(|space| space == NORMAL_GROWTH_SPACE)
+    }
+
+    fn towhead_access(&self, space: &str) -> Option<CardActionSpaceRef> {
+        if self.state.round != 5
+            || space != NORMAL_GROWTH_SPACE
+            || !self.state.card_table.effect_is_active(CardId::Towhead)
+            || self.scheduled_space_round(space) != Some(6)
+        {
+            return None;
+        }
+        let activation = self.state.card_table.activation(CardId::Towhead)?;
+        self.state
+            .card_table
+            .successful_plays()
+            .find(|play| play.event_id == activation.event_id)
+            .map(|play| CardActionSpaceRef {
+                card: play.card,
+                owner: play.owner,
+                activation_event_id: play.event_id,
+            })
+    }
+
+    pub(crate) fn offer_towhead_growth(&mut self) {
+        if self.towhead_access(NORMAL_GROWTH_SPACE).is_some()
+            && !self
+                .state
+                .spaces
+                .iter()
+                .any(|space| space.id == NORMAL_GROWTH_SPACE)
+        {
+            self.state.spaces.push(round_space(NORMAL_GROWTH_SPACE));
+        }
+    }
+
+    pub(crate) fn normal_growth_space_in_play(&self) -> bool {
+        self.state
+            .spaces
+            .iter()
+            .any(|space| space.id == NORMAL_GROWTH_SPACE)
+            && (!self.towhead_reserved() || self.wooden_shoes_access(NORMAL_GROWTH_SPACE).is_some())
+    }
+
     pub(crate) fn scheduled_space_round(&self, space: &str) -> Option<u8> {
         self.round_order
             .iter()
@@ -140,6 +205,12 @@ impl Game {
         if self.scheduled_space_round(space)? <= self.state.round {
             return None;
         }
+        if let Some(exclusive) = self
+            .towhead_access(space)
+            .filter(|source| source.owner == player)
+        {
+            return Some(exclusive.physical_rule_source());
+        }
         if let Some(exclusive) = self.wooden_shoes_access(space) {
             let source = exclusive.physical_rule_source();
             return (player == exclusive.owner && self.state.card_table.rule_source_live(source))
@@ -161,6 +232,7 @@ impl Game {
             opening_round,
             source: self
                 .wooden_shoes_access(space)
+                .or_else(|| self.towhead_access(space))
                 .or_else(|| self.early_round_source())?,
         })
     }
@@ -670,11 +742,14 @@ impl Game {
             PrivateRoundAccess::FirstThreeOrder => 3,
             PrivateRoundAccess::TopCard => 1,
         };
+        let towhead_reserved = self.towhead_reserved();
         let schedule: Vec<_> = self
             .round_order
             .iter()
             .enumerate()
-            .filter(|(_, id)| !self.state.spaces.iter().any(|s| s.id == **id))
+            .filter(|(index, id)| {
+                !(towhead_reserved && *index == 5 || self.state.spaces.iter().any(|s| s.id == **id))
+            })
             .take(limit)
             .map(|(index, id)| RoundCardSchedule {
                 round: index as u8 + 1,

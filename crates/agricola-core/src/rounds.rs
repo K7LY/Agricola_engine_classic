@@ -2009,6 +2009,7 @@ impl Game {
         self.undo = Some(UndoCheckpoint {
             actor,
             history_len: self.surviving_history_len(),
+            round_order_before: None,
             state: self.state.clone(),
         });
     }
@@ -6927,6 +6928,7 @@ impl Game {
                     revealed.accumulation.clear();
                     self.state.spaces.push(revealed);
                 }
+                self.offer_towhead_growth();
                 step.event.result = Some(LifecycleResult::Reveal { space: id });
             }
             LifecycleEffect::Replenish => {

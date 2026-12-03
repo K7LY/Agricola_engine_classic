@@ -536,11 +536,7 @@ impl Game {
         pending: Option<&Pending>,
     ) {
         if card == CardId::LoveGarden {
-            farm.normal_growth_space_in_play = self
-                .state
-                .spaces
-                .iter()
-                .any(|space| space.id == "family_growth_then_minor");
+            farm.normal_growth_space_in_play = self.normal_growth_space_in_play();
         }
         if card == CardId::LionsMound {
             farm.remaining_harvests_at_most_players =
@@ -2909,6 +2905,7 @@ impl Game {
                                 pending.action_cause(),
                             )?;
                         }
+                        cards::Effect::ScheduleTowheadGrowth => self.schedule_towhead_growth(),
                         cards::Effect::RevealFutureRoundActions { source } => {
                             self.request_future_rounds(
                                 crate::action_spaces::CardActionSpaceRef {

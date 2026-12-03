@@ -3732,6 +3732,7 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
             0,
             0,
         ),
+        CardId::Towhead => (CardKind::MinorImprovement, goods(&[(Food, 1)]), 0, 0),
         CardId::LoveGarden => (CardKind::MinorImprovement, goods(&[(Food, 2)]), 0, 0),
         CardId::LionsMound => (CardKind::MinorImprovement, goods(&[(Clay, 5)]), 0, 1),
         CardId::CornMaze => (CardKind::MinorImprovement, goods(&[(Food, 2)]), 0, 0),
@@ -4994,7 +4995,9 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
             CardId::Brook => Prerequisite::OwnerFamilyOnFishing,
             CardId::Spittoon => Prerequisite::NonHarvestRound,
             CardId::DwellingMound => Prerequisite::RoundAtMost { maximum: 2 },
-            CardId::Maypole | CardId::MinimumWage => Prerequisite::RoundAtMost { maximum: 4 },
+            CardId::Maypole | CardId::MinimumWage | CardId::Towhead => {
+                Prerequisite::RoundAtMost { maximum: 4 }
+            }
             CardId::ChoirBoy => Prerequisite::ResourceStockAndRound {
                 maximum_resources: 3,
                 maximum_round: 11,
@@ -11221,7 +11224,11 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
             grow.limit = Limit::OncePerSource;
             d.abilities.push(grow);
         }
-        CardId::FieldMessenger | CardId::Governor | CardId::Nicholas | CardId::Investor => {}
+        CardId::FieldMessenger
+        | CardId::Governor
+        | CardId::Nicholas
+        | CardId::Investor
+        | CardId::Towhead => {}
         CardId::JackOfAllTrades => {
             for (target, boundary) in [
                 (Target::Game, Boundary::During),
@@ -14199,6 +14206,7 @@ pub fn evaluate_end_score(
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Effect {
+    ScheduleTowheadGrowth,
     RowToFishing,
     CollectDisasterDues,
     ChooseSpittoonNeighbor,
@@ -14896,6 +14904,9 @@ pub fn on_play_with_facts(
             source: id,
             crop: crate::farm::Crop::Vegetable,
         }]);
+    }
+    if id == CardId::Towhead {
+        return Ok(vec![Effect::ScheduleTowheadGrowth]);
     }
     if id == CardId::Mailman {
         return Ok(vec![Effect::PlaceMail { source: id }]);

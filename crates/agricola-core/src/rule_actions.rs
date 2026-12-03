@@ -27304,6 +27304,111 @@ mod tests {
     }
 
     #[test]
+    fn fl_towhead_reserves_round_six_and_opens_growth_to_its_owner_alongside_round_five() {
+        let card = CardId::Towhead;
+        let space = crate::future_rounds::NORMAL_GROWTH_SPACE;
+        let mut game = fixture(
+            0,
+            [vec![card], vec![CardId::Herald], vec![], vec![], vec![]],
+        );
+        activate(&mut game, 1, CardId::Herald);
+        game.state.round = 4;
+        let old = game.scheduled_space_round(space).unwrap();
+        game.round_order.swap(usize::from(old - 1), 4);
+        let original = game.round_order.clone();
+        for player in game.state.players.iter_mut().take(2) {
+            player.farm = player
+                .farm
+                .plan(farm::FarmPlan::Build {
+                    rooms: vec![farm::CellId::new(2, 0).unwrap()],
+                    stables: vec![],
+                })
+                .unwrap()
+                .0;
+        }
+        apply(
+            &mut game,
+            Command::Place {
+                player: 0,
+                worker: 0,
+                space: "starting_player".into(),
+            },
+        );
+        extra_card_play_select(&mut game, card);
+        finish_retention_take(&mut game);
+        assert_eq!(game.scheduled_space_round(space), Some(6));
+        assert_eq!(game.state.players[0].inventory[&Good::Food], 19);
+        assert!(!game.state.spaces.iter().any(|s| s.id == space));
+        let mut undone: Game = serde_json::from_slice(&serde_json::to_vec(&game).unwrap()).unwrap();
+        apply(&mut undone, Command::Undo { player: 0 });
+        assert_eq!(undone.round_order, original);
+        assert!(undone.state.card_table.hand(0).unwrap().contains(&card));
+
+        let mut seen = game.clone();
+        apply(
+            &mut seen,
+            Command::InspectFutureRounds {
+                player: 1,
+                source_card: CardId::Herald,
+            },
+        );
+        let schedule = seen.private_round_observation(1).unwrap().schedule;
+        assert!(schedule.iter().any(|entry| entry.round == 5));
+        assert!(
+            !schedule
+                .iter()
+                .any(|entry| entry.round == 6 || entry.space == space)
+        );
+        let next_round = |game: &mut Game, round| {
+            game.state.phase = Phase::WorkPhaseComplete;
+            game.state.current_player = None;
+            for _ in 0..700 {
+                if game.state.round == round
+                    && game.state.phase == Phase::Work
+                    && game.state.lifecycle.is_empty()
+                {
+                    return;
+                }
+                let command = game.recommend().unwrap();
+                apply(game, command);
+            }
+            panic!("next work phase did not start");
+        };
+        next_round(&mut game, 5);
+        assert!(game.state.spaces.iter().any(|s| s.id == original[5]));
+        assert!(!game.normal_growth_space_in_play());
+        let visit = |player| Command::Place {
+            player,
+            worker: 0,
+            space: space.into(),
+        };
+        game.state.current_player = Some(1);
+        assert!(!game.legal_actions().contains(&visit(1)));
+        game.state.current_player = Some(0);
+        assert!(game.legal_actions().contains(&visit(0)));
+        apply(&mut game, visit(0));
+        assert!(
+            game.state
+                .pending
+                .as_ref()
+                .unwrap()
+                .early_round_permission
+                .is_some_and(|s| s.card() == card)
+        );
+        finish_retention_take(&mut game);
+        assert_eq!(game.state.players[0].family_count(), 3);
+        next_round(&mut game, 6);
+        game.state.current_player = Some(1);
+        assert!(game.normal_growth_space_in_play());
+        assert!(game.legal_actions().contains(&visit(1)));
+        assert_eq!(
+            game.state.spaces.iter().filter(|s| s.id == space).count(),
+            1
+        );
+        assert!(game.early_round_access(space).is_none());
+    }
+
+    #[test]
     fn fl_love_garden_needs_the_revealed_round_card_and_all_current_growth_and_build_spaces() {
         let card = CardId::LoveGarden;
         let mut base = fixture(0, [vec![card], vec![], vec![], vec![], vec![]]);

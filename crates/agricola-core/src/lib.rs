@@ -2,7 +2,7 @@
 //!
 //! This is deliberately not a complete Agricola engine. Unsupported action
 //! branches remain visible and reject execution. The trace exposes extension
-//! points. Ten majors and 775 handcards execute through explicit effects;
+//! points. Ten majors and 776 handcards execute through explicit effects;
 //! the remaining physical cards are dealt but reject unsupported play.
 
 use serde::{Deserialize, Serialize};
@@ -2014,6 +2014,8 @@ struct UndoCheckpoint {
     /// Length in the surviving internal command branch. This includes Advance
     /// and never uses the public decision-record index space.
     history_len: usize,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    round_order_before: Option<Vec<String>>,
     state: State,
 }
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -3693,6 +3695,9 @@ impl Game {
             .filter(|c| c.actor == player)
             .ok_or(RuleError::UndoUnavailable)?
             .clone();
+        if let Some(order) = checkpoint.round_order_before {
+            self.round_order = order;
+        }
         self.state = checkpoint.state;
         self.undo = None;
         // IDs and the command ledger intentionally survive an undo.
