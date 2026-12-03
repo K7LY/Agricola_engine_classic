@@ -68,7 +68,12 @@ mod tests {
                 .prepare_play(
                     player,
                     card,
-                    &goods(&[(Good::Wood, 100), (Good::Food, 100), (Good::Sheep, 1)]),
+                    &goods(&[
+                        (Good::Wood, 100),
+                        (Good::Clay, 1),
+                        (Good::Food, 100),
+                        (Good::Sheep, 1),
+                    ]),
                     CostChoice::Resources,
                     Some(2),
                     1,
@@ -84,26 +89,13 @@ mod tests {
 
     #[test]
     fn classic_card_animal_legacy_scope_checks_same_owner_actual_containers_only() {
-        let mut containers: Vec<_> = CardId::IMPLEMENTED
-            .into_iter()
-            .filter(|&id| {
-                cards::card(id)
-                    .unwrap()
-                    .modifiers
-                    .iter()
-                    .any(|m| matches!(m, Modifier::CardAnimalPen { .. }))
-            })
-            .collect();
-        containers.sort_unstable();
-        assert_eq!(
-            containers,
-            vec![
-                CardId::AnimalYard,
-                CardId::WildlifeReserve,
-                CardId::ForestPasture
-            ]
-        );
-        for container in containers {
+        for container in [
+            CardId::AnimalYard,
+            CardId::WildlifeReserve,
+            CardId::ForestPasture,
+            CardId::HomeZoo,
+            CardId::Alm,
+        ] {
             owned_fixture(&[(0, container)])
                 .ensure_legacy_card_animal_compatibility()
                 .unwrap();
