@@ -2,7 +2,7 @@
 //!
 //! This is deliberately not a complete Agricola engine. Unsupported action
 //! branches remain visible and reject execution. The trace exposes extension
-//! points. Ten majors and 659 handcards execute through explicit effects;
+//! points. Ten majors and 660 handcards execute through explicit effects;
 //! the remaining physical cards are dealt but reject unsupported play.
 
 use serde::{Deserialize, Serialize};
@@ -1498,6 +1498,11 @@ enum PendingCompletion {
         frame_id: u64,
         key: BoundaryKey,
     },
+    MovedAction {
+        frame_id: u64,
+        key: BoundaryKey,
+        source: occupation_sources::RuleSource,
+    },
     ImmediateCardEffect {
         optional: bool,
     },
@@ -1512,6 +1517,7 @@ impl PendingCompletion {
                 | Self::PersonPairSecond { .. }
                 | Self::WorkMovement { .. }
                 | Self::RepeatedAction { .. }
+                | Self::MovedAction { .. }
         )
     }
 }
@@ -3327,7 +3333,8 @@ impl Game {
                 }
                 match pending.completion {
                     PendingCompletion::TimingEffect { frame_id, key }
-                    | PendingCompletion::RepeatedAction { frame_id, key } => {
+                    | PendingCompletion::RepeatedAction { frame_id, key }
+                    | PendingCompletion::MovedAction { frame_id, key, .. } => {
                         self.state.trace.push(event.clone());
                         // Sibling reactions must see their enclosing action
                         // when grant completion revalidates the timing window.

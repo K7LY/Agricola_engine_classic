@@ -1,7 +1,7 @@
 //! End-work movement freezes eligible people and evaluates destinations live.
 use crate::{
-    ActionBranch, Command, Game, ImplementationStatus, Pending, PendingCompletion, RuleError,
-    Stage, WorkerPlacement, WorkerRef, cards::CardId,
+    ActionBranch, ActionSpace, Command, Game, ImplementationStatus, LifecycleResult, Pending,
+    PendingCompletion, RuleError, Stage, WorkerIdentity, WorkerPlacement, WorkerRef, cards::CardId,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -258,7 +258,10 @@ impl Game {
                     .action_use
                     .as_ref()
                     .and_then(|fact| fact.movement.as_ref())
-                    .filter(|fact| fact.work_phase_event_id == self.state.round_context.work_id)
+                    .filter(|fact| {
+                        fact.work_phase_event_id == self.state.round_context.work_id
+                            && movement_rule(fact.source.card()).is_some()
+                    })
                     .map(|fact| (entry.actor, fact))
             })
     }
@@ -617,8 +620,133 @@ impl Game {
         )?;
         self.queue_work_movement_payment(claim.source)
     }
+    pub(crate) fn flying_housewife_destinations(
+        &self,
+        source: crate::occupation_sources::RuleSource,
+        operation: u64,
+    ) -> Vec<String> {
+        let Some(original) = self.state.pending.as_ref() else {
+            return vec![];
+        };
+        if original.action_event_id != operation
+            || self.flying_housewife_worker(source, original).is_none()
+        {
+            return vec![];
+        }
+        self.state
+            .spaces
+            .iter()
+            .filter(|space| {
+                self.flying_housewife_destination_ok(original, space)
+                    && self
+                        .placement_permission(original.player, original.worker, &space.id)
+                        .is_ok()
+            })
+            .map(|space| space.id.clone())
+            .collect()
+    }
+
+    fn flying_housewife_worker(
+        &self,
+        source: crate::occupation_sources::RuleSource,
+        original: &Pending,
+    ) -> Option<usize> {
+        let WorkerRef::Family { index } = original.worker else {
+            return None;
+        };
+        let player = original.player;
+        if source.card() != CardId::FlyingHousewife
+            || source.user() != player
+            || !self.state.card_table.rule_source_live(source)
+            || original.space != "family_growth_then_minor"
+            || original.action_use.placement.is_none()
+            || !matches!(
+                original.completion,
+                PendingCompletion::WorkHandoff | PendingCompletion::PersonPairSecond { .. }
+            )
+            || self.state.players[player]
+                .workers
+                .get(index)
+                .and_then(Option::as_deref)
+                != Some(original.space.as_str())
+            || !original.family_result.as_ref().is_some_and(|family| {
+                family.origin == crate::FamilyGrowthOrigin::ActionSpace
+                    && family.newborn_workers.iter().any(|&newborn| {
+                        self.state.players[player]
+                            .workers
+                            .get(newborn)
+                            .and_then(Option::as_deref)
+                            == Some(original.space.as_str())
+                    })
+            })
+        {
+            return None;
+        }
+        let board_placements = self.state.trace[self.state.round_context.work_trace_start..]
+            .iter()
+            .filter(|entry| {
+                entry.actor == player
+                    && entry.stage == Stage::WorkerPlaceBody
+                    && entry
+                        .action_use
+                        .as_ref()
+                        .and_then(|action| action.placement)
+                        .is_some_and(|placement| {
+                            matches!(placement.worker, WorkerRef::Family { .. })
+                        })
+            })
+            .count();
+        let card_placements = self.state.lifecycle_trace.iter().rev().take_while(|event| event.round == self.state.round)
+            .filter(|event| event.boundary.is_none()
+                && matches!(event.result, Some(LifecycleResult::CardWorkerPlacement { source: placed, person: WorkerIdentity::Family { .. }, .. }) if placed.user() == player))
+            .count();
+        (board_placements + card_placements == 2).then_some(index)
+    }
+
+    fn flying_housewife_destination_ok(&self, original: &Pending, space: &ActionSpace) -> bool {
+        space.id != original.space
+            && space.implementation.usable()
+            && self.action_space_fee(original.player, &space.id).is_ok()
+            && (self.printed_space_action_available(original.player, original.worker, &space.id)
+                || self.marked_space_bake_available(original.player, &space.id))
+    }
+
+    fn fly_family_body(
+        &mut self,
+        pending: &mut Pending,
+        source: crate::occupation_sources::RuleSource,
+    ) -> Result<(), RuleError> {
+        let original = pending
+            .suspended_pending
+            .as_ref()
+            .ok_or(RuleError::NoResolutionPending)?;
+        let worker = self
+            .flying_housewife_worker(source, original)
+            .ok_or_else(|| {
+                RuleError::InvalidDecision("the family movement source changed".into())
+            })?;
+        if !self.state.spaces.iter().any(|space| {
+            space.id == pending.space && self.flying_housewife_destination_ok(original, space)
+        }) {
+            return Err(RuleError::NoLegalAction(pending.space.clone()));
+        }
+        self.validate_placement_permission(pending)?;
+        self.state.players[pending.player].workers[worker] = Some(pending.space.clone());
+        pending.action_use.movement = Some(WorkerMovementFact {
+            source,
+            work_phase_event_id: self.state.round_context.work_id,
+            worker,
+            from: original.space.clone(),
+            to: pending.space.clone(),
+        });
+        Ok(())
+    }
+
     pub(crate) fn move_family_body(&mut self, pending: &mut Pending) -> Result<(), RuleError> {
         self.validate_early_round_permission(pending)?;
+        if let PendingCompletion::MovedAction { source, .. } = pending.completion {
+            return self.fly_family_body(pending, source);
+        }
         let PendingCompletion::WorkMovement { source } = pending.completion else {
             return Err(RuleError::InvalidDecision("movement has no source".into()));
         };

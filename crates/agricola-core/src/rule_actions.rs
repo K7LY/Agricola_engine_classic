@@ -54,6 +54,9 @@ pub enum EffectOption {
     RewardRoundCardPlayer {
         player: usize,
     },
+    MoveAfterFamilyGrowth {
+        space: String,
+    },
     ArchiveHandCard {
         position: usize,
     },
@@ -179,6 +182,9 @@ pub enum TimingEffect {
     },
     RewardRoundCardPlayer {
         players: Vec<usize>,
+    },
+    MoveAfterFamilyGrowth {
+        spaces: Vec<String>,
     },
     ClaimMinerStone {
         spaces: Vec<String>,
@@ -5163,6 +5169,11 @@ impl Game {
                             .is_some()
                         })
                     }
+                    Effect::MoveAfterFamilyGrowth { .. } => source.is_some_and(|source| {
+                        !self
+                            .flying_housewife_destinations(source, operation_event_id)
+                            .is_empty()
+                    }),
                     Effect::Irrigate { .. } => self.has_irrigation_choice(owner, &timing_operation),
                     Effect::HarvestWinterRoom { .. } => self.winter_room_source(owner).is_some(),
                     Effect::ClaimMinerStone { .. } => {
@@ -6596,6 +6607,19 @@ impl Game {
                             .fishing_claim_food(candidate.owner, source, source_activation_event_id)
                             .expect("applicable Fishing claim"),
                     },
+                    Effect::MoveAfterFamilyGrowth { .. } => {
+                        let binding = frame
+                            .bindings
+                            .iter()
+                            .find(|binding| binding.key == candidate.key)
+                            .expect("family movement binding");
+                        TimingEffect::MoveAfterFamilyGrowth {
+                            spaces: self.flying_housewife_destinations(
+                                binding.source,
+                                frame.context.operation.event_id,
+                            ),
+                        }
+                    }
                     Effect::ExtraFieldHarvest { .. } => TimingEffect::ExtraFieldHarvest,
                     Effect::HarvestOtherGrainField { .. } => TimingEffect::HarvestOtherGrainField {
                         fields: self.other_grain_fields(candidate.owner),
@@ -8383,6 +8407,82 @@ impl Game {
         self.refresh_lifecycle_state();
         Ok(())
     }
+    fn choose_flying_housewife_destination(
+        &mut self,
+        player: usize,
+        key: BoundaryKey,
+        destination: &str,
+    ) -> Result<(), RuleError> {
+        let frame = self
+            .active_timing_frame()
+            .expect("family movement timing frame");
+        let source = frame
+            .bindings
+            .iter()
+            .find(|binding| binding.key == key)
+            .ok_or_else(|| invalid("movement source is unavailable"))?
+            .source;
+        let frame_id = frame.id;
+        if !self
+            .flying_housewife_destinations(source, frame.context.operation.event_id)
+            .iter()
+            .any(|space| space == destination)
+        {
+            return Err(RuleError::NoLegalAction(destination.into()));
+        }
+        let original = self
+            .state
+            .pending
+            .as_ref()
+            .expect("qualified family action");
+        let worker = original.worker;
+        let work_turn = original.work_turn_event_id;
+        let space = self
+            .state
+            .spaces
+            .iter()
+            .find(|space| space.id == destination)
+            .expect("qualified movement destination")
+            .clone();
+        let permission = self.placement_permission(player, worker, destination)?;
+        let fee = self.action_space_fee(player, destination)?;
+        let live = self.live_timing_keys(frame);
+        let applicable = self.applicable_timing_keys(frame)?;
+        self.state.lifecycle.pop_front();
+        let frame = self
+            .state
+            .timing_frames
+            .last_mut()
+            .expect("qualified movement frame");
+        frame
+            .window
+            .choose(key, &live, |candidate| applicable.contains(&candidate.key))
+            .map_err(invalid)?;
+        frame.suspended_lifecycle = std::mem::take(&mut self.state.lifecycle);
+        let original = self.state.pending.take().map(Box::new);
+        let move_event = self.allocate_id()?;
+        self.begin_action_resolution(
+            WorkerPlacement { player, worker },
+            space,
+            permission,
+            fee,
+            PendingCompletion::MovedAction {
+                frame_id,
+                key,
+                source,
+            },
+            None,
+            Some((work_turn, move_event)),
+        )?;
+        let mut moving = self.state.pending.take().expect("supported moved action");
+        moving.suspended_pending = original;
+        moving.stage = Stage::WorkerMoveBody;
+        self.queue_placement_stock_payment(&mut moving)?;
+        self.state.pending = Some(moving);
+        self.refresh_lifecycle_state();
+        Ok(())
+    }
+
     fn choose_effect_with_option(
         &mut self,
         player: usize,
@@ -8481,6 +8581,12 @@ impl Game {
                 cause,
             )?;
             return Ok(());
+        }
+        if matches!(effect, Effect::MoveAfterFamilyGrowth { .. }) {
+            let Some(EffectOption::MoveAfterFamilyGrowth { space }) = option else {
+                return Err(invalid("select a destination for the family member"));
+            };
+            return self.choose_flying_housewife_destination(player, key, space);
         }
         if let Effect::ExtraFieldHarvest { source } = effect {
             if option.is_some() {
@@ -11484,6 +11590,15 @@ impl Game {
                         option: EffectOption::StoreSupplyGood {
                             amount: std::num::NonZeroU32::new(amount).unwrap(),
                         },
+                    }));
+                }
+                TimingEffect::MoveAfterFamilyGrowth { spaces } => {
+                    actions.extend(spaces.iter().cloned().map(|space| {
+                        Command::ChooseEffectOption {
+                            player: timing.player,
+                            key: choice.key,
+                            option: EffectOption::MoveAfterFamilyGrowth { space },
+                        }
                     }));
                 }
                 TimingEffect::RewardRoundCardPlayer { players } => {
@@ -24387,6 +24502,106 @@ mod tests {
                     .as_ref()
                     .is_some_and(|operation| operation.target == "crop-sow")
         }));
+    }
+
+    #[test]
+    fn flying_housewife_moves_the_second_family_member_and_leaves_the_newborn() {
+        let card = CardId::FlyingHousewife;
+        let mut game = fixture(0, [vec![card], vec![], vec![], vec![], vec![]]);
+        activate(&mut game, 0, card);
+        let farm = &mut game.state.players[0].farm;
+        *farm = farm
+            .plan(farm::FarmPlan::Build {
+                rooms: vec![farm::CellId::new(2, 0).unwrap()],
+                stables: vec![],
+            })
+            .unwrap()
+            .0;
+        game.state.round = 5;
+        let growth = "family_growth_then_minor";
+        crate::set_current_round_space_for_test(&mut game, growth);
+
+        let begin_growth = |game: &mut Game, worker| {
+            apply(
+                game,
+                Command::Place {
+                    player: 0,
+                    worker,
+                    space: growth.into(),
+                },
+            );
+            until(game, |game| {
+                game.state
+                    .pending
+                    .as_ref()
+                    .is_some_and(|pending| pending.stage == Stage::ActionChoice)
+            });
+            apply(game, Command::FinishAction { player: 0 });
+        };
+        let mut first = game.clone();
+        begin_growth(&mut first, 0);
+        until(&mut first, |game| {
+            game.state
+                .pending
+                .as_ref()
+                .is_some_and(|pending| pending.stage == Stage::ActionUseEnd)
+        });
+        assert!(first.timing_observation().is_none());
+
+        apply(
+            &mut game,
+            Command::Place {
+                player: 0,
+                worker: 0,
+                space: "day_laborer".into(),
+            },
+        );
+        finish_retention_take(&mut game);
+        game.state.current_player = Some(0);
+        begin_growth(&mut game, 1);
+        until(&mut game, |game| game.timing_observation().is_some());
+        let window = game.timing_observation().unwrap();
+        assert_eq!(window.boundary, Boundary::After);
+        let choice = &window.choices[0];
+        assert_eq!(choice.source_card, card);
+        assert!(
+            matches!(&choice.effect, TimingEffect::MoveAfterFamilyGrowth { spaces }
+            if spaces.iter().any(|space| space == "forest") && !spaces.iter().any(|space| space == growth))
+        );
+        let wood = game.state.players[0].inventory[&Good::Wood];
+        let forest = game
+            .state
+            .spaces
+            .iter()
+            .find(|space| space.id == "forest")
+            .unwrap()
+            .accumulation[&Good::Wood];
+        apply(
+            &mut game,
+            Command::ChooseEffectOption {
+                player: 0,
+                key: choice.key,
+                option: EffectOption::MoveAfterFamilyGrowth {
+                    space: "forest".into(),
+                },
+            },
+        );
+        finish_retention_take(&mut game);
+        assert_eq!(
+            game.state.players[0].inventory.get(&Good::Wood),
+            Some(&(wood + forest))
+        );
+        assert_eq!(game.state.players[0].workers[1].as_deref(), Some("forest"));
+        assert_eq!(game.state.players[0].workers[2].as_deref(), Some(growth));
+        assert!(game.state.players[0].newborns.contains(&2));
+        assert_eq!(
+            game.state
+                .trace
+                .iter()
+                .filter(|event| event.stage == Stage::WorkerPlaceBody && event.actor == 0)
+                .count(),
+            2
+        );
     }
 
     #[test]

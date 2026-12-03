@@ -1028,6 +1028,7 @@ pub enum AbilityEffect {
     ChooseMoochPeer,
     RewardRoundCardPlayer,
     CollectDistinctGoods,
+    MoveAfterFamilyGrowth,
     ClaimMinerStone,
     SeekOccupation,
     ChooseNewActionResource,
@@ -3555,7 +3556,8 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
         | CardId::Thresher
         | CardId::CanalBoatman
         | CardId::Collector
-        | CardId::Suffragette => (CardKind::Occupation, Inventory::new(), 0, 0),
+        | CardId::Suffragette
+        | CardId::FlyingHousewife => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::ClearCutting => (CardKind::MinorImprovement, goods(&[(Wood, 1)]), 1, 0),
         CardId::DebrisDealer => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::HillFarmer
@@ -7531,6 +7533,18 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
             );
             reward.effect = AbilityEffect::CollectDistinctGoods;
             d.abilities.push(reward);
+        }
+        CardId::FlyingHousewife => {
+            let mut movement = ability(
+                Target::ActionUse,
+                Selector::OwnerActionSpace {
+                    space: "family_growth_then_minor",
+                },
+                vec![],
+            );
+            movement.execution = Execution::Optional;
+            movement.effect = AbilityEffect::MoveAfterFamilyGrowth;
+            d.abilities.push(movement);
         }
         CardId::CanalBoatman => {
             d.modifiers.push(Modifier::CardWorkerPlacement {
@@ -12623,6 +12637,9 @@ pub enum Effect {
         source: CardId,
         players: Vec<usize>,
     },
+    MoveAfterFamilyGrowth {
+        source: CardId,
+    },
     ClaimMinerStone {
         source: CardId,
     },
@@ -16950,6 +16967,7 @@ pub fn trigger_effect(
             }
         }
         AbilityEffect::ChooseMoochPeer => Effect::ChooseMoochPeer { source: id },
+        AbilityEffect::MoveAfterFamilyGrowth => Effect::MoveAfterFamilyGrowth { source: id },
         AbilityEffect::CollectDistinctGoods => {
             let visits = ctx.card_facts.source_uses;
             if !(1..=4).contains(&visits) {
