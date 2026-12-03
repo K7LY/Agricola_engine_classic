@@ -30,6 +30,11 @@ pub enum StoredGoodChange {
         receipt_key: BoundaryKey,
         trigger_event_id: u64,
     },
+    ElderAction {
+        receipt_key: BoundaryKey,
+        trigger_event_id: u64,
+        action: ElderAction,
+    },
     AccountantPurchase {
         receipt_key: BoundaryKey,
         trigger_event_id: u64,
@@ -45,6 +50,12 @@ pub enum StoredGoodChange {
     PlacementPayment {
         worker_event_id: u64,
     },
+}
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ElderAction {
+    Fishing,
+    Bake,
 }
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -68,7 +79,8 @@ pub(crate) fn ledger_card_stock_good(card: CardId) -> Option<Good> {
         | CardId::BountifulHarvest
         | CardId::OakCask
         | CardId::Brakelhuhner
-        | CardId::Accountant => Some(Good::Food),
+        | CardId::Accountant
+        | CardId::Elder => Some(Good::Food),
         CardId::StoneBank => Some(Good::Stone),
         CardId::GrainSilo => Some(Good::Grain),
         CardId::BeanBasket => Some(Good::Vegetable),
@@ -102,7 +114,8 @@ impl Game {
     pub(crate) fn stored_good_remaining(&self, source: CardPlayHistory, good: Good) -> u32 {
         let mut balance = match (source.card, good) {
             (CardId::Golem, Good::Clay) => self.golem_paid_clay(source),
-            (CardId::BeanBasket, Good::Vegetable) | (CardId::Brakelhuhner, Good::Food) => 2,
+            (CardId::BeanBasket, Good::Vegetable)
+            | (CardId::Brakelhuhner | CardId::Elder, Good::Food) => 2,
             _ => 0,
         };
         for event in self
@@ -148,6 +161,7 @@ impl Game {
                     | StoredGoodChange::RoundFuel { .. }
                     | StoredGoodChange::AuctionPayment { .. }
                     | StoredGoodChange::AccountantPurchase { .. }
+                    | StoredGoodChange::ElderAction { .. }
                     | StoredGoodChange::TriggeredSupplyReturn { .. } => {
                         balance = balance
                             .checked_sub(*amount)
@@ -343,6 +357,7 @@ impl Game {
             CardId::BountifulHarvest,
             CardId::OakCask,
             CardId::Brakelhuhner,
+            CardId::Elder,
         ]
         .into_iter()
         .filter_map(|card| self.stored_good_source(player, card))
@@ -611,6 +626,14 @@ impl Game {
                     return Err(RuleError::InvalidDecision("Pine Forest deposit lost its live round or zero-wood condition".into()));
                 }
             }
+            StoredGoodChange::ElderAction { receipt_key, trigger_event_id, action } => {
+                if source.card != CardId::Elder || amount != 1
+                    || !matches!(self.live_card_stock_effect(source, receipt_key, trigger_event_id), Some(cards::Effect::ElderAction))
+                    || !self.elder_actions(source.owner).contains(&action)
+                {
+                    return Err(RuleError::InvalidDecision("Elder lost its stored Food or action".into()));
+                }
+            }
             StoredGoodChange::AccountantPurchase { receipt_key, trigger_event_id, product } => {
                 if source.card != CardId::Accountant
                     || !matches!(
@@ -805,7 +828,7 @@ impl Game {
         let balance = self.stored_good_remaining(source, good);
         let permitted = (matches!(
             source.card,
-            CardId::Bureaucrat | CardId::BountifulHarvest | CardId::Brakelhuhner
+            CardId::Bureaucrat | CardId::BountifulHarvest | CardId::Brakelhuhner | CardId::Elder
         ) && good == Good::Food
             && amount > 0
             && amount <= balance)

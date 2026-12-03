@@ -1172,6 +1172,7 @@ pub enum AbilityEffect {
     ClaimMajorFoodMarker,
     DepositPineForest,
     AccountantTrade,
+    ElderAction,
     DepositSupplyToCardStock {
         good: Good,
         amount: std::num::NonZeroU32,
@@ -3937,7 +3938,7 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
             1,
         ),
         CardId::Returnee => (CardKind::Occupation, Inventory::new(), 0, 0),
-        CardId::Accountant | CardId::Scribbler | CardId::FranciscanMonk => {
+        CardId::Accountant | CardId::Scribbler | CardId::FranciscanMonk | CardId::Elder => {
             (CardKind::Occupation, Inventory::new(), 0, 0)
         }
         CardId::FlemishPatriot => (CardKind::Occupation, Inventory::new(), 0, 0),
@@ -7733,6 +7734,13 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
             let mut reward = ability(Target::ActionUse, Selector::Owner, vec![]);
             reward.effect = AbilityEffect::ExtraAccumulationOnPlacement { ordinal: 2 };
             d.abilities.push(reward);
+        }
+        CardId::Elder => {
+            let mut extra = ability(Target::ReturnHome, Selector::Owner, vec![]);
+            extra.trigger.boundary = Boundary::End;
+            extra.execution = Execution::Optional;
+            extra.effect = AbilityEffect::ElderAction;
+            d.abilities.push(extra);
         }
         CardId::FranciscanMonk => {
             let mut retire = ability(Target::CardPlay, Selector::OwnerSourcePlay, vec![]);
@@ -14483,6 +14491,7 @@ pub enum Effect {
     AccountantTrade {
         options: Vec<GoodsExchange>,
     },
+    ElderAction,
     DepositSupplyToCardStock {
         source: CardId,
         good: Good,
@@ -18555,6 +18564,7 @@ pub fn trigger_effect(
             Effect::ScheduleWine { source: id }
         }
         AbilityEffect::DepositPineForest => Effect::DepositPineForest { source: id },
+        AbilityEffect::ElderAction => Effect::ElderAction,
         AbilityEffect::AccountantTrade => {
             let options = accountant_offers(ctx.card_facts.finite_stock_remaining);
             if options.is_empty() {

@@ -5,6 +5,7 @@ use crate::abilities::{BoundaryKey, BoundaryWindow, Candidate, Execution};
 use crate::card_table::{ReservationBatch, ReservationStatus};
 use crate::cards::{Effect, Target, TriggerContext};
 use crate::rounds::LifecycleEffect;
+use crate::stored_goods::ElderAction;
 use std::collections::VecDeque;
 
 fn same_crop_bonus_target(a: CropStackRef, b: CropStackRef) -> bool {
@@ -94,6 +95,9 @@ pub enum EffectOption {
     },
     UseSpaceAfterHarvest {
         space: String,
+    },
+    ElderAction {
+        action: ElderAction,
     },
     ArchiveHandCard {
         position: usize,
@@ -277,6 +281,9 @@ pub enum TimingEffect {
     UseSpaceAfterHarvest {
         spaces: Vec<String>,
         cost: Inventory,
+    },
+    ElderAction {
+        actions: Vec<ElderAction>,
     },
     ClaimMinerStone {
         spaces: Vec<String>,
@@ -6101,6 +6108,7 @@ impl Game {
                     Effect::WithdrawStoredCrop { source } => !self
                         .stored_crop_conversion_quotes(owner, *source)
                         .is_empty(),
+                    Effect::ElderAction => !self.elder_actions(owner).is_empty(),
                     Effect::ExchangeMinorForOccupation => !self
                         .state
                         .card_table
@@ -7975,6 +7983,9 @@ impl Game {
                     Effect::ReceiveForPlayer { player, goods, .. } => {
                         TimingEffect::ReceiveForPlayer { player, goods }
                     }
+                    Effect::ElderAction => TimingEffect::ElderAction {
+                        actions: self.elder_actions(candidate.owner),
+                    },
                     Effect::AccountantTrade { options } => {
                         TimingEffect::AccountantTrade { options }
                     }
@@ -9848,7 +9859,7 @@ impl Game {
         self.resume_granted_timing_effect(frame_id, key)
     }
 
-    fn accept_phase_guest_effect(
+    fn accept_phase_action_effect(
         &mut self,
         player: usize,
         key: BoundaryKey,
@@ -10031,6 +10042,125 @@ impl Game {
         }
     }
 
+    pub(crate) fn elder_actions(&self, player: usize) -> Vec<ElderAction> {
+        let Some(source) = self.stored_good_source(player, CardId::Elder) else {
+            return vec![];
+        };
+        if self.state.phase != Phase::ReturnHome
+            || self.stored_good_remaining(source, Good::Food) == 0
+        {
+            return vec![];
+        }
+        let mut actions = Vec::new();
+        let representative = WorkerRef::Family { index: 0 };
+        if self.validate_board_action_access(player, "fishing").is_ok()
+            && self.space_occupants("fishing").is_empty()
+            && self.action_space_fee(player, "fishing").is_ok()
+            && self.printed_space_action_available(player, representative, "fishing")
+        {
+            actions.push(ElderAction::Fishing);
+        }
+        if !self.begin_bake_candidates(player).is_empty() {
+            actions.push(ElderAction::Bake);
+        }
+        actions
+    }
+
+    fn choose_elder_action(
+        &mut self,
+        player: usize,
+        key: BoundaryKey,
+        action: ElderAction,
+    ) -> Result<(), RuleError> {
+        let frame = self
+            .active_timing_frame()
+            .ok_or(RuleError::DecisionRequired)?;
+        if self.state.pending.is_some() || !self.elder_actions(player).contains(&action) {
+            return Err(invalid("Elder action is no longer available"));
+        }
+        let live = self.live_timing_keys(frame);
+        let applicable = self.applicable_timing_keys(frame)?;
+        let (receipt, frame_id) =
+            self.accept_phase_action_effect(player, key, &live, &applicable)?;
+        let source = self
+            .stored_good_source(player, CardId::Elder)
+            .filter(|source| source.event_id == receipt.source.activation_event_id())
+            .ok_or_else(|| invalid("Elder lost its physical stock"))?;
+        let payment = self.operation("goods-pay", Some(receipt.trigger_event_id))?;
+        let mut steps = VecDeque::new();
+        Self::queue_operation(
+            &mut steps,
+            self.state.phase,
+            self.state.round,
+            &payment,
+            Some(player),
+            LifecycleEffect::ChangeStoredGood {
+                source,
+                good: Good::Food,
+                amount: 1,
+                change: crate::stored_goods::StoredGoodChange::ElderAction {
+                    receipt_key: key,
+                    trigger_event_id: receipt.trigger_event_id,
+                    action,
+                },
+            },
+        );
+        for step in &mut steps {
+            step.event.subject = Some(LifecycleSubject::StoredGoodPayment {
+                source,
+                good: Good::Food,
+                amount: 1,
+                from: GoodsSource::CardStock {
+                    card: source.card,
+                    activation_event_id: source.event_id,
+                },
+                to: GoodsSource::GeneralStock,
+            });
+        }
+        match action {
+            ElderAction::Fishing => {
+                let space = self
+                    .state
+                    .spaces
+                    .iter()
+                    .find(|space| space.id == "fishing")
+                    .expect("qualified Fishing")
+                    .clone();
+                let fee = self.action_space_fee(player, "fishing")?;
+                self.state
+                    .timing_frames
+                    .last_mut()
+                    .expect("Elder timing frame")
+                    .suspended_lifecycle = std::mem::take(&mut self.state.lifecycle);
+                self.state.lifecycle = steps;
+                self.begin_workerless_board_action(player, space, fee, frame_id, key)
+            }
+            ElderAction::Bake => {
+                let trigger = self
+                    .state
+                    .timing_frames
+                    .last()
+                    .expect("Elder timing frame")
+                    .context
+                    .operation
+                    .clone();
+                self.state.lifecycle.push_front(LifecycleStep::new(
+                    self.state.phase,
+                    self.state.round,
+                    &trigger,
+                    None,
+                    Some(player),
+                    LifecycleEffect::CompleteTimingEffect { frame_id, key },
+                ));
+                self.offer_oven_bake(player, CardId::Elder, payment, None)?;
+                steps.append(&mut self.state.lifecycle);
+                self.state.lifecycle = steps;
+                self.refresh_lifecycle_state();
+                Ok(())
+            }
+        }
+    }
+
     fn ice_skate_spaces(&self, player: usize, cost: &Inventory) -> Vec<String> {
         if self.state.pending.is_some() || !self.action_food_ability_payment_available(player, cost)
         {
@@ -10136,6 +10266,17 @@ impl Game {
                 goods: cost.clone(),
             });
         }
+        self.begin_workerless_board_action(player, space, fee, frame_id, key)
+    }
+
+    fn begin_workerless_board_action(
+        &mut self,
+        player: usize,
+        space: ActionSpace,
+        fee: Option<crate::action_spaces::ActionSpaceFee>,
+        frame_id: u64,
+        key: BoundaryKey,
+    ) -> Result<(), RuleError> {
         let turn = self.allocate_id()?;
         let event = self.allocate_id()?;
         self.begin_action_resolution(
@@ -10626,7 +10767,7 @@ impl Game {
                 return Err(invalid("this phase guest effect has no initial option"));
             }
             let (source, frame_id) =
-                self.accept_phase_guest_effect(player, key, &live, &applicable)?;
+                self.accept_phase_action_effect(player, key, &live, &applicable)?;
             return if matches!(effect, Effect::HouseBoatFishing) {
                 self.start_phase_guest_action(
                     &source,
@@ -10710,6 +10851,12 @@ impl Game {
                 cause,
             )?;
             return Ok(());
+        }
+        if matches!(effect, Effect::ElderAction) {
+            let Some(EffectOption::ElderAction { action }) = option else {
+                return Err(invalid("select an Elder action"));
+            };
+            return self.choose_elder_action(player, key, *action);
         }
         if let Effect::UseSpaceAfterHarvest { cost, .. } = effect {
             let Some(EffectOption::UseSpaceAfterHarvest { space }) = option else {
@@ -14645,6 +14792,13 @@ impl Game {
                             });
                         }
                     }
+                }
+                TimingEffect::ElderAction { actions: options } => {
+                    actions.extend(options.iter().map(|&action| Command::ChooseEffectOption {
+                        player: timing.player,
+                        key: choice.key,
+                        option: EffectOption::ElderAction { action },
+                    }));
                 }
                 TimingEffect::ExchangeMinorForOccupation { positions } => {
                     actions.extend(
@@ -29000,6 +29154,84 @@ mod tests {
                 (4, ReservationStatus::Cancelled),
             ]
         );
+    }
+
+    #[test]
+    fn fl_elder_spends_stock_on_workerless_fishing_and_later_baking() {
+        let card = CardId::Elder;
+        let oven = CardId::ClayOven;
+        let mut game = fixture(0, [vec![card], vec![], vec![], vec![], vec![]]);
+        activate(&mut game, 0, card);
+        activate(&mut game, 0, oven);
+        game.state.players[0].inventory.insert(Good::Grain, 1);
+        game.state
+            .spaces
+            .iter_mut()
+            .find(|space| space.id == "fishing")
+            .unwrap()
+            .accumulation = goods(&[(Good::Food, 3)]);
+        let source = game.stored_good_source(0, card).unwrap();
+        assert_eq!(game.stored_good_remaining(source, Good::Food), 2);
+        let open_return = |game: &mut Game| {
+            let phase = game
+                .operation("return-home-phase", Some(game.state.round_context.round_id))
+                .unwrap();
+            game.state.phase = Phase::ReturnHome;
+            game.state.current_player = None;
+            let mut end = TimingContext::round_start(phase, game.state.round);
+            end.boundary = Boundary::End;
+            game.enter_timing(end).unwrap();
+            game.timing_observation().unwrap().choices[0].key
+        };
+        let key = open_return(&mut game);
+        let initial_workers = game.state.players[0].workers.clone();
+        apply(
+            &mut game,
+            Command::ChooseEffectOption {
+                player: 0,
+                key,
+                option: EffectOption::ElderAction {
+                    action: ElderAction::Fishing,
+                },
+            },
+        );
+        finish_retention_take(&mut game);
+        assert_eq!(game.stored_good_remaining(source, Good::Food), 1);
+        assert_eq!(game.state.players[0].inventory[&Good::Food], 23);
+        assert_eq!(game.state.players[0].workers, initial_workers);
+        assert!(game.space_occupants("fishing").is_empty());
+
+        game.state.round += 1;
+        let key = open_return(&mut game);
+        apply(
+            &mut game,
+            Command::ChooseEffectOption {
+                player: 0,
+                key,
+                option: EffectOption::ElderAction {
+                    action: ElderAction::Bake,
+                },
+            },
+        );
+        until(&mut game, |game| game.baking_observation().is_some());
+        assert_eq!(game.stored_good_remaining(source, Good::Food), 0);
+        apply(
+            &mut game,
+            Command::BeginBake {
+                player: 0,
+                card: oven,
+                recipe_index: 0,
+                units: 1,
+            },
+        );
+        until(&mut game, |game| {
+            game.legal_actions()
+                .contains(&Command::FinishBake { player: 0 })
+        });
+        apply(&mut game, Command::FinishBake { player: 0 });
+        finish_retention_take(&mut game);
+        assert_eq!(game.state.players[0].inventory[&Good::Food], 28);
+        assert_eq!(game.state.players[0].workers, initial_workers);
     }
 
     #[test]
