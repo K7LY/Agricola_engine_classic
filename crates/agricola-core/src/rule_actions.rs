@@ -10821,7 +10821,9 @@ impl Game {
                     TimingChildEffect::CardAnimals {
                         movement: CardAnimalMovement::StoreGoods { .. },
                     } => {
-                        if matches!(binding.card(), CardId::Headmaster | CardId::PeltRoof) {
+                        if binding.card() == CardId::FishPond {
+                            "fishing-food-store"
+                        } else if matches!(binding.card(), CardId::Headmaster | CardId::PeltRoof) {
                             "supply-goods-store"
                         } else {
                             "conversion-goods-store"

@@ -61,7 +61,7 @@ impl Pending {
             self.suspended_pending.as_deref()?.worker_action()
         }
     }
-    fn worker_action_mut(&mut self) -> Option<&mut Pending> {
+    pub(crate) fn worker_action_mut(&mut self) -> Option<&mut Pending> {
         if self.completion.is_work_turn() {
             Some(self)
         } else {

@@ -320,6 +320,7 @@ impl Game {
             (
                 CardAnimalMovement::StoreGoods { good, amount },
                 cards::AbilityEffect::StoreSupplyGood { .. }
+                | cards::AbilityEffect::StoreFishingFood
                 | cards::AbilityEffect::StoreReedForAnimalFood,
             ) => {
                 let frame = self.state.timing_frames.last().ok_or_else(invalid)?;
@@ -344,6 +345,25 @@ impl Game {
                     .unwrap_or(0)
                     .checked_add(*amount)
                     .ok_or_else(invalid)?;
+                if source.card() == CardId::FishPond {
+                    let root = self
+                        .state
+                        .pending
+                        .as_mut()
+                        .and_then(crate::Pending::worker_action_mut)
+                        .filter(|p| p.player == player && p.space == "fishing")
+                        .ok_or_else(invalid)?;
+                    let stored = root
+                        .action_use
+                        .fish_pond_food
+                        .map_or(0, std::num::NonZeroU32::get);
+                    root.action_use.fish_pond_food =
+                        std::num::NonZeroU32::new(stored.checked_add(*amount).ok_or_else(invalid)?);
+                    crate::farm_actions::pay_inventory(
+                        &mut self.state.players[player].inventory,
+                        &crate::goods(&[(*good, *amount)]),
+                    )?;
+                }
                 goods.insert(*good, total);
                 CardAnimalHolding::StoredGoods { goods }
             }

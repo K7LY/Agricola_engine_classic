@@ -587,7 +587,8 @@ impl Game {
         let options: Vec<_> = options
             .into_iter()
             .filter(|option| match option {
-                ImmediateCardOption::ReturnEmptyField { .. }
+                ImmediateCardOption::FishPondSite { .. }
+                | ImmediateCardOption::ReturnEmptyField { .. }
                 | ImmediateCardOption::BackDoorFamily { .. }
                 | ImmediateCardOption::LeaveWildAnimals
                 | ImmediateCardOption::TakeWildAnimal { .. }
@@ -774,6 +775,12 @@ impl Game {
                     parent_event_id.expect("immediate choice parent"),
                     action_cause,
                 );
+            }
+            ImmediateCardOption::FishPondSite { cell } => {
+                self.state.players[player].farm = self.state.players[player]
+                    .farm
+                    .place_card_site(farm::FarmSiteCard::FishPond, cell)
+                    .map_err(|e| RuleError::InvalidFarmPlan(e.to_string()))?;
             }
             ImmediateCardOption::ReturnEmptyField { cell } => {
                 if !self.pig_wallow_fields(player).any(|field| field == cell) {
@@ -2844,6 +2851,10 @@ impl Game {
                             pending.action_event_id,
                             pending.action_cause(),
                         ),
+                        cards::Effect::PlaceFishPond => {
+                            let options=self.state.players[pending.player].farm.empty_cells().into_iter().map(|cell|ImmediateCardOption::FishPondSite{cell}).collect();
+                            self.queue_immediate_card_choice(pending.player,CardId::FishPond,source_activation_event_id,options,pending.action_event_id,pending.action_cause());
+                        }
                         cards::Effect::ReturnEmptyField => {
                             let options=self.pig_wallow_fields(pending.player).map(|cell|ImmediateCardOption::ReturnEmptyField{cell}).collect();
                             self.queue_immediate_card_choice(pending.player,CardId::PigWallow,source_activation_event_id,options,pending.action_event_id,pending.action_cause());
@@ -5328,6 +5339,107 @@ mod tests {
                 .find(|p| p.pen == pasture(a).pen)
                 .unwrap()
                 .fits([1, 1, 1])
+        );
+    }
+
+    #[test]
+    fn epsilon_fish_pond_stores_only_food_from_fishing_and_shares_it_with_fish_seller() {
+        let mut game = fixture();
+        let pond = CardId::FishPond;
+        game.state.card_table = CardTable::new([
+            vec![pond, CardId::FishSeller, CardId::Fisherman],
+            vec![],
+            vec![],
+            vec![],
+            vec![],
+        ])
+        .unwrap();
+        for card in [CardId::FishSeller, CardId::Fisherman] {
+            direct_play(&mut game, 0, card, CostChoice::Resources);
+        }
+        game.state.players[0].inventory.insert(Good::Food, 10);
+        let base = game.calculate_outcome().scores[0].cards;
+        apply(
+            &mut game,
+            Command::Place {
+                player: 0,
+                worker: 0,
+                space: "starting_player".into(),
+            },
+        );
+        let play = Command::ChooseCard {
+            player: 0,
+            card: pond,
+            cost: CostChoice::Resources,
+        };
+        run_until(&mut game, |g| g.legal_actions().contains(&play));
+        apply(&mut game, play);
+        let cell = c(2, 0);
+        let choose = Command::ChooseImmediateCardEffect {
+            player: 0,
+            source_card: pond,
+            option: ImmediateCardOption::FishPondSite { cell },
+        };
+        run_until(&mut game, |g| g.legal_actions().contains(&choose));
+        apply(&mut game, choose);
+        run_until(&mut game, |g| {
+            g.state.pending.is_none() && g.state.lifecycle.is_empty()
+        });
+        let farm = &game.state.players[0].farm;
+        assert!(!farm.unused_cells().contains(&cell));
+        assert!(
+            farm.plan(FarmPlan::Fence {
+                edges: cell.edges().to_vec()
+            })
+            .is_err()
+        );
+        assert_eq!(game.calculate_outcome().scores[0].cards, base - 1);
+        game.state
+            .spaces
+            .iter_mut()
+            .find(|s| s.id == "fishing")
+            .unwrap()
+            .accumulation
+            .insert(Good::Food, 4);
+        game.state.current_player = Some(0);
+        apply(
+            &mut game,
+            Command::Place {
+                player: 0,
+                worker: 1,
+                space: "fishing".into(),
+            },
+        );
+        let choice = |g: &Game, card| {
+            g.timing_observation()
+                .and_then(|t| t.choices.into_iter().find(|c| c.source_card == card))
+        };
+        run_until(&mut game, |g| choice(g, pond).is_some());
+        let offered = choice(&game, pond).unwrap();
+        assert!(
+            matches!(offered.effect,crate::rule_actions::TimingEffect::StoreSupplyGood{amount,..} if amount.get()==4)
+        );
+        apply(
+            &mut game,
+            Command::ChooseEffectOption {
+                player: 0,
+                key: offered.key,
+                option: crate::rule_actions::EffectOption::StoreSupplyGood {
+                    amount: std::num::NonZeroU32::new(3).unwrap(),
+                },
+            },
+        );
+        run_until(&mut game, |g| choice(g, CardId::FishSeller).is_some());
+        assert!(matches!(
+            choice(&game, CardId::FishSeller).unwrap().effect,
+            crate::rule_actions::TimingEffect::BuyFishingItems { budget: 1 }
+        ));
+        assert_eq!(game.calculate_outcome().scores[0].cards, base + 1);
+        let stores = game.stored_card_goods_observations();
+        assert!(
+            stores
+                .iter()
+                .any(|s| s.source.card == pond && s.goods == goods(&[(Good::Food, 3)]))
         );
     }
 

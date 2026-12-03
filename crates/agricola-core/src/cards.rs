@@ -1135,6 +1135,7 @@ pub enum AbilityEffect {
         good: Good,
         food_per_good: std::num::NonZeroU32,
     },
+    StoreFishingFood,
     StoreReedForAnimalFood,
     StoreSupplyGood {
         good: Good,
@@ -1682,6 +1683,7 @@ pub enum EndScoreRule {
     StoredConversionGoods {
         rule: ConversionStoreRule,
     },
+    FishPondFood,
     StoredFoodFamilyBonus,
     StoredAnimalThresholds {
         animal: Animal,
@@ -3942,6 +3944,7 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
         CardId::CattleMarket => (CardKind::MinorImprovement, goods(&[(Sheep, 1)]), 0, 0),
         CardId::GoosePond => (CardKind::MinorImprovement, Inventory::new(), 3, 1),
         CardId::ChickenCoop => (CardKind::MinorImprovement, Inventory::new(), 0, 1),
+        CardId::FishPond => (CardKind::MinorImprovement, goods(&[(Clay, 1)]), 0, 0),
         CardId::PigWallow => (CardKind::MinorImprovement, Inventory::new(), 0, 0),
         CardId::RotherhamPlow => (CardKind::MinorImprovement, goods(&[(Wood, 2)]), 1, 0),
         CardId::FriendlyPastures => (CardKind::MinorImprovement, goods(&[(Wood, 2)]), 0, 1),
@@ -4486,6 +4489,7 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
             Inventory::new()
         },
         prerequisite: match id {
+            CardId::FishPond => Prerequisite::MinimumUnusedFarmCells { minimum: 1 },
             CardId::PigWallow => Prerequisite::ReturnableFieldAndSinglePasture,
             CardId::BackDoor => Prerequisite::RevealedFamilyGrowthAndAvailablePerson,
             CardId::Remodeling => Prerequisite::WoodenHouseAndRemovableStable,
@@ -8248,6 +8252,20 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
             };
             d.abilities.push(a);
         }
+        CardId::FishPond => {
+            let mut deposit = ability(
+                Target::GoodsReceive,
+                Selector::OwnerActionSpace { space: "fishing" },
+                vec![],
+            );
+            deposit.trigger.boundary = Boundary::After;
+            deposit.execution = Execution::Optional;
+            deposit.effect = AbilityEffect::StoreFishingFood;
+            d.abilities.push(deposit);
+            d.modifiers.push(Modifier::EndScore {
+                rule: EndScoreRule::FishPondFood,
+            });
+        }
         CardId::FishSeller => {
             let mut a = ability(
                 Target::ActionUse,
@@ -11798,6 +11816,20 @@ fn end_score_points(
                 .contains(&(source, state.source.activation_event_id()))
     });
     let points = match rule {
+        EndScoreRule::FishPondFood => {
+            let food = state
+                .and_then(|s| match &s.holding {
+                    crate::card_animals::CardAnimalHolding::StoredGoods { goods } => {
+                        goods.get(&Good::Food).copied()
+                    }
+                    _ => None,
+                })
+                .unwrap_or(0);
+            if food == 0 {
+                return Ok(-1);
+            }
+            threshold_points(food, &[(1, 1), (4, 2), (6, 3), (8, 4)])
+        }
         EndScoreRule::OwnedCardBonus { any_of, points } => {
             u32::from(any_of.iter().any(|card| owner.owned_cards.contains(card))) * points
         }
@@ -13028,6 +13060,7 @@ pub enum Effect {
         cost: Inventory,
         options: Vec<Inventory>,
     },
+    PlaceFishPond,
     ReturnEmptyField,
     DiscountNextFamilyFeeding,
     PlaceBackDoorFamily,
@@ -13297,6 +13330,9 @@ pub fn on_play_with_facts(
     }
     if id == CardId::Nicholas {
         return Ok(vec![Effect::OffspringGifts { source: id }]);
+    }
+    if id == CardId::FishPond {
+        return Ok(vec![Effect::PlaceFishPond]);
     }
     if id == CardId::PigWallow {
         return Ok(vec![
@@ -16023,15 +16059,47 @@ pub fn trigger_effect(
             good,
             amount,
         },
+        AbilityEffect::StoreFishingFood => {
+            let Some(GoodsReceiveFact {
+                goods: received,
+                from: crate::GoodsSource::ActionSpace { space },
+                cause: GoodsReceiptCause::Action,
+            }) = ctx.card_facts.goods_receipt
+            else {
+                return Ok(None);
+            };
+            if space != "fishing" {
+                return Ok(None);
+            }
+            let available = received
+                .get(&Good::Food)
+                .copied()
+                .unwrap_or(0)
+                .min(ctx.owner_inventory.get(&Good::Food).copied().unwrap_or(0));
+            let Some(amount) = std::num::NonZeroU32::new(available) else {
+                return Ok(None);
+            };
+            Effect::StoreSupplyGood {
+                source: id,
+                good: Good::Food,
+                amount,
+            }
+        }
         AbilityEffect::BuyFishingItems => {
             if !ctx.cause_is_action {
                 return Ok(None);
             }
+            let stored = ctx
+                .card_facts
+                .action_receipts
+                .and_then(|r| r.goods.fish_pond_food)
+                .map_or(0, std::num::NonZeroU32::get);
             let budget = ctx
                 .taken_from_action_space
                 .get(&Good::Food)
                 .copied()
                 .unwrap_or(0)
+                .saturating_sub(stored)
                 .min(ctx.owner_inventory.get(&Good::Food).copied().unwrap_or(0));
             if budget == 0 {
                 return Ok(None);

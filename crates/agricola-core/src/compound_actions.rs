@@ -15,6 +15,8 @@ pub enum ActionBranch {
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ActionUseFact {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fish_pond_food: Option<std::num::NonZeroU32>,
     /// Successful regular placement, captured before its action effects.
     pub placement: Option<WorkerPlacementFact>,
     pub movement: Option<crate::work_movements::WorkerMovementFact>,
