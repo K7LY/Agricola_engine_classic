@@ -30603,6 +30603,51 @@ mod tests {
     }
 
     #[test]
+    fn fr_child_care_worker_resolves_only_one_conversion_per_foreign_growth() {
+        let card = CardId::ChildCareWorker;
+        let mut game = fixture(1, [vec![card], vec![], vec![], vec![], vec![]]);
+        activate(&mut game, 0, card);
+        game.state.players[0].inventory = goods(&[(Good::Wood, 2), (Good::Reed, 1)]);
+        let growth = "family_growth_without_room";
+        game.state.round = game.scheduled_space_round(growth).unwrap();
+        crate::set_current_round_space_for_test(&mut game, growth);
+        apply(
+            &mut game,
+            Command::Place {
+                player: 1,
+                worker: 0,
+                space: growth.into(),
+            },
+        );
+        extra_card_play_offer(&mut game, card);
+        let options: Vec<_> = game
+            .timing_observation()
+            .unwrap()
+            .choices
+            .into_iter()
+            .filter(|choice| choice.source_card == card)
+            .collect();
+        assert_eq!(options.len(), 2);
+        let rich = options.into_iter().find(|choice| {
+            matches!(&choice.effect, TimingEffect::Convert { output, .. } if output.get(&Good::Food) == Some(&5))
+        }).unwrap();
+        apply(
+            &mut game,
+            Command::ChooseEffect {
+                player: 0,
+                key: rich.key,
+            },
+        );
+        finish_retention_take(&mut game);
+        assert_eq!(
+            game.state.players[0].inventory,
+            goods(&[(Good::Wood, 1), (Good::Food, 5)])
+        );
+        assert!(game.state.players[1].newborns.contains(&2));
+        assert_eq!(game.state.current_player, Some(2));
+    }
+
+    #[test]
     fn fr_oceanographer_withdraws_only_after_exactly_one_field_is_plowed() {
         let card = CardId::Oceanographer;
         let harrow = CardId::Harrow;

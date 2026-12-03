@@ -5099,7 +5099,8 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
         | CardId::Fiddler
         | CardId::ManualLabourer
         | CardId::ImmigrantsSon
-        | CardId::Oceanographer => (CardKind::Occupation, Inventory::new(), 0, 0),
+        | CardId::Oceanographer
+        | CardId::ChildCareWorker => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::DoveHunter
         | CardId::HeadOfTheRevolution
         | CardId::ParquetSetter
@@ -6561,6 +6562,23 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
                 cost: Inventory::new(),
             },
         )),
+        CardId::ChildCareWorker => {
+            for (input, food) in [
+                (goods(&[(Wood, 1)]), 2),
+                (goods(&[(Wood, 1), (Reed, 1)]), 5),
+            ] {
+                let mut option = ability(Target::FamilyGrowth, Selector::OtherPlayer, vec![]);
+                option.execution = Execution::Optional;
+                option.limit = Limit::OncePerBoundary;
+                option.condition = Condition::SuccessfulFamilyGrowthAction;
+                option.effect = AbilityEffect::Convert {
+                    input,
+                    output: goods(&[(Food, food)]),
+                    bonus_points: 0,
+                };
+                d.abilities.push(option);
+            }
+        }
         CardId::Oceanographer => {
             let top_first = &[(Wood, 1), (Clay, 1), (Grain, 1), (Stone, 1), (Vegetable, 1)];
             let mut reward = ability(Target::FieldPlow, Selector::Owner, vec![]);
