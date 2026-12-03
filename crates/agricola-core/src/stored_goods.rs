@@ -68,7 +68,7 @@ pub(crate) fn on_play_deposit(card: CardId) -> Option<(Good, std::ops::RangeIncl
 pub(crate) fn ledger_card_stock_good(card: CardId) -> Option<Good> {
     match card {
         CardId::Bureaucrat | CardId::BountifulHarvest | CardId::OakCask => Some(Good::Food),
-        CardId::StoneBank => Some(Good::Stone),
+        CardId::StoneBank | CardId::DiamondTradingPost => Some(Good::Stone),
         CardId::GrainSilo => Some(Good::Grain),
         CardId::BeanBasket => Some(Good::Vegetable),
         CardId::Golem => Some(Good::Clay),
@@ -102,6 +102,7 @@ impl Game {
         let mut balance = match (source.card, good) {
             (CardId::Golem, Good::Clay) => self.golem_paid_clay(source),
             (CardId::BeanBasket, Good::Vegetable) => 2,
+            (CardId::DiamondTradingPost, Good::Stone) => 3,
             _ => 0,
         };
         for event in self
@@ -336,6 +337,7 @@ impl Game {
             CardId::BountifulHarvest,
             CardId::OakCask,
             CardId::JeneverDistillery,
+            CardId::DiamondTradingPost,
         ]
         .into_iter()
         .filter_map(|card| self.stored_good_source(player, card))
@@ -612,6 +614,7 @@ impl Game {
             | StoredGoodChange::TriggeredSupplyReturn { receipt_key, trigger_event_id } => {
                 let expected = self.live_card_stock_effect(source, receipt_key, trigger_event_id);
                 let valid = match (change, expected) {
+                    (StoredGoodChange::TriggeredSupplyReturn { .. }, Some(cards::Effect::TradeDiamondStone { .. })) => source.card == CardId::DiamondTradingPost && good == Good::Stone && amount == 1,
                     (
                         StoredGoodChange::TriggeredSupplyDeposit { .. },
                         Some(cards::Effect::DepositSupplyToCardStock {
@@ -644,6 +647,10 @@ impl Game {
                     return Err(RuleError::InvalidDecision(
                         "supply movement lost its live card stock opportunity".into(),
                     ));
+                }
+                if source.card == CardId::DiamondTradingPost && matches!(change, StoredGoodChange::TriggeredSupplyReturn { .. }) {
+                    let rule = self.state.card_table.rule_source(source.owner, source.card).expect("validated active stock");
+                    self.record_source_use(rule.use_key(), None)?;
                 }
                 if matches!(change, StoredGoodChange::TriggeredSupplyDeposit { .. }) {
                     self.stored_good_remaining(source, good)
@@ -788,7 +795,10 @@ impl Game {
         let balance = self.stored_good_remaining(source, good);
         let permitted = (matches!(
             source.card,
-            CardId::Bureaucrat | CardId::BountifulHarvest | CardId::JeneverDistillery
+            CardId::Bureaucrat
+                | CardId::BountifulHarvest
+                | CardId::JeneverDistillery
+                | CardId::DiamondTradingPost
         ) && ledger_card_stock_good(source.card) == Some(good)
             && amount > 0
             && amount <= balance)

@@ -1165,6 +1165,7 @@ pub enum AbilityEffect {
     },
     WithdrawPlantedCrops,
     ClaimMajorFoodMarker,
+    TradeDiamondStone,
     DepositPineForest,
     DepositSupplyToCardStock {
         good: Good,
@@ -3734,6 +3735,12 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
             0,
             0,
         ),
+        CardId::DiamondTradingPost => (
+            CardKind::MinorImprovement,
+            goods(&[(Wood, 3), (Clay, 3)]),
+            3,
+            1,
+        ),
         CardId::JeneverDistillery => (
             CardKind::MinorImprovement,
             goods(&[(Clay, 3), (Stone, 1)]),
@@ -5292,6 +5299,13 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
                 };
                 d.abilities.push(empty);
             }
+        }
+        CardId::DiamondTradingPost => {
+            let mut trade = ability(Target::Harvest, Selector::Owner, vec![]);
+            trade.trigger.boundary = Boundary::Start;
+            trade.execution = Execution::Optional;
+            trade.effect = AbilityEffect::TradeDiamondStone;
+            d.abilities.push(trade);
         }
         CardId::JeneverDistillery => {
             let mut income = ability(
@@ -14329,6 +14343,9 @@ pub enum Effect {
         source: CardId,
         major: CardId,
     },
+    TradeDiamondStone {
+        animal: Animal,
+    },
     DepositPineForest {
         source: CardId,
     },
@@ -18361,6 +18378,19 @@ pub fn trigger_effect(
                 return Ok(None);
             }
             Effect::ScheduleWine { source: id }
+        }
+        AbilityEffect::TradeDiamondStone => {
+            let stored = ctx.card_facts.finite_stock_remaining;
+            if stored == 0 || ctx.owner_inventory.get(&Good::Stone).copied().unwrap_or(0) <= stored
+            {
+                return Ok(None);
+            }
+            let Some(&animal) = [Animal::Sheep, Animal::Boar, Animal::Cattle]
+                .get(ctx.card_facts.source_uses as usize)
+            else {
+                return Ok(None);
+            };
+            Effect::TradeDiamondStone { animal }
         }
         AbilityEffect::DepositPineForest => Effect::DepositPineForest { source: id },
         AbilityEffect::DepositSupplyToCardStock { good, amount } => {

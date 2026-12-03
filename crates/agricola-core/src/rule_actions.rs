@@ -298,6 +298,9 @@ pub enum TimingEffect {
     ClaimMajorFoodMarker {
         major: CardId,
     },
+    TradeDiamondStone {
+        animal: farm::Animal,
+    },
     DepositPineForest,
     DepositSupplyToCardStock {
         good: Good,
@@ -7689,6 +7692,9 @@ impl Game {
                         positions,
                         resources,
                     },
+                    Effect::TradeDiamondStone { animal } => {
+                        TimingEffect::TradeDiamondStone { animal }
+                    }
                     Effect::WithdrawPlantedCrops { .. } => TimingEffect::WithdrawPlantedCrops,
                     Effect::DepositPineForest { .. } => TimingEffect::DepositPineForest,
                     Effect::DepositSupplyToCardStock { good, amount, .. } => {
@@ -11238,6 +11244,17 @@ impl Game {
                 None,
                 None,
             ),
+            (Effect::TradeDiamondStone { animal }, None) => (
+                vec![(player, goods(&[(animal.good(), 2)]))],
+                None,
+                None,
+                Some(TimingChildEffect::RemoveFromCardStock {
+                    good: Good::Stone,
+                    destination: crate::stored_goods::CardStockDestination::GeneralSupply,
+                    amount: std::num::NonZeroU32::MIN,
+                }),
+                None,
+            ),
             (Effect::WithdrawPlantedCrops { .. }, None) => (vec![], None, None, None, None),
             (Effect::StoreBountifulHarvestFood { harvest, .. }, None) => (
                 vec![],
@@ -12541,11 +12558,15 @@ impl Game {
             self.offer_oven_bake(player, source, trigger, action_cause)?;
             return Ok(());
         }
-        // The committed improvement change or placement comes before its reward.
+        // Resolve the triggering change or payment before its reward can be used.
         let child_rewards = matches!(
             &child_effect,
             Some(
                 TimingChildEffect::Place { .. }
+                    | TimingChildEffect::RemoveFromCardStock {
+                        destination: crate::stored_goods::CardStockDestination::GeneralSupply,
+                        ..
+                    }
                     | TimingChildEffect::PawnImprovement { .. }
                     | TimingChildEffect::RowToFishing { .. }
             )
@@ -14328,6 +14349,7 @@ impl Game {
                     );
                 }
                 TimingEffect::ClaimMajorFoodMarker { .. }
+                | TimingEffect::TradeDiamondStone { .. }
                 | TimingEffect::DepositPineForest
                 | TimingEffect::DepositSupplyToCardStock { .. }
                 | TimingEffect::RemoveFromCardStock { .. }
@@ -27300,6 +27322,108 @@ mod tests {
         apply(&mut game, next);
         finish_retention_take(&mut game);
         assert_eq!(game.state.players[1].inventory[&Good::Stone], 23);
+    }
+
+    #[test]
+    fn fl_diamond_trading_post_counts_exchanges_separately_from_stone_withdrawals() {
+        use crate::farm::Animal;
+        use crate::stored_goods::StoredGoodAction;
+        let card = CardId::DiamondTradingPost;
+        let occupations = [CardId::Woodcutter, CardId::BerryPicker, CardId::ClayWorker];
+        let mut hand = occupations.to_vec();
+        hand.push(card);
+        let mut base = fixture(0, [hand, vec![], vec![], vec![], vec![]]);
+        for occupation in occupations {
+            activate(&mut base, 0, occupation);
+        }
+        apply(
+            &mut base,
+            Command::Place {
+                player: 0,
+                worker: 0,
+                space: "starting_player".into(),
+            },
+        );
+        extra_card_play_select(&mut base, card);
+        finish_retention_take(&mut base);
+        let source = base.stored_good_source(0, card).unwrap();
+        assert_eq!(base.stored_good_remaining(source, Good::Stone), 3);
+        let open = |game: &mut Game, round| {
+            game.state.round = round;
+            let harvest = game
+                .operation("harvest", Some(game.state.round_context.round_id))
+                .unwrap();
+            game.state.round_context.harvest_id = Some(harvest.event_id);
+            Game::queue_boundary(
+                &mut game.state.lifecycle,
+                Phase::Harvest,
+                round,
+                &harvest,
+                Boundary::Start,
+            );
+        };
+        let offer = |game: &Game| {
+            game.timing_observation().and_then(|observation| {
+                observation
+                    .choices
+                    .into_iter()
+                    .find(|choice| choice.source_card == card)
+            })
+        };
+        for withdraw in [false, true] {
+            let mut game = base.clone();
+            game.state.players[0]
+                .inventory
+                .insert(Good::Stone, if withdraw { 3 } else { 4 });
+            if withdraw {
+                let mut equal = game.clone();
+                open(&mut equal, 4);
+                while !equal.state.lifecycle.is_empty() {
+                    assert!(offer(&equal).is_none());
+                    let command = equal.recommend().unwrap();
+                    apply(&mut equal, command);
+                }
+                apply(
+                    &mut game,
+                    Command::UseStoredGood {
+                        player: 0,
+                        source,
+                        action: StoredGoodAction::Withdraw { amount: 1 },
+                    },
+                );
+                until(&mut game, |g| g.state.lifecycle.is_empty());
+            }
+            let attempts = if withdraw { 2 } else { 3 };
+            for (turn, (round, animal)) in
+                [(4, Animal::Sheep), (7, Animal::Boar), (9, Animal::Cattle)]
+                    .into_iter()
+                    .take(attempts)
+                    .enumerate()
+            {
+                open(&mut game, round);
+                until(&mut game, |g| offer(g).is_some());
+                let choice = offer(&game).unwrap();
+                assert_eq!(choice.effect, TimingEffect::TradeDiamondStone { animal });
+                apply(
+                    &mut game,
+                    Command::ChooseEffect {
+                        player: 0,
+                        key: choice.key,
+                    },
+                );
+                crate::e_crop_tests::drive(&mut game, |g| {
+                    g.state.lifecycle.is_empty() && g.housing_observation().is_none()
+                });
+                assert_eq!(
+                    game.stored_good_remaining(source, Good::Stone),
+                    (attempts - turn - 1) as u32
+                );
+                assert!(game.state.lifecycle_trace.iter().any(|e| e.round == round && matches!(&e.result,
+                    Some(LifecycleResult::AbilityReceipt { source, from: GoodsSource::GeneralStock, goods, .. })
+                        if source.card() == card && *goods == crate::goods(&[(animal.good(), 2)]))));
+            }
+            assert_eq!(game.state.players[0].inventory[&Good::Stone], 4);
+        }
     }
 
     #[test]
