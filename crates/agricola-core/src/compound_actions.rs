@@ -412,10 +412,11 @@ impl Game {
         let player = pending.player;
         self.state.card_table.hand(player).is_ok_and(|hand| hand.contains(&card))
             && self.vacant_family_rooms(player) != 0
-            && !self.family_growth_destinations(
+            && !self.growth_destinations_with_room_quota(
                 player,
                 self.acting_worker_for_pending(player, pending),
-                true,
+                cards::FamilyGrowthRoomRule::Ordinary,
+                1,
                 1,
             ).is_empty()
             && !self.state.trace.iter().any(|event| {

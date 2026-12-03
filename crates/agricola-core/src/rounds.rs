@@ -2573,21 +2573,6 @@ impl Game {
             .filter(|pending| pending.action_cause() == Some(action_cause))
             .and_then(|pending| self.acting_worker_for_pending(player, pending))
     }
-    #[cfg(test)]
-    pub(crate) fn family_growth_destinations(
-        &self,
-        player: usize,
-        person: Option<WorkerRef>,
-        requires_room: bool,
-        count: u32,
-    ) -> Vec<FamilyGrowthDestination> {
-        let room_rule = if requires_room {
-            cards::FamilyGrowthRoomRule::Ordinary
-        } else {
-            cards::FamilyGrowthRoomRule::WithoutRoom
-        };
-        self.growth_destinations_with_room_quota(player, person, room_rule, count, count)
-    }
     pub(crate) fn growth_destinations_with_room_quota(
         &self,
         player: usize,
