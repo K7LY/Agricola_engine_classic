@@ -1358,6 +1358,26 @@ impl CardTable {
         *self = next;
         Ok(ids)
     }
+    fn stable_delivery_matches(
+        source: CardId,
+        played_round: u8,
+        due: u8,
+        resolution: &ReservationResolution,
+    ) -> bool {
+        match (source, resolution) {
+            (CardId::StableDeliveryman, ReservationResolution::GrantAction { action }) => {
+                *action == cards::stable_delivery_action()
+                    && cards::stable_delivery_rounds(played_round).any(|round| round == due)
+            }
+            (CardId::StableDeliveryman, _) => false,
+            (_, ReservationResolution::GrantAction { action }) => !matches!(
+                action.base_action(),
+                cards::GrantedAction::StableDelivery { .. }
+            ),
+            _ => true,
+        }
+    }
+
     fn current_round_receipt_matches(
         source: CardId,
         round: u8,
@@ -1407,6 +1427,15 @@ impl CardTable {
                 "scheduling source activation does not match its owner",
             ));
         }
+        if source == CardId::StableDeliveryman
+            && (cause_event_id != source_activation_event_id
+                || self.activations[&source].round != created_round
+                || repeat != ScheduleRepeat::OncePerSource)
+        {
+            return Err(TableError::InvalidState(
+                "stable delivery must originate at card play",
+            ));
+        }
         if cause_event_id == 0 {
             return Err(TableError::InvalidState(
                 "reservation cause must be nonzero",
@@ -1453,6 +1482,12 @@ impl CardTable {
             };
             if receipt.round < created_round
                 || receipt.round == created_round && !current_round
+                || !Self::stable_delivery_matches(
+                    source,
+                    created_round,
+                    receipt.round,
+                    &receipt.resolution,
+                )
                 || !valid_payload
                 || !due_rounds.insert(receipt.round)
             {
@@ -1771,6 +1806,15 @@ impl CardTable {
                             )
                     });
             if reservation.round < reservation.source_played_round
+                || reservation.source == CardId::StableDeliveryman
+                    && (reservation.cause_event_id != reservation.source_activation_event_id
+                        || reservation.source_schedule_ordinal != 1)
+                || !Self::stable_delivery_matches(
+                    reservation.source,
+                    reservation.source_played_round,
+                    reservation.round,
+                    &reservation.resolution,
+                )
                 || reservation.round == reservation.source_played_round && !current_round
                 || reservation.round > reservation.source_played_round
                     && reservation.current_round_start_event_id.is_some()

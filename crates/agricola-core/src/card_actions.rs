@@ -553,7 +553,9 @@ impl Game {
             parent_event_id: Some(parent_event_id),
             target: "card-play".into(),
         };
-        let options = options
+        let available_stables = (source_card == CardId::StableDeliveryman)
+            .then(|| self.available_stable_pieces(player, &self.state.players[player].farm, None));
+        let options: Vec<_> = options
             .into_iter()
             .filter(|option| match option {
                 ImmediateCardOption::LeaveWildAnimals
@@ -562,11 +564,17 @@ impl Game {
                 | ImmediateCardOption::MedalCategory { .. }
                 | ImmediateCardOption::Receive { .. }
                 | ImmediateCardOption::ScheduleGoods { .. } => true,
+                ImmediateCardOption::ReserveStableDeliveries { rounds } => {
+                    available_stables.is_some_and(|pieces| rounds.len() <= pieces)
+                }
                 ImmediateCardOption::DiscardBegging { amount } => {
                     *amount > 0 && *amount <= self.state.players[player].begging
                 }
             })
             .collect();
+        if available_stables == Some(0) {
+            return;
+        }
         self.state.lifecycle.push_front(rounds::LifecycleStep::new(
             self.state.phase,
             self.state.round,
@@ -752,7 +760,8 @@ impl Game {
                 vec![(player, goods)],
                 action_cause,
             )?,
-            ImmediateCardOption::ScheduleGoods { order } => {
+            schedule @ (ImmediateCardOption::ScheduleGoods { .. }
+            | ImmediateCardOption::ReserveStableDeliveries { .. }) => {
                 let activation = self
                     .state
                     .card_table
@@ -765,18 +774,45 @@ impl Game {
                         RuleError::InvalidDecision("schedule source activation changed".into())
                     })?;
                 let created_round = activation.round;
-                let receipts = order
-                    .into_iter()
-                    .enumerate()
-                    .filter_map(|(offset, good)| {
-                        let round = created_round + offset as u8 + 1;
-                        (round <= 14).then(|| cards::ScheduledReceipt {
-                            round,
-                            goods: goods(&[(good, 1)]),
-                            resolution: cards::ReservationResolution::Receive,
+                let receipts = match schedule {
+                    ImmediateCardOption::ScheduleGoods { order } => order
+                        .into_iter()
+                        .enumerate()
+                        .filter_map(|(offset, good)| {
+                            let round = created_round + offset as u8 + 1;
+                            (round <= 14).then(|| cards::ScheduledReceipt {
+                                round,
+                                goods: goods(&[(good, 1)]),
+                                resolution: cards::ReservationResolution::Receive,
+                            })
                         })
-                    })
-                    .collect();
+                        .collect(),
+                    ImmediateCardOption::ReserveStableDeliveries { rounds } => {
+                        if source_card != CardId::StableDeliveryman
+                            || rounds.len()
+                                > self.available_stable_pieces(
+                                    player,
+                                    &self.state.players[player].farm,
+                                    None,
+                                )
+                        {
+                            return Err(RuleError::InvalidDecision(
+                                "stable pieces are unavailable".into(),
+                            ));
+                        }
+                        rounds
+                            .into_iter()
+                            .map(|round| cards::ScheduledReceipt {
+                                round,
+                                goods: Inventory::new(),
+                                resolution: cards::ReservationResolution::GrantAction {
+                                    action: cards::stable_delivery_action(),
+                                },
+                            })
+                            .collect()
+                    }
+                    _ => unreachable!("scheduled card choice"),
+                };
                 self.state
                     .card_table
                     .create_reservations(ReservationBatch {

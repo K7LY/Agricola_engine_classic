@@ -9,6 +9,8 @@ use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
+pub(crate) const STABLE_PIECE_LIMIT: usize = 4;
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "code", content = "detail", rename_all = "snake_case")]
 pub enum FarmError {
@@ -1088,7 +1090,7 @@ impl Farm {
             .collect()
     }
     pub fn legal_stable_cells(&self) -> Vec<CellId> {
-        if self.0.stables.len() == 4 {
+        if self.0.stables.len() == STABLE_PIECE_LIMIT {
             return vec![];
         }
         CellId::all()
@@ -1228,7 +1230,7 @@ impl Farm {
             let farm = farms.get(&rooms).expect("planned farm").clone();
             let stable_plans = stable_geometry.entry(rooms.clone()).or_insert_with(|| {
                 let possible = if stable_wood_costs.is_some() {
-                    stable_subsets(&farm)
+                    stable_subsets(&farm, stable_costs.len().saturating_sub(1))
                 } else {
                     vec![Vec::new()]
                 };
@@ -1626,7 +1628,7 @@ impl Farm {
                 }
                 unique(&rooms)?;
                 unique(&stables)?;
-                if self.0.stables.len() + stables.len() > 4 {
+                if self.0.stables.len() + stables.len() > STABLE_PIECE_LIMIT {
                     return Err(invalid("at most four stables"));
                 }
                 let empty = self.empty_cells();
@@ -2153,7 +2155,7 @@ impl Farm {
                 "fields must remain connected".into(),
             ));
         }
-        if self.0.stables.len() > 4
+        if self.0.stables.len() > STABLE_PIECE_LIMIT
             || self
                 .0
                 .stables
@@ -2282,7 +2284,7 @@ impl Farm {
         Ok(())
     }
 }
-fn stable_subsets(farm: &Farm) -> Vec<Vec<CellId>> {
+fn stable_subsets(farm: &Farm, maximum: usize) -> Vec<Vec<CellId>> {
     fn collect(
         cells: &[CellId],
         index: usize,
@@ -2306,7 +2308,7 @@ fn stable_subsets(farm: &Farm) -> Vec<Vec<CellId>> {
     collect(
         &cells,
         0,
-        4usize.saturating_sub(farm.used_stable_pieces()),
+        maximum.min(STABLE_PIECE_LIMIT.saturating_sub(farm.used_stable_pieces())),
         &mut Vec::new(),
         &mut result,
     );

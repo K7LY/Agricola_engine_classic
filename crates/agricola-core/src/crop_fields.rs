@@ -1310,6 +1310,14 @@ impl crate::Game {
         include_after_bonus: bool,
         sow_base: Option<SowBase>,
     ) -> Result<(Farm, Inventory, Option<SowOutcome>), crate::RuleError> {
+        if let FarmPlan::Build { stables, .. } = plan
+            && !stables.is_empty()
+            && stables.len() > self.available_stable_pieces(player, farm, grant)
+        {
+            return Err(crate::RuleError::InvalidFarmPlan(
+                "reserved stable pieces are unavailable".into(),
+            ));
+        }
         if let Some(plantings) = plan.sow_plantings() {
             if plantings.iter().any(|planting| planting.crop == Crop::Reed)
                 && self

@@ -1260,6 +1260,9 @@ pub enum GrantedAction {
     BuildStable {
         cost: Inventory,
     },
+    StableDelivery {
+        cost: Inventory,
+    },
     CopyExtension {
         maximum_rooms: u32,
         material: HouseMaterial,
@@ -1469,6 +1472,7 @@ impl GrantedAction {
         match self.base_action() {
             Self::Plow { cost, .. }
             | Self::BuildStable { cost }
+            | Self::StableDelivery { cost }
             | Self::BuildRoom { cost, .. }
             | Self::RenovateAtFixedCost { cost, .. } => Some(cost),
             _ => None,
@@ -3785,7 +3789,9 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
         CardId::SheepWhisperer => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::Outrider => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::FencePlacer => (CardKind::Occupation, Inventory::new(), 0, 0),
-        CardId::FenceDeliveryman => (CardKind::Occupation, Inventory::new(), 0, 0),
+        CardId::FenceDeliveryman | CardId::StableDeliveryman => {
+            (CardKind::Occupation, Inventory::new(), 0, 0)
+        }
         CardId::FenceBuilder => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::FenceOverseer => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::Slaughterman => (CardKind::Occupation, Inventory::new(), 0, 0),
@@ -7257,7 +7263,7 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
             };
             d.abilities.push(a);
         }
-        CardId::Ploughman | CardId::FenceDeliveryman => {}
+        CardId::Ploughman | CardId::FenceDeliveryman | CardId::StableDeliveryman => {}
         CardId::Bard => d.abilities.push(ability(
             Target::ActionUse,
             Selector::OtherPlayerActionBranch {
@@ -12516,6 +12522,18 @@ pub(crate) fn resource_collector_orders() -> Vec<[Good; 4]> {
     orders
 }
 
+pub(crate) fn stable_delivery_rounds(round: u8) -> impl Iterator<Item = u8> {
+    [3, 5, 7, 9]
+        .into_iter()
+        .filter_map(move |offset| round.checked_add(offset).filter(|&due| due <= 14))
+}
+
+pub(crate) fn stable_delivery_action() -> GrantedAction {
+    GrantedAction::StableDelivery {
+        cost: goods(&[(Good::Wood, 1)]),
+    }
+}
+
 /// Resolve the card's printed immediate instruction, without a synthetic trigger.
 pub fn on_play(id: CardId, round: u8) -> Result<Vec<Effect>, CardError> {
     on_play_with_facts(
@@ -12602,6 +12620,30 @@ pub fn on_play_with_facts(
                 .into_iter()
                 .map(|category| crate::ImmediateCardOption::MedalCategory { category })
                 .collect(),
+        }]);
+    }
+    if id == CardId::StableDeliveryman {
+        let rounds: Vec<_> = stable_delivery_rounds(round).collect();
+        if rounds.is_empty() {
+            return Ok(vec![]);
+        }
+        let options = (0_u32..1 << rounds.len())
+            .map(
+                |selection| crate::ImmediateCardOption::ReserveStableDeliveries {
+                    rounds: rounds
+                        .iter()
+                        .copied()
+                        .enumerate()
+                        .filter_map(|(index, round)| {
+                            (selection & (1 << index) != 0).then_some(round)
+                        })
+                        .collect(),
+                },
+            )
+            .collect();
+        return Ok(vec![Effect::ChooseImmediate {
+            source: id,
+            options,
         }]);
     }
     if id == CardId::ResourceCollector {

@@ -21864,6 +21864,185 @@ mod tests {
         }
     }
 
+    #[test]
+    fn stable_deliveryman_claims_only_selected_rounds_and_returns_unbuilt_pieces() {
+        use crate::farm::FarmPlan;
+        assert_eq!(cards::stable_delivery_rounds(10).collect::<Vec<_>>(), [13]);
+        assert!(cards::stable_delivery_rounds(12).next().is_none());
+        let card = CardId::StableDeliveryman;
+        let mut game = fixture(0, [vec![card], vec![], vec![], vec![], vec![]]);
+        let starting_farm = &game.state.players[0].farm;
+        let initial = starting_farm.legal_stable_cells()[0];
+        game.state.players[0].farm = starting_farm
+            .plan(FarmPlan::Build {
+                rooms: vec![],
+                stables: vec![initial],
+            })
+            .unwrap()
+            .0;
+        apply(
+            &mut game,
+            Command::Place {
+                player: 0,
+                worker: 0,
+                space: "occupation".into(),
+            },
+        );
+        until(&mut game, |g| {
+            g.state
+                .pending
+                .as_ref()
+                .is_some_and(|p| p.stage == Stage::ActionChoice)
+        });
+        apply(
+            &mut game,
+            Command::ChooseCard {
+                player: 0,
+                card,
+                cost: CostChoice::Resources,
+            },
+        );
+        until(&mut game, |g| {
+            g.immediate_card_choice_observation().is_some()
+        });
+        let observation = game.immediate_card_choice_observation().unwrap();
+        let choose_rounds = |rounds| Command::ChooseImmediateCardEffect {
+            player: 0,
+            source_card: card,
+            option: ImmediateCardOption::ReserveStableDeliveries { rounds },
+        };
+        assert_eq!(observation.options.len(), 15);
+        let before = game.clone();
+        assert!(
+            game.apply("reserve-all-four", choose_rounds(vec![4, 6, 8, 10]))
+                .is_err()
+        );
+        assert_eq!(game, before);
+        apply(&mut game, choose_rounds(vec![4, 8, 10]));
+        until(&mut game, |g| g.state.pending.is_none());
+        let scheduled = |game: &Game| {
+            game.state
+                .card_table
+                .reservations()
+                .filter(|r| r.source == card)
+                .map(|r| (r.round, r.status))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            scheduled(&game),
+            vec![
+                (4, ReservationStatus::Pending),
+                (8, ReservationStatus::Pending),
+                (10, ReservationStatus::Pending),
+            ]
+        );
+        game.state.players[0].inventory = goods(&[(Good::Wood, 2)]);
+        assert!(game.farm_choices(0, "build_rooms_or_stables").iter().all(
+            |choice| !matches!(&choice.plan, FarmPlan::Build { stables, .. } if !stables.is_empty())
+        ));
+        let free_stable = cards::GrantedAction::BuildStable {
+            cost: Inventory::new(),
+        };
+        assert!(game.granted_farm_choices(0, &free_stable).is_empty());
+
+        let mut ordinary = game.clone();
+        ordinary.state.current_player = Some(0);
+        ordinary.state.players[0].inventory = goods(&[(Good::Wood, 5), (Good::Reed, 2)]);
+        apply(
+            &mut ordinary,
+            Command::Place {
+                player: 0,
+                worker: 1,
+                space: "build_rooms_or_stables".into(),
+            },
+        );
+        until(&mut ordinary, |g| {
+            g.state
+                .pending
+                .as_ref()
+                .is_some_and(|p| p.stage == Stage::ActionChoice)
+        });
+        let cell = ordinary.state.players[0].farm.legal_stable_cells()[0];
+        let before = ordinary.clone();
+        assert!(matches!(
+            ordinary.apply(
+                "use-reserved-piece-for-ordinary-stable",
+                Command::ChooseFarm {
+                    player: 0,
+                    plan: FarmPlan::Build {
+                        rooms: vec![],
+                        stables: vec![cell],
+                    },
+                    room_costs: vec![],
+                    renovation_cost: None,
+                    wood_substitution: None,
+                    wood_carver: None,
+                    decline_hedge_keeper: false,
+                    construction_payment: None,
+                },
+            ),
+            Err(RuleError::InvalidFarmPlan(_))
+        ));
+        assert_eq!(ordinary, before);
+
+        game.state.players[0].inventory = goods(&[(Good::Wood, 1)]);
+        enter_round_start(&mut game, 4);
+        let choice = game
+            .timing_observation()
+            .unwrap()
+            .choices
+            .into_iter()
+            .find(|choice| choice.source_card == card)
+            .unwrap();
+        apply(
+            &mut game,
+            Command::ChooseEffect {
+                player: 0,
+                key: choice.key,
+            },
+        );
+        until(&mut game, |g| {
+            g.state
+                .pending
+                .as_ref()
+                .is_some_and(|p| p.stage == Stage::ActionChoice)
+        });
+        let stable = game.legal_actions().into_iter().find(|command| {
+            matches!(command, Command::ChooseFarm { plan: FarmPlan::Build { rooms, stables }, .. }
+                if rooms.is_empty() && stables.len() == 1)
+        }).expect("the dated stable can use its own reserved piece");
+        apply(&mut game, stable);
+        finish_granted_action(&mut game, 0);
+        assert_eq!(game.state.players[0].farm.used_stable_pieces(), 2);
+        assert!(game.state.players[0].inventory.is_empty());
+        assert_eq!(scheduled(&game)[0], (4, ReservationStatus::Completed));
+        assert!(game.granted_farm_choices(0, &free_stable).is_empty());
+
+        game.state.players[0].inventory = goods(&[(Good::Wood, 1)]);
+        enter_round_start(&mut game, 8);
+        apply(&mut game, Command::FinishTiming { player: 0 });
+        assert_eq!(game.state.players[0].inventory, goods(&[(Good::Wood, 1)]));
+        assert_eq!(scheduled(&game)[1], (8, ReservationStatus::Declined));
+        assert!(!game.granted_farm_choices(0, &free_stable).is_empty());
+
+        game.state.players[0].inventory.clear();
+        enter_round_start(&mut game, 10);
+        if let Some(timing) = game.timing_observation() {
+            assert!(
+                timing
+                    .choices
+                    .iter()
+                    .all(|choice| choice.source_card != card)
+            );
+            apply(&mut game, Command::FinishTiming { player: 0 });
+        }
+        assert_eq!(scheduled(&game)[2], (10, ReservationStatus::Declined));
+        assert_eq!(
+            game.available_stable_pieces(0, &game.state.players[0].farm, None),
+            2
+        );
+    }
+
     fn enter_round_start(game: &mut Game, round: u8) {
         game.state.round = round;
         let operation = game.operation("round", None).unwrap();

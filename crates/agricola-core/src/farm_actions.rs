@@ -302,8 +302,18 @@ impl Game {
                     route: crate::farm::RenovationRoute::NextMaterial,
                 },
             ) => self.state.players[player].farm.material() == *from,
-            (cards::GrantedAction::BuildStable { .. }, FarmPlan::Build { rooms, stables }) => {
-                rooms.is_empty() && stables.len() == 1
+            (
+                cards::GrantedAction::BuildStable { .. }
+                | cards::GrantedAction::StableDelivery { .. },
+                FarmPlan::Build { rooms, stables },
+            ) => {
+                rooms.is_empty()
+                    && stables.len() == 1
+                    && self.available_stable_pieces(
+                        player,
+                        &self.state.players[player].farm,
+                        Some(action),
+                    ) > 0
             }
             (
                 cards::GrantedAction::BuildRoom {
@@ -1159,7 +1169,7 @@ impl Game {
             })
             .collect();
         let stable_wood_costs = std::array::from_fn(|count| self.stable_wood_cost(player, count));
-        let stable_choices = (0usize..=4)
+        let stable_choices = (0..=self.available_stable_pieces(player, farm, None))
             .map(|count| {
                 cards::wood_replacement_choices(
                     &goods(&[(Good::Wood, stable_wood_costs[count])]),
@@ -1235,6 +1245,7 @@ impl Game {
                     cards::GrantedAction::CopyExtension { .. }
                         | cards::GrantedAction::CopyRenovation { .. }
                         | cards::GrantedAction::BuildStable { .. }
+                        | cards::GrantedAction::StableDelivery { .. }
                         | cards::GrantedAction::BuildRoom { .. }
                         | cards::GrantedAction::BuildRoomAtOrdinaryCost { .. }
                         | cards::GrantedAction::BuildRoomAfterRenovation { .. }
@@ -1362,6 +1373,60 @@ impl Game {
                         _ => None,
                     })
             })
+    }
+
+    pub(crate) fn available_stable_pieces(
+        &self,
+        player: usize,
+        farm: &Farm,
+        grant: Option<&cards::GrantedAction>,
+    ) -> usize {
+        let use_delivery = matches!(
+            grant.map(cards::GrantedAction::base_action),
+            Some(cards::GrantedAction::StableDelivery { .. }),
+        );
+        // The farm already counts this piece while its reservation awaits the grant's handoff.
+        let placed_delivery = std::iter::successors(self.state.pending.as_ref(), |pending| {
+            pending.suspended_pending.as_deref()
+        })
+        .find_map(|pending| {
+            if pending.player != player
+                || !matches!(
+                    pending
+                        .granted_action
+                        .as_ref()
+                        .map(cards::GrantedAction::base_action),
+                    Some(cards::GrantedAction::StableDelivery { .. }),
+                )
+            {
+                return None;
+            }
+            let PendingCompletion::TimingEffect {
+                key: crate::abilities::BoundaryKey::Reservation { id },
+                ..
+            } = pending.completion
+            else {
+                return None;
+            };
+            pending
+                .farm_steps
+                .iter()
+                .any(|step| matches!(step, FarmStep::Operation { fact, .. } if fact.result.is_some()))
+                .then_some(id)
+        });
+        let held = self
+            .state
+            .card_table
+            .reservations()
+            .filter(|reservation| {
+                reservation.owner == player
+                    && reservation.source == CardId::StableDeliveryman
+                    && reservation.status == crate::card_table::ReservationStatus::Pending
+                    && Some(reservation.id) != placed_delivery
+                    && !(use_delivery && reservation.round == self.state.round)
+            })
+            .count();
+        crate::farm::STABLE_PIECE_LIMIT.saturating_sub(farm.used_stable_pieces() + held)
     }
 
     /// The reservation itself owns held pieces; no parallel stock ledger.
