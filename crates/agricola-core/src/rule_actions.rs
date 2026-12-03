@@ -28302,6 +28302,84 @@ mod tests {
     }
 
     #[test]
+    fn fl_stuck_cart_places_every_remaining_family_member_before_passing() {
+        let card = CardId::StuckCart;
+        let singers = CardId::FamilySingers;
+        let mut game = fixture(0, [vec![card, singers], vec![], vec![], vec![], vec![]]);
+        game.state.players[0].workers.extend([None, None]);
+        activate(&mut game, 0, singers);
+        let food = game.state.players[0].inventory[&Good::Food];
+        let place = |worker, space: &str| Command::Place {
+            player: 0,
+            worker,
+            space: space.into(),
+        };
+        let mut too_early = game.clone();
+        apply(&mut too_early, place(0, "starting_player"));
+        extra_card_play_until(&mut too_early, |game| {
+            game.state
+                .pending
+                .as_ref()
+                .is_some_and(|pending| pending.stage == Stage::ActionChoice)
+        });
+        assert!(
+            too_early
+                .card_choices_for_card_at(0, "starting_player", card)
+                .is_empty()
+        );
+
+        apply(&mut game, place(0, "day_laborer"));
+        finish_retention_take(&mut game);
+        game.state.current_player = Some(0);
+        apply(&mut game, place(1, "starting_player"));
+        extra_card_play_select(&mut game, card);
+        for option in [
+            ImmediateCardOption::CarriageBoardPlacement {
+                worker: WorkerRef::Family { index: 2 },
+                space: "grain_seeds".into(),
+            },
+            ImmediateCardOption::CarriageCardPlacement {
+                worker: WorkerRef::Family { index: 3 },
+                card: singers,
+            },
+        ] {
+            extra_card_play_until(&mut game, |game| {
+                game.immediate_card_choice_observation().is_some()
+            });
+            let observation = game.immediate_card_choice_observation().unwrap();
+            assert_eq!(observation.source_card, card);
+            assert!(
+                observation.options.contains(&option),
+                "{option:?} missing from {:?}",
+                observation.options
+            );
+            assert!(!game.state.card_table.hand(1).unwrap().contains(&card));
+            apply(
+                &mut game,
+                Command::ChooseImmediateCardEffect {
+                    player: 0,
+                    source_card: card,
+                    option,
+                },
+            );
+        }
+        finish_retention_take(&mut game);
+        assert_eq!(game.state.current_player, Some(1));
+        assert_eq!(
+            game.state.players[0].workers[2].as_deref(),
+            Some("grain_seeds")
+        );
+        assert_eq!(
+            game.person_on_card(0, WorkerRef::Family { index: 3 })
+                .unwrap()
+                .card,
+            singers
+        );
+        assert_eq!(game.state.players[0].inventory[&Good::Food], food);
+        assert!(game.state.card_table.hand(1).unwrap().contains(&card));
+    }
+
+    #[test]
     fn tulip_field_harvests_four_field_food_after_the_card_is_passed() {
         let card = CardId::TulipField;
         let mut game = fixture(0, [vec![card], vec![], vec![], vec![], vec![]]);

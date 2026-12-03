@@ -440,6 +440,7 @@ impl Game {
             back_door_possible: false,
             pig_wallow_possible: false,
             extra_person_placement_possible: false,
+            placed_family_members: None,
             remodeling_possible: None,
             built_stables: player.farm.stables().len() as u32,
             has_bee_stable: bee_keeper.is_some_and(|source| player.farm.has_bee_stable(source)),
@@ -564,7 +565,11 @@ impl Game {
                 );
         }
         if card == CardId::CarriageTrip {
-            farm.extra_person_placement_possible = !self.carriage_trip_options(player).is_empty();
+            farm.extra_person_placement_possible =
+                !self.carriage_placement_options(player, card).is_empty();
+        }
+        if card == CardId::StuckCart {
+            farm.placed_family_members = self.stuck_cart_placed_family(player);
         }
         if card == CardId::Remodeling {
             farm.remodeling_possible = Some(crate::remodeling::has_remodel_choice(
@@ -3243,12 +3248,8 @@ impl Game {
                             self.state.players[pending.player].fruitcake_harvest = (round..=14)
                                 .find(|&candidate| rounds::is_harvest_round(candidate) && (candidate!=round || !started));
                         }
-                        cards::Effect::ChooseCarriagePlacement => {
-                            let options = self.carriage_trip_options(pending.player);
-                            if !options.is_empty() {
-                                self.queue_immediate_card_choice(pending.player, CardId::CarriageTrip,
-                                    source_activation_event_id, options, pending.action_event_id, pending.action_cause());
-                            }
+                        cards::Effect::ChooseCarriagePlacement { source } => {
+                            self.queue_carriage_placements(pending, source, source_activation_event_id);
                         }
                         cards::Effect::PlaceBackDoorFamily => {
                             let options = self.back_door_people(pending.player).into_iter().map(|worker| ImmediateCardOption::BackDoorFamily {worker}).collect();
