@@ -1718,6 +1718,9 @@ pub enum EndScoreRule {
     ImprovementCountThresholds {
         thresholds: [(u32, u32); 5],
     },
+    ImprovementCountPoints {
+        points_by_count: [u32; 4],
+    },
     OccupiedPasturesWithSpareCapacity {
         minimum_spare_capacity: u32,
         points_per_pasture: u32,
@@ -4111,7 +4114,7 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
         CardId::Tutor => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::WoodenHutBuilder => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::LordOfTheManor => (CardKind::Occupation, Inventory::new(), 0, 0),
-        CardId::Braggart => (CardKind::Occupation, Inventory::new(), 0, 0),
+        CardId::Braggart | CardId::Minimalist => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::OrganicFarmer => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::MilkingStool => (CardKind::MinorImprovement, goods(&[(Wood, 1)]), 2, 0),
         CardId::Loom => (CardKind::MinorImprovement, goods(&[(Wood, 2)]), 2, 1),
@@ -6007,6 +6010,11 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
         CardId::LordOfTheManor => d.modifiers.push(Modifier::EndScore {
             rule: EndScoreRule::MaximumStandardCategories {
                 points_per_category: 1,
+            },
+        }),
+        CardId::Minimalist => d.modifiers.push(Modifier::EndScore {
+            rule: EndScoreRule::ImprovementCountPoints {
+                points_by_count: [9, 6, 4, 2],
             },
         }),
         CardId::Braggart => d.modifiers.push(Modifier::EndScore {
@@ -11582,6 +11590,14 @@ fn improvement_score_count(player: &ScorePlayerContext<'_>) -> u32 {
         .filter(|&&card| metadata(card).kind != CardKind::Occupation)
         .count() as u32
 }
+fn improvements_in_play(owner: &ScorePlayerContext<'_>) -> usize {
+    owner
+        .owned_cards
+        .iter()
+        .filter(|&&card| metadata(card).kind != CardKind::Occupation)
+        .count()
+}
+
 fn end_score_points(
     source: CardId,
     rule: &EndScoreRule,
@@ -11929,13 +11945,12 @@ fn end_score_points(
             (maximum_categories + maximum_animals + fenced_stables) * points_per_category
         }
         EndScoreRule::ImprovementCountThresholds { thresholds } => {
-            let improvements = owner
-                .owned_cards
-                .iter()
-                .filter(|&&card| metadata(card).kind != CardKind::Occupation)
-                .count() as u32;
-            threshold_points(improvements, thresholds)
+            threshold_points(improvements_in_play(owner) as u32, thresholds)
         }
+        EndScoreRule::ImprovementCountPoints { points_by_count } => points_by_count
+            .get(improvements_in_play(owner))
+            .copied()
+            .unwrap_or(0),
         EndScoreRule::OccupiedPasturesWithSpareCapacity {
             minimum_spare_capacity,
             points_per_pasture,

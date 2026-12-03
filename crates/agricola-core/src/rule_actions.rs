@@ -18866,6 +18866,40 @@ mod tests {
     }
 
     #[test]
+    fn minimalist_scores_the_exact_number_of_major_and_minor_improvements() {
+        let card = CardId::Minimalist;
+        let improvements = [
+            CardId::Spices,
+            CardId::Well,
+            CardId::ClayOven,
+            CardId::StoneOven,
+        ];
+        let mut game = fixture(
+            0,
+            [
+                vec![card, CardId::Woodcutter, CardId::Spices],
+                vec![],
+                vec![],
+                vec![],
+                vec![],
+            ],
+        );
+        activate(&mut game, 0, CardId::Woodcutter);
+        for (count, expected) in [9, 6, 4, 2, 0].into_iter().enumerate() {
+            let ordinary = game.calculate_outcome().scores[0].cards;
+            let mut with_card = game.clone();
+            activate(&mut with_card, 0, card);
+            assert_eq!(
+                with_card.calculate_outcome().scores[0].cards - ordinary,
+                expected
+            );
+            if let Some(&improvement) = improvements.get(count) {
+                activate(&mut game, 0, improvement);
+            }
+        }
+    }
+
+    #[test]
     fn master_stableman_builds_two_reduced_cost_stables_before_taking_animals() {
         use crate::farm::FarmPlan;
         let card = CardId::MasterStableman;
