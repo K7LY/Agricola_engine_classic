@@ -59,7 +59,9 @@ pub enum PlacementPermission {
 }
 pub(crate) fn ledger_card_stock_good(card: CardId) -> Option<Good> {
     match card {
-        CardId::Bureaucrat | CardId::BountifulHarvest | CardId::OakCask => Some(Good::Food),
+        CardId::Bureaucrat | CardId::BountifulHarvest | CardId::OakCask | CardId::Brakelhuhner => {
+            Some(Good::Food)
+        }
         CardId::StoneBank => Some(Good::Stone),
         CardId::GrainSilo => Some(Good::Grain),
         CardId::BeanBasket => Some(Good::Vegetable),
@@ -93,7 +95,7 @@ impl Game {
     pub(crate) fn stored_good_remaining(&self, source: CardPlayHistory, good: Good) -> u32 {
         let mut balance = match (source.card, good) {
             (CardId::Golem, Good::Clay) => self.golem_paid_clay(source),
-            (CardId::BeanBasket, Good::Vegetable) => 2,
+            (CardId::BeanBasket, Good::Vegetable) | (CardId::Brakelhuhner, Good::Food) => 2,
             _ => 0,
         };
         for event in self
@@ -159,6 +161,13 @@ impl Game {
             }
         }
         balance
+    }
+    pub(crate) fn brakel_hen_points(&self, player: usize) -> i32 {
+        let retains_food = self
+            .stored_good_source(player, CardId::Brakelhuhner)
+            .filter(|source| self.require_active_stored_good_source(*source).is_ok())
+            .is_some_and(|source| self.stored_good_remaining(source, Good::Food) >= 4);
+        2 * i32::from(retains_food)
     }
     fn available_stored_good(&self, source: CardPlayHistory, good: Good) -> u32 {
         let reserved: u32 = self
@@ -325,6 +334,7 @@ impl Game {
             CardId::Bureaucrat,
             CardId::BountifulHarvest,
             CardId::OakCask,
+            CardId::Brakelhuhner,
         ]
         .into_iter()
         .filter_map(|card| self.stored_good_source(player, card))
@@ -771,8 +781,10 @@ impl Game {
     ) -> Result<(), RuleError> {
         self.require_active_stored_good_source(source)?;
         let balance = self.stored_good_remaining(source, good);
-        let permitted = (matches!(source.card, CardId::Bureaucrat | CardId::BountifulHarvest)
-            && good == Good::Food
+        let permitted = (matches!(
+            source.card,
+            CardId::Bureaucrat | CardId::BountifulHarvest | CardId::Brakelhuhner
+        ) && good == Good::Food
             && amount > 0
             && amount <= balance)
             || (source.card == CardId::OakCask

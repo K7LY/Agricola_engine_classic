@@ -3874,6 +3874,7 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
         CardId::SmallFarmer => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::LandscapePainter => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::RoughBaker => (CardKind::Occupation, Inventory::new(), 0, 0),
+        CardId::Brakelhuhner => (CardKind::MinorImprovement, goods(&[(Food, 2)]), 0, 0),
         CardId::MeatSupplier => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::Freemason | CardId::StableArchitect | CardId::FryCook | CardId::Rainmaker => {
             (CardKind::Occupation, Inventory::new(), 0, 0)
@@ -5188,6 +5189,19 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
                 maximum: None,
             };
             d.abilities.extend([store, withdraw]);
+        }
+        CardId::Brakelhuhner => {
+            let mut deposit = ability(Target::Harvest, Selector::Owner, vec![]);
+            deposit.trigger.boundary = Boundary::Start;
+            deposit.condition = Condition::CardStockCount {
+                minimum: 2,
+                maximum: None,
+            };
+            deposit.effect = AbilityEffect::DepositSupplyToCardStock {
+                good: Food,
+                amount: std::num::NonZeroU32::MIN,
+            };
+            d.abilities.push(deposit);
         }
         CardId::GrainSilo => {
             use crate::stored_goods::CardStockDestination;

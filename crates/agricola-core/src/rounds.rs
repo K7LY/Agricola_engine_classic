@@ -8619,6 +8619,7 @@ impl Game {
                     })
                     .sum::<i32>()
                     + self.stored_card_resource_points(player_index)
+                    + self.brakel_hen_points(player_index)
                     + self.archived_hand_points(player_index);
                 let earned_points =
                     i64::from(crate::action_spaces::earned_card_action_space_points(
@@ -12001,6 +12002,97 @@ mod tests {
             game.state.players[1].workers = vec![Some("forest".into()); 4];
             assert_eq!(game.feeding_required(1), 8, "another player has no Cook");
         }
+    }
+
+    #[test]
+    fn fl_brakel_hens_grow_only_a_live_stock_and_score_while_it_is_retained() {
+        use crate::stored_goods::StoredGoodAction;
+
+        let mut game = work_end_fixture(4, 0);
+        let card = CardId::Brakelhuhner;
+        game.state.card_table =
+            crate::card_table::CardTable::new([vec![card], vec![], vec![], vec![], vec![]])
+                .unwrap();
+        game.state.players[0].inventory = goods(&[(Good::Food, 2)]);
+        let play = game
+            .state
+            .card_table
+            .prepare_play(
+                0,
+                card,
+                &game.state.players[0].inventory,
+                cards::CostChoice::Resources,
+                None,
+                4,
+            )
+            .unwrap();
+        assert_eq!(play.quote().pay, goods(&[(Good::Food, 2)]));
+        let event = game.allocate_id().unwrap();
+        game.state.card_table.commit_play(play, event).unwrap();
+        game.state.players[0].inventory.clear();
+        let source = game.stored_good_source(0, card).unwrap();
+        let balance = |game: &Game| game.stored_good_remaining(source, Good::Food);
+        let start_harvest = |game: &mut Game, round| {
+            game.state.round = round;
+            game.state.phase = Phase::Harvest;
+            let operation = game.operation("harvest", None).unwrap();
+            game.state.round_context.harvest_id = Some(operation.event_id);
+            game.enter_timing(crate::rule_actions::TimingContext::round_start(
+                operation, round,
+            ))
+            .unwrap();
+        };
+        let finish_steps = |game: &mut Game, prefix: &str| {
+            for step in 0..20 {
+                if game.state.lifecycle.is_empty() {
+                    return;
+                }
+                let command = game.recommend().expect("card ledger operations continue");
+                game.apply(&format!("{prefix}-{step}"), command).unwrap();
+            }
+            panic!("card ledger did not settle");
+        };
+        assert_eq!(balance(&game), 2);
+        for (round, expected) in [(4, 3), (7, 4)] {
+            start_harvest(&mut game, round);
+            let choice = game
+                .timing_observation()
+                .unwrap()
+                .choices
+                .into_iter()
+                .find(|choice| choice.source_card == card)
+                .unwrap();
+            game.apply(
+                &format!("brakel-grow-{round}"),
+                Command::ChooseEffect {
+                    player: 0,
+                    key: choice.key,
+                },
+            )
+            .unwrap();
+            finish_steps(&mut game, &format!("brakel-grow-body-{round}"));
+            assert_eq!(balance(&game), expected);
+            assert_eq!(
+                game.calculate_outcome().scores[0].cards,
+                if expected == 4 { 2 } else { 0 }
+            );
+        }
+        assert!(game.state.players[0].inventory.is_empty());
+        game.apply(
+            "brakel-withdraw",
+            Command::UseStoredGood {
+                player: 0,
+                source,
+                action: StoredGoodAction::Withdraw { amount: 3 },
+            },
+        )
+        .unwrap();
+        finish_steps(&mut game, "brakel-withdraw-body");
+        assert_eq!(game.state.players[0].inventory[&Good::Food], 3);
+        assert_eq!(balance(&game), 1);
+        assert_eq!(game.calculate_outcome().scores[0].cards, 0);
+        start_harvest(&mut game, 9);
+        assert!(game.timing_observation().is_none());
     }
 
     #[test]
