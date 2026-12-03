@@ -6,6 +6,9 @@ use crate::card_table::{ReservationBatch, ReservationStatus};
 use crate::cards::{Effect, Target, TriggerContext};
 use crate::rounds::LifecycleEffect;
 use std::collections::VecDeque;
+#[path = "receipt_exchange.rs"]
+mod receipt_exchange;
+pub use receipt_exchange::ReceivedGoodExchange;
 
 fn same_crop_bonus_target(a: CropStackRef, b: CropStackRef) -> bool {
     match (a, b) {
@@ -38,6 +41,9 @@ pub enum PhaseGuestDestination {
 pub enum EffectOption {
     RetainOneGood {
         good: Good,
+    },
+    ExchangeReceivedGood {
+        exchange: ReceivedGoodExchange,
     },
     TakeBoardResource {
         choice: crate::matched_accumulation::AccumulationChoice,
@@ -207,6 +213,9 @@ pub enum TimingEffect {
     },
     RetainOneGood {
         options: Vec<Good>,
+    },
+    ExchangeReceivedGood {
+        exchanges: Vec<ReceivedGoodExchange>,
     },
     TakeBoardResource {
         choices: Vec<crate::matched_accumulation::AccumulationChoice>,
@@ -678,6 +687,8 @@ pub(crate) struct TimingContext {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     occupied_fishing_neighborhood: Option<u32>,
     matched_accumulation: Vec<crate::matched_accumulation::AccumulationChoice>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    remaining_received: Option<Inventory>,
     requested: Vec<Good>,
 }
 struct EmptiedCropReceipt<'a> {
@@ -746,6 +757,7 @@ impl TimingContext {
             completed_action_branches: vec![],
             deferred_conversion_output: Inventory::new(),
             occupied_fishing_neighborhood: None,
+            remaining_received: None,
             matched_accumulation: vec![],
             requested: vec![],
         }
@@ -997,6 +1009,7 @@ impl TimingContext {
                 .map_or_else(Vec::new, |fact| fact.completed_branches.clone()),
             deferred_conversion_output: Inventory::new(),
             occupied_fishing_neighborhood: None,
+            remaining_received: None,
             matched_accumulation: vec![],
             requested,
         })
@@ -1310,6 +1323,7 @@ impl TimingContext {
                 _ => Inventory::new(),
             },
             occupied_fishing_neighborhood: None,
+            remaining_received: None,
             matched_accumulation: vec![],
             requested: vec![],
         })
@@ -1358,6 +1372,10 @@ impl HandBinding {
 }
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum TimingChildEffect {
+    ExchangeReceivedGood {
+        origin: String,
+        exchange: ReceivedGoodExchange,
+    },
     MoveToBothy {
         worker: WorkerRef,
     },
@@ -2861,6 +2879,7 @@ impl Game {
             completed_action_branches: vec![],
             deferred_conversion_output: Inventory::new(),
             occupied_fishing_neighborhood: None,
+            remaining_received: None,
             matched_accumulation: vec![],
             requested: vec![],
         }
@@ -6187,6 +6206,11 @@ impl Game {
                     {
                         None
                     }
+                    Effect::ExchangeReceivedGood
+                        if self.alchemist_exchanges(&frame.context).is_empty() =>
+                    {
+                        None
+                    }
                     Effect::WoodWorkerTrade
                         if self
                             .wood_worker_trade_space(
@@ -6913,6 +6937,21 @@ impl Game {
     }
 
     pub(crate) fn enter_timing(&mut self, mut context: TimingContext) -> Result<(), RuleError> {
+        if context.target() == Some(Target::GoodsReceive)
+            && context.boundary == Boundary::After
+            && let Some(receipt) = &context.goods_receipt
+            && receipt
+                .action_origin(context.action_space.as_deref())
+                .is_some()
+            && context.actor.is_some_and(|actor| {
+                self.state
+                    .card_table
+                    .rule_source(actor, CardId::Alchemist)
+                    .is_some()
+            })
+        {
+            context.remaining_received = Some(receipt.goods.clone());
+        }
         if context.target() == Some(Target::ActionUse)
             && context.boundary == Boundary::After
             && let Some(owner) = context.actor
@@ -7626,6 +7665,9 @@ impl Game {
                             .draisine_routes(candidate.owner, frame.context.operation.event_id),
                     },
                     Effect::ReturnRoundFence { space } => TimingEffect::ReturnRoundFence { space },
+                    Effect::ExchangeReceivedGood => TimingEffect::ExchangeReceivedGood {
+                        exchanges: self.alchemist_exchanges(&frame.context),
+                    },
                     Effect::TakeBuildingResourceFromOtherSpace => TimingEffect::TakeBoardResource {
                         choices: self.board_resource_choices(frame.context.action_space.as_deref()),
                     },
@@ -11745,6 +11787,29 @@ impl Game {
                 )
             }
             (
+                Effect::ExchangeReceivedGood,
+                Some(EffectOption::ExchangeReceivedGood { exchange }),
+            ) if self.alchemist_exchanges(&frame.context).contains(exchange) => {
+                let origin = frame
+                    .context
+                    .goods_receipt
+                    .as_ref()
+                    .and_then(|receipt| {
+                        receipt.action_origin(frame.context.action_space.as_deref())
+                    })
+                    .ok_or_else(|| invalid("missing receipt space"))?;
+                (
+                    vec![],
+                    None,
+                    None,
+                    Some(TimingChildEffect::ExchangeReceivedGood {
+                        origin: origin.to_owned(),
+                        exchange: exchange.clone(),
+                    }),
+                    None,
+                )
+            }
+            (
                 Effect::TakeBuildingResourceFromOtherSpace,
                 Some(EffectOption::TakeBoardResource { choice }),
             ) => {
@@ -12837,6 +12902,7 @@ impl Game {
                     }
                     TimingChildEffect::DeactivateOccupation { .. }
                     | TimingChildEffect::ReceiveResourceStock { .. } => "goods-receive",
+                    TimingChildEffect::ExchangeReceivedGood { .. } => "action-space-goods-place",
                     TimingChildEffect::ReceiveFromActionSpace { .. } => "goods-receive",
                     TimingChildEffect::Distribute { .. } => "action-space-goods-move",
                     TimingChildEffect::PawnImprovement { .. } => "pawn-improvement",
@@ -13305,6 +13371,17 @@ impl Game {
                 TimingChildEffect::Retain { .. } | TimingChildEffect::DoubleActionFood { .. } => {
                     unreachable!("retention adjusts the pending take")
                 }
+                TimingChildEffect::ExchangeReceivedGood { origin, exchange } => {
+                    LifecycleEffect::ExchangeReceivedGood {
+                        source: AbilityReceiptSource {
+                            key,
+                            source: binding.source,
+                            trigger_event_id: trigger.event_id,
+                        },
+                        origin: origin.clone(),
+                        exchange: exchange.clone(),
+                    }
+                }
                 TimingChildEffect::ReceiveFromActionSpace {
                     space,
                     goods,
@@ -13537,6 +13614,13 @@ impl Game {
                             .ok_or_else(|| invalid("Bothy visitor lost its place"))?,
                         to: CardId::GardenersBothy.source_id().into(),
                     },
+                    TimingChildEffect::ExchangeReceivedGood { origin, exchange } => {
+                        LifecycleSubject::ActionSpaceGoodsPlacement {
+                            source_card: binding.card(),
+                            goods: goods(&[(exchange.give, 1)]),
+                            space: origin.clone(),
+                        }
+                    }
                     TimingChildEffect::RowToFishing { worker } => LifecycleSubject::Worker {
                         worker: *worker,
                         from: self.state.players[player]
@@ -14688,6 +14772,15 @@ impl Game {
                             player: timing.player,
                             key: choice.key,
                             option: EffectOption::GrantAction { action },
+                        }
+                    }));
+                }
+                TimingEffect::ExchangeReceivedGood { exchanges } => {
+                    actions.extend(exchanges.iter().cloned().map(|exchange| {
+                        Command::ChooseEffectOption {
+                            player: timing.player,
+                            key: choice.key,
+                            option: EffectOption::ExchangeReceivedGood { exchange },
                         }
                     }));
                 }
@@ -23845,6 +23938,7 @@ mod tests {
             completed_action_branches: vec![],
             deferred_conversion_output: Inventory::new(),
             occupied_fishing_neighborhood: None,
+            remaining_received: None,
             matched_accumulation: vec![],
             requested: vec![],
         })
@@ -23934,6 +24028,7 @@ mod tests {
             completed_action_branches: vec![],
             deferred_conversion_output: Inventory::new(),
             occupied_fishing_neighborhood: None,
+            remaining_received: None,
             matched_accumulation: vec![],
             requested: vec![],
         })
@@ -24433,6 +24528,7 @@ mod tests {
             completed_action_branches: vec![],
             deferred_conversion_output: Inventory::new(),
             occupied_fishing_neighborhood: None,
+            remaining_received: None,
             matched_accumulation: vec![],
             requested: vec![],
         })
@@ -24473,6 +24569,7 @@ mod tests {
             completed_action_branches: vec![],
             deferred_conversion_output: Inventory::new(),
             occupied_fishing_neighborhood: None,
+            remaining_received: None,
             matched_accumulation: vec![],
             requested: vec![Good::Food],
         })
@@ -24915,6 +25012,7 @@ mod tests {
             completed_action_branches: vec![],
             deferred_conversion_output: Inventory::new(),
             occupied_fishing_neighborhood: None,
+            remaining_received: None,
             matched_accumulation: vec![],
             requested: vec![],
         })
@@ -25517,6 +25615,7 @@ mod tests {
             completed_action_branches: vec![],
             deferred_conversion_output: Inventory::new(),
             occupied_fishing_neighborhood: None,
+            remaining_received: None,
             matched_accumulation: vec![],
             requested: vec![Good::Boar],
         })
@@ -25667,6 +25766,7 @@ mod tests {
             completed_action_branches: vec![],
             deferred_conversion_output: Inventory::new(),
             occupied_fishing_neighborhood: None,
+            remaining_received: None,
             matched_accumulation: vec![],
             requested: vec![],
         })
@@ -25828,6 +25928,7 @@ mod tests {
             completed_action_branches: vec![],
             deferred_conversion_output: Inventory::new(),
             occupied_fishing_neighborhood: None,
+            remaining_received: None,
             matched_accumulation: vec![],
             requested: vec![],
         })
@@ -26209,6 +26310,7 @@ mod tests {
             completed_action_branches: vec![],
             deferred_conversion_output: Inventory::new(),
             occupied_fishing_neighborhood: None,
+            remaining_received: None,
             matched_accumulation: vec![],
             requested: vec![],
         })
@@ -26311,6 +26413,7 @@ mod tests {
             completed_action_branches: vec![],
             deferred_conversion_output: Inventory::new(),
             occupied_fishing_neighborhood: None,
+            remaining_received: None,
             matched_accumulation: vec![],
             requested: vec![],
         })
@@ -28482,6 +28585,94 @@ mod tests {
             goods(&[(Good::Sheep, 1)])
         );
     }
+    #[test]
+    fn pi_alchemist_returns_the_received_animal_and_uses_real_board_stock() {
+        let card = CardId::Alchemist;
+        assert_eq!(
+            cards::on_play(card, 1).unwrap(),
+            vec![Effect::Receive {
+                source: card,
+                goods: goods(&[(Good::Wood, 2)])
+            }]
+        );
+        let mut game = take_retention_fixture(&[card], "forest", goods(&[(Good::Sheep, 1)]));
+        let target = "clay_pit";
+        let clay = game
+            .state
+            .spaces
+            .iter()
+            .find(|s| s.id == target)
+            .unwrap()
+            .accumulation[&Good::Clay];
+        begin_retention_take(&mut game, "forest");
+        let key = extra_card_play_offer(&mut game, card);
+        let cmd = |give, space: &str, good| Command::ChooseEffectOption {
+            player: 0,
+            key,
+            option: EffectOption::ExchangeReceivedGood {
+                exchange: ReceivedGoodExchange {
+                    give,
+                    take: crate::matched_accumulation::AccumulationChoice {
+                        space: space.into(),
+                        good,
+                    },
+                },
+            },
+        };
+        assert!(
+            !game
+                .legal_actions()
+                .contains(&cmd(Good::Sheep, "forest", Good::Wood))
+        );
+        apply(&mut game, cmd(Good::Sheep, target, Good::Clay));
+        finish_retention_take(&mut game);
+        assert_eq!(game.state.players[0].inventory, goods(&[(Good::Clay, 1)]));
+        assert_eq!(
+            game.state
+                .spaces
+                .iter()
+                .find(|s| s.id == "forest")
+                .unwrap()
+                .accumulation,
+            goods(&[(Good::Sheep, 1)])
+        );
+        assert_eq!(
+            game.state
+                .spaces
+                .iter()
+                .find(|s| s.id == target)
+                .unwrap()
+                .accumulation
+                .get(&Good::Clay)
+                .copied()
+                .unwrap_or(0),
+            clay - 1
+        );
+        assert_eq!(game.state.lifecycle_trace.iter().filter(|event| event.boundary.is_none() && matches!(&event.result,
+            Some(LifecycleResult::CardActionSpaceReceipt { source, space, .. }) if source.card() == card && space == target)).count(), 1);
+    }
+
+    #[test]
+    fn pi_alchemist_cannot_return_preexisting_stock_after_witch_uses_the_receipt() {
+        let cards = [CardId::Alchemist, CardId::WitchOfHaarlem];
+        let mut game = take_retention_fixture(&cards, "forest", goods(&[(Good::Wood, 1)]));
+        game.state.players[0].inventory = goods(&[(Good::Wood, 2)]);
+        begin_retention_take(&mut game, "forest");
+        let key = extra_card_play_offer(&mut game, CardId::WitchOfHaarlem);
+        assert!(game.timing_observation().unwrap().choices.iter().any(|c| c.source_card == CardId::Alchemist
+            && matches!(&c.effect, TimingEffect::ExchangeReceivedGood{exchanges}
+                if exchanges.iter().any(|e| e.give == Good::Wood && e.take.space == "forest" && e.take.good == Good::Wood))));
+        apply(&mut game, Command::ChooseEffect { player: 0, key });
+        until(&mut game, |g| {
+            g.timing_observation().is_some() || g.state.pending.is_none()
+        });
+        assert!(game.timing_observation().is_none());
+        assert_eq!(
+            game.state.players[0].inventory,
+            goods(&[(Good::Wood, 2), (Good::Clay, 1)])
+        );
+    }
+
     #[test]
     fn pi_fishing_pier_takes_one_actual_resource_from_another_space() {
         let card = CardId::FishingPier;
@@ -34464,6 +34655,7 @@ mod tests {
             completed_action_branches: vec![],
             deferred_conversion_output: Inventory::new(),
             occupied_fishing_neighborhood: None,
+            remaining_received: None,
             matched_accumulation: vec![],
             requested: vec![],
         })
@@ -34660,6 +34852,7 @@ mod tests {
             completed_action_branches: vec![],
             deferred_conversion_output: Inventory::new(),
             occupied_fishing_neighborhood: None,
+            remaining_received: None,
             matched_accumulation: vec![],
             requested: vec![],
         })
@@ -34936,6 +35129,7 @@ mod tests {
                 completed_action_branches: vec![],
                 deferred_conversion_output: Inventory::new(),
                 occupied_fishing_neighborhood: None,
+                remaining_received: None,
                 matched_accumulation: vec![],
                 requested: vec![],
             })
@@ -34987,6 +35181,7 @@ mod tests {
             completed_action_branches: vec![],
             deferred_conversion_output: Inventory::new(),
             occupied_fishing_neighborhood: None,
+            remaining_received: None,
             matched_accumulation: vec![],
             requested: vec![],
         };
@@ -38430,6 +38625,7 @@ mod record_regression_tests {
             completed_action_branches: vec![],
             deferred_conversion_output: Inventory::new(),
             occupied_fishing_neighborhood: None,
+            remaining_received: None,
             matched_accumulation: vec![],
             requested: vec![],
         })

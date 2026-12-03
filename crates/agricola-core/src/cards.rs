@@ -1266,6 +1266,7 @@ pub enum AbilityEffect {
     HouseBoatFishing,
     UndertakeMonasticVow,
     TakeBuildingResourceFromOtherSpace,
+    ExchangeReceivedGood,
     DraisineRoute,
     JoyHouseLodging,
     JoyHouseLowerSpace,
@@ -3824,7 +3825,8 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
         CardId::AngryDuck | CardId::LandscapeDesign => {
             (CardKind::MinorImprovement, Inventory::new(), 0, 0)
         }
-        CardId::SunriseHerder
+        CardId::Alchemist
+        | CardId::SunriseHerder
         | CardId::Contortionist
         | CardId::ChiselMaker
         | CardId::Altruist
@@ -7865,6 +7867,12 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
                 gains: vec![],
             };
             d.abilities.push(hire);
+        }
+        CardId::Alchemist => {
+            let mut exchange = ability(Target::GoodsReceive, Selector::Owner, vec![]);
+            exchange.execution = Execution::Optional;
+            exchange.effect = AbilityEffect::ExchangeReceivedGood;
+            d.abilities.push(exchange);
         }
         CardId::WoundedVeteran => {
             let mut food = ability(Target::Round, Selector::Owner, vec![gain(Food, 2)]);
@@ -14806,6 +14814,7 @@ pub enum Effect {
         options: Vec<Good>,
     },
     TakeBuildingResourceFromOtherSpace,
+    ExchangeReceivedGood,
     DraisineRoute,
     JoyHouseLodging,
     JoyHouseLowerSpace,
@@ -15213,6 +15222,12 @@ pub fn on_play_with_facts(
     }
     if id == CardId::Mailman {
         return Ok(vec![Effect::PlaceMail { source: id }]);
+    }
+    if id == CardId::Alchemist {
+        return Ok(vec![Effect::Receive {
+            source: id,
+            goods: goods(&[(Good::Wood, 2)]),
+        }]);
     }
     if id == CardId::GlassesMaker {
         return Ok(vec![Effect::Receive {
@@ -16612,6 +16627,17 @@ pub struct GoodsReceiveFact {
     pub goods: Inventory,
     pub from: crate::GoodsSource,
     pub cause: GoodsReceiptCause,
+}
+impl GoodsReceiveFact {
+    pub(crate) fn action_origin<'a>(&'a self, action_space: Option<&'a str>) -> Option<&'a str> {
+        match &self.from {
+            crate::GoodsSource::ActionSpace { space } => Some(space),
+            crate::GoodsSource::GeneralStock if self.cause == GoodsReceiptCause::Action => {
+                action_space
+            }
+            _ => None,
+        }
+    }
 }
 /// Card-related observations supplied by the game boundary adapter. Frozen
 /// operation results and live ownership facts remain typed and separate.
@@ -18619,6 +18645,20 @@ pub fn trigger_effect(
             Effect::ReturnRoundFence {
                 space: space.to_string(),
             }
+        }
+        AbilityEffect::ExchangeReceivedGood => {
+            if !ctx.card_facts.goods_receipt.is_some_and(|receipt| {
+                receipt.action_origin(ctx.action_space).is_some()
+                    && !matches!(receipt.cause, GoodsReceiptCause::Card { card } if card == id)
+                    && receipt.goods.iter().any(|(&good, &count)| {
+                        count > 0
+                            && (is_building_resource(good)
+                                || matches!(good, Good::Sheep | Good::Boar | Good::Cattle))
+                    })
+            }) {
+                return Ok(None);
+            }
+            Effect::ExchangeReceivedGood
         }
         AbilityEffect::TakeBuildingResourceFromOtherSpace => {
             Effect::TakeBuildingResourceFromOtherSpace

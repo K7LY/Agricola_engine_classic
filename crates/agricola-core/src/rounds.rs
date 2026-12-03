@@ -1061,6 +1061,11 @@ pub(crate) struct PastureReceiptPlacement {
 }
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) enum LifecycleEffect {
+    ExchangeReceivedGood {
+        source: AbilityReceiptSource,
+        origin: String,
+        exchange: crate::rule_actions::ReceivedGoodExchange,
+    },
     RevealNextRoundForOwner {
         source: AbilityReceiptSource,
     },
@@ -7089,6 +7094,19 @@ impl Game {
                     .pawn_improvement(player, card)
                     .map_err(crate::card_actions::card_error)?;
                 step.event.result = Some(LifecycleResult::PawnImprovement { source, card });
+            }
+            LifecycleEffect::ExchangeReceivedGood {
+                source,
+                origin,
+                exchange,
+            } => {
+                step.event.result = Some(self.return_alchemist_good(
+                    source,
+                    origin,
+                    exchange,
+                    &step.event.operation,
+                    step.event.action_cause,
+                )?);
             }
             LifecycleEffect::PlaceGoodsOnActionSpace { goods, space } => {
                 let target = self
