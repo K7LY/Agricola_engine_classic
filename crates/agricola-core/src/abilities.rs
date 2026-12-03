@@ -513,26 +513,16 @@ mod tests {
         w.complete(a.key, Completion::Resolved).unwrap();
         w.finish_owner(&active, |_| true).unwrap();
         assert_eq!(w.current_owner(), Some(3));
-        assert!(
-            BoundaryWindow::new(
-                12,
-                "round",
-                Boundary::After,
-                [2, 3, 4, 0, 1],
-                candidates.clone()
-            )
-            .is_err()
-        );
-        assert!(
-            BoundaryWindow::new(
-                12,
-                "work-phase",
-                Boundary::Start,
-                [2, 3, 4, 0, 1],
-                candidates.clone()
-            )
-            .is_err()
-        );
+        for (target, boundary, allowed) in [
+            ("work-phase", Boundary::Start, true),
+            ("round", Boundary::End, true),
+            ("work-phase", Boundary::End, false),
+            ("round", Boundary::After, false),
+        ] {
+            let window =
+                BoundaryWindow::new(12, target, boundary, [2, 3, 4, 0, 1], candidates.clone());
+            assert_eq!(window.is_ok(), allowed, "{target} {boundary:?}");
+        }
         assert!(available_during(&candidates, 2, |_| true).is_err());
         for value in [
             json!({"id":5}),
