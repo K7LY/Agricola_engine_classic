@@ -4566,6 +4566,7 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
         }
         CardId::FullBottomedWig => (CardKind::MinorImprovement, Inventory::new(), 0, 1),
         CardId::Goblet => (CardKind::MinorImprovement, goods(&[(Wood, 1)]), 0, 0),
+        CardId::GoldenRose => (CardKind::MinorImprovement, Inventory::new(), 0, 1),
         CardId::CoffeeBreak => (CardKind::MinorImprovement, goods(&[(Clay, 1)]), 0, 1),
         CardId::EncirclingWall => (CardKind::MinorImprovement, goods(&[(Stone, 4)]), 0, 2),
         CardId::Chocolade | CardId::EveningPrayer => {
@@ -5738,6 +5739,7 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
             materials: &[HouseMaterial::Clay, HouseMaterial::Stone],
             additional: 1,
         }),
+        CardId::GoldenRose => d.prerequisite = Prerequisite::PlantedFields { minimum: 1 },
         CardId::Goblet => d.modifiers.push(Modifier::MinorImprovementPermission {
             cards: &[CardId::Well],
             house_materials: None,
@@ -12064,6 +12066,10 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum CostChoiceWithSource<S> {
+    GoldenRose {
+        maximum: std::num::NonZeroU32,
+        base: Box<CostChoiceWithSource<S>>,
+    },
     OccupationCardFood {
         budget: CardFoodBudgetWithSource<S>,
         base: Box<CostChoiceWithSource<S>>,
@@ -12113,6 +12119,10 @@ impl<'de, S: Deserialize<'de>> Deserialize<'de> for CostChoiceWithSource<S> {
         #[derive(Deserialize)]
         #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
         enum Input<S> {
+            GoldenRose {
+                maximum: std::num::NonZeroU32,
+                base: Box<CostChoiceWithSource<S>>,
+            },
             OccupationCardFood {
                 budget: CardFoodBudgetWithSource<S>,
                 base: Box<CostChoiceWithSource<S>>,
@@ -12156,6 +12166,7 @@ impl<'de, S: Deserialize<'de>> Deserialize<'de> for CostChoiceWithSource<S> {
             },
         }
         Ok(match Input::<S>::deserialize(deserializer)? {
+            Input::GoldenRose { maximum, base } => Self::GoldenRose { maximum, base },
             Input::OccupationCardFood { budget, base } => Self::OccupationCardFood { budget, base },
             Input::CardMaterials {
                 source,
@@ -12195,6 +12206,10 @@ impl<S> CostChoiceWithSource<S> {
         map: &mut impl FnMut(S) -> Result<T, E>,
     ) -> Result<CostChoiceWithSource<T>, E> {
         Ok(match self {
+            Self::GoldenRose { maximum, base } => CostChoiceWithSource::GoldenRose {
+                maximum,
+                base: Box::new((*base).try_map_source(map)?),
+            },
             Self::OccupationCardFood { budget, base } => CostChoiceWithSource::OccupationCardFood {
                 budget: CardFoodBudgetWithSource {
                     source: map(budget.source)?,
@@ -12253,7 +12268,8 @@ impl<S> CostChoiceWithSource<S> {
             | Self::OccupationCardFood { base, .. }
             | Self::WoodCarver { base }
             | Self::ResourceSubstitution { base, .. }
-            | Self::ResourceReduction { base, .. } => base.uses_investor_price(),
+            | Self::ResourceReduction { base, .. }
+            | Self::GoldenRose { base, .. } => base.uses_investor_price(),
             _ => false,
         }
     }
@@ -12264,7 +12280,8 @@ impl<S> CostChoiceWithSource<S> {
             | Self::OccupationCardFood { base, .. }
             | Self::WoodCarver { base }
             | Self::ResourceReduction { base, .. }
-            | Self::ResourceSubstitution { base, .. } => base.uses_surrealist(),
+            | Self::ResourceSubstitution { base, .. }
+            | Self::GoldenRose { base, .. } => base.uses_surrealist(),
             _ => false,
         }
     }
@@ -12274,7 +12291,8 @@ impl<S> CostChoiceWithSource<S> {
             Self::WoodCarver { .. } => true,
             Self::ResourceSubstitution { base, .. }
             | Self::ResourceReduction { base, .. }
-            | Self::CardMaterials { base, .. } => base.uses_wood_carver(),
+            | Self::CardMaterials { base, .. }
+            | Self::GoldenRose { base, .. } => base.uses_wood_carver(),
             _ => false,
         }
     }
@@ -12284,9 +12302,9 @@ impl CostChoiceWithSource<crate::occupation_sources::RuleSource> {
     pub(crate) fn occupation_fee_source(&self) -> Option<crate::occupation_sources::RuleSource> {
         match self {
             Self::OccupationFeeDiscount { source } => Some(*source),
-            Self::OccupationCardFood { base, .. } | Self::CardMaterials { base, .. } => {
-                base.occupation_fee_source()
-            }
+            Self::OccupationCardFood { base, .. }
+            | Self::CardMaterials { base, .. }
+            | Self::GoldenRose { base, .. } => base.occupation_fee_source(),
             _ => None,
         }
     }

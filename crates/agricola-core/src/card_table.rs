@@ -1012,6 +1012,9 @@ impl CardTable {
             }
             return self.validate_occupation_fee_discount(base);
         }
+        if let CostChoice::GoldenRose { base, .. } = choice {
+            return self.validate_occupation_fee_discount(base);
+        }
         if let CostChoice::OccupationFeeDiscount { source } = choice
             && (source.card() != CardId::TeacherOfNations || !self.rule_source_live(*source))
         {
@@ -1051,8 +1054,28 @@ impl CardTable {
             CostChoice::OccupationCardFood { budget, base } => (*base, Some(budget)),
             choice => (choice, None),
         };
-        let quote =
+        let (base, discount) = match base {
+            CostChoice::GoldenRose { maximum, base }
+                if maximum.get() <= 2
+                    && ctx.owned_cards.contains(&CardId::GoldenRose)
+                    && (cards::metadata(id).kind == cards::CardKind::Occupation
+                        || cards::is_minor_improvement_for(id, ctx.owned_cards, ctx.farm)) =>
+            {
+                (*base, maximum.get())
+            }
+            CostChoice::GoldenRose { .. } => return Err(CardError::InvalidCostChoice.into()),
+            base => (base, 0),
+        };
+        let mut quote =
             Self::with_contextual_play_cost(cards::plan_play(id, ctx, base)?, contextual_cost)?;
+        if discount > 0
+            && let Some(food) = quote.pay.get_mut(&Good::Food)
+        {
+            *food = food.saturating_sub(discount);
+            if *food == 0 {
+                quote.pay.remove(&Good::Food);
+            }
+        }
         if quote
             .return_cards
             .iter()

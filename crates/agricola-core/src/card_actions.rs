@@ -2212,7 +2212,7 @@ impl Game {
         if matches!(space, "major_or_minor" | "renovate_then_improvement") {
             self.extend_surrealist_choices(player, card, &before_inventory, &mut costs);
         }
-        let costs = self.occupation_card_food_choices(
+        let costs = self.card_food_cost_choices(
             player,
             card,
             costs,
@@ -2342,7 +2342,7 @@ impl Game {
             if crate::surrealist::grant_allows_major(action) {
                 self.extend_surrealist_choices(player, card, &before_inventory, &mut costs);
             }
-            for cost in self.occupation_card_food_choices(
+            for cost in self.card_food_cost_choices(
                 player,
                 card,
                 costs,
@@ -2401,7 +2401,7 @@ impl Game {
                     return false;
                 };
                 let owned_cards: Vec<_> = owned.iter().copied().collect();
-                let costs = self.occupation_card_food_choices(
+                let costs = self.card_food_cost_choices(
                     player,
                     card,
                     self.granted_card_cost_choices(player, action, card, &owned_cards),
@@ -7981,6 +7981,74 @@ mod tests {
         assert_eq!(
             game.state.players[0].workers[0].as_deref(),
             Some("starting_player")
+        );
+    }
+
+    #[test]
+    fn fr_golden_rose_reduces_actual_minor_and_occupation_food_prices() {
+        let mut game = fixture();
+        let (rose, occupation, minor) = (CardId::GoldenRose, CardId::Woodcutter, CardId::Guest);
+        game.state.card_table = CardTable::new([
+            vec![rose, occupation, minor],
+            vec![],
+            vec![],
+            vec![],
+            vec![],
+        ])
+        .unwrap();
+        let field = CellId::new(2, 0).unwrap();
+        game.state.players[0].farm = game.state.players[0]
+            .farm
+            .plan(FarmPlan::Plow {
+                cells: vec![field],
+                source: crate::PlowSource::Ordinary,
+            })
+            .unwrap()
+            .0
+            .plan(FarmPlan::Sow {
+                plantings: vec![Planting {
+                    site: field.into(),
+                    crop: crate::farm::Crop::Grain,
+                }],
+            })
+            .unwrap()
+            .0;
+        acquire_at(&mut game, "starting_player", rose, CostChoice::Resources);
+        game.state.phase = Phase::WorkPhaseComplete;
+        game.state.current_player = None;
+        run_until(&mut game, |g| {
+            g.state.round == 2 && g.state.phase == Phase::Work && g.state.lifecycle.is_empty()
+        });
+        let discount = |maximum| CostChoice::GoldenRose {
+            maximum: std::num::NonZeroU32::new(maximum).unwrap(),
+            base: Box::new(CostChoice::Resources),
+        };
+        let before = game.state.players[0].inventory.clone();
+        acquire_at(&mut game, "starting_player", minor, discount(2));
+        assert_eq!(game.state.players[0].inventory, before);
+        let plan = game
+            .state
+            .card_table
+            .plan_play_with_conditions(
+                0,
+                occupation,
+                discount(1),
+                game.card_play_conditions(0, Some(2)),
+                game.state.round,
+            )
+            .unwrap();
+        assert_eq!(plan.quote().pay, goods(&[(Good::Food, 1)]));
+        assert!(
+            game.state
+                .card_table
+                .plan_play_with_conditions(
+                    0,
+                    CardId::Well,
+                    discount(2),
+                    game.card_play_conditions(0, None),
+                    game.state.round
+                )
+                .is_err()
         );
     }
 
