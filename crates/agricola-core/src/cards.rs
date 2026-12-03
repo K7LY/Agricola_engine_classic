@@ -1848,6 +1848,9 @@ pub enum Modifier {
         spaces: &'static [&'static str],
         minimum_round: u8,
     },
+    OccupiedRoundSpace {
+        round: u8,
+    },
     AdditionalActionSpace {
         rule: crate::action_spaces::AdditionalActionSpaceRule,
     },
@@ -3537,9 +3540,11 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
         CardId::GemHunter => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::ClearCutting => (CardKind::MinorImprovement, goods(&[(Wood, 1)]), 1, 0),
         CardId::DebrisDealer => (CardKind::Occupation, Inventory::new(), 0, 0),
-        CardId::HillFarmer | CardId::BeeKeeper | CardId::Cowboy | CardId::FenceDealer => {
-            (CardKind::Occupation, Inventory::new(), 0, 0)
-        }
+        CardId::HillFarmer
+        | CardId::BeeKeeper
+        | CardId::Cowboy
+        | CardId::FenceDealer
+        | CardId::Lawyer => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::JunkRoom => (
             CardKind::MinorImprovement,
             goods(&[(Wood, 1), (Clay, 1)]),
@@ -6138,6 +6143,7 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
             ],
             minimum_round: 1,
         }),
+        CardId::Lawyer => d.modifiers.push(Modifier::OccupiedRoundSpace { round: 13 }),
         CardId::Keys => d.modifiers.push(Modifier::OccupiedActionSpaces {
             spaces: &["build_rooms_or_stables"],
             minimum_round: 1,
@@ -12323,6 +12329,7 @@ pub fn evaluate_end_score(
                 | Modifier::SecondFamilyOnOwnSpace
                 | Modifier::FirstPersonOccupiedAccess { .. }
                 | Modifier::OccupiedActionSpaces { .. }
+                | Modifier::OccupiedRoundSpace { .. }
                 | Modifier::AdditionalActionSpace { .. }
                 | Modifier::ActionSpaceFoodFee { .. } => Ok(sum),
                 Modifier::EndScore { rule } => sum
@@ -13707,7 +13714,10 @@ pub fn on_play_with_facts(
     }
     if matches!(
         id,
-        CardId::BuildingMaterial | CardId::HelpfulNeighbors | CardId::PrizeWinningSheep
+        CardId::BuildingMaterial
+            | CardId::HelpfulNeighbors
+            | CardId::PrizeWinningSheep
+            | CardId::Lawyer
     ) {
         let options = match id {
             CardId::BuildingMaterial => vec![goods(&[(Good::Wood, 1)]), goods(&[(Good::Clay, 1)])],
@@ -13716,6 +13726,18 @@ pub fn on_play_with_facts(
                 .into_iter()
                 .map(|good| goods(&[(good, 1)]))
                 .collect(),
+            CardId::Lawyer => {
+                let resources = [Good::Wood, Good::Clay, Good::Reed, Good::Stone];
+                resources
+                    .iter()
+                    .enumerate()
+                    .flat_map(|(index, &first)| {
+                        resources[index + 1..]
+                            .iter()
+                            .map(move |&second| goods(&[(first, 1), (second, 1)]))
+                    })
+                    .collect()
+            }
             _ => unreachable!("matched immediate choice card"),
         };
         return Ok(vec![Effect::ChooseReceive {

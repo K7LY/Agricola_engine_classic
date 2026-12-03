@@ -168,6 +168,83 @@ fn cowboy_takes_one_animal_from_supply_and_keeps_one_single_species_unused_cell(
 }
 
 #[test]
+fn lawyer_receives_distinct_materials_and_uses_the_actual_round_thirteen_space() {
+    let card = CardId::Lawyer;
+    let mut game = Game::new(23, 0).unwrap();
+    game.state.card_table = CardTable::new([vec![card], vec![], vec![], vec![], vec![]]).unwrap();
+    game.state.players[0].inventory = goods(&[(Good::Food, 2)]);
+    apply(
+        &mut game,
+        Command::Place {
+            player: 0,
+            worker: 0,
+            space: "occupation".into(),
+        },
+    );
+    until(&mut game, |game| {
+        game.legal_actions().iter().any(|command| {
+        matches!(command, Command::ChooseCard { card: candidate, .. } if *candidate == card)
+    })
+    });
+    apply(
+        &mut game,
+        Command::ChooseCard {
+            player: 0,
+            card,
+            cost: CostChoice::Resources,
+        },
+    );
+    until(&mut game, |game| {
+        game.immediate_card_choice_observation().is_some()
+    });
+    let options = game.immediate_card_choice_observation().unwrap().options;
+    assert_eq!(options.len(), 6);
+    assert!(options.iter().all(|option| matches!(option,
+        ImmediateCardOption::Receive { goods } if goods.len() == 2 && goods.values().all(|&quantity| quantity == 1)
+    )));
+    let choice = goods(&[(Good::Clay, 1), (Good::Reed, 1)]);
+    apply(
+        &mut game,
+        Command::ChooseImmediateCardEffect {
+            player: 0,
+            source_card: card,
+            option: ImmediateCardOption::Receive { goods: choice },
+        },
+    );
+    until(&mut game, settled);
+    assert_eq!(game.state.players[0].inventory.get(&Good::Clay), Some(&1));
+    assert_eq!(game.state.players[0].inventory.get(&Good::Reed), Some(&1));
+
+    game.state.round = 13;
+    game.state.current_player = Some(0);
+    let scheduled = game.round_order[12].clone();
+    let space = scheduled.as_str();
+    crate::set_current_round_space_for_test(&mut game, space);
+    game.state.players[1].workers[0] = Some(space.into());
+    game.state.players[2].workers[0] = Some("forest".into());
+    let worker = WorkerRef::Family { index: 1 };
+    assert!(game.placement_permission(0, worker, "forest").is_err());
+    game.state.round = 12;
+    assert!(game.placement_permission(0, worker, space).is_err());
+    game.state.round = 14;
+    assert!(matches!(
+        game.placement_permission(0, worker, space),
+        Ok(Some(stored_goods::PlacementPermission::SourceAccess(source))) if source.card() == card
+    ));
+    game.state.round = 13;
+    let place = Command::Place {
+        player: 0,
+        worker: 1,
+        space: space.into(),
+    };
+    assert!(game.legal_actions().contains(&place));
+    apply(&mut game, place);
+    until(&mut game, |game| {
+        game.state.players[0].workers[1].as_deref() == Some(space)
+    });
+}
+
+#[test]
 fn g_helper_uses_printed_compound_spaces_only_and_never_own_occupants() {
     let mut game = fixture(id(108031));
     game.state.round = 14;

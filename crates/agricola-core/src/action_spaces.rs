@@ -728,13 +728,30 @@ impl crate::Game {
         if resident_source.is_some() {
             return Ok(resident_source.map(crate::stored_goods::PlacementPermission::SourceAccess));
         }
-        let allowed = self.state.card_table.rule_cards(player).expect("known player")
-            .into_iter().find_map(|card| {
+        let allowed = self
+            .state
+            .card_table
+            .rule_cards(player)
+            .expect("known player")
+            .into_iter()
+            .find_map(|card| {
                 let definition = crate::cards::card(card).ok()?;
-                definition.modifiers.iter().any(|modifier| {
-                    matches!(modifier, crate::cards::Modifier::OccupiedActionSpaces { spaces, minimum_round }
-                        if self.state.round >= *minimum_round && spaces.contains(&space))
-                }).then(|| self.state.card_table.rule_source(player, card)).flatten()
+                definition
+                    .modifiers
+                    .iter()
+                    .any(|modifier| match modifier {
+                        crate::cards::Modifier::OccupiedActionSpaces {
+                            spaces,
+                            minimum_round,
+                        } => self.state.round >= *minimum_round && spaces.contains(&space),
+                        crate::cards::Modifier::OccupiedRoundSpace { round } => {
+                            self.state.round >= *round
+                                && self.scheduled_space_round(space) == Some(*round)
+                        }
+                        _ => false,
+                    })
+                    .then(|| self.state.card_table.rule_source(player, card))
+                    .flatten()
             });
         allowed
             .or_else(|| {
