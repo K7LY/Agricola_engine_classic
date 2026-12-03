@@ -1808,10 +1808,14 @@ impl Game {
             }
         }
         let before_inventory = self.card_play_before_inventory(player, card, &available);
+        let mut costs = self.card_cost_choices(player, card, &owned);
+        if matches!(space, "major_or_minor" | "renovate_then_improvement") {
+            self.extend_surrealist_choices(player, card, &before_inventory, &mut costs);
+        }
         let costs = self.occupation_card_food_choices(
             player,
             card,
-            self.card_cost_choices(player, card, &owned),
+            costs,
             occupation_food_cost,
             &Inventory::new(),
         );
@@ -1918,10 +1922,14 @@ impl Game {
                 continue;
             };
             let before_inventory = self.card_play_before_inventory(player, card, stock);
+            let mut costs = self.card_cost_choices(player, card, &owned);
+            if crate::surrealist::grant_allows_major(action) {
+                self.extend_surrealist_choices(player, card, &before_inventory, &mut costs);
+            }
             for cost in self.occupation_card_food_choices(
                 player,
                 card,
-                self.card_cost_choices(player, card, &owned),
+                costs,
                 occupation_food_cost,
                 &contextual_play_cost,
             ) {
@@ -2098,6 +2106,21 @@ impl Game {
                 Inventory::new(),
             )
         });
+        if cost.uses_surrealist()
+            && !pending.granted_action.as_ref().map_or_else(
+                || {
+                    matches!(
+                        pending.space.as_str(),
+                        "major_or_minor" | "renovate_then_improvement"
+                    ) && pending.school_replacement.is_none()
+                },
+                crate::surrealist::grant_allows_major,
+            )
+        {
+            return Err(RuleError::InvalidDecision(
+                "Surrealist requires a major improvement opportunity".into(),
+            ));
+        }
         self.validate_wood_carver_choice(player, &cost)?;
         pending.wood_carver_activation = cost
             .uses_wood_carver()

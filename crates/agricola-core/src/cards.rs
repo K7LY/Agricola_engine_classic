@@ -4333,7 +4333,9 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
         CardId::SodaProducer | CardId::GoodsFraudster => {
             (CardKind::Occupation, Inventory::new(), 0, 0)
         }
-        CardId::StreetChansonnier => (CardKind::Occupation, Inventory::new(), 0, 0),
+        CardId::StreetChansonnier | CardId::Surrealist => {
+            (CardKind::Occupation, Inventory::new(), 0, 0)
+        }
         CardId::SixthSenseAcademy => (CardKind::MinorImprovement, goods(&[(Food, 2)]), 1, 0),
         CardId::Archway => (CardKind::MinorImprovement, goods(&[(Clay, 2)]), 0, 4),
         CardId::RiverPort => (CardKind::MinorImprovement, goods(&[(Food, 1)]), 0, 1),
@@ -10505,7 +10507,8 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
         | CardId::SunriseAdmirer
         | CardId::MasterDetective
         | CardId::Caregiver
-        | CardId::GoodsFraudster => {}
+        | CardId::GoodsFraudster
+        | CardId::Surrealist => {}
         CardId::ClayStarter
         | CardId::JourneymanThatcher
         | CardId::ObedientBrother
@@ -10528,6 +10531,9 @@ pub enum CostChoiceWithSource<S> {
         base: Box<CostChoiceWithSource<S>>,
     },
     Resources,
+    Surrealist {
+        goods: Inventory,
+    },
     OccupationFeeDiscount {
         source: S,
     },
@@ -10571,6 +10577,9 @@ impl<'de, S: Deserialize<'de>> Deserialize<'de> for CostChoiceWithSource<S> {
                 base: Box<CostChoiceWithSource<S>>,
             },
             Resources {},
+            Surrealist {
+                goods: Inventory,
+            },
             OccupationFeeDiscount {
                 source: S,
             },
@@ -10609,6 +10618,7 @@ impl<'de, S: Deserialize<'de>> Deserialize<'de> for CostChoiceWithSource<S> {
                 base,
             },
             Input::Resources {} => Self::Resources,
+            Input::Surrealist { goods } => Self::Surrealist { goods },
             Input::OccupationFeeDiscount { source } => Self::OccupationFeeDiscount { source },
             Input::WoodCarver { base } => Self::WoodCarver { base },
             Input::ResourceSubstitution {
@@ -10652,6 +10662,7 @@ impl<S> CostChoiceWithSource<S> {
                 base: Box::new((*base).try_map_source(map)?),
             },
             Self::Resources => CostChoiceWithSource::Resources,
+            Self::Surrealist { goods } => CostChoiceWithSource::Surrealist { goods },
             Self::OccupationFeeDiscount { source } => CostChoiceWithSource::OccupationFeeDiscount {
                 source: map(source)?,
             },
@@ -10682,6 +10693,14 @@ impl<S> CostChoiceWithSource<S> {
             }
         })
     }
+    pub(crate) fn uses_surrealist(&self) -> bool {
+        match self {
+            Self::Surrealist { .. } => true,
+            Self::CardMaterials { base, .. } => base.uses_surrealist(),
+            _ => false,
+        }
+    }
+
     pub(crate) fn uses_wood_carver(&self) -> bool {
         match self {
             Self::WoodCarver { .. } => true,
@@ -11401,6 +11420,21 @@ pub fn plan_play(
     }
     if id == CardId::Maypole && (ctx.farm.unused_cells == 0 || ctx.farm.unbuilt_fences == 0) {
         return Err(CardError::PrerequisiteNotMet);
+    }
+    if let CostChoice::Surrealist { goods } = choice {
+        if !ctx.owned_cards.contains(&CardId::Surrealist)
+            || !crate::surrealist::eligible_major(id)
+            || !crate::surrealist::valid_price(&goods)
+        {
+            return Err(CardError::InvalidCostChoice);
+        }
+        return Ok(PlayQuote {
+            card: id,
+            pay: goods,
+            card_food: None,
+            card_materials: vec![],
+            return_cards: vec![],
+        });
     }
     let prerequisite_occupations = ctx
         .occupations

@@ -21656,6 +21656,70 @@ mod tests {
     }
 
     #[test]
+    fn surrealist_builds_a_lower_row_major_with_nine_actual_build_points() {
+        let card = CardId::Surrealist;
+        let mut game = fixture(0, [vec![card], vec![], vec![], vec![], vec![]]);
+        activate(&mut game, 0, card);
+        let stock = goods(&[(Good::Stone, 1), (Good::Clay, 1), (Good::Wood, 1)]);
+        game.state.players[0].inventory = stock.clone();
+        let destination = "major_or_minor";
+        game.state.round = game.scheduled_space_round(destination).unwrap();
+        if !game
+            .state
+            .spaces
+            .iter()
+            .any(|space| space.id == destination)
+        {
+            game.state.spaces.push(round_space(destination));
+        }
+        apply(
+            &mut game,
+            Command::Place {
+                player: 0,
+                worker: 0,
+                space: destination.into(),
+            },
+        );
+        until(&mut game, |g| {
+            g.state.lifecycle.is_empty()
+                && g.state
+                    .pending
+                    .as_ref()
+                    .is_some_and(|p| p.stage == Stage::ActionChoice)
+        });
+        let choose = |card, goods| Command::ChooseCard {
+            player: 0,
+            card,
+            cost: CostChoice::Surrealist { goods },
+        };
+        assert!(
+            game.apply("surrealist-upper-row", choose(CardId::Well, stock.clone()))
+                .is_err()
+        );
+        assert!(
+            game.apply(
+                "surrealist-underpay",
+                choose(CardId::Joinery, goods(&[(Good::Stone, 1), (Good::Clay, 1)]))
+            )
+            .is_err()
+        );
+        let command = choose(CardId::Joinery, stock);
+        assert!(game.legal_actions().contains(&command));
+        apply(&mut game, command);
+        until(&mut game, |g| {
+            g.state.pending.is_none() && g.state.lifecycle.is_empty()
+        });
+        assert!(
+            game.state
+                .card_table
+                .owned(0)
+                .unwrap()
+                .contains(&CardId::Joinery)
+        );
+        assert!(game.state.players[0].inventory.is_empty());
+    }
+
+    #[test]
     fn street_chansonnier_places_a_second_person_without_a_second_traveling_action() {
         let card = CardId::StreetChansonnier;
         let mut game = fixture(
