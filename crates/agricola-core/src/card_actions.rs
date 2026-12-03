@@ -1810,13 +1810,51 @@ impl Game {
                 }
                 self.retire_matchmaker_family(player, worker, activation_event_id)?;
             }
-            ImmediateCardOption::Receive { goods } => self.queue_card_receipts(
-                source_card,
-                activation_event_id,
-                activation_event_id,
-                vec![(player, goods)],
-                action_cause,
-            )?,
+            ImmediateCardOption::Receive { goods } => {
+                if source_card == CardId::TenantFarmer {
+                    let remaining: Vec<_> = choice
+                        .options
+                        .into_iter()
+                        .filter(|option| {
+                            option
+                                != &(ImmediateCardOption::Receive {
+                                    goods: goods.clone(),
+                                })
+                        })
+                        .collect();
+                    match remaining.as_slice() {
+                        [ImmediateCardOption::Receive { goods: last }] => {
+                            self.queue_card_receipts(
+                                source_card,
+                                activation_event_id,
+                                activation_event_id,
+                                vec![(player, last.clone())],
+                                action_cause,
+                            )?;
+                        }
+                        [_, _] => self.queue_immediate_card_choice(
+                            player,
+                            source_card,
+                            activation_event_id,
+                            remaining,
+                            parent_event_id.expect("card action"),
+                            action_cause,
+                        ),
+                        _ => {
+                            return Err(RuleError::InvalidDecision(
+                                "Tenant Farmer lost its unreceived animals".into(),
+                            ));
+                        }
+                    }
+                }
+                self.queue_card_receipts(
+                    source_card,
+                    activation_event_id,
+                    activation_event_id,
+                    vec![(player, goods)],
+                    action_cause,
+                )?;
+            }
             schedule @ (ImmediateCardOption::ScheduleGoods { .. }
             | ImmediateCardOption::ReserveStableDeliveries { .. }) => {
                 let activation = self
@@ -4355,6 +4393,13 @@ impl Game {
                                 options, pending.action_event_id, pending.action_cause(),
                             );
                         }
+                        cards::Effect::ChooseTenantAnimalReceiptOrder => self.queue_immediate_card_choice(
+                            pending.player, CardId::TenantFarmer, source_activation_event_id,
+                            [Good::Sheep, Good::Boar, Good::Cattle].into_iter()
+                                .map(|animal| ImmediateCardOption::Receive { goods: goods(&[(animal, 1)]) })
+                                .collect(),
+                            pending.action_event_id, pending.action_cause(),
+                        ),
                         cards::Effect::PrepareStrollerStock => self.queue_stroller_stock(
                             pending.player,
                             source_activation_event_id,

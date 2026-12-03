@@ -14694,10 +14694,21 @@ fn tenant_brush_real_deal_nested_cooking_save_retry_undo_and_public_record() {
         },
     );
     automatic(&mut game);
+    apply(
+        &mut game,
+        Command::ChooseImmediateCardEffect {
+            player: 0,
+            source_card: CardId::TenantFarmer,
+            option: ImmediateCardOption::Receive {
+                goods: goods(&[(Good::Boar, 1)]),
+            },
+        },
+    );
+    automatic(&mut game);
     assert!(game.housing_observation().is_some());
-    for good in [Good::Sheep, Good::Boar, Good::Cattle] {
-        assert_eq!(game.state.players[0].inventory[&good], 1);
-    }
+    assert_eq!(game.state.players[0].inventory[&Good::Boar], 1);
+    assert!(!game.state.players[0].inventory.contains_key(&Good::Sheep));
+    assert!(!game.state.players[0].inventory.contains_key(&Good::Cattle));
     assert_eq!(
         game.state.players[0].inventory[&Good::Food],
         before.players[0].inventory[&Good::Food] - 1,
