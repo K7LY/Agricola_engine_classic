@@ -96,6 +96,55 @@ fn command(card: Option<CardId>, cells: &[u8]) -> Command {
     }
 }
 #[test]
+fn dwelling_mound_requotes_food_for_every_field_before_plow_use() {
+    let mut game = fixture_with_improvements(0, [CardId::RidingPlough, CardId::DwellingMound]);
+    game.state.players[0].inventory.insert(Good::Food, 1);
+    start(&mut game, "plow_field");
+    let multi = command(Some(CardId::RidingPlough), &[2, 3]);
+    let ordinary = command(None, &[2]);
+    let Command::ChooseFarm { plan, .. } = &ordinary else {
+        unreachable!()
+    };
+    let grant = cards::GrantedAction::Plow {
+        maximum_fields: 1,
+        cost: goods(&[(Good::Food, 2)]),
+    };
+    assert_eq!(
+        game.quote_farm_cost(
+            0,
+            &game.state.players[0].farm,
+            plan,
+            &[],
+            None,
+            farm_actions::FarmCostContext {
+                grant: Some(&grant),
+                ..Default::default()
+            }
+        )
+        .unwrap(),
+        goods(&[(Good::Food, 3)])
+    );
+    assert!(!game.legal_actions().contains(&multi));
+    assert!(game.legal_actions().contains(&ordinary));
+    let before = game.clone();
+    assert!(game.apply("unfunded-plow", multi.clone()).is_err());
+    assert!(game == before);
+    game.state.players[0].inventory.insert(Good::Food, 2);
+    assert!(game.legal_actions().contains(&multi));
+    apply(&mut game, multi);
+    drive(&mut game, |g| g.state.pending.is_none());
+    assert_eq!(game.state.players[0].farm.fields().len(), 2);
+    assert_eq!(
+        game.state.players[0]
+            .inventory
+            .get(&Good::Food)
+            .copied()
+            .unwrap_or(0),
+        0
+    );
+}
+
+#[test]
 fn rotherham_plow_offers_separated_pairs_connected_to_the_existing_fields() {
     let card = CardId::RotherhamPlow;
     let mut game = fixture_with_improvements(0, [card, CardId::RidingPlough]);

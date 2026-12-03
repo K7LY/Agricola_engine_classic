@@ -2035,6 +2035,20 @@ impl Game {
                 "select one base cost per room".into(),
             ));
         }
+        if let FarmPlan::Plow { cells, .. } | FarmPlan::ReplaceStablesWithFields { cells, .. } =
+            plan
+            && owned.contains(&CardId::DwellingMound)
+        {
+            let mut cost = grant
+                .and_then(cards::GrantedAction::fixed_cost)
+                .cloned()
+                .unwrap_or(base);
+            let food = cost.entry(Good::Food).or_default();
+            *food = food
+                .checked_add(cells.len() as u32)
+                .ok_or_else(|| RuleError::InvalidFarmPlan("plowing food cost overflow".into()))?;
+            return Ok(cost);
+        }
         if let Some(cost) = grant.and_then(cards::GrantedAction::fixed_cost) {
             if matches!(plan,FarmPlan::Build{stables,..} if !stables.is_empty())
                 && self.sawhorse_unused_activation(player).is_some()

@@ -1812,6 +1812,7 @@ pub enum EndScoreComparison {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Modifier {
+    PayOneFoodPerPlowedField,
     ChooseRoundLatePlacement,
     TemporaryGuest {
         rule: crate::temporary_guests::TemporaryGuestRule,
@@ -4320,6 +4321,7 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
         CardId::FenceHelper => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::BuildingTycoon => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::CheeseMarket => (CardKind::MinorImprovement, Inventory::new(), 0, 0),
+        CardId::DwellingMound => (CardKind::MinorImprovement, Inventory::new(), 0, 4),
         CardId::LoveLetter => (CardKind::MinorImprovement, Inventory::new(), 0, 0),
         CardId::GardenWood => (CardKind::MinorImprovement, goods(&[(Food, 1)]), 0, 0),
         CardId::PlentifulFields => (CardKind::MinorImprovement, Inventory::new(), 0, 0),
@@ -4624,6 +4626,7 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
                 improvements: 2,
             },
             CardId::Brook => Prerequisite::OwnerFamilyOnFishing,
+            CardId::DwellingMound => Prerequisite::RoundAtMost { maximum: 2 },
             CardId::Maypole => Prerequisite::RoundAtMost { maximum: 4 },
             CardId::Honeymoon | CardId::HolidayHouse => Prerequisite::RoundAtMost { maximum: 13 },
             CardId::Ratcatcher => Prerequisite::RoundAtMost { maximum: 9 },
@@ -4906,6 +4909,7 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
             award.effect = AbilityEffect::RewardDairyAnimalLeader;
             d.abilities.push(award);
         }
+        CardId::DwellingMound => d.modifiers.push(Modifier::PayOneFoodPerPlowedField),
         CardId::LoveLetter => {
             let mut reward = ability(
                 Target::FamilyGrowth,
@@ -12722,6 +12726,7 @@ pub fn evaluate_end_score(
                 | Modifier::TemporaryGuest { .. }
                 | Modifier::ReturnPersonalResources
                 | Modifier::ForbidAnimalToFoodConversion
+                | Modifier::PayOneFoodPerPlowedField
                 | Modifier::FamilyRoomCapacity { .. } => Ok(sum),
             },
         )
