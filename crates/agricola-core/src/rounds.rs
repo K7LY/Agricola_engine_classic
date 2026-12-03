@@ -3779,6 +3779,57 @@ impl Game {
         self.state.lifecycle = steps;
         Ok(())
     }
+
+    pub(crate) fn survivalist_fishing_due(
+        &self,
+        source: crate::mooch::ConversionSource,
+        opportunity: Option<u64>,
+    ) -> bool {
+        source.card() == CardId::Survivalist
+            && opportunity.is_some_and(|id| {
+                !self
+                    .state
+                    .conversion_usage
+                    .iter()
+                    .any(|usage| usage.source == source && usage.opportunity_id == id)
+            })
+    }
+
+    pub(crate) fn queue_survivalist_fishing_food(
+        &mut self,
+        player: usize,
+        cause: &OperationRef,
+        action_cause: Option<ActionUseCause>,
+    ) -> Result<(), RuleError> {
+        let food = goods(&[(Good::Food, 1)]);
+        let can_place = self
+            .state
+            .spaces
+            .iter()
+            .find(|space| space.id == "fishing" && space.implementation.usable())
+            .is_some_and(|space| space.accumulation.get(&Good::Food) != Some(&u32::MAX));
+        if !can_place {
+            return Err(RuleError::InvalidDecision(
+                "Fishing cannot hold Survivalist’s Food".into(),
+            ));
+        }
+        farm_actions::pay_inventory(&mut self.state.players[player].inventory, &food)?;
+        let operation = self.operation("action-space-goods-place", Some(cause.event_id))?;
+        let mut step = LifecycleStep::new(
+            self.state.phase,
+            self.state.round,
+            &operation,
+            None,
+            Some(player),
+            LifecycleEffect::PlaceGoodsOnActionSpace {
+                goods: food,
+                space: "fishing".into(),
+            },
+        );
+        step.event.action_cause = action_cause;
+        self.state.lifecycle.push_front(step);
+        Ok(())
+    }
     fn finish_lifecycle_work_turn(
         &mut self,
         step: &LifecycleStep,
@@ -6814,6 +6865,7 @@ impl Game {
                 opportunity_id,
             } => {
                 let card = source.card();
+                let survivalist_food = self.survivalist_fishing_due(source, opportunity_id);
                 let quote = self.commit_card_conversion(
                     player,
                     source,
@@ -6852,6 +6904,13 @@ impl Game {
                         1,
                         step.event.action_cause,
                     );
+                }
+                if survivalist_food {
+                    self.queue_survivalist_fishing_food(
+                        player,
+                        &step.event.operation,
+                        step.event.action_cause,
+                    )?;
                 }
                 let result = LifecycleResult::CardConversion {
                     source,
@@ -8936,6 +8995,77 @@ mod tests {
         game
     }
     #[test]
+    fn bi_survivalist_routes_only_one_food_per_feeding_opportunity_across_all_materials() {
+        let card = CardId::Survivalist;
+        let mut game = harvest_card_fixture(card);
+        game.state.players[0].inventory =
+            goods(&[(Good::Wood, 2), (Good::Clay, 1), (Good::Reed, 1)]);
+        let feeding = |game: &Game| {
+            game.feeding_observation()
+                .is_some_and(|feeding| feeding.player == 0)
+        };
+        run_until(&mut game, "survivalist-feed", feeding);
+        let pile = |game: &Game| {
+            game.state
+                .spaces
+                .iter()
+                .find(|space| space.id == "fishing")
+                .unwrap()
+                .accumulation
+                .get(&Good::Food)
+                .copied()
+                .unwrap_or(0)
+        };
+        let before = pile(&game);
+        let pair = [0, 1]
+            .into_iter()
+            .map(|recipe_index| crate::CardConversionSelection {
+                card,
+                recipe_index,
+                units: 1,
+            })
+            .collect();
+        game.apply(
+            "survivalist-pair",
+            Command::ConvertCardBatch {
+                player: 0,
+                selections: pair,
+            },
+        )
+        .unwrap();
+        run_until(&mut game, "survivalist-pair-done", feeding);
+        assert_eq!(game.state.players[0].inventory[&Good::Food], 3);
+        assert_eq!(pile(&game), before + 1);
+        let recipe = |recipe_index| Command::ConvertCard {
+            player: 0,
+            card,
+            recipe_index,
+            units: 1,
+        };
+        assert!(game.apply("survivalist-reuse-wood", recipe(0)).is_err());
+        game.apply("survivalist-reed", recipe(2)).unwrap();
+        run_until(&mut game, "survivalist-reed-done", feeding);
+        assert_eq!(game.state.players[0].inventory[&Good::Food], 5);
+        assert_eq!(pile(&game), before + 1);
+
+        game.state.round = 7;
+        let next = game.operation("harvest-feeding", None).unwrap();
+        game.state.lifecycle = VecDeque::from([LifecycleStep::new(
+            Phase::Feeding,
+            7,
+            &next,
+            None,
+            Some(0),
+            LifecycleEffect::AwaitFeed { player: 0 },
+        )]);
+        game.refresh_lifecycle_state();
+        game.apply("survivalist-next-wood", recipe(0)).unwrap();
+        run_until(&mut game, "survivalist-next-done", feeding);
+        assert_eq!(game.state.players[0].inventory[&Good::Food], 6);
+        assert_eq!(pile(&game), before + 2);
+    }
+
+    #[test]
     fn bi_apple_man_buys_a_workerless_ordinary_stable_action_during_return_home() {
         let card = CardId::AppleMan;
         let mut game = harvest_card_fixture(card);
@@ -8948,7 +9078,10 @@ mod tests {
                     .any(|choice| choice.source_card == card)
             })
         });
-        assert_eq!(game.timing_observation().unwrap().operation.target, "return-home-phase");
+        assert_eq!(
+            game.timing_observation().unwrap().operation.target,
+            "return-home-phase"
+        );
         let action = game.legal_actions().into_iter().find(|command| matches!(command,
             Command::ChooseEffectOption { player: 0, option: EffectOption::GrantAction { action }, .. }
                 if *action.base_action() == cards::GrantedAction::BuildStablesAtOrdinaryCost

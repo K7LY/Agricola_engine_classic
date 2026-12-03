@@ -593,6 +593,9 @@ impl Game {
         operation: &OperationRef,
         action_cause: Option<ActionUseCause>,
     ) -> Result<LifecycleResult, RuleError> {
+        let survivalist_food = prepared
+            .iter()
+            .any(|item| self.survivalist_fishing_due(item.source, item.opportunity_id));
         let quote = self.commit_conversion_batch(player, prepared)?;
         for (item, contribution) in prepared.iter().zip(&quote.contributions) {
             self.defer_conversion_output(
@@ -618,6 +621,9 @@ impl Game {
         }
         if animal_input || animal_output {
             self.open_housing(player, operation.clone(), 1, action_cause);
+        }
+        if survivalist_food {
+            self.queue_survivalist_fishing_food(player, operation, action_cause)?;
         }
         Ok(LifecycleResult::CardConversionBatch {
             input: quote.input,

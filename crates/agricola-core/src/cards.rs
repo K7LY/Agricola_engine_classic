@@ -3809,6 +3809,7 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
         CardId::InstituteFounder => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::WhiteBrazilian => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::AppleMan => (CardKind::Occupation, Inventory::new(), 0, 0),
+        CardId::Survivalist => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::SchlachterChurch => (
             CardKind::MinorImprovement,
             goods(&[(Wood, 1), (Clay, 1), (Stone, 1)]),
@@ -11428,6 +11429,11 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
             };
             d.abilities.push(work);
         }
+        CardId::Survivalist => d.conversions.extend(
+            [Wood, Clay, Reed, Stone]
+                .into_iter()
+                .map(|material| recipe(material, 2, Target::HarvestFeeding, Some(1))),
+        ),
         CardId::Alm => {
             d.modifiers.push(Modifier::CardAnimalPen {
                 rule: CardAnimalPenRule::SingleSpecies {
