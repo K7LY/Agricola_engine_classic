@@ -28,6 +28,9 @@ pub enum FamilyGrowthDestination {
         backyard_corner: Option<farm::CellId>,
         reed_hut: bool,
     },
+    CountryDoctor {
+        reed_hut: bool,
+    },
     Backyard {
         corner: farm::CellId,
         reed_hut: bool,
@@ -38,6 +41,7 @@ impl FamilyGrowthDestination {
         matches!(
             self,
             Self::ReedHutResident
+                | Self::CountryDoctor { reed_hut: true }
                 | Self::FieldShelter { reed_hut: true, .. }
                 | Self::Backyard { reed_hut: true, .. }
         )
@@ -2569,6 +2573,7 @@ impl Game {
             .filter(|pending| pending.action_cause() == Some(action_cause))
             .and_then(|pending| self.acting_worker_for_pending(player, pending))
     }
+    #[cfg(test)]
     pub(crate) fn family_growth_destinations(
         &self,
         player: usize,
@@ -2721,6 +2726,62 @@ impl Game {
             || self.has_placed_person_before_action(player, action)
     }
 
+    fn country_doctor_growth_source(&self, player: usize, space: &str) -> Option<RuleSource> {
+        if !matches!(
+            space,
+            "family_growth_then_minor" | "p5_occupation_or_family_growth"
+        ) {
+            return None;
+        }
+        let card = CardId::CountryDoctor;
+        let source = self.state.card_table.rule_source(player, card)?;
+        let definition = cards::card(card).expect("Country Doctor definition");
+        let grain = self.state.players[player]
+            .farm
+            .planted_field_count(farm::Crop::Grain)
+            + self.planted_card_field_count(player, farm::Crop::Grain);
+        (self.source_uses(source.use_key()) == 0 && definition.modifiers.iter().any(|modifier| {
+            matches!(modifier, cards::Modifier::NextBoardFamilyGrowthWithGrainFields { minimum } if grain >= *minimum)
+        })).then_some(source)
+    }
+
+    fn board_growth_destinations(
+        &self,
+        player: usize,
+        person: Option<WorkerRef>,
+        space: &str,
+        count: u32,
+    ) -> Vec<FamilyGrowthDestination> {
+        let room_rule = if space == "family_growth_without_room" {
+            cards::FamilyGrowthRoomRule::WithoutRoom
+        } else {
+            cards::FamilyGrowthRoomRule::Ordinary
+        };
+        let mut destinations =
+            self.growth_destinations_with_room_quota(player, person, room_rule, 1, count);
+        if self.country_doctor_growth_source(player, space).is_some() {
+            destinations.extend(
+                self.growth_destinations_with_room_quota(
+                    player,
+                    person,
+                    cards::FamilyGrowthRoomRule::WithoutRoom,
+                    1,
+                    count,
+                )
+                .into_iter()
+                .filter_map(|destination| match destination {
+                    FamilyGrowthDestination::Supply | FamilyGrowthDestination::ReedHutResident => {
+                        Some(FamilyGrowthDestination::CountryDoctor {
+                            reed_hut: destination.uses_reed_hut(),
+                        })
+                    }
+                    _ => None,
+                }),
+            );
+        }
+        destinations
+    }
+
     pub(crate) fn can_grow_family_with_person(
         &self,
         player: usize,
@@ -2736,12 +2797,7 @@ impl Game {
         self.family_growth_reservation_allows(player, action)
             && (space != "p5_occupation_or_family_growth" || self.state.round >= 5)
             && !self
-                .family_growth_destinations(
-                    player,
-                    Some(person),
-                    space != "family_growth_without_room",
-                    1,
-                )
+                .board_growth_destinations(player, Some(person), space, 1)
                 .is_empty()
     }
     pub(crate) fn can_grow_family(&self, player: usize, space: &str) -> bool {
@@ -2779,14 +2835,12 @@ impl Game {
                 {
                     return vec![];
                 }
-                (
-                    if pending.space == "family_growth_without_room" {
-                        cards::FamilyGrowthRoomRule::WithoutRoom
-                    } else {
-                        cards::FamilyGrowthRoomRule::Ordinary
-                    },
-                    1,
-                )
+                return self.board_growth_destinations(
+                    pending.player,
+                    person,
+                    &pending.space,
+                    1 + u32::from(pending.growth_amendment.is_some()),
+                );
             }
         };
         self.growth_destinations_with_room_quota(
@@ -2834,9 +2888,13 @@ impl Game {
         pending.growth_destination.is_some_and(|destination| {
             self.pending_growth_destinations(pending)
                 .contains(&destination)
-                && self
-                    .growth_destinations_with_room_quota(player, person, room_rule, 1, 2)
-                    .contains(&destination)
+                && if matches!(destination, FamilyGrowthDestination::CountryDoctor { .. }) {
+                    self.board_growth_destinations(player, person, &pending.space, 2)
+                        .contains(&destination)
+                } else {
+                    self.growth_destinations_with_room_quota(player, person, room_rule, 1, 2)
+                        .contains(&destination)
+                }
         })
     }
     pub(crate) fn choose_growth_destination(
@@ -2988,14 +3046,19 @@ impl Game {
         if !legal {
             return Err(RuleError::NoLegalAction(pending.space.clone()));
         }
-        let source = match room_rule {
-            cards::FamilyGrowthRoomRule::VacantRoomsOnly => None,
-            cards::FamilyGrowthRoomRule::Ordinary => {
-                self.next_growth_without_room_source(pending.player)
+        let source = match destination {
+            FamilyGrowthDestination::CountryDoctor { .. } => {
+                self.country_doctor_growth_source(pending.player, &pending.space)
             }
-            cards::FamilyGrowthRoomRule::WithoutRoom => {
-                self.farm_steward_growth_source(pending.player)
-            }
+            _ => match room_rule {
+                cards::FamilyGrowthRoomRule::VacantRoomsOnly => None,
+                cards::FamilyGrowthRoomRule::Ordinary => {
+                    self.next_growth_without_room_source(pending.player)
+                }
+                cards::FamilyGrowthRoomRule::WithoutRoom => {
+                    self.farm_steward_growth_source(pending.player)
+                }
+            },
         };
         if let Some(source) = source {
             self.record_source_use(source.use_key(), Some(pending.work_turn_event_id))?;
