@@ -8646,6 +8646,33 @@ mod tests {
     }
 
     #[test]
+    fn fr_peasants_boutique_returns_the_workshop_and_replaces_its_reed_bonus() {
+        let mut game = fixture();
+        let card = CardId::PeasantsBoutique;
+        let workshop = CardId::BasketmakersWorkshop;
+        game.state.card_table =
+            CardTable::new([vec![card], vec![], vec![], vec![], vec![]]).unwrap();
+        setup_owned(&mut game, workshop);
+        acquire_at(
+            &mut game,
+            "starting_player",
+            card,
+            CostChoice::ReturnImprovement { card: workshop },
+        );
+        assert!(game.state.card_table.major_supply().contains(&workshop));
+        game.state.players[0].inventory = goods(&[(Good::Reed, 4)]);
+        assert_eq!(game.calculate_outcome().scores[0].cards, 6);
+        game.state.players[0].inventory = goods(&[(Good::Stone, 3), (Good::Reed, 8)]);
+        setup_owned(&mut game, workshop);
+        game.state.players[0].inventory = goods(&[(Good::Reed, 4)]);
+        assert_eq!(game.calculate_outcome().scores[0].cards, 8);
+        let d = cards::card(card).unwrap();
+        assert_eq!(d.conversions[0].trigger.target, cards::Target::Harvest);
+        assert_eq!(d.conversions[0].input_per_unit, goods(&[(Good::Reed, 1)]));
+        assert_eq!(d.conversions[0].output_per_unit, goods(&[(Good::Food, 4)]));
+    }
+
+    #[test]
     fn fr_straw_thatched_hut_composes_a_clay_room_base_with_bricklayer() {
         use crate::farm::{HouseMaterial, RenovationRoute};
         let mut game = fixture();

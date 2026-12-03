@@ -75,6 +75,7 @@ pub enum ImprovementGroup {
     Well,
     Pottery,
     Joinery,
+    BasketmakersWorkshop,
     CookingHearth,
     OvenOrCookingHearth,
 }
@@ -103,6 +104,7 @@ impl ImprovementGroup {
             Self::Well => matches!(card, CardId::Well | CardId::BackyardWell),
             Self::Pottery => card == CardId::Pottery,
             Self::Joinery => card == CardId::Joinery,
+            Self::BasketmakersWorkshop => card == CardId::BasketmakersWorkshop,
             Self::OvenOrCookingHearth => {
                 Self::Oven.contains(card) || Self::CookingHearth.contains(card)
             }
@@ -4609,6 +4611,7 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
             (CardKind::MinorImprovement, goods(&[(Stone, 1)]), 0, 1)
         }
         CardId::Grotto => (CardKind::MinorImprovement, Inventory::new(), 2, 0),
+        CardId::PeasantsBoutique => (CardKind::MinorImprovement, Inventory::new(), 0, 3),
         CardId::StrawThatchedHut => (CardKind::MinorImprovement, Inventory::new(), 0, 0),
         CardId::ThreshingMachinePlow => (CardKind::MinorImprovement, goods(&[(Wood, 1)]), 0, 0),
         CardId::March => (CardKind::MinorImprovement, Inventory::new(), 0, 0),
@@ -5388,6 +5391,9 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
             },
             CardId::GlassblowersShop => Prerequisite::ReturnOwnedImprovement {
                 one_of: ImprovementGroup::Pottery,
+            },
+            CardId::PeasantsBoutique => Prerequisite::ReturnOwnedImprovement {
+                one_of: ImprovementGroup::BasketmakersWorkshop,
             },
             CardId::Sawmill => Prerequisite::ReturnOwnedImprovement {
                 one_of: ImprovementGroup::Joinery,
@@ -9819,6 +9825,14 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
         CardId::StoneOven => d
             .conversions
             .push(recipe(Grain, 4, Target::BreadBake, Some(2))),
+        CardId::PeasantsBoutique => {
+            d.conversions
+                .push(recipe(Reed, 4, Target::Harvest, Some(1)));
+            d.bonus_points = Some(BonusPoints {
+                good: Reed,
+                thresholds: vec![1, 3, 4],
+            });
+        }
         CardId::Joinery | CardId::Pottery | CardId::BasketmakersWorkshop => {
             let (good, rate, thresholds) = match id {
                 CardId::Joinery => (Wood, 2, [3, 5, 7]),
@@ -15309,7 +15323,10 @@ pub fn evaluate_end_score(
                     .checked_add(planted)
                     .ok_or(CardError::QuantityOverflow)?;
             }
-            if id == CardId::Pottery && owner.owned_cards.contains(&CardId::GlassblowersShop) {
+            if (id == CardId::Pottery && owner.owned_cards.contains(&CardId::GlassblowersShop))
+                || (id == CardId::BasketmakersWorkshop
+                    && owner.owned_cards.contains(&CardId::PeasantsBoutique))
+            {
                 definition.printed_points
             } else {
                 score(id, &bonus_stock)?
