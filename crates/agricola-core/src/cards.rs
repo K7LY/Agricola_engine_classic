@@ -3762,6 +3762,7 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
         CardId::StuckCart => (CardKind::MinorImprovement, goods(&[(Food, 2)]), 0, 0),
         CardId::JeannekePis => (CardKind::MinorImprovement, goods(&[(Stone, 1)]), 0, 1),
         CardId::LoversTryst => (CardKind::MinorImprovement, Inventory::new(), 0, 0),
+        CardId::BielefeldCards => (CardKind::MinorImprovement, Inventory::new(), 0, 5),
         CardId::SparrenCastle => (
             CardKind::MinorImprovement,
             goods(&[(Wood, 1), (Clay, 1), (Stone, 2)]),
@@ -11306,6 +11307,7 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
         | CardId::Towhead
         | CardId::JeannekePis => {}
         CardId::LoversTryst => d.prerequisite = Prerequisite::Occupations { minimum: 2 },
+        CardId::BielefeldCards => d.prerequisite = Prerequisite::NoOccupations,
         CardId::SparrenCastle => {
             d.prerequisite = Prerequisite::Occupations { minimum: 2 };
             for operation in [

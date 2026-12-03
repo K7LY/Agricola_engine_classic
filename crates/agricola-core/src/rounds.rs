@@ -7019,6 +7019,12 @@ impl Game {
                 }
             }
             LifecycleEffect::Score => {
+                self.state.card_animal_states.retain(|holding| {
+                    !matches!(
+                        holding.source.card(),
+                        CardId::SparrenCastle | CardId::BielefeldCards
+                    )
+                });
                 self.optimize_final_housing();
                 let outcome = self.calculate_outcome();
                 self.state.outcome = Some(outcome.clone());

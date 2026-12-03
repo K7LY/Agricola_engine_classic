@@ -28800,6 +28800,79 @@ mod tests {
     }
 
     #[test]
+    fn bi_bielefeld_cards_only_release_complete_groups_of_each_good() {
+        let card = CardId::BielefeldCards;
+        let mut game = fixture(
+            0,
+            [
+                vec![card, CardId::Fieldsman],
+                vec![],
+                vec![],
+                vec![],
+                vec![],
+            ],
+        );
+        let mut occupational = game.clone();
+        activate(&mut occupational, 0, CardId::Fieldsman);
+        assert!(
+            occupational
+                .card_choices_for_card_at(0, "starting_player", card)
+                .is_empty()
+        );
+        activate(&mut game, 0, card);
+        game.state.round = 4;
+        game.state.players[0].workers.push(None);
+        game.state.players[0].inventory.clear();
+        if !game.state.spaces.iter().any(|space| space.id == "sheep") {
+            game.state.spaces.push(round_space("sheep"));
+        }
+        for (worker, space, good, amount) in [
+            (0, "forest", Good::Wood, 3),
+            (1, "sheep", Good::Sheep, 3),
+            (2, "p5_wood_4", Good::Wood, 6),
+        ] {
+            game.state
+                .spaces
+                .iter_mut()
+                .find(|candidate| candidate.id == space)
+                .unwrap()
+                .accumulation = goods(&[(good, amount)]);
+            game.state.current_player = Some(0);
+            apply(
+                &mut game,
+                Command::Place {
+                    player: 0,
+                    worker,
+                    space: space.into(),
+                },
+            );
+            finish_retention_take(&mut game);
+            assert_eq!(
+                game.state.players[0].inventory.get(&Good::Wood).copied(),
+                (worker == 2).then_some(8)
+            );
+            assert!(!game.state.players[0].inventory.contains_key(&Good::Sheep));
+            assert!(!game.state.players[0].housing_pending);
+        }
+        let holding = game
+            .state
+            .card_animal_states
+            .iter()
+            .find(|state| state.source.card() == card)
+            .unwrap();
+        assert_eq!(
+            holding.holding,
+            crate::card_animals::CardAnimalHolding::StoredGoods {
+                goods: goods(&[(Good::Wood, 1), (Good::Sheep, 3)]),
+            }
+        );
+        assert!(game.state.trace.iter().any(|event| event.stage == Stage::GoodsReceiveBody
+            && event.goods.iter().any(|bundle| matches!(&bundle.from, GoodsSource::CardStock { card: actual, .. } if *actual == card)
+                && bundle.goods == goods(&[(Good::Wood, 8)]))));
+        assert_eq!(game.calculate_outcome().scores[0].cards, 5);
+    }
+
+    #[test]
     fn bi_sparren_castle_accumulates_public_uses_and_funds_the_renovation_on_placement() {
         use crate::card_animals::CardAnimalHolding;
 

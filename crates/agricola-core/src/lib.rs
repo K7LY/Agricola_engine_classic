@@ -2,7 +2,7 @@
 //!
 //! This is deliberately not a complete Agricola engine. Unsupported action
 //! branches remain visible and reject execution. The trace exposes extension
-//! points. Ten majors and 784 handcards execute through explicit effects;
+//! points. Ten majors and 785 handcards execute through explicit effects;
 //! the remaining physical cards are dealt but reject unsupported play.
 
 use serde::{Deserialize, Serialize};
@@ -3465,6 +3465,7 @@ impl Game {
                     pending.action_use.complete(ActionBranch::TravelingPlayers);
                 }
                 self.bank_taken_stone(&mut pending)?;
+                self.route_bielefeld_card_stock(&mut pending)?;
                 self.defer_mail_coach_goods(&mut pending)?;
                 pending.resource_lender_source = self.resource_lender_source(&pending);
                 let next = Self::receive_stage(&mut pending);
@@ -4962,6 +4963,7 @@ mod cz_hero_tests;
 
 #[cfg(test)]
 mod beer_museum_tests;
+mod bielefeld_cards;
 #[cfg(test)]
 mod cz_individual_feeding_tests;
 
