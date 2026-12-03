@@ -3775,6 +3775,7 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
         CardId::NoSonOfMan => (CardKind::MinorImprovement, Inventory::new(), 1, 0),
         CardId::NoPotato => (CardKind::MinorImprovement, Inventory::new(), 0, 0),
         CardId::LaGraceFountain => (CardKind::MinorImprovement, goods(&[(Stone, 2)]), 0, 2),
+        CardId::MarketFountain => (CardKind::MinorImprovement, goods(&[(Stone, 3)]), 0, 3),
         CardId::FrankiPile => (CardKind::MinorImprovement, Inventory::new(), 2, 0),
         CardId::BowlerHat => (CardKind::MinorImprovement, goods(&[(Reed, 1)]), 0, 0),
         CardId::SteamEngine => (CardKind::MinorImprovement, goods(&[(Wood, 2)]), 0, 1),
@@ -6741,6 +6742,19 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
             Selector::OwnerVegetableReceiptFromActionOrMinor,
             vec![gain(Grain, 2)],
         )),
+        CardId::MarketFountain => {
+            let mut schedule = schedule_ability(
+                Target::WorkPhase,
+                Selector::Owner,
+                Condition::Always,
+                goods(&[(Food, 1)]),
+                ScheduleRounds::Next { count: 6 },
+                ScheduleRepeat::PerTrigger,
+            );
+            schedule.trigger.boundary = Boundary::Start;
+            schedule.limit = Limit::OncePerSource;
+            d.abilities.push(schedule);
+        }
         CardId::NoPotato => d
             .modifiers
             .push(Modifier::VegetableFoodReductionUntilGameEnd),
@@ -15264,6 +15278,7 @@ const WELL_IMPROVEMENTS: &[CardId] = &[
     CardId::VillageWell,
     CardId::BackyardWell,
     CardId::LaGraceFountain,
+    CardId::MarketFountain,
 ];
 
 const OVENS: [CardId; 6] = [

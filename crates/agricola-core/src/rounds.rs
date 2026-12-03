@@ -7831,6 +7831,64 @@ mod tests {
         }
         game
     }
+    fn finish_next_round_start(game: &mut Game, prefix: &str) {
+        for player in &mut game.state.players {
+            player.workers.fill(None);
+        }
+        game.plan_next_round().unwrap();
+        for index in 0..120 {
+            if game.state.phase == Phase::Work && game.state.lifecycle.is_empty() {
+                return;
+            }
+            let command = game.recommend().unwrap();
+            game.apply(&format!("{prefix}-{}-{index}", game.state.round), command)
+                .unwrap();
+        }
+        panic!("round start did not finish");
+    }
+
+    #[test]
+    fn wa_market_fountain_schedules_once_at_the_next_work_start_and_pays_in_later_rounds() {
+        let source = CardId::MarketFountain;
+        let mut game = work_end_fixture(1, 0);
+        game.state.card_table =
+            CardTable::new([vec![source], vec![], vec![], vec![], vec![]]).unwrap();
+        game.state.players[0].inventory.clear();
+        let prepared = game
+            .state
+            .card_table
+            .prepare_play(
+                0,
+                source,
+                &goods(&[(Good::Stone, 3)]),
+                cards::CostChoice::Resources,
+                None,
+                1,
+            )
+            .unwrap();
+        let activation = game.allocate_id().unwrap();
+        game.state
+            .card_table
+            .commit_play(prepared, activation)
+            .unwrap();
+        assert_eq!(game.state.card_table.reservations().count(), 0);
+
+        finish_next_round_start(&mut game, "wa-market");
+        assert_eq!(game.state.players[0].inventory.get(&Good::Food), None);
+        let due = |game: &Game| {
+            game.state
+                .card_table
+                .reservations()
+                .filter(|r| r.source == source)
+                .map(|r| r.round)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(due(&game), [3, 4, 5, 6, 7, 8]);
+        finish_next_round_start(&mut game, "wa-market");
+        assert_eq!(game.state.players[0].inventory.get(&Good::Food), Some(&1));
+        assert_eq!(due(&game), [3, 4, 5, 6, 7, 8]);
+    }
+
     #[test]
     fn z_earned_cube_cutter_field_body_is_optional_atomic_once_and_retry_safe() {
         let mut game = harvest_card_fixture(CardId::CubeCutter);
