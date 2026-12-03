@@ -288,6 +288,10 @@ pub enum Selector {
         space: &'static str,
         branch: ActionBranch,
     },
+    AnyPlayerActionBranch {
+        space: &'static str,
+        branch: ActionBranch,
+    },
     OwnerTakeFromAction {
         good: Good,
     },
@@ -340,6 +344,9 @@ pub enum Selector {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Condition {
+    ActorRoundPosition {
+        position: u8,
+    },
     SuccessfulFamilyGrowth,
     FamilyFedNormallyInRound {
         round: u8,
@@ -3810,6 +3817,7 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
         CardId::NlCornSheaf => (CardKind::MinorImprovement, goods(&[(Food, 1)]), 0, 0),
         CardId::ClothMerchant => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::General => (CardKind::Occupation, Inventory::new(), 0, 0),
+        CardId::Harlequin => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::WashWoman => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::WoodGleaner => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::Ministry => (
@@ -8347,6 +8355,31 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
             },
             vec![gain(Grain, 1)],
         )),
+        CardId::Harlequin => {
+            for (position, good) in [
+                (1, Some(Vegetable)),
+                (2, Some(Sheep)),
+                (3, Some(Stone)),
+                (4, None),
+            ] {
+                let mut reward = ability(
+                    Target::ActionUse,
+                    Selector::AnyPlayerActionBranch {
+                        space: "p5_build_room_or_traveling_players",
+                        branch: ActionBranch::TravelingPlayers,
+                    },
+                    vec![],
+                );
+                reward.condition = Condition::ActorRoundPosition { position };
+                reward.effect = match good {
+                    Some(good) => AbilityEffect::Receive {
+                        gains: vec![gain(good, 1)],
+                    },
+                    None => AbilityEffect::AwardPoints { points: 1 },
+                };
+                d.abilities.push(reward);
+            }
+        }
         CardId::StreetMusician => d.abilities.push(ability(
             Target::ActionUse,
             Selector::OtherPlayerActionBranch {
@@ -14383,6 +14416,7 @@ pub struct TriggerFacts<'a> {
     pub normal_family_feed_completed: bool,
     pub glutton_points_used: u32,
     pub round_starting_player: Option<usize>,
+    pub actor_round_position: Option<u8>,
     pub owner_has_available_family: bool,
     /// Evidence only for the current regular action-use operation.
     pub completed_placement: Option<crate::WorkerPlacementFact>,
@@ -14831,6 +14865,9 @@ fn matches_trigger(id: CardId, a: &Ability, ctx: &TriggerContext<'_>) -> bool {
                 !ctx.actor_is_owner
                     && ctx.action_space == Some(space)
                     && ctx.completed_action_branches.contains(&branch)
+            }
+            Selector::AnyPlayerActionBranch { space, branch } => {
+                ctx.action_space == Some(space) && ctx.completed_action_branches.contains(&branch)
             }
             Selector::OwnerTakeFromAction { good } => {
                 ctx.actor_is_owner
@@ -15384,6 +15421,11 @@ pub fn trigger_effect(
         {
             return Ok(None);
         }
+        Condition::ActorRoundPosition { position }
+            if ctx.card_facts.actor_round_position != Some(*position) =>
+        {
+            return Ok(None);
+        }
         Condition::ActorFamilyExceedsOwner
             if ctx
                 .family_counts
@@ -15743,6 +15785,7 @@ pub fn trigger_effect(
         | Condition::OwnerHasEmptyHomeRoom
         | Condition::StableCountCrossed { .. }
         | Condition::ActorFamilyExceedsOwner
+        | Condition::ActorRoundPosition { .. }
         | Condition::HouseMaterialReached { .. }
         | Condition::HouseMaterialChanged { .. }
         | Condition::OwnerHouseMaterial { .. }

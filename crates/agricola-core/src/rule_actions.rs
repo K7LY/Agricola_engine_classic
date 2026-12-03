@@ -627,6 +627,11 @@ impl TimingContext {
                 .then_some(self.completed_placement)
                 .flatten()
         });
+        card_facts.actor_round_position = self
+            .actor
+            .zip(card_facts.round_starting_player)
+            .filter(|&(actor, first)| actor < PLAYER_COUNT && first < PLAYER_COUNT)
+            .map(|(actor, first)| 1 + ((actor + PLAYER_COUNT - first) % PLAYER_COUNT) as u8);
         card_facts.school_replacement = self.school_replacement;
         card_facts.family_growth = self.family_growth.as_ref();
         card_facts.baking_source_card = self.baking_source_card;
@@ -5018,6 +5023,7 @@ impl Game {
                     glutton_points_used: source
                         .map_or(0, |source| self.glutton_points_used(source, context)),
                     round_starting_player: Some(self.state.round_starting_player),
+                    actor_round_position: None,
                     owner_has_available_family: self.has_available_family(owner),
                     owner_used_family_growth_space: self.owner_used_family_growth_space(owner),
                     action_adjacent_to_occupied_family_growth: card == CardId::Godfather
@@ -6143,6 +6149,7 @@ impl Game {
                         .len(),
                     owner_repayable_begging: self.repayable_begging(owner),
                     round_starting_player: Some(self.state.round_starting_player),
+                    actor_round_position: None,
                     owner_has_available_family: self.has_available_family(owner),
                     normal_family_feed_completed: self
                         .normal_family_feed_completed(&context, owner),
@@ -7340,6 +7347,7 @@ impl Game {
                                         round_starting_player: Some(
                                             self.state.round_starting_player,
                                         ),
+                                        actor_round_position: None,
                                         owner_has_available_family: self
                                             .has_available_family(binding.owner()),
                                         owner_used_family_growth_space: self
@@ -30753,6 +30761,59 @@ mod record_regression_tests {
         assert!(game.has_unplaced_worker(0));
         assert_eq!(game.state.current_player, Some(4));
         assert_eq!(game.early_work_turn_player(), None);
+    }
+
+    #[test]
+    fn nl_harlequin_tracks_the_actual_traveling_players_branch_and_frozen_round_order() {
+        let card = CardId::Harlequin;
+        let mut game = fixture(2, [vec![card], vec![], vec![], vec![], vec![]]);
+        activate(&mut game, 0, card);
+        game.state.current_player = Some(4);
+        game.state.starting_player = 4;
+        let space = "p5_build_room_or_traveling_players";
+        apply(
+            &mut game,
+            Command::Place {
+                player: 4,
+                worker: 0,
+                space: space.into(),
+            },
+        );
+        until(&mut game, |game| {
+            game.state
+                .pending
+                .as_ref()
+                .is_some_and(|action| action.stage == Stage::ActionChoice)
+        });
+
+        let mut room = game.clone();
+        let build = room.legal_actions().into_iter().find(|action| matches!(action,
+            Command::ChooseFarm { plan: FarmPlan::Build { rooms, .. }, .. } if !rooms.is_empty()
+        )).unwrap();
+        apply(&mut room, build);
+        crate::e_crop_tests::drive(&mut room, |game| game.state.pending.is_none());
+        assert_eq!(room.state.players[0].inventory[&Good::Stone], 20);
+
+        apply(&mut game, Command::ChooseTravelingPlayers { player: 4 });
+        until(&mut game, |game| game.timing_observation().is_some());
+        let timing = game.timing_observation().unwrap();
+        assert_eq!(timing.player, 0);
+        assert_eq!(timing.choices[0].source_card, card);
+        assert_eq!(
+            timing.choices[0].effect,
+            TimingEffect::Receive {
+                goods: goods(&[(Good::Stone, 1)])
+            }
+        );
+        apply(
+            &mut game,
+            Command::ChooseEffect {
+                player: 0,
+                key: timing.choices[0].key,
+            },
+        );
+        until(&mut game, |game| game.state.pending.is_none());
+        assert_eq!(game.state.players[0].inventory[&Good::Stone], 21);
     }
 
     #[test]
