@@ -25202,6 +25202,8 @@ mod tests {
             goods(&[(Good::Clay, 2)])
         );
         let substitute = HouseCostPlan {
+            miser: false,
+            cat_lover: None,
             spars: None,
             reed: ReedCostPlan::Roofs { clay: 1, wood: 0 },
             frame: None,
@@ -25254,6 +25256,7 @@ mod tests {
                     family_members: 2,
                     worked_people_in_round14: 0,
                     hand_size: 0,
+                    goods_harvested_in_round14: 0,
                     external_crops: goods(&[(Good::Vegetable, veg)]),
                     farm,
                     inventory: &inventory,

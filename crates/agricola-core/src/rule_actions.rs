@@ -926,7 +926,6 @@ impl TimingContext {
             "crop-sow" => Some(Target::CropSow),
             "field-plow" => Some(Target::FieldPlow),
             "fence-build" => Some(Target::FenceBuild),
-            "room-build" => Some(Target::RoomBuild),
             "house-extend" => Some(Target::HouseExtend),
             "room-build" => Some(Target::RoomBuild),
             "stable-build" => Some(Target::StableBuild),
