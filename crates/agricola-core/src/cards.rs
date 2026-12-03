@@ -1614,6 +1614,7 @@ pub struct ScheduledReceipt {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum EndScoreRule {
+    UnusedRectangle,
     EmptyHomeRooms,
     OccupiedHouseAdjacentFields {
         points_per_field: u32,
@@ -3799,6 +3800,7 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
         CardId::MilkJug => (CardKind::MinorImprovement, goods(&[(Clay, 1)]), 0, 0),
         CardId::NlCornSheaf => (CardKind::MinorImprovement, goods(&[(Food, 1)]), 0, 0),
         CardId::ClothMerchant => (CardKind::Occupation, Inventory::new(), 0, 0),
+        CardId::General => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::WashWoman => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::WoodGleaner => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::Ministry => (
@@ -5803,6 +5805,9 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
             Selector::OwnerMinorImprovementPlay,
             vec![gain(Grain, 1)],
         )),
+        CardId::General => d.modifiers.push(Modifier::EndScore {
+            rule: EndScoreRule::UnusedRectangle,
+        }),
         CardId::ClothMerchant => d.abilities.push(ability(
             Target::ActionUse,
             Selector::OtherPlayerActionSpace { space: "sheep" },
@@ -11585,6 +11590,20 @@ fn end_score_points(
                 .contains(&(source, state.source.activation_event_id()))
     });
     let points = match rule {
+        EndScoreRule::UnusedRectangle => {
+            let unused = owner.farm.unused_cells();
+            let has_rectangle = unused.iter().any(|origin| {
+                [(2, 3), (3, 2)].into_iter().any(|(width, height)| {
+                    (0..height).all(|dy| {
+                        (0..width).all(|dx| {
+                            crate::farm::CellId::new(origin.x() + dx, origin.y() + dy)
+                                .is_ok_and(|cell| unused.contains(&cell))
+                        })
+                    })
+                })
+            });
+            if has_rectangle { 9 } else { 0 }
+        }
         EndScoreRule::OwnedCardBonus { any_of, points } => {
             u32::from(any_of.iter().any(|card| owner.owned_cards.contains(card))) * points
         }
@@ -17857,6 +17876,38 @@ mod tests {
         };
         let score = evaluate_end_score(&context, 0, base_score(&farm, &inventory)).unwrap();
         assert_eq!(score.cards, 4);
+    }
+
+    #[test]
+    fn nl_general_counts_unused_rectangles_once_without_canceling_farm_penalties() {
+        use crate::farm::{CellId, FarmPlan};
+
+        let open = Farm::new();
+        let (blocked, _) = open
+            .plan(FarmPlan::Build {
+                rooms: vec![],
+                stables: vec![CellId::new(1, 1).unwrap(), CellId::new(3, 1).unwrap()],
+            })
+            .unwrap();
+        let inventory = Inventory::new();
+        for (farm, cards, unused) in [(&open, 9, 13), (&blocked, 0, 11)] {
+            let context = ScoreContext {
+                players: &[ScorePlayerContext {
+                    family_members: 2,
+                    worked_people_in_round14: 0,
+                    external_crops: Inventory::new(),
+                    farm,
+                    inventory: &inventory,
+                    housing: &[],
+                    owned_cards: &[CardId::General],
+                    played_cards: &[(CardId::General, 1)],
+                }],
+                card_animal_states: &[],
+            };
+            let score = evaluate_end_score(&context, 0, base_score(farm, &inventory)).unwrap();
+            assert_eq!(score.cards, cards);
+            assert_eq!(score.farm.unused_cells, -unused);
+        }
     }
 
     #[test]
