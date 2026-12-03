@@ -26956,6 +26956,75 @@ mod tests {
     }
 
     #[test]
+    fn fl_lantern_wonder_counts_the_live_hand_and_prevents_only_discards() {
+        let lantern = CardId::LanternWonder;
+        let broom = CardId::Broom;
+        let cart = CardId::Cart;
+        let fool = CardId::VillageFool;
+        let carriage = CardId::CarriageTrip;
+        let mut game = fixture(
+            0,
+            [
+                vec![lantern, broom, cart, fool, carriage],
+                vec![CardId::Alms],
+                vec![],
+                vec![],
+                vec![],
+            ],
+        );
+        let mut occupied = game.clone();
+        activate(&mut occupied, 0, fool);
+        assert!(
+            occupied
+                .card_choices_for_card_at(0, "starting_player", lantern)
+                .is_empty()
+        );
+        apply(
+            &mut game,
+            Command::Place {
+                player: 0,
+                worker: 0,
+                space: "starting_player".into(),
+            },
+        );
+        extra_card_play_select(&mut game, lantern);
+        finish_retention_take(&mut game);
+        assert_eq!(game.calculate_outcome().scores[0].cards, 4);
+        assert!(
+            game.card_choices_for_card_at(0, "starting_player", broom)
+                .is_empty()
+        );
+        assert!(
+            !game
+                .card_choices_for_card_at(0, "starting_player", carriage)
+                .is_empty()
+        );
+        assert!(game.state.card_table.archive_hand(0).is_err());
+        assert!(game.state.card_table.archive_hand_card(0, 0).is_err());
+        assert_eq!(game.state.card_table.hand(0).unwrap().len(), 4);
+        assert!(game.state.card_table.archive_hand_card(1, 0).is_ok());
+        activate(&mut game, 0, fool);
+        assert_eq!(game.calculate_outcome().scores[0].cards, 5);
+        enter_round_start(&mut game, 2);
+        assert!(!game.timing_observation().is_some_and(|timing| {
+            timing
+                .choices
+                .iter()
+                .any(|choice| choice.source_card == fool)
+        }));
+        let mut last_minor = fixture(
+            0,
+            [vec![lantern, broom, fool], vec![], vec![], vec![], vec![]],
+        );
+        activate(&mut last_minor, 0, lantern);
+        assert!(
+            !last_minor
+                .card_choices_for_card_at(0, "starting_player", broom)
+                .is_empty()
+        );
+    }
+
+    #[test]
     fn fl_ebony_shoe_rewards_only_the_next_farm_completed_by_plowing_or_a_card_site() {
         use crate::farm::{CellId, FarmPlan};
         let shoe = CardId::EbonyShoe;

@@ -591,6 +591,7 @@ fn g_job_seeker_does_not_satisfy_occupation_prerequisites_or_spoil_hermit_score(
     let owned = [CardId::Hermit, job()];
     let played = [(CardId::Hermit, 1), (job(), 2)];
     let players = [cards::ScorePlayerContext {
+        hand_size: 0,
         family_members: 2,
         external_crops: Inventory::new(),
         worked_people_in_round14: 0,

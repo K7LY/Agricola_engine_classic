@@ -339,6 +339,7 @@ fn g_village_farmer_awards_every_tied_physical_field_leader_excluding_card_field
     ];
     let players: Vec<_> = (0..PLAYER_COUNT)
         .map(|player| cards::ScorePlayerContext {
+            hand_size: 0,
             family_members: 2,
             external_crops: Inventory::new(),
             worked_people_in_round14: 0,

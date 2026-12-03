@@ -3137,6 +3137,7 @@ mod tests {
         let housing = &game.state.players[0].housing;
         let owned = [CardId::Copse, CardId::Joinery, CardId::Sawmill];
         let player = crate::cards::ScorePlayerContext {
+            hand_size: 0,
             family_members: game.state.players[0].workers.len() as u32,
             external_crops: game.state.players[0].card_crops.goods(),
             farm,

@@ -747,8 +747,23 @@ impl CardTable {
         check_player(player)?;
         Ok(&self.hands[player])
     }
+    pub(crate) fn may_discard_hand_cards(&self, player: usize) -> bool {
+        !self.effect_is_active(CardId::LanternWonder)
+            || !self.owned[player].contains(&CardId::LanternWonder)
+    }
+    fn require_hand_discard(&self, player: usize) -> Result<(), TableError> {
+        if !self.may_discard_hand_cards(player) {
+            return Err(TableError::InvalidState(
+                "Lantern Wonder requires hand cards to be played",
+            ));
+        }
+        Ok(())
+    }
     pub(crate) fn archive_hand(&mut self, player: usize) -> Result<(), TableError> {
         check_player(player)?;
+        if !self.hands[player].is_empty() {
+            self.require_hand_discard(player)?;
+        }
         self.discarded.append(&mut self.hands[player]);
         Ok(())
     }
@@ -763,9 +778,18 @@ impl CardTable {
             .iter()
             .nth(position)
             .ok_or(TableError::InvalidState("hand position is out of range"))?;
-        self.hands[player].remove(&card);
-        self.discarded.insert(card);
+        self.require_hand_discard(player)?;
+        self.move_hand_card_to_archive(player, card);
         Ok(())
+    }
+
+    pub(crate) fn project_carriage_trip_play(&mut self, player: usize) {
+        self.move_hand_card_to_archive(player, CardId::CarriageTrip);
+    }
+    fn move_hand_card_to_archive(&mut self, player: usize, card: CardId) {
+        if self.hands[player].remove(&card) {
+            self.discarded.insert(card);
+        }
     }
 
     pub(crate) fn undealt_minors(&self, decks: &[cards::Deck]) -> Vec<CardId> {
@@ -802,6 +826,9 @@ impl CardTable {
             .filter(|&&id| cards::metadata(id).kind == CardKind::MinorImprovement)
             .copied()
             .collect();
+        if !discarded.is_empty() {
+            self.require_hand_discard(player)?;
+        }
         let mut next = self.clone();
         for id in &discarded {
             next.hands[player].remove(id);
@@ -893,6 +920,14 @@ impl CardTable {
     }
     fn validate_play_source(&self, player: usize, id: CardId) -> Result<(), TableError> {
         check_player(player)?;
+        if id == CardId::Broom
+            && !self.may_discard_hand_cards(player)
+            && self.hands[player].iter().any(|&other| {
+                other != id && cards::metadata(other).kind == CardKind::MinorImprovement
+            })
+        {
+            return Err(CardError::PrerequisiteNotMet.into());
+        }
         if cards::metadata(id).kind == CardKind::MajorImprovement {
             if !self.major_supply.contains(&id) {
                 return Err(TableError::MajorUnavailable(id));

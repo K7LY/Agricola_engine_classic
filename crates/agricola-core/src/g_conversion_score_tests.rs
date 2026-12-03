@@ -1080,6 +1080,7 @@ fn g_conversion_score_market_alternatives_share_one_round_use_and_real_conversio
 
 fn score(farm: &Farm, stock: &Inventory, external: Inventory, owned: &[CardId]) -> i32 {
     let players = [cards::ScorePlayerContext {
+        hand_size: 0,
         family_members: 2,
         external_crops: external,
         worked_people_in_round14: 0,

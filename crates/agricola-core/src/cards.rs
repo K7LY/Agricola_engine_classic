@@ -1806,6 +1806,7 @@ pub enum EndScoreRule {
     },
     HopsFencePieces,
     UniformFarmColumns,
+    RemainingHandPenalty,
     UnusedHomeNeighbors,
     UnusedStoneHouseNeighbors {
         points_per_cell: u32,
@@ -4518,6 +4519,7 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
         CardId::GoldenHelmet => (CardKind::MinorImprovement, goods(&[(Wood, 2)]), 0, 2),
         CardId::WoodenGable => (CardKind::MinorImprovement, goods(&[(Wood, 2)]), 0, 0),
         CardId::GoldenEarring => (CardKind::MinorImprovement, goods(&[(Grain, 1)]), 0, 0),
+        CardId::LanternWonder => (CardKind::MinorImprovement, Inventory::new(), 0, 8),
         CardId::EbonyShoe => (CardKind::MinorImprovement, goods(&[(Wood, 1)]), 0, 0),
         CardId::Cart => (CardKind::MinorImprovement, goods(&[(Wood, 3)]), 0, 0),
         CardId::OxCart => (CardKind::MinorImprovement, goods(&[(Wood, 2)]), 0, 0),
@@ -4886,7 +4888,7 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
                 minimum: 1,
             },
             CardId::MadonnaStatue => Prerequisite::ReturnOwnedImprovements { count: 2 },
-            CardId::Alms => Prerequisite::NoOccupations,
+            CardId::Alms | CardId::LanternWonder => Prerequisite::NoOccupations,
             CardId::Outhouse | CardId::Bust => Prerequisite::OtherPlayerOccupationsBelow {
                 maximum_exclusive: 2,
             },
@@ -5307,6 +5309,9 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
         CardId::HolidayPresent => {}
         CardId::CourtyardGarden => d.modifiers.push(Modifier::EndScore {
             rule: EndScoreRule::UnusedStoneHouseNeighbors { points_per_cell: 2 },
+        }),
+        CardId::LanternWonder => d.modifiers.push(Modifier::EndScore {
+            rule: EndScoreRule::RemainingHandPenalty,
         }),
         CardId::FrontGarden => d.modifiers.push(Modifier::EndScore {
             rule: EndScoreRule::UnusedHomeNeighbors,
@@ -13001,6 +13006,7 @@ pub fn score(id: CardId, inventory: &Inventory) -> Result<u32, CardError> {
 /// event IDs are used only to retain the actual order of successfully played
 /// cards; they are never exposed as a card-rule identity.
 pub struct ScorePlayerContext<'a> {
+    pub hand_size: usize,
     pub family_members: u32,
     pub external_crops: Inventory,
     /// Distinct people who acted in the final work phase, frozen before return.
@@ -13252,6 +13258,9 @@ fn end_score_points(
             } else {
                 0
             }
+        }
+        EndScoreRule::RemainingHandPenalty => {
+            return Ok(-i32::try_from(owner.hand_size).map_err(|_| CardError::InvalidScoreContext)?);
         }
         EndScoreRule::UnusedHomeNeighbors => {
             use crate::farm::{Cell, CellId};
@@ -18966,7 +18975,7 @@ pub fn trigger_effect(
         }
         AbilityEffect::ArchiveHandCard => {
             let hand_size = ctx.card_facts.owner_hand_size;
-            if hand_size == 0 {
+            if hand_size == 0 || ctx.card_facts.owner_cards.contains(&CardId::LanternWonder) {
                 return Ok(None);
             }
             Effect::ArchiveHandCard {
@@ -20387,6 +20396,7 @@ mod tests {
             .0;
         for (farm, bonus) in [(&wood, 0), (&stone, 6), (&developed, 6)] {
             let players = [ScorePlayerContext {
+                hand_size: 0,
                 farm,
                 inventory: &inventory,
                 external_crops: Inventory::new(),
@@ -20432,6 +20442,7 @@ mod tests {
         for (farm, bonus, unused) in [(&starting, 4, -13), (&developed, 2, -11)] {
             let context = ScoreContext {
                 players: &[ScorePlayerContext {
+                    hand_size: 0,
                     family_members: 2,
                     worked_people_in_round14: 0,
                     external_crops: Inventory::new(),
@@ -20465,6 +20476,7 @@ mod tests {
                 .map(|(i, &c)| (c, i as u64 + 1))
                 .collect();
             let player = ScorePlayerContext {
+                hand_size: 0,
                 family_members: 2,
                 worked_people_in_round14: 0,
                 external_crops: Inventory::new(),
@@ -20526,6 +20538,7 @@ mod tests {
         let inventory = Inventory::new();
         let context = ScoreContext {
             players: &[ScorePlayerContext {
+                hand_size: 0,
                 family_members: 2,
                 worked_people_in_round14: 0,
                 external_crops: Inventory::new(),
@@ -20570,6 +20583,7 @@ mod tests {
             };
             let context = ScoreContext {
                 players: &[ScorePlayerContext {
+                    hand_size: 0,
                     family_members: 2,
                     worked_people_in_round14: 0,
                     external_crops: Inventory::new(),
@@ -20608,6 +20622,7 @@ mod tests {
         for (farm, cards, unused) in [(&open, 9, 13), (&blocked, 0, 11)] {
             let context = ScoreContext {
                 players: &[ScorePlayerContext {
+                    hand_size: 0,
                     family_members: 2,
                     worked_people_in_round14: 0,
                     external_crops: Inventory::new(),
@@ -20638,6 +20653,7 @@ mod tests {
             ]);
             let ctx = ScoreContext {
                 players: &[ScorePlayerContext {
+                    hand_size: 0,
                     family_members: 2,
                     worked_people_in_round14: 0,
                     external_crops: Inventory::new(),
@@ -20691,6 +20707,7 @@ mod tests {
             (CardId::WoodenStrongbox, 3),
         ];
         let players = [ScorePlayerContext {
+            hand_size: 0,
             family_members: 2,
             worked_people_in_round14: 0,
             external_crops: Inventory::new(),
@@ -20731,6 +20748,7 @@ mod tests {
         ];
         let players = (0..3)
             .map(|index| ScorePlayerContext {
+                hand_size: 0,
                 family_members: 2,
                 worked_people_in_round14: 0,
                 external_crops: Inventory::new(),
@@ -20803,6 +20821,7 @@ mod tests {
         ];
         let players = (0..3)
             .map(|player| ScorePlayerContext {
+                hand_size: 0,
                 family_members: 2,
                 worked_people_in_round14: 0,
                 external_crops: Inventory::new(),
@@ -20848,6 +20867,7 @@ mod tests {
         });
         let players = (0..3)
             .map(|index| ScorePlayerContext {
+                hand_size: 0,
                 family_members: 2,
                 worked_people_in_round14: 0,
                 external_crops: Inventory::new(),
@@ -20879,6 +20899,7 @@ mod tests {
         let owned = [CardId::Tutor, CardId::Academic];
         let played = [(CardId::Tutor, 1), (CardId::Academic, 2)];
         let players = [ScorePlayerContext {
+            hand_size: 0,
             family_members: 2,
             worked_people_in_round14: 0,
             external_crops: Inventory::new(),
@@ -20917,6 +20938,7 @@ mod tests {
         let reeve_inventories = [Inventory::new(), Inventory::new(), Inventory::new()];
         let reeve_players = (0..3)
             .map(|player| ScorePlayerContext {
+                hand_size: 0,
                 family_members: 2,
                 worked_people_in_round14: 0,
                 external_crops: Inventory::new(),
@@ -20991,6 +21013,7 @@ mod tests {
         ];
         let players = (0..3)
             .map(|player| ScorePlayerContext {
+                hand_size: 0,
                 family_members: 2,
                 worked_people_in_round14: 0,
                 external_crops: Inventory::new(),
@@ -21045,6 +21068,7 @@ mod tests {
                     },
                 }];
                 let players = [ScorePlayerContext {
+                    hand_size: 0,
                     family_members: 2,
                     worked_people_in_round14: 0,
                     farm: &farm,

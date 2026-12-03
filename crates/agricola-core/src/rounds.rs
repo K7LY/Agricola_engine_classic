@@ -8539,6 +8539,12 @@ impl Game {
             .iter()
             .enumerate()
             .map(|(player, state)| cards::ScorePlayerContext {
+                hand_size: self
+                    .state
+                    .card_table
+                    .hand(player)
+                    .expect("known player")
+                    .len(),
                 family_members: state.family_count() as u32,
                 external_crops: {
                     let mut goods = state.card_crops.goods();

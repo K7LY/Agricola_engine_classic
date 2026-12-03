@@ -6551,6 +6551,7 @@ fn g_headmaster_score_counts_only_physical_card_food_with_four_and_five_player_d
     for (count, expected) in [(4, 3), (5, 2)] {
         let players: Vec<_> = (0..count)
             .map(|player| cards::ScorePlayerContext {
+                hand_size: 0,
                 family_members: 2,
                 external_crops: Inventory::new(),
                 worked_people_in_round14: 0,

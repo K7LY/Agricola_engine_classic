@@ -102,6 +102,9 @@ impl Game {
         pending: Option<&Pending>,
         selected_card: Option<CardId>,
     ) -> Option<RuleSource> {
+        if !self.state.card_table.may_discard_hand_cards(player) {
+            return None;
+        }
         let source = self
             .state
             .card_table

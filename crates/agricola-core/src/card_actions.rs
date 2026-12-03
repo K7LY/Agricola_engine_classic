@@ -1682,9 +1682,12 @@ impl Game {
                     }
                 }
             }
-            cards::GrantedAction::InvestorMajors { .. } => (cards::metadata(card).kind
-                == cards::CardKind::MajorImprovement)
-                .then(|| (None, Inventory::new())),
+            cards::GrantedAction::InvestorMajors { purchased } => (cards::metadata(card).kind
+                == cards::CardKind::MajorImprovement
+                && (*purchased > 0
+                    || self.state.card_table.may_discard_hand_cards(player)
+                    || self.state.card_table.hand(player).ok()?.is_empty()))
+            .then(|| (None, Inventory::new())),
             cards::GrantedAction::PlayMajorImprovement { major_food_cost } => {
                 (cards::metadata(card).kind == cards::CardKind::MajorImprovement)
                     .then(|| (None, goods(&[(Good::Food, *major_food_cost)])))

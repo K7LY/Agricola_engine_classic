@@ -16,20 +16,10 @@ impl Game {
         let mut projection = self.clone();
         // The card being played cannot also make an otherwise empty improvement
         // space a valid destination. This also bounds the quote to a single projection.
-        if let Some(position) = self
+        projection
             .state
             .card_table
-            .hand(player)
-            .expect("known player")
-            .iter()
-            .position(|&card| card == CardId::CarriageTrip)
-        {
-            projection
-                .state
-                .card_table
-                .archive_hand_card(player, position)
-                .expect("known hand card");
-        }
+            .project_carriage_trip_play(player);
         projection.state.round_context.early_work_turns.clear();
         projection
             .placement_actions(player)
