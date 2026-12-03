@@ -47,6 +47,9 @@ pub enum GuestPlacementTiming {
     CardGranted {
         source: crate::occupation_sources::RuleSource,
     },
+    PhaseAction {
+        source: crate::occupation_sources::RuleSource,
+    },
     Chef {
         source: crate::occupation_sources::RuleSource,
         family_index: usize,
@@ -409,7 +412,8 @@ impl Game {
                     return Ok(WorkerAvailability::DeclinedGuestTurn);
                 }
 
-                if let GuestPlacementTiming::CardGranted { source } = guest.timing
+                if let GuestPlacementTiming::CardGranted { source }
+                | GuestPlacementTiming::PhaseAction { source } = guest.timing
                     && !self.state.card_table.rule_source_live(source)
                 {
                     return Ok(WorkerAvailability::CardRestricted {
@@ -516,6 +520,18 @@ impl Game {
         player: usize,
         worker: WorkerRef,
     ) -> Result<WorkerAvailability, RuleError> {
+        if let WorkerRef::Guest { index } = worker
+            && self
+                .state
+                .players
+                .get(player)
+                .and_then(|actor| actor.guest_workers.get(index))
+                .is_some_and(|guest| {
+                    matches!(guest.timing, GuestPlacementTiming::PhaseAction { .. })
+                })
+        {
+            return self.unrestricted_person_availability(player, worker);
+        }
         let basic = self.base_person_availability(player, worker)?;
         if !matches!(
             basic,

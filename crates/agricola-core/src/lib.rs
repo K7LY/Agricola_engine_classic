@@ -1511,6 +1511,12 @@ enum PendingCompletion {
         frame_id: u64,
         key: BoundaryKey,
     },
+    PhaseGuestAction {
+        frame_id: u64,
+        key: BoundaryKey,
+        guest_index: usize,
+        phase_event_id: u64,
+    },
     ImmediateCardEffect {
         optional: bool,
     },
@@ -1535,6 +1541,7 @@ impl PendingCompletion {
                 | Self::PersonPairSecond { .. }
                 | Self::WorkMovement { .. }
                 | Self::RepeatedAction { .. }
+                | Self::PhaseGuestAction { .. }
         )
     }
 }
@@ -1756,7 +1763,12 @@ impl Pending {
             action_cause: self.action_cause(),
             work_turn: OperationRef {
                 event_id: self.work_turn_event_id,
-                parent_event_id: None,
+                parent_event_id: match self.completion {
+                    PendingCompletion::PhaseGuestAction { phase_event_id, .. } => {
+                        Some(phase_event_id)
+                    }
+                    _ => None,
+                },
                 target: "work-turn".into(),
             },
             operation,
@@ -3094,11 +3106,17 @@ impl Game {
                 *self.state.players[pending.player]
                     .person_location_mut(pending.worker)
                     .expect("qualified person") = Some(pending.space.clone());
+                let in_work = !matches!(
+                    pending.completion,
+                    PendingCompletion::PhaseGuestAction { .. }
+                );
                 pending.action_use.placement = Some(WorkerPlacementFact {
                     worker: pending.worker,
-                    last_person: !self.has_remaining_placement_person(pending.player),
+                    last_person: in_work && !self.has_remaining_placement_person(pending.player),
                 });
-                self.capture_regular_placement(pending.player);
+                if in_work {
+                    self.capture_regular_placement(pending.player);
+                }
                 event = pending.trace();
                 Stage::WorkerPlaceAfter
             }
@@ -3357,6 +3375,20 @@ impl Game {
                         self.state.pending = pending.suspended_pending.map(|pending| *pending);
                         self.resume_granted_timing_effect(frame_id, key)?;
                         self.refresh_lifecycle_state();
+                        return Ok(event);
+                    }
+                    PendingCompletion::PhaseGuestAction {
+                        frame_id,
+                        key,
+                        guest_index,
+                        ..
+                    } => {
+                        let guest =
+                            &mut self.state.players[pending.player].guest_workers[guest_index];
+                        guest.space = None;
+                        guest.use_decision = worker_availability::GuestUseDecision::Declined;
+                        self.state.trace.push(event.clone());
+                        self.resume_granted_timing_effect(frame_id, key)?;
                         return Ok(event);
                     }
                     PendingCompletion::BackDoor { .. }

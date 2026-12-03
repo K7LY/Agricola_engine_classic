@@ -310,6 +310,9 @@ pub enum TimingEffect {
     ClaimFishingFood {
         food: u32,
     },
+    HouseBoatFishing {
+        guests_remaining: u32,
+    },
     HarvestWinterRoom,
     ExtraFieldHarvest,
     HarvestOtherGrainField {
@@ -5309,6 +5312,10 @@ impl Game {
                 return Ok(None);
             }
         }
+        if binding.card() == CardId::HouseBoat && !self.house_boat_fishing_available(binding.source)
+        {
+            return Ok(None);
+        }
         if binding.card() == CardId::CubeCutter
             && !self.cube_cutter_field_available(binding.owner(), binding.source, &frame.context)
         {
@@ -6674,6 +6681,16 @@ impl Game {
                         food: self
                             .fishing_claim_food(candidate.owner, source, source_activation_event_id)
                             .expect("applicable Fishing claim"),
+                    },
+                    Effect::HouseBoatFishing => TimingEffect::HouseBoatFishing {
+                        guests_remaining: self.house_boat_guests(
+                            frame
+                                .bindings
+                                .iter()
+                                .find(|binding| binding.key == candidate.key)
+                                .expect("bound boat")
+                                .source,
+                        ),
                     },
                     Effect::ExtraFieldHarvest { .. } => TimingEffect::ExtraFieldHarvest,
                     Effect::HarvestOtherGrainField { .. } => TimingEffect::HarvestOtherGrainField {
@@ -8464,6 +8481,81 @@ impl Game {
         self.refresh_lifecycle_state();
         Ok(())
     }
+    fn house_boat_guests(&self, source: crate::occupation_sources::RuleSource) -> u32 {
+        2u32.saturating_sub(self.source_uses(source.use_key()))
+    }
+
+    fn house_boat_fishing_available(&self, source: crate::occupation_sources::RuleSource) -> bool {
+        self.state.phase == Phase::ReturnHome
+            && self.house_boat_guests(source) > 0
+            && !self.source_used_in_round(source.use_key())
+            && self.space_occupants("fishing").is_empty()
+            && self.action_space_fee(source.user(), "fishing").is_ok()
+    }
+
+    fn choose_phase_guest_action(
+        &mut self,
+        player: usize,
+        key: BoundaryKey,
+        source: crate::occupation_sources::RuleSource,
+        space_id: &str,
+        live: &BTreeSet<BoundaryKey>,
+        applicable: &BTreeSet<BoundaryKey>,
+    ) -> Result<(), RuleError> {
+        if self.state.pending.is_some() || source.user() != player {
+            return Err(invalid("phase guest requires a settled player action"));
+        }
+        let space = self
+            .state
+            .spaces
+            .iter()
+            .find(|space| space.id == space_id)
+            .filter(|space| space.implementation.usable())
+            .cloned()
+            .ok_or_else(|| invalid("phase guest destination unavailable"))?;
+        let fee = self.action_space_fee(player, space_id)?;
+        self.close_foreign_timing_checkpoint(player);
+        self.begin_attempt(player);
+        let frame = self
+            .state
+            .timing_frames
+            .last_mut()
+            .expect("validated phase guest frame");
+        let frame_id = frame.id;
+        let phase_event_id = frame.context.operation.event_id;
+        frame
+            .window
+            .choose(key, live, |candidate| applicable.contains(&candidate.key))
+            .map_err(invalid)?;
+        self.state.lifecycle.pop_front();
+        frame.suspended_lifecycle = std::mem::take(&mut self.state.lifecycle);
+        self.record_source_use(source.use_key(), None)?;
+        let guests = &mut self.state.players[player].guest_workers;
+        let guest_index = guests.len();
+        guests.push(GuestWorker {
+            timing: worker_availability::GuestPlacementTiming::PhaseAction { source },
+            use_decision: worker_availability::GuestUseDecision::Accepted,
+            round: self.state.round,
+            space: None,
+        });
+        let worker = WorkerRef::Guest { index: guest_index };
+        let permission = self.placement_permission(player, worker, space_id)?;
+        self.begin_person_action(
+            player,
+            worker,
+            space,
+            permission,
+            fee,
+            PendingCompletion::PhaseGuestAction {
+                frame_id,
+                key,
+                guest_index,
+                phase_event_id,
+            },
+        )?;
+        Ok(())
+    }
+
     fn choose_effect_with_option(
         &mut self,
         player: usize,
@@ -8491,6 +8583,25 @@ impl Game {
         let effect = self
             .timing_effect(frame, key)?
             .ok_or_else(|| invalid("effect is not currently applicable"))?;
+        if matches!(effect, Effect::HouseBoatFishing) {
+            if option.is_some() {
+                return Err(invalid("House Boat Fishing has no extra option"));
+            }
+            let source = frame
+                .bindings
+                .iter()
+                .find(|binding| binding.key == key)
+                .ok_or_else(|| invalid("House Boat source missing"))?
+                .source;
+            return self.choose_phase_guest_action(
+                player,
+                key,
+                source,
+                "fishing",
+                &live,
+                &applicable,
+            );
+        }
         if matches!(effect, Effect::Irrigate { .. }) {
             let Some(EffectOption::Irrigate { choice }) = option else {
                 return Err(invalid(
@@ -11838,6 +11949,7 @@ impl Game {
                 | TimingEffect::HarvestWinterRoom
                 | TimingEffect::DivertActionSpaceGoods { .. }
                 | TimingEffect::ClaimFishingFood { .. }
+                | TimingEffect::HouseBoatFishing { .. }
                 | TimingEffect::ExtraFieldHarvest
                 | TimingEffect::ExtraBreeding { .. }
                 | TimingEffect::CollectTravelingFood { .. }
@@ -23292,6 +23404,97 @@ mod tests {
                 .iter()
                 .all(|event| !matches!(event.result, Some(LifecycleResult::FamilyGrowth { .. })))
         );
+    }
+
+    #[test]
+    fn house_boat_places_two_real_guests_in_separate_rounds_after_net_fisherman() {
+        let boat = CardId::HouseBoat;
+        let herring = CardId::HerringPot;
+        let net = CardId::NetFisherman;
+        let mut game = fixture(0, [vec![boat, herring], vec![net], vec![], vec![], vec![]]);
+        activate(&mut game, 0, herring);
+        activate(&mut game, 1, net);
+        apply(
+            &mut game,
+            Command::Place {
+                player: 0,
+                worker: 0,
+                space: "starting_player".into(),
+            },
+        );
+        extra_card_play_select(&mut game, boat);
+        finish_retention_take(&mut game);
+        assert_eq!(game.calculate_outcome().scores[0].cards, 1);
+        game.state.round = 2;
+        game.state.round_starting_player = 1;
+        game.state.round_context.work_trace_start = game.state.trace.len();
+        apply(
+            &mut game,
+            Command::Place {
+                player: 1,
+                worker: 0,
+                space: "reed_bank".into(),
+            },
+        );
+        finish_retention_take(&mut game);
+        for player in &mut game.state.players {
+            player.workers.fill(None);
+        }
+        let food = game.state.players[0].inventory[&Good::Food];
+        for round in 2..=3 {
+            game.state.round = round;
+            game.state.phase = Phase::ReturnHome;
+            game.state
+                .spaces
+                .iter_mut()
+                .find(|space| space.id == "fishing")
+                .unwrap()
+                .accumulation = goods(&[(Good::Food, 3)]);
+            enter_net_fisherman_home(&mut game);
+            if round == 2 {
+                let timing = game.timing_observation().unwrap();
+                assert_eq!((timing.player, timing.choices[0].source_card), (1, net));
+                apply(&mut game, Command::FinishTiming { player: 1 });
+            }
+            let timing = game.timing_observation().unwrap();
+            assert_eq!(timing.player, 0);
+            assert_eq!(timing.choices[0].source_card, boat);
+            assert_eq!(
+                timing.choices[0].effect,
+                TimingEffect::HouseBoatFishing {
+                    guests_remaining: 4 - round as u32
+                }
+            );
+            apply(
+                &mut game,
+                Command::ChooseEffect {
+                    player: 0,
+                    key: timing.choices[0].key,
+                },
+            );
+            let pending = game.state.pending.as_ref().unwrap();
+            assert_eq!(pending.space, "fishing");
+            assert!(matches!(pending.worker, WorkerRef::Guest { .. }));
+            finish_retention_take(&mut game);
+            assert!(game.space_occupants("fishing").is_empty());
+            assert_eq!(game.state.players[0].room_occupant_count(), 2);
+            assert_eq!(
+                game.state.players[0].inventory[&Good::Food],
+                food + 3 * (round as u32 - 1)
+            );
+            assert_eq!(
+                game.state
+                    .card_table
+                    .reservations()
+                    .filter(|r| r.source == herring)
+                    .count(),
+                3 * (round as usize - 1)
+            );
+            game.state.round_context.work_trace_start = game.state.trace.len();
+        }
+        game.state.round = 4;
+        enter_net_fisherman_home(&mut game);
+        assert!(game.timing_observation().is_none());
     }
 
     #[test]

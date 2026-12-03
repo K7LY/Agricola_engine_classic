@@ -25,6 +25,9 @@ impl Game {
         &mut self,
         pending: &mut Pending,
     ) -> Result<(), RuleError> {
+        if self.state.phase != Phase::Work {
+            return Ok(());
+        }
         let Some(cause) = pending.action_cause() else {
             return Ok(());
         };

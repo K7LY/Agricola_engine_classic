@@ -1143,6 +1143,7 @@ pub enum AbilityEffect {
         amount: u32,
     },
     ClaimFishingFood,
+    HouseBoatFishing,
     Irrigate,
     HarvestWinterRoom,
     ExtraFieldHarvest,
@@ -4200,6 +4201,7 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
         CardId::Bottles => (CardKind::MinorImprovement, Inventory::new(), 0, 4),
         CardId::LumberMill => (CardKind::MinorImprovement, goods(&[(Stone, 2)]), 0, 2),
         CardId::NightWatch => (CardKind::MinorImprovement, Inventory::new(), 0, 2),
+        CardId::HouseBoat => (CardKind::MinorImprovement, goods(&[(Wood, 2)]), 0, 1),
         CardId::TavernKeeper => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::LivestockKeeper => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::Remodeler => (CardKind::Occupation, Inventory::new(), 0, 0),
@@ -6789,6 +6791,14 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
             claim.execution = Execution::Optional;
             claim.effect = AbilityEffect::ClaimFishingFood;
             d.abilities.push(claim);
+        }
+        CardId::HouseBoat => {
+            let mut fishing = ability(Target::ReturnHome, Selector::Owner, vec![]);
+            fishing.trigger.boundary = Boundary::End;
+            fishing.execution = Execution::Optional;
+            fishing.limit = Limit::TimesPerSource { maximum: 2 };
+            fishing.effect = AbilityEffect::HouseBoatFishing;
+            d.abilities.push(fishing);
         }
         CardId::NetFisherman => {
             let mut claim = ability(Target::ReturnHome, Selector::Owner, vec![]);
@@ -12890,6 +12900,7 @@ pub enum Effect {
     ClaimFishingFood {
         source: CardId,
     },
+    HouseBoatFishing,
     CreateReedHutResident {
         source: CardId,
     },
@@ -16166,6 +16177,7 @@ pub fn trigger_effect(
             Effect::CollectGrowthFood { source: id }
         }
         AbilityEffect::ClaimFishingFood => Effect::ClaimFishingFood { source: id },
+        AbilityEffect::HouseBoatFishing => Effect::HouseBoatFishing,
         AbilityEffect::TakeFirstWorkTurn { fee } => {
             let Some(recipient) = ctx.card_facts.round_starting_player else {
                 return Ok(None);

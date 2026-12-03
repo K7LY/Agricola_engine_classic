@@ -2698,6 +2698,7 @@ impl Game {
                                     worker_availability::GuestPlacementTiming::Ordinary
                                     | worker_availability::GuestPlacementTiming::RoundGranted { .. }
                                     | worker_availability::GuestPlacementTiming::CardGranted { .. }
+                                    | worker_availability::GuestPlacementTiming::PhaseAction { .. }
                                     | worker_availability::GuestPlacementTiming::Chef { .. }
                                     | worker_availability::GuestPlacementTiming::RoomResident { .. } => {
                                         worker_availability::GuestUseDecision::Accepted
