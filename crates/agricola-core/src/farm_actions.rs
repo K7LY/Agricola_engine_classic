@@ -348,6 +348,9 @@ impl Game {
                 cards::GrantedAction::GroundPickaxePlow { slots, .. },
                 FarmPlan::Plow { source: crate::PlowSource::Ordinary, cells },
             ) => cells.len() == slots.len(),
+            (cards::GrantedAction::PlowAfterParkCemetery, FarmPlan::Plow {
+                source: crate::PlowSource::Ordinary, cells,
+            }) => cells.len() == 1 && self.park_cemetery_can_discard(player),
             (
                 cards::GrantedAction::CopyExtension { maximum_rooms, material }
                 | cards::GrantedAction::BuildRoomsAtOrdinaryCost { maximum_rooms, material },
@@ -2644,6 +2647,7 @@ impl Game {
                     | cards::GrantedAction::BuildRoomsAtOrdinaryCost { .. }
                     | cards::GrantedAction::CopyRenovation { .. }
                     | cards::GrantedAction::SowReducedGrain
+                    | cards::GrantedAction::PlowAfterParkCemetery
                     | cards::GrantedAction::BuildRoomAfterRenovation { .. }
                     | cards::GrantedAction::BuildRoomAtMaterialDiscount { .. }
             )
@@ -3727,6 +3731,17 @@ impl Game {
                         .map(cards::GrantedAction::base_action)
                     {
                         self.state.ground_pickaxe_wood.extend(slots.iter().cloned());
+                    }
+                    if matches!(
+                        pending
+                            .granted_action
+                            .as_ref()
+                            .map(cards::GrantedAction::base_action),
+                        Some(cards::GrantedAction::PlowAfterParkCemetery)
+                    ) {
+                        self.state
+                            .card_table
+                            .discard_owned_card(pending.player, CardId::ParkCemetery);
                     }
                     let sow = sow.map(|outcome| {
                         self.state.players[pending.player].card_crops = outcome.card_crops;

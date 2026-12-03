@@ -2,7 +2,7 @@
 //!
 //! This is deliberately not a complete Agricola engine. Unsupported action
 //! branches remain visible and reject execution. The trace exposes extension
-//! points. Ten majors and 850 handcards execute through explicit effects;
+//! points. Ten majors and 851 handcards execute through explicit effects;
 //! the remaining physical cards are dealt but reject unsupported play.
 
 use serde::{Deserialize, Serialize};
@@ -265,6 +265,7 @@ pub enum ImmediateCardOption {
     FinishFrankiStones,
     FishPondSite { cell: farm::CellId },
     ReturnEmptyField { cell: farm::CellId },
+    ParkCemeteryStone { take: bool },
     WinterDeadwood { keep: bool },
     MarkActionSpace { space: String },
     DistributeVisitorFood { space: String },
@@ -3441,6 +3442,7 @@ impl Game {
                 self.queue_pickaxe_wood(&pending)?;
                 self.queue_action_space_fee(&mut pending)?;
                 self.queue_marked_action_choice(&pending)?;
+                self.queue_park_cemetery_visit(&pending)?;
                 if Self::family_space(&pending.space)
                     && pending.space != "p5_occupation_or_family_growth"
                 {
@@ -3615,10 +3617,10 @@ impl Game {
             }
             Stage::GoodsTakeSettlement => {
                 self.queue_action_food_fees(&mut pending)?;
-                if pending.space == "starting_player" {
-                    Stage::ActionUseBody
-                } else {
-                    Stage::ActionUseAfter
+                match pending.space.as_str() {
+                    "starting_player" => Stage::ActionUseBody,
+                    "plow_field" => Stage::ActionChoice,
+                    _ => Stage::ActionUseAfter,
                 }
             }
             Stage::GoodsReceiveBefore => Stage::GoodsReceiveBody,

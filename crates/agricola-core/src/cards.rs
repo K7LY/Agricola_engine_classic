@@ -1526,6 +1526,7 @@ pub enum GrantedAction {
         fields: u8,
         cost: Inventory,
     },
+    PlowAfterParkCemetery,
     GroundPickaxePlow {
         slots: Vec<crate::ploughs::PickaxeSlot>,
         cost: Inventory,
@@ -1791,6 +1792,7 @@ impl GrantedAction {
         match self.base_action() {
             Self::BuildBeeStable
             | Self::BuildFoundingFatherStable
+            | Self::PlowAfterParkCemetery
             | Self::DevelopFarmCell { .. } => Some(&FREE),
             Self::Plow { cost, .. }
             | Self::PlowExactly { cost, .. }
@@ -4641,6 +4643,7 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
             (CardKind::MinorImprovement, goods(&[(Stone, 1)]), 0, 1)
         }
         CardId::Grotto => (CardKind::MinorImprovement, Inventory::new(), 2, 0),
+        CardId::ParkCemetery => (CardKind::MinorImprovement, Inventory::new(), 0, 0),
         CardId::WinterDeadwood => (CardKind::MinorImprovement, Inventory::new(), 0, 0),
         CardId::TuileriesGarden => (
             CardKind::MinorImprovement,
@@ -8259,6 +8262,15 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
             ));
         }
         CardId::WinterDeadwood => d.play_disposition = PlayDisposition::PassLeft,
+        CardId::ParkCemetery => {
+            let mut discard = ability(Target::Game, Selector::Owner, vec![]);
+            discard.trigger.boundary = Boundary::During;
+            discard.execution = Execution::Optional;
+            discard.effect = AbilityEffect::GrantAction {
+                action: GrantedAction::PlowAfterParkCemetery,
+            };
+            d.abilities.push(discard);
+        }
         CardId::Heatwave => {
             d.play_disposition = PlayDisposition::PassLeft;
             d.prerequisite = Prerequisite::HouseMaterialAtLeast {
@@ -16085,6 +16097,7 @@ pub enum Effect {
     ChooseParlorRoom,
     PlaceFishPond,
     ReturnEmptyField,
+    PlaceParkCemeteryStones,
     DiscountNextFamilyFeeding,
     PlaceBackDoorFamily,
     ChooseCarriagePlacement,
@@ -16470,6 +16483,9 @@ pub fn on_play_with_facts(
                 resolution: ReservationResolution::PlaceNextVisitorFood,
             })
             .collect());
+    }
+    if id == CardId::ParkCemetery {
+        return Ok(vec![Effect::PlaceParkCemeteryStones]);
     }
     if id == CardId::WinterDeadwood {
         return Ok(vec![Effect::ChooseImmediate {

@@ -746,6 +746,120 @@ impl Game {
             .collect()
     }
 
+    fn park_cemetery_stone(&self) -> u32 {
+        self.state
+            .spaces
+            .iter()
+            .find(|space| space.id == "plow_field")
+            .and_then(|space| space.accumulation.get(&Good::Stone))
+            .copied()
+            .unwrap_or_default()
+    }
+
+    pub(crate) fn park_cemetery_can_discard(&self, player: usize) -> bool {
+        self.state
+            .card_table
+            .physical_rule_source(player, CardId::ParkCemetery)
+            .is_some()
+            && !self
+                .state
+                .card_table
+                .pawned_improvements()
+                .contains(&CardId::ParkCemetery)
+            && self.park_cemetery_stone() == 0
+            && !self.state.mail_lots.iter().any(|lot| {
+                lot.space == "plow_field"
+                    && lot.goods.get(&Good::Stone).is_some_and(|&count| count > 0)
+            })
+    }
+
+    pub(crate) fn queue_park_cemetery_visit(&mut self, pending: &Pending) -> Result<(), RuleError> {
+        if pending.space != "plow_field" || self.park_cemetery_stone() == 0 {
+            return Ok(());
+        }
+        let Some(source) = self
+            .state
+            .card_table
+            .successful_plays()
+            .filter(|play| play.card == CardId::ParkCemetery)
+            .last()
+        else {
+            return Ok(());
+        };
+        let operation = self.operation("park-cemetery-stone", Some(pending.action_event_id))?;
+        let mut step = rounds::LifecycleStep::new(
+            self.state.phase,
+            self.state.round,
+            &operation,
+            None,
+            Some(pending.player),
+            rounds::LifecycleEffect::AwaitImmediateCardChoice {
+                player: pending.player,
+                source_card: source.card,
+                activation_event_id: source.event_id,
+                options: [false, true]
+                    .map(|take| ImmediateCardOption::ParkCemeteryStone { take })
+                    .to_vec(),
+            },
+        );
+        step.event.action_cause = pending.action_cause();
+        self.state.lifecycle.push_back(step);
+        Ok(())
+    }
+
+    fn choose_park_cemetery_stone(
+        &mut self,
+        player: usize,
+        card: CardId,
+        activation: u64,
+        take: bool,
+    ) -> Result<(), RuleError> {
+        if card != CardId::ParkCemetery
+            || self.park_cemetery_stone() == 0
+            || !self
+                .state
+                .card_table
+                .successful_plays()
+                .any(|play| play.card == card && play.event_id == activation)
+        {
+            return Err(RuleError::InvalidDecision(
+                "Park Cemetery no longer has an available stone".into(),
+            ));
+        }
+        let pending = self
+            .state
+            .pending
+            .as_mut()
+            .filter(|pending| {
+                pending.player == player
+                    && pending.stage == Stage::ActionChoice
+                    && pending.space == "plow_field"
+            })
+            .ok_or_else(|| {
+                RuleError::InvalidDecision("Park Cemetery requires its current plow action".into())
+            })?;
+        if take {
+            let bundle = pending
+                .bundles
+                .iter_mut()
+                .find(|bundle| {
+                    matches!(&bundle.from,
+                GoodsSource::ActionSpace { space } if space == "plow_field")
+                })
+                .ok_or_else(|| {
+                    RuleError::InvalidDecision("Park Cemetery lost its take bundle".into())
+                })?;
+            bundle.goods = goods(&[(Good::Stone, 1)]);
+            let selected = bundle.clone();
+            pending.bundles = vec![selected];
+            pending.stage = Stage::GoodsTakeBefore;
+        } else {
+            pending.bundles.clear();
+            pending.take_event_id = None;
+        }
+        Ok(())
+    }
+
     pub(crate) fn queue_immediate_card_choice(
         &mut self,
         player: usize,
@@ -787,7 +901,8 @@ impl Game {
                 | ImmediateCardOption::ScheduleGoods { .. }
                 | ImmediateCardOption::HarvestCropRotatorField { .. }
                 | ImmediateCardOption::PlaceMail { .. }
-                | ImmediateCardOption::RetireFamily { .. } => true,
+                | ImmediateCardOption::RetireFamily { .. }
+                | ImmediateCardOption::ParkCemeteryStone { .. } => true,
                 ImmediateCardOption::ReserveStableDeliveries { rounds } => {
                     available_stables.is_some_and(|pieces| rounds.len() <= pieces)
                 }
@@ -1015,6 +1130,9 @@ impl Game {
                 );
             }
             ImmediateCardOption::FinishFrankiStones => {}
+            ImmediateCardOption::ParkCemeteryStone { take } => {
+                self.choose_park_cemetery_stone(player, source_card, activation_event_id, take)?;
+            }
             ImmediateCardOption::WinterDeadwood { keep } => {
                 let source = self
                     .state
@@ -3648,6 +3766,12 @@ impl Game {
                             let options = self.camembert_food_options(source_activation_event_id);
                             self.queue_immediate_card_choice(pending.player, CardId::Camembert,
                                 source_activation_event_id, options, pending.action_event_id, pending.action_cause());
+                        }
+                        cards::Effect::PlaceParkCemeteryStones => {
+                            let space = self.state.spaces.iter_mut().find(|space| space.id == "plow_field")
+                                .ok_or_else(|| RuleError::UnknownSpace("plow_field".into()))?;
+                            let stone = space.accumulation.entry(Good::Stone).or_default();
+                            *stone = stone.checked_add(3).ok_or_else(|| RuleError::InvalidDecision("Park Cemetery stone overflow".into()))?;
                         }
                         cards::Effect::PlaceFiveRingsMarker => {
                             let material = cards::five_rings_material(prepared.cost_choice())
@@ -8705,6 +8829,104 @@ mod tests {
         assert_eq!(game.state.players[0].farm.material(), HouseMaterial::Stone);
         assert_eq!(game.state.players[0].workers, workers);
         assert!(game.state.players[0].inventory.is_empty());
+    }
+
+    #[test]
+    fn fr_park_cemetery_offers_one_stone_to_a_visitor_before_the_actual_plow() {
+        let card = CardId::ParkCemetery;
+        let mut game = fixture();
+        game.state.card_table =
+            CardTable::new([vec![card], vec![CardId::StoneBuyer], vec![], vec![], vec![]]).unwrap();
+        game.state.players[1].inventory = goods(&[(Good::Food, 1)]);
+        direct_play(&mut game, 1, CardId::StoneBuyer, CostChoice::Resources);
+        acquire_at(&mut game, "starting_player", card, CostChoice::Resources);
+        assert_eq!(game.park_cemetery_stone(), 3);
+        assert!(!game.park_cemetery_can_discard(0));
+        for round in 2..=4 {
+            game.state.phase = Phase::WorkPhaseComplete;
+            game.state.current_player = None;
+            run_until(&mut game, |g| {
+                g.state.round == round
+                    && g.state.phase == Phase::Work
+                    && g.state.lifecycle.is_empty()
+            });
+            apply(
+                &mut game,
+                Command::Place {
+                    player: 0,
+                    worker: 0,
+                    space: "plow_field".into(),
+                },
+            );
+            let take = Command::ChooseImmediateCardEffect {
+                player: 0,
+                source_card: card,
+                option: ImmediateCardOption::ParkCemeteryStone { take: true },
+            };
+            run_until(&mut game, |g| g.legal_actions().contains(&take));
+            apply(&mut game, take);
+            if round == 2 {
+                let buyer = |g: &Game| {
+                    g.timing_observation().and_then(|window| {
+                        window
+                            .choices
+                            .into_iter()
+                            .find(|choice| choice.source_card == CardId::StoneBuyer)
+                    })
+                };
+                // The named Buyer sees the ordinary unreceived one-Stone bundle.
+                run_until(&mut game, |g| buyer(g).is_some());
+                let buy = buyer(&game).unwrap();
+                apply(
+                    &mut game,
+                    Command::ChooseEffect {
+                        player: 1,
+                        key: buy.key,
+                    },
+                );
+            }
+            let plow = |g: &Game| {
+                g.legal_actions().into_iter().find(|action| {
+                    matches!(
+                        action,
+                        Command::ChooseFarm {
+                            plan: FarmPlan::Plow { .. },
+                            ..
+                        }
+                    )
+                })
+            };
+            run_until(&mut game, |g| plow(g).is_some());
+            let plan = plow(&game).unwrap();
+            apply(&mut game, plan);
+            run_until(&mut game, |g| {
+                g.state.pending.is_none() && g.state.lifecycle.is_empty()
+            });
+            assert_eq!(game.park_cemetery_stone(), u32::from(4 - round));
+        }
+        assert_eq!(game.state.players[1].inventory[&Good::Stone], 1);
+        assert!(game.park_cemetery_can_discard(0));
+        let grant = game.during_ability_choices().into_iter().next().unwrap();
+        apply(&mut game, grant);
+        let plow = |g: &Game| {
+            g.legal_actions().into_iter().find(|action| {
+                matches!(
+                    action,
+                    Command::ChooseFarm {
+                        plan: FarmPlan::Plow { .. },
+                        ..
+                    }
+                )
+            })
+        };
+        run_until(&mut game, |g| plow(g).is_some());
+        let plan = plow(&game).unwrap();
+        apply(&mut game, plan);
+        run_until(&mut game, |g| {
+            g.state.pending.is_none() && g.state.lifecycle.is_empty()
+        });
+        assert!(!game.state.card_table.owned(0).unwrap().contains(&card));
+        assert_eq!(game.state.players[0].farm.fields().len(), 4);
     }
 
     #[test]
