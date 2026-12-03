@@ -850,6 +850,7 @@ impl Game {
                 | ImmediateCardOption::Receive { .. }
                 | ImmediateCardOption::ScheduleGoods { .. }
                 | ImmediateCardOption::StrollerMaterial { .. }
+                | ImmediateCardOption::DebtCollectorRound { .. }
                 | ImmediateCardOption::HarvestCropRotatorField { .. }
                 | ImmediateCardOption::PlaceMail { .. }
                 | ImmediateCardOption::RetireFamily { .. } => true,
@@ -1272,6 +1273,40 @@ impl Game {
                     .map_err(|error| RuleError::InvalidFarmPlan(error.to_string()))?;
             }
             ImmediateCardOption::MedalCategory { .. } => {}
+            ImmediateCardOption::DebtCollectorRound { round } => {
+                let source = self
+                    .state
+                    .card_table
+                    .rule_source(player, CardId::DebtCollector)
+                    .filter(|source| {
+                        source_card == source.card()
+                            && source.activation_event_id() == activation_event_id
+                    })
+                    .ok_or_else(|| {
+                        RuleError::InvalidDecision("Debt Collector lost its own play".into())
+                    })?;
+                if !(self.state.round.saturating_add(3)..=14).contains(&round)
+                    || self.state.players[player]
+                        .guest_workers
+                        .iter()
+                        .any(|guest| {
+                            guest.timing
+                                == (worker_availability::GuestPlacementTiming::PhaseAction {
+                                    source,
+                                })
+                        })
+                {
+                    return Err(RuleError::InvalidDecision(
+                        "Debt Collector round is unavailable".into(),
+                    ));
+                }
+                self.state.players[player].guest_workers.push(GuestWorker {
+                    timing: worker_availability::GuestPlacementTiming::PhaseAction { source },
+                    use_decision: worker_availability::GuestUseDecision::Undecided,
+                    round,
+                    space: None,
+                });
+            }
             ImmediateCardOption::StrollerMaterial { .. } => {
                 if source_card != CardId::Stroller
                     || !self
@@ -3744,6 +3779,12 @@ impl Game {
                             [Good::Sheep, Good::Boar, Good::Cattle].into_iter()
                                 .map(|animal| ImmediateCardOption::Receive { goods: goods(&[(animal, 1)]) })
                                 .collect(),
+                            pending.action_event_id, pending.action_cause(),
+                        ),
+                        cards::Effect::ChooseDebtCollectorRound => self.queue_immediate_card_choice(
+                            pending.player, CardId::DebtCollector, source_activation_event_id,
+                            (self.state.round.saturating_add(3)..=14)
+                                .map(|round| ImmediateCardOption::DebtCollectorRound { round }).collect(),
                             pending.action_event_id, pending.action_cause(),
                         ),
                         cards::Effect::PrepareStrollerStock => self.queue_stroller_stock(

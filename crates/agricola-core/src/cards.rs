@@ -1342,6 +1342,7 @@ pub enum AbilityEffect {
     },
     ClaimFishingFood,
     HouseBoatFishing,
+    DebtCollectorGuest,
     UndertakeMonasticVow,
     DraisineRoute,
     JoyHouseLodging,
@@ -5181,7 +5182,8 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
         | CardId::Mastermind
         | CardId::Prefect
         | CardId::SculptorsSon
-        | CardId::Prosecutor => (CardKind::Occupation, Inventory::new(), 0, 0),
+        | CardId::Prosecutor
+        | CardId::DebtCollector => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::DoveHunter
         | CardId::HeadOfTheRevolution
         | CardId::ParquetSetter
@@ -9005,6 +9007,13 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
             vow.limit = Limit::OncePerRound;
             vow.effect = AbilityEffect::UndertakeMonasticVow;
             d.abilities.push(vow);
+        }
+        CardId::DebtCollector => {
+            let mut guest = ability(Target::WorkPhase, Selector::AnyPlayer, vec![]);
+            guest.trigger.boundary = Boundary::Before;
+            guest.limit = Limit::OncePerSource;
+            guest.effect = AbilityEffect::DebtCollectorGuest;
+            d.abilities.push(guest);
         }
         CardId::HouseBoat => {
             let mut fishing = ability(Target::ReturnHome, Selector::Owner, vec![]);
@@ -16589,6 +16598,7 @@ pub enum Effect {
         source: CardId,
     },
     HouseBoatFishing,
+    DebtCollectorGuest,
     UndertakeMonasticVow,
     DraisineRoute,
     JoyHouseLodging,
@@ -16759,6 +16769,7 @@ pub enum Effect {
     PlaceFishPond,
     PlaceCosmography,
     PrepareStrollerStock,
+    ChooseDebtCollectorRound,
     ChooseTenantAnimalReceiptOrder,
     ReturnEmptyField,
     DiscountNextFamilyFeeding,
@@ -17149,6 +17160,9 @@ pub fn on_play_with_facts(
     }
     if id == CardId::ParkBench {
         return Ok(vec![Effect::ChooseUnusedCellByLeftNeighbor { source: id }]);
+    }
+    if id == CardId::DebtCollector && round <= 11 {
+        return Ok(vec![Effect::ChooseDebtCollectorRound]);
     }
     if id == CardId::Stroller {
         return Ok(vec![Effect::PrepareStrollerStock]);
@@ -20732,6 +20746,7 @@ pub fn trigger_effect(
         }
         AbilityEffect::ClaimFishingFood => Effect::ClaimFishingFood { source: id },
         AbilityEffect::HouseBoatFishing => Effect::HouseBoatFishing,
+        AbilityEffect::DebtCollectorGuest => Effect::DebtCollectorGuest,
         AbilityEffect::UndertakeMonasticVow => Effect::UndertakeMonasticVow,
         AbilityEffect::DraisineRoute => Effect::DraisineRoute,
         AbilityEffect::JoyHouseLodging => Effect::JoyHouseLodging,

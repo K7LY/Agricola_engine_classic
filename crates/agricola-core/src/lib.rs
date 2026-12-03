@@ -287,6 +287,7 @@ pub enum ImmediateCardOption {
     DiscardBegging { amount: u32 },
     ScheduleGoods { order: [Good; 4] },
     StrollerMaterial { good: Good },
+    DebtCollectorRound { round: u8 },
     PlaceMail { good: Good, space: String },
     ReserveStableDeliveries { rounds: Vec<u8> },
     HarvestCropRotatorField { source: CropStackRef },
