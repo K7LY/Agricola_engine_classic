@@ -12653,7 +12653,10 @@ fn end_score_provider_points(
         EndScoreProviderRule::NoNegativeCategories { .. } => {
             let mut negative_card = false;
             for &source in owner.owned_cards {
-                for modifier in &card(source)?.modifiers {
+                let definition = card(source)?;
+                negative_card |=
+                    !ignore_standard_negative_categories && definition.printed_points < 0;
+                for modifier in &definition.modifiers {
                     if let Modifier::EndScore { rule } = modifier {
                         negative_card |= end_score_points(source, rule, ctx, player)? < 0;
                     }
@@ -12786,6 +12789,13 @@ pub fn evaluate_end_score(
             } else {
                 score(id, &bonus_stock)?
             }
+        };
+        let ordinary = if ignore_standard_negative_categories && definition.printed_points < 0 {
+            ordinary
+                .checked_sub(definition.printed_points)
+                .ok_or(CardError::QuantityOverflow)?
+        } else {
+            ordinary
         };
         definition.modifiers.iter().try_fold(
             sum.checked_add(ordinary)
@@ -18988,6 +18998,56 @@ mod tests {
             "stone rooms make the net score positive"
         );
     }
+    #[test]
+    fn wa_signed_printed_points_are_checked_before_other_card_points_and_yeoman_can_offset_them() {
+        let farm = Farm::new();
+        let inventory = goods(&[
+            (Good::Sheep, 1),
+            (Good::Boar, 1),
+            (Good::Cattle, 1),
+            (Good::Vegetable, 1),
+            (Good::Grain, 1),
+        ]);
+        for (cards, expected) in [
+            (
+                vec![CardId::Constable, CardId::IdealLandscape, CardId::ClayOven],
+                1,
+            ),
+            (
+                vec![
+                    CardId::Constable,
+                    CardId::IdealLandscape,
+                    CardId::ClayOven,
+                    CardId::YeomanFarmer,
+                ],
+                7,
+            ),
+        ] {
+            let players = [ScorePlayerContext {
+                family_members: 2,
+                worked_people_in_round14: 0,
+                external_crops: Inventory::new(),
+                farm: &farm,
+                inventory: &inventory,
+                housing: &[],
+                owned_cards: &cards,
+                played_cards: &[],
+            }];
+            let context = ScoreContext {
+                players: &players,
+                card_animal_states: &[],
+            };
+            let mut base = base_score(&farm, &inventory);
+            base.farm.fields = 1;
+            base.farm.pastures = 1;
+            base.farm.unused_cells = 0;
+            assert_eq!(
+                evaluate_end_score(&context, 0, base).unwrap().cards,
+                expected
+            );
+        }
+    }
+
     #[test]
     fn tenant_brush_marker_points_cap_at_three_and_require_current_activation() {
         use crate::card_animals::{CardAnimalHolding, CardAnimalState};
