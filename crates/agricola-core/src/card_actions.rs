@@ -197,6 +197,7 @@ impl Game {
                     building_resources_gained: 0,
                     spaces: Vec::new(),
                     worked_people: 0,
+                    marked_intersection: None,
                     start_unused_farm_spaces: u32::try_from(player.farm.unused_cells().len())
                         .expect("farm size fits u32"),
                     end_unused_farm_spaces: 0,
@@ -233,6 +234,7 @@ impl Game {
             .collect();
         for (index, player) in self.state.players.iter().enumerate() {
             let worked_people = self.worked_people_at_end(index);
+            let marked_intersection = self.musketeer_occupied_spaces(index);
             let facts = self
                 .state
                 .work_phase_facts
@@ -263,6 +265,7 @@ impl Game {
                 )
                 .collect();
             facts.worked_people = worked_people;
+            facts.marked_intersection = marked_intersection;
             facts.end_unused_farm_spaces =
                 u32::try_from(player.farm.unused_cells().len()).expect("farm size fits u32");
             facts.built_stable_on_action_space = self.state.trace.iter().any(|entry| {
@@ -888,6 +891,7 @@ impl Game {
                 | ImmediateCardOption::FishPondSite { .. }
                 | ImmediateCardOption::ReturnEmptyField { .. }
                 | ImmediateCardOption::MarkActionSpace { .. }
+                | ImmediateCardOption::MarkIntersection { .. }
                 | ImmediateCardOption::DistributeVisitorFood { .. }
                 | ImmediateCardOption::BackDoorFamily { .. }
                 | ImmediateCardOption::CarriageBoardPlacement { .. }
@@ -1304,6 +1308,15 @@ impl Game {
                         parent_event_id.expect("Camembert card action"),
                         action_cause,
                     );
+                }
+            }
+            ImmediateCardOption::MarkIntersection { .. } => {
+                if source_card != CardId::Musketeer
+                    || !self.musketeer_marker_choices().contains(&option)
+                {
+                    return Err(RuleError::InvalidDecision(
+                        "invalid Musketeer marker placement".into(),
+                    ));
                 }
             }
             ImmediateCardOption::MarkActionSpace { space } => {
@@ -3799,6 +3812,11 @@ impl Game {
                                 source: crate::occupation_sources::RuleSource::Physical { source },
                                 holding: crate::card_animals::CardAnimalHolding::DistinctMarkers { goods: [material].into() },
                             });
+                        }
+                        cards::Effect::PlaceMusketeerMarker => {
+                            let options = self.musketeer_marker_choices();
+                            self.queue_immediate_card_choice(pending.player, CardId::Musketeer,
+                                source_activation_event_id, options, pending.action_event_id, pending.action_cause());
                         }
                         cards::Effect::PlaceBadgerMarker => {
                             let options = self.badger_initial_spaces()
@@ -8854,6 +8872,104 @@ mod tests {
         assert_eq!(game.state.players[0].farm.material(), HouseMaterial::Stone);
         assert_eq!(game.state.players[0].workers, workers);
         assert!(game.state.players[0].inventory.is_empty());
+    }
+
+    #[test]
+    fn fr_musketeer_counts_distinct_family_occupied_spaces_at_the_marked_intersection() {
+        let card = CardId::Musketeer;
+        let mut game = fixture();
+        game.state.card_table =
+            CardTable::new([vec![card], vec![], vec![], vec![], vec![]]).unwrap();
+        apply(
+            &mut game,
+            Command::Place {
+                player: 0,
+                worker: 0,
+                space: "occupation".into(),
+            },
+        );
+        run_until(&mut game, |g| {
+            g.state
+                .pending
+                .as_ref()
+                .is_some_and(|p| p.stage == Stage::ActionChoice)
+        });
+        apply(
+            &mut game,
+            Command::ChooseCard {
+                player: 0,
+                card,
+                cost: CostChoice::Resources,
+            },
+        );
+        run_until(&mut game, |g| {
+            g.immediate_card_choice_observation().is_some()
+        });
+        let mark = |column, row| Command::ChooseImmediateCardEffect {
+            player: 0,
+            source_card: card,
+            option: ImmediateCardOption::MarkIntersection {
+                intersection: board_layout::ActionIntersection { column, row },
+            },
+        };
+        assert!(!game.legal_actions().contains(&mark(3, 1)));
+        assert!(!game.legal_actions().contains(&mark(6, 2)));
+        apply(&mut game, mark(3, 4));
+        run_until(&mut game, |g| {
+            g.state.pending.is_none() && g.state.lifecycle.is_empty()
+        });
+        game.state.phase = Phase::WorkPhaseComplete;
+        game.state.current_player = None;
+        for (additional_spaces, expected) in [
+            (vec!["grain_seeds"], None),
+            (vec!["reed_bank", "reed_bank"], Some(Good::Sheep)),
+            (vec!["reed_bank", "plow_field"], Some(Good::Boar)),
+            (
+                vec!["reed_bank", "plow_field", "clay_pit"],
+                Some(Good::Cattle),
+            ),
+        ] {
+            let mut branch = game.clone();
+            branch.state.players[0].workers.truncate(1);
+            branch.state.players[0].workers.extend(
+                additional_spaces
+                    .into_iter()
+                    .map(|space| Some(space.into())),
+            );
+            branch.state.players[0].guest_workers.push(GuestWorker {
+                round: 1,
+                space: Some("reed_bank".into()),
+                use_decision: worker_availability::GuestUseDecision::Accepted,
+                timing: worker_availability::GuestPlacementTiming::Ordinary,
+            });
+            // Inspect the actual rule receipt before returning home and the next round's stock.
+            run_until(&mut branch, |g| g.state.round == 2);
+            let received: Vec<_> = branch
+                .state
+                .lifecycle_trace
+                .iter()
+                .filter_map(|event| {
+                    if event.boundary.is_some() {
+                        return None;
+                    }
+                    match &event.result {
+                        Some(LifecycleResult::AbilityReceipt { source, goods, .. })
+                            if source.card() == card =>
+                        {
+                            Some(goods.clone())
+                        }
+                        _ => None,
+                    }
+                })
+                .collect();
+            assert_eq!(
+                received,
+                expected
+                    .map(|animal| goods(&[(animal, 1)]))
+                    .into_iter()
+                    .collect::<Vec<_>>()
+            );
+        }
     }
 
     #[test]

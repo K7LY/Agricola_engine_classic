@@ -111,6 +111,54 @@ fn line_rectangle(space: &str, rounds: &[String], green: &[String; 6]) -> Option
         _ => return None,
     })
 }
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ActionIntersection {
+    pub column: u8,
+    pub row: u8,
+}
+
+pub(crate) fn intersection_spaces<'a>(
+    intersection: ActionIntersection,
+    rounds: &'a [String],
+    green: &'a [String; 6],
+) -> Option<[&'a str; 4]> {
+    let ActionIntersection { column, row } = intersection;
+    let (left, top) = (column.checked_sub(1)?, row.checked_sub(1)?);
+    let mut corners = [None; 4];
+    for space in FIXED_LEFT
+        .into_iter()
+        .chain(["forest", "clay_pit", "reed_bank", "fishing"])
+        .chain(green.iter().map(String::as_str))
+        .chain(rounds.iter().map(String::as_str))
+    {
+        let Some(rectangle) = line_rectangle(space, rounds, green) else {
+            continue;
+        };
+        for (index, (x, y)) in [(left, top), (column, top), (left, row), (column, row)]
+            .into_iter()
+            .enumerate()
+        {
+            if rectangle.left == x && (rectangle.top..rectangle.top + rectangle.height).contains(&y)
+            {
+                corners[index] = Some(space);
+            }
+        }
+    }
+    let [Some(tl), Some(tr), Some(bl), Some(br)] = corners else {
+        return None;
+    };
+    let adjacent = |a, b| cards::topology_edge(a, b, rounds, Some(green));
+    // At an offset board seam, a shared edge with a diagonal space rules out a four-way junction.
+    (adjacent(tl, tr)
+        && adjacent(bl, br)
+        && adjacent(tl, bl)
+        && adjacent(tr, br)
+        && !adjacent(tl, br)
+        && !adjacent(tr, bl))
+    .then_some([tl, tr, bl, br])
+}
+
 pub fn equal_size_line_points(
     spaces: &[String],
     rounds: &[String],
@@ -146,6 +194,54 @@ pub fn equal_size_line_points(
     }
 }
 impl Game {
+    pub(crate) fn musketeer_marker_choices(&self) -> Vec<ImmediateCardOption> {
+        let default = GREEN_ACTIONS.map(str::to_owned);
+        let green = self.green_action_layout().unwrap_or(&default);
+        (1..10)
+            .flat_map(|column| (1..6).map(move |row| ActionIntersection { column, row }))
+            .filter(|&intersection| {
+                intersection_spaces(intersection, &self.round_order, green).is_some()
+            })
+            .map(|intersection| ImmediateCardOption::MarkIntersection { intersection })
+            .collect()
+    }
+
+    pub(crate) fn musketeer_occupied_spaces(&self, owner: usize) -> Option<u8> {
+        let source = self
+            .state
+            .card_table
+            .physical_rule_source(owner, CardId::Musketeer)?;
+        let intersection = self.state.lifecycle_trace.iter().rev().find_map(|event| {
+            if event.boundary.is_some()
+                || event.operation.event_id != source.activation_event_id
+                || event.actor != Some(owner)
+            {
+                return None;
+            }
+            match event.result.as_ref()? {
+                LifecycleResult::ImmediateCardChoice {
+                    source_card: CardId::Musketeer,
+                    option: ImmediateCardOption::MarkIntersection { intersection },
+                } => Some(*intersection),
+                _ => None,
+            }
+        })?;
+        let default = GREEN_ACTIONS.map(str::to_owned);
+        let green = self.green_action_layout().unwrap_or(&default);
+        let spaces = intersection_spaces(intersection, &self.round_order, green)?;
+        let workers = &self.state.players[owner].workers;
+        Some(
+            spaces
+                .iter()
+                .filter(|&&space| {
+                    workers
+                        .iter()
+                        .any(|location| location.as_deref() == Some(space))
+                })
+                .count() as u8,
+        )
+    }
+
     pub(crate) fn green_action_layout(&self) -> Option<&[String; 6]> {
         self.state
             .lifecycle_trace

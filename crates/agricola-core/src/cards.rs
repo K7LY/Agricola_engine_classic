@@ -617,6 +617,9 @@ pub enum Condition {
     },
     WorkVerticalColumn,
     WorkOrthogonallyAdjacent,
+    WorkMarkedIntersectionCount {
+        count: u8,
+    },
     WorkUsedStableAndFenceSpaces,
     WorkUnusedFarmSpacesDecreased {
         minimum: u32,
@@ -5098,6 +5101,7 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
         CardId::Priest => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::Recluse => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::Necklace => (CardKind::MinorImprovement, goods(&[(Stone, 1)]), 1, 0),
+        CardId::Musketeer => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::AnimalWelfarist => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::ParquetSetter => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::OldMaster => (CardKind::Occupation, Inventory::new(), 0, 0),
@@ -10676,6 +10680,14 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
             a.condition = Condition::WorkOrthogonallyAdjacent;
             d.abilities.push(a);
         }
+        CardId::Musketeer => {
+            for (count, animal) in [(2, Sheep), (3, Boar), (4, Cattle)] {
+                let mut reward = ability(Target::WorkPhase, Selector::Owner, vec![gain(animal, 1)]);
+                reward.trigger.boundary = Boundary::End;
+                reward.condition = Condition::WorkMarkedIntersectionCount { count };
+                d.abilities.push(reward);
+            }
+        }
         CardId::AnimalWelfarist => {
             let mut a = ability(
                 Target::WorkPhase,
@@ -15850,6 +15862,7 @@ pub enum Effect {
         source: CardId,
     },
     PlaceBadgerMarker,
+    PlaceMusketeerMarker,
     PlaceFiveRingsMarker,
     DistributeVisitorFood,
     MoveBadgerMarker,
@@ -16587,6 +16600,9 @@ pub fn on_play_with_facts(
     }
     if id == CardId::Badger {
         return Ok(vec![Effect::PlaceBadgerMarker]);
+    }
+    if id == CardId::Musketeer {
+        return Ok(vec![Effect::PlaceMusketeerMarker]);
     }
     if id == CardId::AbandonedWillow {
         return Ok(vec![Effect::ReturnEmptyField]);
@@ -18112,6 +18128,8 @@ pub struct WorkPhasePlayerFacts {
     pub building_resources_gained: u64,
     pub spaces: Vec<String>,
     pub worked_people: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub marked_intersection: Option<u8>,
     pub start_unused_farm_spaces: u32,
     pub end_unused_farm_spaces: u32,
     pub built_stable_on_action_space: bool,
@@ -19443,6 +19461,11 @@ pub fn trigger_effect(
         {
             return Ok(None);
         }
+        Condition::WorkMarkedIntersectionCount { count }
+            if !work_player(ctx).is_some_and(|facts| facts.marked_intersection == Some(*count)) =>
+        {
+            return Ok(None);
+        }
         Condition::WorkUsedStableAndFenceSpaces
             if !work_player(ctx).is_some_and(|facts| {
                 facts.built_stable_on_action_space && facts.built_fences_on_action_space
@@ -19570,6 +19593,7 @@ pub fn trigger_effect(
         | Condition::WorkBuildingResourcesGained { .. }
         | Condition::WorkVerticalColumn
         | Condition::WorkOrthogonallyAdjacent
+        | Condition::WorkMarkedIntersectionCount { .. }
         | Condition::WorkUsedStableAndFenceSpaces
         | Condition::WorkUnusedFarmSpacesDecreased { .. }
         | Condition::WorkAccumulationExactly { .. }
