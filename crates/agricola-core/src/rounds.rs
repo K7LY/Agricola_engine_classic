@@ -863,6 +863,8 @@ pub(crate) struct RoundContext {
     pub(crate) round_trace_start: usize,
     pub(crate) work_movements: crate::work_movements::WorkMovementPhase,
     harvest_holding: BTreeMap<usize, Inventory>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub(crate) potato_feeding_food: BTreeMap<usize, u32>,
     pub(crate) harvest_id: Option<u64>,
     harvest_skips: Vec<HarvestSkipFact>,
 }
@@ -1521,6 +1523,8 @@ pub(crate) enum LifecycleEffect {
     PayFeed {
         player: usize,
         food: u32,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        potato_food: Option<std::num::NonZeroU32>,
     },
     Feed {
         player: usize,
@@ -3105,6 +3109,7 @@ impl Game {
             round_trace_start: self.state.trace.len(),
             work_movements: Default::default(),
             harvest_holding: BTreeMap::new(),
+            potato_feeding_food: BTreeMap::new(),
             terminal_animal_receipts: BTreeMap::new(),
             harvest_id: None,
             harvest_skips: Vec::new(),
@@ -5559,7 +5564,17 @@ impl Game {
                     .map_err(|error| RuleError::InvalidDecision(error.to_string()))?;
                 step.event.result = Some(LifecycleResult::RamDiscarded { source });
             }
-            LifecycleEffect::PayFeed { player, food } => {
+            LifecycleEffect::PayFeed {
+                player,
+                food,
+                potato_food,
+            } => {
+                if potato_food.is_some_and(|amount| amount.get() > self.potato_feeding_food(player))
+                {
+                    return Err(RuleError::InvalidDecision(
+                        "food from vegetables is no longer available for feeding".into(),
+                    ));
+                }
                 farm_actions::pay_inventory(
                     &mut self.state.players[player].inventory,
                     &goods(&[(Good::Food, food)]),
@@ -5604,6 +5619,7 @@ impl Game {
                 );
                 self.receive_begging(player, BeggingOrigin::Feeding, begging)?;
                 self.state.players[player].newborns.clear();
+                self.state.round_context.potato_feeding_food.remove(&player);
                 step.event.result = Some(LifecycleResult::Feeding {
                     required,
                     paid: food,
@@ -6065,6 +6081,9 @@ impl Game {
                 }
             }
         }
+        if step.phase == Phase::Feeding && step.event.boundary.is_none() {
+            self.update_potato_feeding_food(&step.event);
+        }
         if emit {
             self.state.lifecycle_trace.push(step.event);
         }
@@ -6392,7 +6411,15 @@ impl Game {
             .collect()
     }
     pub(crate) fn feeding_required(&self, player: usize) -> u32 {
-        self.individual_feeding_requirements(player)
+        self.feeding_plan_required(player, None, u32::MAX)
+    }
+    pub(crate) fn feeding_plan_required(
+        &self,
+        player: usize,
+        clay_worker: Option<WorkerRef>,
+        food: u32,
+    ) -> u32 {
+        self.feeding_member_requirements(player, clay_worker, food)
             .iter()
             .map(|member| member.food)
             .sum::<u32>()
@@ -6449,6 +6476,7 @@ impl Game {
                 actual: player,
             });
         }
+        let clay_worker = clay.map(|(_, worker)| worker);
         let clay = clay
             .map(|(source, worker)| {
                 self.validate_hunger_wall_payment(player, source, worker)?;
@@ -6459,7 +6487,9 @@ impl Game {
                     })
             })
             .transpose()?;
-        let required = feeding.required - 2 * u32::from(clay.is_some());
+        let required = self.feeding_plan_required(player, clay_worker, food);
+        let undiscounted = self.feeding_plan_required(player, clay_worker, 0);
+        let potato_food = std::num::NonZeroU32::new(undiscounted - required);
         if food > required {
             return Err(RuleError::InvalidDecision(
                 "feeding cannot exceed the required food".into(),
@@ -6528,7 +6558,11 @@ impl Game {
                 self.state.round,
                 &pay,
                 Some(player),
-                LifecycleEffect::PayFeed { player, food },
+                LifecycleEffect::PayFeed {
+                    player,
+                    food,
+                    potato_food,
+                },
             );
             for step in steps
                 .iter_mut()
@@ -10818,6 +10852,73 @@ mod tests {
         assert_eq!(game.feeding_required(1), 6);
     }
 
+    #[test]
+    fn potato_eater_discounts_only_people_fed_with_food_from_fresh_vegetable_conversions() {
+        let mut game = harvest_card_fixture(CardId::PotatoEater);
+        game.state.players[0].inventory = goods(&[(Good::Vegetable, 3)]);
+        game.state.phase = Phase::Work;
+        game.state.current_player = Some(0);
+        game.apply(
+            "work-vegetable",
+            Command::ConvertRaw {
+                player: 0,
+                good: Good::Vegetable,
+                amount: 1,
+            },
+        )
+        .unwrap();
+        run_until(&mut game, "finish-work-conversion", |g| {
+            g.state.lifecycle.is_empty()
+        });
+        game.state.phase = Phase::WorkPhaseComplete;
+        game.state.current_player = None;
+        run_until(&mut game, "potato-feeding", |g| {
+            g.feeding_observation().is_some()
+        });
+        assert_eq!(game.feeding_observation().unwrap().required, 4);
+        assert_eq!(game.state.players[0].inventory[&Good::Food], 1);
+
+        game.apply(
+            "feeding-vegetables",
+            Command::ConvertRaw {
+                player: 0,
+                good: Good::Vegetable,
+                amount: 2,
+            },
+        )
+        .unwrap();
+        run_until(&mut game, "finish-feeding-conversion", |g| {
+            g.feeding_observation().is_some()
+        });
+        let feeding = game.feeding_observation().unwrap();
+        assert_eq!((feeding.required, feeding.available_food), (2, 3));
+        assert_eq!(
+            feeding
+                .members
+                .iter()
+                .map(|member| member.food)
+                .collect::<Vec<_>>(),
+            [1, 1]
+        );
+
+        let mut partial = game.clone();
+        partial
+            .apply("only-one-person", Command::Feed { player: 0, food: 1 })
+            .unwrap();
+        run_until(&mut partial, "underfed", |g| {
+            g.feeding_observation().is_some_and(|f| f.player == 1)
+        });
+        assert_eq!(partial.state.players[0].begging, 2);
+
+        game.apply("feed-both", Command::Feed { player: 0, food: 2 })
+            .unwrap();
+        run_until(&mut game, "both-fed", |g| {
+            g.feeding_observation().is_some_and(|f| f.player == 1)
+        });
+        assert_eq!(game.state.players[0].begging, 0);
+        assert_eq!(game.state.players[0].inventory[&Good::Food], 1);
+        assert_eq!(game.potato_feeding_food(0), 0);
+    }
     #[test]
     fn feeding_counts_newborn_once_and_allows_explicit_begging() {
         let mut game = work_end_fixture(4, 3);
