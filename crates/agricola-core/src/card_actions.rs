@@ -447,6 +447,7 @@ impl Game {
                 .card_table
                 .linen_weaver_original_holder(player.id),
             vampire_right_accumulation: false,
+            white_brazilian_stable_available: false,
             remodeling_possible: None,
             built_stables: player.farm.stables().len() as u32,
             has_bee_stable: bee_keeper.is_some_and(|source| player.farm.has_bee_stable(source)),
@@ -582,6 +583,10 @@ impl Game {
         }
         if card == CardId::Vampire {
             farm.vampire_right_accumulation = self.vampire_accumulation(player).is_some();
+        }
+        if card == CardId::WhiteBrazilian {
+            farm.white_brazilian_stable_available =
+                !self.white_brazilian_stable_sites(player).is_empty();
         }
         if card == CardId::Remodeling {
             farm.remodeling_possible = Some(crate::remodeling::has_remodel_choice(

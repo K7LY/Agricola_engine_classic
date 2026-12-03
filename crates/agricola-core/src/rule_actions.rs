@@ -28902,6 +28902,74 @@ mod tests {
     }
 
     #[test]
+    fn bi_white_brazilian_builds_one_corner_stable_and_replays_one_coin_flip() {
+        use crate::farm::{CellId, FarmPlan};
+
+        let card = CardId::WhiteBrazilian;
+        let lessons = "p5_occupation_or_family_growth";
+        let mut outcomes = BTreeSet::new();
+        for seed in 0..16 {
+            let initial = crate::card_random::CardRandomStream::new(seed);
+            let mut after = initial;
+            let heads = after.draw_indices(2, 1).unwrap()[0] == 0;
+            if !outcomes.insert(heads) {
+                continue;
+            }
+            let mut game = fixture(0, [vec![card], vec![], vec![], vec![], vec![]]);
+            game.state.card_random = initial;
+            let wood = game.state.players[0].inventory[&Good::Wood];
+            let left = CellId::new(0, 2).unwrap();
+            let right = CellId::new(4, 2).unwrap();
+            let corner = if heads { left } else { right };
+            apply(
+                &mut game,
+                Command::Place {
+                    player: 0,
+                    worker: 0,
+                    space: lessons.into(),
+                },
+            );
+            extra_card_play_select(&mut game, card);
+            let build_choices = |game: &Game| {
+                game.legal_actions()
+                    .into_iter()
+                    .filter_map(|command| {
+                        let Command::ChooseFarm {
+                            plan: FarmPlan::Build { rooms, stables },
+                            ..
+                        } = &command
+                        else {
+                            return None;
+                        };
+                        match stables.as_slice() {
+                            [cell] if rooms.is_empty() => Some((*cell, command)),
+                            _ => None,
+                        }
+                    })
+                    .collect::<BTreeMap<_, _>>()
+            };
+            extra_card_play_until(&mut game, |game| !build_choices(game).is_empty());
+            let mut choices = build_choices(&game);
+            assert_eq!(choices.keys().copied().collect::<Vec<_>>(), [left, right]);
+            apply(&mut game, choices.remove(&corner).unwrap());
+            finish_retention_take(&mut game);
+            let actor = &game.state.players[0];
+            assert_eq!(actor.farm.stables(), BTreeSet::from([corner]));
+            assert_eq!(actor.inventory[&Good::Wood], wood);
+            assert_eq!(
+                actor.inventory.get(&Good::Boar).copied(),
+                heads.then_some(1)
+            );
+            assert_eq!(game.state.card_random, after);
+            assert!(game.state.lifecycle_trace.iter().any(|event| matches!(event.result, Some(LifecycleResult::WhiteBrazilianFlip { cell, heads: won, .. }) if cell == corner && won == heads)));
+            if outcomes.len() == 2 {
+                break;
+            }
+        }
+        assert_eq!(outcomes, BTreeSet::from([false, true]));
+    }
+
+    #[test]
     fn bi_institute_founder_exchanges_on_play_and_feeds_only_fourth_and_fifth_at_one() {
         let card = CardId::InstituteFounder;
         let mut game = fixture(

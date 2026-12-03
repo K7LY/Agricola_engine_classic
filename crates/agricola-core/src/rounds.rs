@@ -79,6 +79,11 @@ impl FamilyGrowthFact {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum LifecycleResult {
+    WhiteBrazilianFlip {
+        source: crate::occupation_sources::PhysicalRuleSource,
+        cell: crate::farm::CellId,
+        heads: bool,
+    },
     LinenWeaverPassed {
         source: crate::occupation_sources::PhysicalRuleSource,
         recipient: usize,
@@ -1290,6 +1295,10 @@ pub(crate) enum LifecycleEffect {
         returned: crate::played_worker_returns::PlayedWorkerReturn,
     },
     DrawFieldMessengerCell,
+    FlipWhiteBrazilian {
+        source: crate::occupation_sources::PhysicalRuleSource,
+        cell: crate::farm::CellId,
+    },
     OfferMatchmakerRetirement {
         source: crate::card_table::CardPlayHistory,
     },
@@ -3738,6 +3747,38 @@ impl Game {
         self.state.lifecycle = queue;
         Ok(())
     }
+
+    pub(crate) fn queue_white_brazilian_flip(
+        &mut self,
+        player: usize,
+        cell: crate::farm::CellId,
+        cause: &OperationRef,
+        action_cause: Option<ActionUseCause>,
+    ) -> Result<(), RuleError> {
+        let source = self
+            .state
+            .card_table
+            .physical_rule_source(player, CardId::WhiteBrazilian)
+            .ok_or_else(|| {
+                RuleError::InvalidDecision("White Brazilian lost its card source".into())
+            })?;
+        let operation = self.operation("card-random-draw", Some(cause.event_id))?;
+        let mut steps = VecDeque::new();
+        Self::queue_operation(
+            &mut steps,
+            self.state.phase,
+            self.state.round,
+            &operation,
+            Some(player),
+            LifecycleEffect::FlipWhiteBrazilian { source, cell },
+        );
+        for step in &mut steps {
+            step.event.action_cause = action_cause;
+        }
+        steps.append(&mut self.state.lifecycle);
+        self.state.lifecycle = steps;
+        Ok(())
+    }
     fn finish_lifecycle_work_turn(
         &mut self,
         step: &LifecycleStep,
@@ -6171,6 +6212,34 @@ impl Game {
                 )?;
                 self.undo = None;
                 step.event.result = Some(LifecycleResult::FieldMessengerCell { cell });
+            }
+            LifecycleEffect::FlipWhiteBrazilian { source, cell } => {
+                if self
+                    .state
+                    .card_table
+                    .physical_rule_source(source.owner, CardId::WhiteBrazilian)
+                    != Some(source)
+                {
+                    return Err(RuleError::InvalidDecision(
+                        "White Brazilian lost its coin flip source".into(),
+                    ));
+                }
+                let heads = self.state.card_random.draw_indices(2, 1)?[0] == 0;
+                self.undo = None;
+                if heads {
+                    self.queue_card_receipts(
+                        CardId::WhiteBrazilian,
+                        source.activation_event_id,
+                        step.event.operation.event_id,
+                        vec![(source.owner, goods(&[(Good::Boar, 1)]))],
+                        step.event.action_cause,
+                    )?;
+                }
+                step.event.result = Some(LifecycleResult::WhiteBrazilianFlip {
+                    source,
+                    cell,
+                    heads,
+                });
             }
             LifecycleEffect::DrawSpielwieseOccupations {
                 player,

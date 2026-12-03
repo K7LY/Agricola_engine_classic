@@ -117,6 +117,7 @@ impl ImprovementGroup {
 pub enum Prerequisite {
     OwnedBielefeldCard,
     RightNeighborUsedAccumulation,
+    UnusedTopFarmRowWithAvailableStable,
     OccupationsAndBakingImprovement {
         occupations: u32,
     },
@@ -1481,6 +1482,7 @@ pub enum GrantedAction {
     BuildStable {
         cost: Inventory,
     },
+    WhiteBrazilianStable,
     StableDelivery {
         cost: Inventory,
     },
@@ -1705,7 +1707,9 @@ impl GrantedAction {
     pub(crate) fn fixed_cost(&self) -> Option<&Inventory> {
         static FREE: Inventory = Inventory::new();
         match self.base_action() {
-            Self::BuildBeeStable | Self::DevelopFarmCell { .. } => Some(&FREE),
+            Self::BuildBeeStable | Self::DevelopFarmCell { .. } | Self::WhiteBrazilianStable => {
+                Some(&FREE)
+            }
             Self::Plow { cost, .. }
             | Self::PlowOneOf { cost, .. }
             | Self::BuildStable { cost }
@@ -3802,6 +3806,7 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
         CardId::LinenWeaver => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::Vampire => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::InstituteFounder => (CardKind::Occupation, Inventory::new(), 0, 0),
+        CardId::WhiteBrazilian => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::SchlachterChurch => (
             CardKind::MinorImprovement,
             goods(&[(Wood, 1), (Clay, 1), (Stone, 1)]),
@@ -11395,6 +11400,9 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
             };
             d.abilities.push(exchange);
         }
+        CardId::WhiteBrazilian => {
+            d.prerequisite = Prerequisite::UnusedTopFarmRowWithAvailableStable
+        }
         CardId::Alm => {
             d.modifiers.push(Modifier::CardAnimalPen {
                 rule: CardAnimalPenRule::SingleSpecies {
@@ -12344,6 +12352,8 @@ pub struct FarmFacts {
     pub linen_weaver_original_holder: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub vampire_right_accumulation: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub white_brazilian_stable_available: bool,
     pub remodeling_possible: Option<bool>,
     pub built_stables: u32,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -12401,6 +12411,7 @@ impl Default for FarmFacts {
             owned_bielefeld_cards: None,
             linen_weaver_original_holder: false,
             vampire_right_accumulation: false,
+            white_brazilian_stable_available: false,
             remodeling_possible: None,
             built_stables: 0,
             has_bee_stable: false,
@@ -12618,6 +12629,12 @@ pub fn plan_play(
         ))
         .ok_or(CardError::QuantityOverflow)?;
     let required_return = match d.prerequisite {
+        Prerequisite::UnusedTopFarmRowWithAvailableStable => {
+            if !ctx.farm.white_brazilian_stable_available {
+                return Err(CardError::PrerequisiteNotMet);
+            }
+            None
+        }
         Prerequisite::RightNeighborUsedAccumulation => {
             if !ctx.farm.vampire_right_accumulation {
                 return Err(CardError::PrerequisiteNotMet);
@@ -15663,6 +15680,13 @@ pub fn on_play_with_facts(
             };
             facts.farm.vacant_family_rooms as usize
         ]);
+    }
+    if id == CardId::WhiteBrazilian {
+        return Ok(vec![Effect::ImmediateAction {
+            source: id,
+            action: GrantedAction::WhiteBrazilianStable,
+            optional: false,
+        }]);
     }
     if id == CardId::EarlyGrain {
         return Ok(vec![Effect::HarvestOwnerGrainFields { source: id }]);
