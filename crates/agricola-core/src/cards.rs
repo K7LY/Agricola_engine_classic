@@ -1663,6 +1663,9 @@ pub struct ScheduledReceipt {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum EndScoreRule {
+    Fixed {
+        points: u32,
+    },
     FieldsWithOneNeighbor,
     EmptyHomeRooms,
     OccupiedHouseAdjacentFields {
@@ -1873,6 +1876,9 @@ pub enum Modifier {
         required_spaces: &'static [&'static str],
     },
     SkipNextFullHarvest,
+    SkipFullHarvestRounds {
+        rounds: &'static [u8],
+    },
     SharedFieldConversion {
         rule: crate::shared_conversions::SharedFieldConversionRule,
     },
@@ -4310,6 +4316,7 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
         CardId::FrescoPainter | CardId::FoundingFather | CardId::NeedleworkTeacher => {
             (CardKind::Occupation, Inventory::new(), 0, 0)
         }
+        CardId::MilitaryLeader => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::SixthSenseAcademy => (CardKind::MinorImprovement, goods(&[(Food, 2)]), 1, 0),
         CardId::Archway => (CardKind::MinorImprovement, goods(&[(Clay, 2)]), 0, 4),
         CardId::RiverPort => (CardKind::MinorImprovement, goods(&[(Food, 1)]), 0, 1),
@@ -4744,6 +4751,7 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
             CardId::Brook => Prerequisite::OwnerFamilyOnFishing,
             CardId::Maypole => Prerequisite::RoundAtMost { maximum: 4 },
             CardId::Honeymoon | CardId::HolidayHouse => Prerequisite::RoundAtMost { maximum: 13 },
+            CardId::MilitaryLeader => Prerequisite::RoundAtMost { maximum: 12 },
             CardId::Ratcatcher => Prerequisite::RoundAtMost { maximum: 9 },
             CardId::GoldMedal | CardId::CarrotMuseum => Prerequisite::RoundAtMost { maximum: 7 },
             CardId::PrizeWinningSheep => Prerequisite::InventoryGood {
@@ -6536,6 +6544,15 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
         CardId::Lasso => d.modifiers.push(Modifier::PersonPlacementPair {
             required_spaces: &["sheep", "wild_boar", "cattle"],
         }),
+        CardId::MilitaryLeader => {
+            d.modifiers.extend([
+                Modifier::OwnerPeopleRestriction { rounds: &[13, 14] },
+                Modifier::SkipFullHarvestRounds { rounds: &[13, 14] },
+                Modifier::EndScore {
+                    rule: EndScoreRule::Fixed { points: 13 },
+                },
+            ]);
+        }
         CardId::HolidayHouse => d
             .modifiers
             .push(Modifier::OwnerPeopleRestriction { rounds: &[14] }),
@@ -12071,6 +12088,7 @@ fn end_score_points(
                 .contains(&(source, state.source.activation_event_id()))
     });
     let points = match rule {
+        EndScoreRule::Fixed { points } => *points,
         EndScoreRule::FishPondFood => {
             let food = state
                 .and_then(|s| match &s.holding {
@@ -12885,6 +12903,7 @@ pub fn evaluate_end_score(
                     .checked_add(end_score_points(id, rule, ctx, player)?)
                     .ok_or(CardError::QuantityOverflow),
                 Modifier::SkipNextFullHarvest
+                | Modifier::SkipFullHarvestRounds { .. }
                 | Modifier::SharedFieldConversion { .. }
                 | Modifier::EndScoreProvider { .. }
                 | Modifier::ReedSubstitution { .. }

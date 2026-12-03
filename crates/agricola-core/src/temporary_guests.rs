@@ -236,6 +236,13 @@ impl Game {
         .then_some(source)
     }
     pub(crate) fn guest_turn_deadline_open(&self, player: usize) -> bool {
+        if self.state.card_table.rule_cards(player).is_ok_and(|cards| cards.iter().any(|&card| {
+            cards::card(card).is_ok_and(|definition| definition.modifiers.iter().any(|modifier| {
+                matches!(modifier, cards::Modifier::OwnerPeopleRestriction { rounds } if rounds.contains(&self.state.round))
+            }))
+        })) {
+            return false;
+        }
         let ordinary_left = self.state.players[player]
             .people()
             .into_iter()

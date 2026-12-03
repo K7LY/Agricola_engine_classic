@@ -2352,11 +2352,13 @@ impl Game {
                 .copied()
                 .collect();
             for card in owned {
-                if !cards::card(card)
+                let modifiers = cards::card(card)
                     .map_err(|e| RuleError::InvalidDecision(e.to_string()))?
-                    .modifiers
-                    .contains(&cards::Modifier::SkipNextFullHarvest)
-                {
+                    .modifiers;
+                let scheduled_skip = modifiers.iter().any(|modifier| {
+                    matches!(modifier, cards::Modifier::SkipFullHarvestRounds { rounds } if rounds.contains(&self.state.round))
+                });
+                if !scheduled_skip && !modifiers.contains(&cards::Modifier::SkipNextFullHarvest) {
                     continue;
                 }
                 let activation = self
@@ -2365,18 +2367,15 @@ impl Game {
                     .activation(card)
                     .expect("owned source activation")
                     .event_id;
-                if self.source_uses(AbilityUseKey::Physical {
-                    activation_event_id: activation,
-                }) != 0
-                {
-                    continue;
-                }
-                self.record_source_use(
-                    AbilityUseKey::Physical {
+                if !scheduled_skip {
+                    let key = AbilityUseKey::Physical {
                         activation_event_id: activation,
-                    },
-                    None,
-                )?;
+                    };
+                    if self.source_uses(key) != 0 {
+                        continue;
+                    }
+                    self.record_source_use(key, None)?;
+                }
                 self.state
                     .round_context
                     .harvest_skips
@@ -9752,6 +9751,65 @@ mod tests {
             .0;
         game
     }
+    #[test]
+    fn military_leader_sits_out_the_last_two_rounds_and_harvests() {
+        let card = CardId::MilitaryLeader;
+        let mut game = work_end_fixture(12, 0);
+        game.state.card_table = crate::card_table::CardTable::new([
+            vec![card, CardId::HiredHelpers],
+            vec![],
+            vec![],
+            vec![],
+            vec![],
+        ])
+        .unwrap();
+        let stock = goods(&[(Good::Food, 1)]);
+        let prepare = |table: &crate::card_table::CardTable, card, round| {
+            table.prepare_play(
+                0,
+                card,
+                &stock,
+                cards::CostChoice::Resources,
+                (card == CardId::MilitaryLeader).then_some(0),
+                round,
+            )
+        };
+        assert!(prepare(&game.state.card_table, card, 13).is_err());
+        for source in [card, CardId::HiredHelpers] {
+            let plan = prepare(&game.state.card_table, source, 12).unwrap();
+            let activation = game.allocate_id().unwrap();
+            game.state.card_table.commit_play(plan, activation).unwrap();
+        }
+        game.state.players[0].inventory = stock;
+        game.state.players[0].workers.fill(None);
+        assert!(
+            game.person_availability(0, WorkerRef::Family { index: 0 })
+                .unwrap()
+                .is_available()
+        );
+        for round in [13, 14] {
+            game.state.round = round;
+            assert!(
+                matches!(game.person_availability(0, WorkerRef::Family { index: 0 }).unwrap(),
+                crate::worker_availability::WorkerAvailability::CardRestricted { source } if source.card == card)
+            );
+            assert!(!game.guest_turn_deadline_open(0));
+            game.plan_round_finish().unwrap();
+            let harvest = game.state.round_context.harvest_id.unwrap();
+            assert!(game.state.round_context.harvest_skips.iter().any(|fact| {
+                fact.player == 0 && fact.source_card == card && fact.harvest_event_id == harvest
+            }));
+            assert!(!game.state.lifecycle.iter().any(|step| matches!(
+                step.effect,
+                LifecycleEffect::HarvestCrop { player: 0, .. }
+                    | LifecycleEffect::AwaitFeed { player: 0 }
+                    | LifecycleEffect::AwaitBreeding { player: 0, .. }
+            )));
+        }
+        assert_eq!(game.calculate_outcome().scores[0].cards, 13);
+        assert_eq!(cards::card(card).unwrap().printed_points, 0);
+    }
+
     #[test]
     fn i_layabout_freezes_only_the_next_full_harvest_and_skips_own_operations() {
         let mut game = layabout_fixture(&[CardId::PipeSmoker, CardId::PicnicOnGrass]);
