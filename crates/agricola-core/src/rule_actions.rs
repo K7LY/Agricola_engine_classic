@@ -5273,6 +5273,14 @@ impl Game {
                     actual_card_payment: tax_window
                         .then(|| self.completed_card_payment(operation_event_id))
                         .flatten(),
+                    largest_action_space_goods: if card == CardId::RiverPort
+                        && context.target() == Some(Target::WorkPhase)
+                        && context.boundary == Boundary::Start
+                    {
+                        self.largest_action_space_goods()
+                    } else {
+                        vec![]
+                    },
                     first_paid_resource_claim: tax_window
                         .then(|| {
                             source.and_then(|source| {
@@ -7710,6 +7718,7 @@ impl Game {
                                             && frame.context.tax_collector_window(binding.owner()))
                                             .then(|| self.completed_card_payment(frame.context.operation.event_id))
                                             .flatten(),
+                                        largest_action_space_goods: vec![],
                                         first_paid_resource_claim: (binding.card() == CardId::TaxCollector
                                             && frame.context.tax_collector_window(binding.owner()))
                                             .then(|| self.first_paid_resource_claim(binding.source, frame.context.operation.event_id))
@@ -21454,6 +21463,64 @@ mod tests {
         assert_eq!(restored.state, before);
         assert!(restored.record().commands.is_empty());
     }
+    #[test]
+    fn river_port_purchases_a_type_tied_for_the_largest_individual_pile() {
+        let card = CardId::RiverPort;
+        let mut game = fixture(0, [vec![card], vec![], vec![], vec![], vec![]]);
+        activate(&mut game, 0, card);
+        game.state.players[0].inventory = goods(&[(Good::Food, 2)]);
+        for space in &mut game.state.spaces {
+            space.accumulation = match space.id.as_str() {
+                "forest" => goods(&[(Good::Wood, 5)]),
+                "clay_pit" => goods(&[(Good::Clay, 5)]),
+                "p5_wood_4" => goods(&[(Good::Wood, 4)]),
+                "p5_reed_stone_wood" => goods(&[(Good::Reed, 4), (Good::Stone, 4)]),
+                _ => Inventory::new(),
+            };
+        }
+        enter_work_phase_start(&mut game);
+        let offer = game
+            .timing_observation()
+            .unwrap()
+            .choices
+            .into_iter()
+            .find(|choice| choice.source_card == card)
+            .unwrap();
+        assert_eq!(
+            offer.effect,
+            TimingEffect::ChoosePayThenReceive {
+                cost: goods(&[(Good::Food, 1)]),
+                options: vec![goods(&[(Good::Wood, 1)]), goods(&[(Good::Clay, 1)])],
+            }
+        );
+        let buy = |good| Command::ChooseEffectOption {
+            player: 0,
+            key: offer.key,
+            option: EffectOption::PayThenReceive {
+                cost: goods(&[(Good::Food, 1)]),
+                goods: goods(&[(good, 1)]),
+            },
+        };
+        let spaces = game.state.spaces.clone();
+        assert!(
+            game.apply("river-port-non-maximal-pile", buy(Good::Stone))
+                .is_err()
+        );
+        apply(&mut game, buy(Good::Clay));
+        finish_selected(&mut game);
+        assert_eq!(
+            game.state.players[0].inventory,
+            goods(&[(Good::Food, 1), (Good::Clay, 1)])
+        );
+        assert_eq!(game.state.spaces, spaces);
+        assert!(game.timing_observation().is_none_or(|timing| {
+            timing
+                .choices
+                .iter()
+                .all(|choice| choice.source_card != card)
+        }));
+    }
+
     fn enter_work_phase_start(game: &mut Game) {
         game.enter_timing(TimingContext {
             school_replacement: None,

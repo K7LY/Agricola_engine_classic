@@ -518,6 +518,23 @@ impl crate::Game {
         Ok(())
     }
 
+    pub(crate) fn largest_action_space_goods(&self) -> Vec<Good> {
+        let piles = self
+            .state
+            .spaces
+            .iter()
+            .flat_map(|space| &space.accumulation);
+        let largest = piles.clone().map(|(_, &amount)| amount).max().unwrap_or(0);
+        if largest == 0 {
+            return vec![];
+        }
+        piles
+            .filter_map(|(&good, &amount)| (amount == largest).then_some(good))
+            .collect::<std::collections::BTreeSet<_>>()
+            .into_iter()
+            .collect()
+    }
+
     pub(crate) fn space_occupants(&self, space: &str) -> Vec<crate::WorkerPlacement> {
         self.state
             .players

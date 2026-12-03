@@ -1204,6 +1204,7 @@ pub enum AbilityEffect {
     CollectPaidMajorResource {
         additional: bool,
     },
+    BuyLargestActionSpaceGood,
     ReceiveOwnerAndOthers {
         owner_gains: Vec<Gain>,
         other_gains: Vec<Gain>,
@@ -4196,6 +4197,7 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
         CardId::Maid => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::SixthSenseAcademy => (CardKind::MinorImprovement, goods(&[(Food, 2)]), 1, 0),
         CardId::Archway => (CardKind::MinorImprovement, goods(&[(Clay, 2)]), 0, 4),
+        CardId::RiverPort => (CardKind::MinorImprovement, goods(&[(Food, 1)]), 0, 1),
         CardId::FoieGras | CardId::HoveringStone => {
             (CardKind::MinorImprovement, Inventory::new(), 0, 0)
         }
@@ -6803,6 +6805,14 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
                 other_player_food_fee: 0,
             },
         }),
+        CardId::RiverPort => {
+            let mut a = ability(Target::WorkPhase, Selector::Owner, vec![]);
+            a.trigger.boundary = Boundary::Start;
+            a.execution = Execution::Optional;
+            a.limit = Limit::OncePerRound;
+            a.effect = AbilityEffect::BuyLargestActionSpaceGood;
+            d.abilities.push(a);
+        }
         CardId::FoieGras => d.modifiers.push(Modifier::FoieGrasPairedActions),
         CardId::HoveringStone => {
             d.play_disposition = PlayDisposition::PassLeftAfterUse;
@@ -14653,6 +14663,7 @@ pub struct TriggerFacts<'a> {
     pub actual_card_payment: Option<&'a Inventory>,
     pub family_took_one_accumulated_building_resource: bool,
     pub first_paid_resource_claim: Option<Good>,
+    pub largest_action_space_goods: Vec<Good>,
     /// Actual Food retained on cards whose stock is part of personal supply.
     pub owner_card_supply_food: u32,
     pub bountiful_harvest: Option<crate::bountiful_harvest::BountifulHarvestFacts>,
@@ -16507,6 +16518,24 @@ pub fn trigger_effect(
             source: id,
             goods: resolve_gains(gains),
         },
+        AbilityEffect::BuyLargestActionSpaceGood => {
+            let cost = goods(&[(Good::Food, 1)]);
+            if ctx.card_facts.largest_action_space_goods.is_empty()
+                || affordable(ctx.owner_inventory, &cost).is_err()
+            {
+                return Ok(None);
+            }
+            Effect::ChoosePayThenReceive {
+                source: id,
+                cost,
+                options: ctx
+                    .card_facts
+                    .largest_action_space_goods
+                    .iter()
+                    .map(|&good| goods(&[(good, 1)]))
+                    .collect(),
+            }
+        }
         AbilityEffect::CollectPaidMajorResource { additional } => {
             if ctx.actor_is_owner
                 || ctx
