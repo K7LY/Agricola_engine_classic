@@ -1082,6 +1082,9 @@ pub enum StorehouseOperation {
     Seed,
     Replenish,
     Withdraw,
+    AccumulateWood,
+    AccumulateStone,
+    WithdrawForRenovation,
 }
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -3759,6 +3762,12 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
         CardId::StuckCart => (CardKind::MinorImprovement, goods(&[(Food, 2)]), 0, 0),
         CardId::JeannekePis => (CardKind::MinorImprovement, goods(&[(Stone, 1)]), 0, 1),
         CardId::LoversTryst => (CardKind::MinorImprovement, Inventory::new(), 0, 0),
+        CardId::SparrenCastle => (
+            CardKind::MinorImprovement,
+            goods(&[(Wood, 1), (Clay, 1), (Stone, 2)]),
+            0,
+            2,
+        ),
         CardId::LoveGarden => (CardKind::MinorImprovement, goods(&[(Food, 2)]), 0, 0),
         CardId::LionsMound => (CardKind::MinorImprovement, goods(&[(Clay, 5)]), 0, 1),
         CardId::CornMaze => (CardKind::MinorImprovement, goods(&[(Food, 2)]), 0, 0),
@@ -11297,6 +11306,28 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
         | CardId::Towhead
         | CardId::JeannekePis => {}
         CardId::LoversTryst => d.prerequisite = Prerequisite::Occupations { minimum: 2 },
+        CardId::SparrenCastle => {
+            d.prerequisite = Prerequisite::Occupations { minimum: 2 };
+            for operation in [
+                StorehouseOperation::AccumulateWood,
+                StorehouseOperation::AccumulateStone,
+            ] {
+                let mut deposit = ability(Target::ActionUse, Selector::AnyPlayer, vec![]);
+                deposit.effect = AbilityEffect::StorehouseStock { operation };
+                d.abilities.push(deposit);
+            }
+            for space in ["renovate_then_improvement", "renovate_then_fences"] {
+                let mut withdraw = ability(
+                    Target::WorkerPlace,
+                    Selector::OwnerActionSpace { space },
+                    vec![],
+                );
+                withdraw.effect = AbilityEffect::StorehouseStock {
+                    operation: StorehouseOperation::WithdrawForRenovation,
+                };
+                d.abilities.push(withdraw);
+            }
+        }
         CardId::JackOfAllTrades => {
             for (target, boundary) in [
                 (Target::Game, Boundary::During),

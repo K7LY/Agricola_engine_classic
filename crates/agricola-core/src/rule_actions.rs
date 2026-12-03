@@ -5966,9 +5966,31 @@ impl Game {
                             )
                     }
                     Effect::StorehouseStock { operation, .. } => {
-                        (*operation != cards::StorehouseOperation::Replenish
-                            || self.state.round_context.harvest_id == Some(operation_event_id))
-                            && !self.storehouse_options(owner, *operation).is_empty()
+                        let triggered = match operation {
+                            cards::StorehouseOperation::Replenish => {
+                                self.state.round_context.harvest_id == Some(operation_event_id)
+                            }
+                            cards::StorehouseOperation::AccumulateWood
+                            | cards::StorehouseOperation::AccumulateStone => {
+                                let good =
+                                    if *operation == cards::StorehouseOperation::AccumulateWood {
+                                        Good::Wood
+                                    } else {
+                                        Good::Stone
+                                    };
+                                context.action_space.as_ref().is_some_and(|id| {
+                                    self.state.spaces.iter().any(|space| {
+                                        space.id == *id
+                                            && space
+                                                .refill
+                                                .get(&good)
+                                                .is_some_and(|amount| *amount > 0)
+                                    })
+                                })
+                            }
+                            _ => true,
+                        };
+                        triggered && !self.storehouse_options(owner, *operation).is_empty()
                     }
                     Effect::DraisineRoute => {
                         !self.draisine_routes(owner, operation_event_id).is_empty()
@@ -28775,6 +28797,100 @@ mod tests {
                 _ => unreachable!("Carriage Trip placement"),
             }
         }
+    }
+
+    #[test]
+    fn bi_sparren_castle_accumulates_public_uses_and_funds_the_renovation_on_placement() {
+        use crate::card_animals::CardAnimalHolding;
+
+        let card = CardId::SparrenCastle;
+        let mut game = fixture(
+            0,
+            [
+                vec![card, CardId::Fieldsman, CardId::Mason],
+                vec![],
+                vec![],
+                vec![],
+                vec![],
+            ],
+        );
+        for rule in [CardId::Fieldsman, CardId::Mason, card] {
+            activate(&mut game, 0, rule);
+        }
+        let source = game.state.card_table.rule_source(0, card).unwrap();
+        game.state.round = 11;
+        for space in ["stone_1", "stone_2", "renovate_then_improvement"] {
+            if !game
+                .state
+                .spaces
+                .iter()
+                .any(|candidate| candidate.id == space)
+            {
+                game.state.spaces.push(round_space(space));
+            }
+        }
+        let place = |player, space: &str| Command::Place {
+            player,
+            worker: 0,
+            space: space.into(),
+        };
+        for (player, space, good) in [
+            (1, "forest", Good::Wood),
+            (2, "stone_1", Good::Stone),
+            (3, "stone_2", Good::Stone),
+        ] {
+            game.state
+                .spaces
+                .iter_mut()
+                .find(|candidate| candidate.id == space)
+                .unwrap()
+                .accumulation
+                .insert(good, 2);
+            game.state.current_player = Some(player);
+            apply(&mut game, place(player, space));
+            finish_retention_take(&mut game);
+        }
+        assert!(game.state.card_animal_states.iter().any(|state| {
+            state.source == source
+                && state.holding
+                    == (CardAnimalHolding::StoredGoods {
+                        goods: goods(&[(Good::Wood, 1), (Good::Stone, 2)]),
+                    })
+        }));
+
+        let actor = &mut game.state.players[0];
+        actor.inventory = goods(&[(Good::Reed, 1)]);
+        actor.farm = actor
+            .farm
+            .plan(farm::FarmPlan::Renovate {
+                route: farm::RenovationRoute::NextMaterial,
+            })
+            .unwrap()
+            .0;
+        game.state.current_player = Some(0);
+        let renovation = place(0, "renovate_then_improvement");
+        assert!(game.legal_actions().contains(&renovation));
+        apply(&mut game, renovation);
+        let take_stone = |game: &Game| {
+            game.legal_actions().into_iter().find(|command| matches!(
+                command,
+                Command::ChooseEffectOption { option: EffectOption::MoveStorehouseGoods { goods: stock }, .. }
+                    if stock == &goods(&[(Good::Stone, 2)])
+            ))
+        };
+        extra_card_play_until(&mut game, |game| take_stone(game).is_some());
+        let withdrawal = take_stone(&game).unwrap();
+        apply(&mut game, withdrawal);
+        finish_retention_take(&mut game);
+        assert_eq!(game.state.players[0].farm.material(), HouseMaterial::Stone);
+        assert!(game.state.players[0].inventory.is_empty());
+        assert!(game.state.card_animal_states.iter().any(|state| {
+            state.source == source
+                && state.holding
+                    == (CardAnimalHolding::StoredGoods {
+                        goods: goods(&[(Good::Wood, 1)]),
+                    })
+        }));
     }
 
     #[test]

@@ -272,20 +272,8 @@ impl Game {
             return true;
         }
         let actor = &self.state.players[player];
-        let progress = self.initial_action_progress(player, space);
-        let has_simple_plan = self
-            .simple_farm_plans(player)
-            .into_iter()
-            .filter(|plan| self.farm_plan_matches(player, space, plan))
-            .filter(|plan| progress.allows_farm(plan))
-            .any(|plan| {
-                self.farm_cost_choices(player, &actor.farm, plan, None)
-                    .iter()
-                    .any(|choice| {
-                        self.farm_choice_affordable(player, &actor.inventory, choice, None)
-                    })
-            });
-        has_simple_plan
+        self.has_payable_simple_farm_plan(player, space, &actor.inventory)
+            || self.sparren_castle_funds_renovation(player, space)
             || (matches!(space, "sow_and_bake" | "plow_and_sow")
                 && self.has_legal_sow_plan(player, &actor.inventory, None))
             || (space == "fences"
@@ -300,6 +288,26 @@ impl Game {
                 .next_visitor_food_projection(player, space)
                 .is_some_and(|projected| projected.has_farm_action(player, space))
     }
+    pub(crate) fn has_payable_simple_farm_plan(
+        &self,
+        player: usize,
+        space: &str,
+        stock: &Inventory,
+    ) -> bool {
+        let farm = &self.state.players[player].farm;
+        let progress = self.initial_action_progress(player, space);
+        self.simple_farm_plans(player)
+            .into_iter()
+            .filter(|plan| {
+                self.farm_plan_matches(player, space, plan) && progress.allows_farm(plan)
+            })
+            .any(|plan| {
+                self.farm_cost_choices(player, farm, plan, None)
+                    .iter()
+                    .any(|choice| self.farm_choice_affordable(player, stock, choice, None))
+            })
+    }
+
     fn thresher_unlocks_farm_action(&self, player: usize, space: &str) -> bool {
         if !matches!(space, "sow_and_bake" | "plow_and_sow")
             || self
