@@ -5035,7 +5035,7 @@ fn all_supported_handcards_activate_and_keep_scores_and_reservations() {
                 cards::ImprovementGroup::Oven | cards::ImprovementGroup::OvenOrCookingHearth => {
                     CardId::ClayOven
                 }
-                cards::ImprovementGroup::Well => CardId::Well,
+                cards::ImprovementGroup::Well | cards::ImprovementGroup::AnyWell => CardId::Well,
                 cards::ImprovementGroup::Pottery => CardId::Pottery,
                 cards::ImprovementGroup::Joinery => CardId::Joinery,
                 cards::ImprovementGroup::CookingHearth => CardId::CookingHearth4,

@@ -2,7 +2,7 @@
 //!
 //! This is deliberately not a complete Agricola engine. Unsupported action
 //! branches remain visible and reject execution. The trace exposes extension
-//! points. Ten majors and 778 handcards execute through explicit effects;
+//! points. Ten majors and 779 handcards execute through explicit effects;
 //! the remaining physical cards are dealt but reject unsupported play.
 
 use serde::{Deserialize, Serialize};
@@ -3383,6 +3383,7 @@ impl Game {
             Stage::ActionUseBody => {
                 self.validate_additional_space_owner_rule(&pending)?;
                 self.schedule_educational_materials(&pending)?;
+                self.repeat_well_on_visit(&pending)?;
                 if pending.space == action_spaces::BOBBIN_TABLE_SPACE {
                     pending.action_use.bobbin_table_lifecycle_index =
                         Some(self.state.lifecycle_trace.len());

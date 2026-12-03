@@ -4571,13 +4571,7 @@ impl Game {
                                 .activation_event_id,
                             cause_event_id: step.event.operation.event_id,
                             created_round: self.state.round,
-                            receipts: ((self.state.round + 1)..=(self.state.round + 3).min(14))
-                                .map(|round| cards::ScheduledReceipt {
-                                    round,
-                                    goods: goods(&[(Good::Food, 1)]),
-                                    resolution: cards::ReservationResolution::Receive,
-                                })
-                                .collect(),
+                            receipts: cards::backyard_well_receipts(self.state.round),
                             repeat: cards::ScheduleRepeat::OncePerSource,
                         })
                         .map_err(|error| RuleError::InvalidDecision(error.to_string()))?;

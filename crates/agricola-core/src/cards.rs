@@ -72,6 +72,7 @@ pub enum ImprovementGroup {
     Fireplace,
     Oven,
     Well,
+    AnyWell,
     Pottery,
     Joinery,
     CookingHearth,
@@ -97,6 +98,7 @@ impl ImprovementGroup {
                     | CardId::ErrantOven
             ),
             Self::Well => matches!(card, CardId::Well | CardId::BackyardWell),
+            Self::AnyWell => is_well_improvement(card),
             Self::Pottery => card == CardId::Pottery,
             Self::Joinery => card == CardId::Joinery,
             Self::OvenOrCookingHearth => {
@@ -3745,6 +3747,7 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
         ),
         CardId::Towhead => (CardKind::MinorImprovement, goods(&[(Food, 1)]), 0, 0),
         CardId::StuckCart => (CardKind::MinorImprovement, goods(&[(Food, 2)]), 0, 0),
+        CardId::JeannekePis => (CardKind::MinorImprovement, goods(&[(Stone, 1)]), 0, 1),
         CardId::LoveGarden => (CardKind::MinorImprovement, goods(&[(Food, 2)]), 0, 0),
         CardId::LionsMound => (CardKind::MinorImprovement, goods(&[(Clay, 5)]), 0, 1),
         CardId::CornMaze => (CardKind::MinorImprovement, goods(&[(Food, 2)]), 0, 0),
@@ -4969,6 +4972,9 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
             | CardId::MilkingShed
             | CardId::Rancher
             | CardId::BigBangTheorist => Prerequisite::None,
+            CardId::JeannekePis => Prerequisite::OwnedImprovement {
+                one_of: ImprovementGroup::AnyWell,
+            },
             CardId::VillageWell => Prerequisite::ReturnOwnedImprovement {
                 one_of: ImprovementGroup::Well,
             },
@@ -11258,7 +11264,8 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
         | CardId::Governor
         | CardId::Nicholas
         | CardId::Investor
-        | CardId::Towhead => {}
+        | CardId::Towhead
+        | CardId::JeannekePis => {}
         CardId::JackOfAllTrades => {
             for (target, boundary) in [
                 (Target::Game, Boundary::During),
@@ -16028,6 +16035,23 @@ pub fn on_play_with_facts(
             resolution: ReservationResolution::Receive,
         })
         .collect())
+}
+
+pub(crate) fn backyard_well_receipts(round: u8) -> Vec<ScheduledReceipt> {
+    ((round + 1)..=(round + 3).min(14))
+        .map(|round| ScheduledReceipt {
+            round,
+            goods: goods(&[(Good::Food, 1)]),
+            resolution: ReservationResolution::Receive,
+        })
+        .collect()
+}
+
+pub(crate) fn is_well_improvement(card: CardId) -> bool {
+    matches!(
+        card,
+        CardId::Well | CardId::VillageWell | CardId::BackyardWell | CardId::PulleyWell
+    )
 }
 
 fn alternating_crop_receipts(round: u8) -> Vec<ScheduledReceipt> {

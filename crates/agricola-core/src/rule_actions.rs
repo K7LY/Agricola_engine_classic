@@ -28302,6 +28302,66 @@ mod tests {
     }
 
     #[test]
+    fn fl_jeanneke_pis_repeats_each_owned_wells_receipts_through_a_private_visit() {
+        let card = CardId::JeannekePis;
+        let pulley = CardId::PulleyWell;
+        let mut game = fixture(0, [vec![card, pulley], vec![], vec![], vec![], vec![]]);
+        assert!(
+            game.card_choices_for_card_at(0, "starting_player", card)
+                .is_empty()
+        );
+        activate(&mut game, 0, CardId::Well);
+        activate(&mut game, 0, pulley);
+        game.state.players[0].workers.push(None);
+        let place = |player, worker, space: &str| Command::Place {
+            player,
+            worker,
+            space: space.into(),
+        };
+        apply(&mut game, place(0, 0, "starting_player"));
+        extra_card_play_select(&mut game, card);
+        finish_retention_take(&mut game);
+        assert!(!game.legal_actions().contains(&place(1, 0, "visit_well")));
+        assert!(
+            !game
+                .legal_actions()
+                .contains(&place(1, 0, "visit_pulley_well"))
+        );
+
+        for (worker, card, space) in [
+            (1, CardId::Well, "visit_well"),
+            (2, pulley, "visit_pulley_well"),
+        ] {
+            game.state.current_player = Some(0);
+            assert!(game.legal_actions().contains(&place(0, worker, space)));
+            apply(&mut game, place(0, worker, space));
+            finish_retention_take(&mut game);
+            assert_eq!(
+                game.state.players[0].workers[worker].as_deref(),
+                Some(space)
+            );
+            let activation = game.state.card_table.activation(card).unwrap().event_id;
+            let batches: BTreeSet<_> = game
+                .state
+                .card_table
+                .reservations()
+                .filter(|receipt| {
+                    receipt.owner == 0 && receipt.source == card && receipt.round == 2
+                })
+                .map(|receipt| {
+                    assert_eq!(receipt.source_activation_event_id, activation);
+                    assert_eq!(receipt.goods, goods(&[(Good::Food, 1)]));
+                    receipt.cause_event_id
+                })
+                .collect();
+            assert_eq!(batches.len(), 2);
+            assert!(batches.contains(&activation));
+        }
+        assert_eq!(game.state.card_table.due(2).unwrap().len(), 4);
+        assert_eq!(game.state.card_table.due(3).unwrap().len(), 2);
+    }
+
+    #[test]
     fn fl_stuck_cart_places_every_remaining_family_member_before_passing() {
         let card = CardId::StuckCart;
         let singers = CardId::FamilySingers;
