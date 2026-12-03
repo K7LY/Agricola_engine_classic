@@ -3394,6 +3394,9 @@ impl Game {
                             });
                         }
                         cards::Effect::ReserveConstructionMaterials { source, ref goods } => {
+                            if source == CardId::Workaholic && self.housed_animal_count(pending.player) != 0 {
+                                continue;
+                            }
                             let source = self.state.card_table.physical_rule_source(pending.player, source)
                                 .filter(|source| source.activation_event_id == source_activation_event_id)
                                 .ok_or_else(|| RuleError::InvalidDecision("stored materials lost their play".into()))?;

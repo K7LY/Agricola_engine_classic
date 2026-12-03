@@ -5836,6 +5836,26 @@ impl Game {
                 if source.card() == CardId::Pieceworker {
                     self.validate_pieceworker_receipt(player, &source, &step.event)?;
                 }
+                if source.card() == CardId::Workaholic {
+                    if receipt_from
+                        != (GoodsSource::CardStock {
+                            card: CardId::Workaholic,
+                            activation_event_id: source.activation_event_id(),
+                        })
+                        || self.workaholic_materials(player, source.source).as_ref() != Some(&goods)
+                    {
+                        return Err(RuleError::InvalidDecision(
+                            "Workaholic lost its housed animal milestone or stored stock".into(),
+                        ));
+                    }
+                    self.pay_card_materials(
+                        player,
+                        &cards::CardMaterialPayment {
+                            source: source.source,
+                            goods: goods.clone(),
+                        },
+                    )?;
+                }
                 if matches!(
                     source.card(),
                     CardId::AnimalBreeder | CardId::AnimalTrainer | CardId::AnimalBuyer

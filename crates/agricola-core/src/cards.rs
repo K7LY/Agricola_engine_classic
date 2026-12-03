@@ -1448,6 +1448,7 @@ pub enum AbilityEffect {
         top_first: &'static [Good],
     },
     ReceiveStrollerMaterial,
+    ClaimWorkaholicMaterials,
     TakeOrderedCardGoods {
         top_first: &'static [(Good, u32)],
         after_depleted: Option<(Good, u32)>,
@@ -5124,7 +5125,8 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
         | CardId::LandscapeGardener
         | CardId::MartialArtist
         | CardId::Stroller
-        | CardId::Harvester => (CardKind::Occupation, Inventory::new(), 0, 0),
+        | CardId::Harvester
+        | CardId::Workaholic => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::DoveHunter
         | CardId::HeadOfTheRevolution
         | CardId::ParquetSetter
@@ -6586,6 +6588,13 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
                 cost: Inventory::new(),
             },
         )),
+        CardId::Workaholic => {
+            let mut claim = ability(Target::Game, Selector::Owner, vec![]);
+            claim.trigger.boundary = Boundary::During;
+            claim.execution = Execution::Optional;
+            claim.effect = AbilityEffect::ClaimWorkaholicMaterials;
+            d.abilities.push(claim);
+        }
         CardId::WoodGatherers => {
             let mut reward = ability(Target::Round, Selector::Owner, vec![gain(Wood, 2)]);
             reward.trigger.boundary = Boundary::End;
@@ -17123,6 +17132,12 @@ pub fn on_play_with_facts(
                 .collect(),
         }]);
     }
+    if id == CardId::Workaholic {
+        return Ok(vec![Effect::ReserveConstructionMaterials {
+            source: id,
+            goods: goods(&[(Good::Wood, 5), (Good::Clay, 4), (Good::Stone, 3)]),
+        }]);
+    }
     if id == CardId::GoodsFraudster {
         return Ok(vec![Effect::ReserveConstructionMaterials {
             source: id,
@@ -18349,6 +18364,7 @@ pub struct TriggerFacts<'a> {
     pub only_round_building_material: Option<Good>,
     pub owner_construction_wood_paid: u32,
     pub stroller_material: Option<Good>,
+    pub workaholic_materials: Option<Inventory>,
     /// Actual Food retained on cards whose stock is part of personal supply.
     pub owner_card_supply_food: u32,
     pub bountiful_harvest: Option<crate::bountiful_harvest::BountifulHarvestFacts>,
@@ -20805,6 +20821,12 @@ pub fn trigger_effect(
                     goods: withdrawal,
                 }
             }
+        }
+        AbilityEffect::ClaimWorkaholicMaterials => {
+            let Some(goods) = ctx.card_facts.workaholic_materials.clone() else {
+                return Ok(None);
+            };
+            Effect::Receive { source: id, goods }
         }
         AbilityEffect::ReceiveStrollerMaterial => {
             let Some(good) = ctx.card_facts.stroller_material else {

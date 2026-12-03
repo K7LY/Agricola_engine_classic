@@ -4,6 +4,40 @@ use crate::occupation_sources::RuleSource;
 use crate::*;
 
 impl Game {
+    pub(crate) fn housed_animal_count(&self, player: usize) -> u32 {
+        self.state.players[player]
+            .housing
+            .iter()
+            .map(|placement| placement.count)
+            .fold(0, u32::saturating_add)
+    }
+
+    pub(crate) fn workaholic_materials(
+        &self,
+        player: usize,
+        source: RuleSource,
+    ) -> Option<Inventory> {
+        if source.card() != CardId::Workaholic
+            || source.user() != player
+            || !self.state.card_table.rule_source_live(source)
+        {
+            return None;
+        }
+        let material = match self.housed_animal_count(player) {
+            5 => Good::Wood,
+            7 => Good::Clay,
+            9 => Good::Stone,
+            _ => return None,
+        };
+        let amount = self.stored_materials(source)?.get(&material).copied()?;
+        let personal = self.state.players[player]
+            .inventory
+            .get(&material)
+            .copied()
+            .unwrap_or(0);
+        (amount > 0 && personal.checked_add(amount).is_some()).then(|| goods(&[(material, amount)]))
+    }
+
     fn fraudster_payment(&self, player: usize, cost: &Inventory) -> Option<CardMaterialPayment> {
         let source = self
             .state

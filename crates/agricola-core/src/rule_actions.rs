@@ -3371,6 +3371,11 @@ impl Game {
                                 action_receipts: self.action_receipt_facts(),
                                 converted_animal_claims: None,
                                 owner,
+                                workaholic_materials: if card == CardId::Workaholic {
+                                    self.workaholic_materials(owner, source)
+                                } else {
+                                    None
+                                },
                                 pawnable_improvements: if card == CardId::Pawnbroker {
                                     self.pawnable_improvements(owner)
                                 } else {
@@ -6230,6 +6235,8 @@ impl Game {
                     owner_occupation_play_ordinal: (card == CardId::ImmigrantsSon)
                         .then(|| self.occupation_play_ordinal(owner, context.operation.event_id))
                         .flatten(),
+                    workaholic_materials: source.filter(|_| card == CardId::Workaholic)
+                        .and_then(|source| self.workaholic_materials(owner, source)),
                     stroller_material: source.filter(|_| card == CardId::Stroller)
                         .and_then(|source| self.stroller_stock(owner, source.activation_event_id())
                             .get(self.source_uses(source.use_key()) as usize).copied()),
@@ -9315,6 +9322,7 @@ impl Game {
                                         only_round_building_material: None,
                                         owner_construction_wood_paid: 0,
                                         stroller_material: None,
+                                        workaholic_materials: None,
                                         owner_occupation_play_ordinal: (binding.card() == CardId::ImmigrantsSon)
                                             .then(|| self.occupation_play_ordinal(binding.owner(), frame.context.operation.event_id))
                                             .flatten(),
@@ -14035,7 +14043,8 @@ impl Game {
                     .is_ok_and(|definition| {
                         match &definition.abilities[usize::from(ability_index)].effect {
                             cards::AbilityEffect::BuyCardStock { .. }
-                            | cards::AbilityEffect::ReceiveStrollerMaterial => true,
+                            | cards::AbilityEffect::ReceiveStrollerMaterial
+                            | cards::AbilityEffect::ClaimWorkaholicMaterials => true,
                             cards::AbilityEffect::TakeOrderedCardGoods { top_first, .. } => {
                                 self.source_uses(binding.source.use_key()) as usize
                                     <= top_first.len()
@@ -30796,6 +30805,81 @@ mod tests {
                 .card_choices_for_card_at(0, "starting_player", broom)
                 .is_empty()
         );
+    }
+
+    #[test]
+    fn fr_workaholic_takes_funded_stock_only_for_exactly_housed_milestones() {
+        use crate::farm::{Animal, AnimalPen, AnimalPlacement, CellId, FarmPlan};
+
+        let card = CardId::Workaholic;
+        let mut game = fixture(0, [vec![card], vec![], vec![], vec![], vec![]]);
+        let mut occupied = game.clone();
+        occupied.state.players[0].inventory.insert(Good::Sheep, 1);
+        occupied.state.players[0].housing = vec![AnimalPlacement {
+            animal: Animal::Sheep,
+            count: 1,
+            pen: AnimalPen::House {},
+        }];
+        let play = |game: &mut Game| {
+            apply(
+                game,
+                Command::Place {
+                    player: 0,
+                    worker: 0,
+                    space: "occupation".into(),
+                },
+            );
+            extra_card_play_select(game, card);
+            finish_retention_take(game);
+            game.state.current_player = Some(0);
+        };
+        play(&mut occupied);
+        let not_funded = occupied.state.card_table.rule_source(0, card).unwrap();
+        assert!(occupied.stored_materials(not_funded).is_none());
+
+        play(&mut game);
+        let source = game.state.card_table.rule_source(0, card).unwrap();
+        let mut edges = BTreeSet::new();
+        for edge in (2..=4).flat_map(|x| CellId::new(x, 1).unwrap().edges()) {
+            if !edges.insert(edge) {
+                edges.remove(&edge);
+            }
+        }
+        let state = &mut game.state.players[0];
+        state.farm = state
+            .farm
+            .plan(FarmPlan::Fence {
+                edges: edges.into_iter().collect(),
+            })
+            .unwrap()
+            .0;
+        let anchor = state.farm.pastures()[0].anchor();
+        let house = |game: &mut Game, count| {
+            let state = &mut game.state.players[0];
+            state.inventory.insert(Good::Sheep, count);
+            state.housing = vec![AnimalPlacement {
+                animal: Animal::Sheep,
+                count,
+                pen: AnimalPen::Pasture { anchor },
+            }];
+        };
+        let wood = game.state.players[0].inventory[&Good::Wood];
+        house(&mut game, 6);
+        assert!(game.during_ability_choices().is_empty());
+        house(&mut game, 5);
+        let claim = game
+            .during_ability_choices()
+            .into_iter()
+            .find(|cmd| matches!(cmd, Command::ChooseEffect { player: 0, .. }))
+            .unwrap();
+        apply(&mut game, claim);
+        finish_retention_take(&mut game);
+        assert_eq!(game.state.players[0].inventory[&Good::Wood], wood + 5);
+        assert_eq!(
+            game.stored_materials(source),
+            Some(&goods(&[(Good::Clay, 4), (Good::Stone, 3)]))
+        );
+        assert!(game.during_ability_choices().is_empty());
     }
 
     #[test]
