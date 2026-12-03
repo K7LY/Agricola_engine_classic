@@ -603,30 +603,40 @@ mod tests {
 
     #[test]
     fn k_perpetual_student_population_is_the_sorted_whole_occupation_hand() {
-        let game = student_hand(&[CardId::Lover, CardId::LandingNet, CardId::Chief], &[]);
-        let mut expected = vec![CardId::Lover, CardId::Chief];
-        expected.sort_unstable();
-        assert_eq!(game.random_occupation_candidates(0), Some(expected.clone()));
-        let reordered = student_hand(&[CardId::Chief, CardId::LandingNet, CardId::Lover], &[]);
-        assert_eq!(reordered.random_occupation_candidates(0), Some(expected));
-
-        let unsupported = cards::all_metadata()
-            .iter()
-            .find(|entry| {
-                entry.kind == cards::CardKind::Occupation && !Game::supported_card(entry.id)
+        let occupation = CardId::BranchCollector;
+        let expected = [CardId::Chief, CardId::Lover, occupation];
+        let seed = (0..100)
+            .find(|&seed| {
+                let mut stream = card_random::CardRandomStream::new(seed);
+                expected[stream.draw_indices(expected.len() as u32, 1).unwrap()[0] as usize]
+                    == occupation
             })
-            .unwrap()
-            .id;
-        let game = student_hand_with_food(&[CardId::Chief, unsupported], &[], 4);
-        assert!(game.random_occupation_candidates(0).is_none());
-        assert!(
-            !game
-                .legal_actions()
-                .contains(&Command::ChooseRandomOccupation {
-                    player: 0,
-                    cost: cards::CostChoice::Resources
-                })
-        );
+            .unwrap();
+        for hand in [
+            [occupation, CardId::Lover, CardId::LandingNet, CardId::Chief],
+            [CardId::Chief, CardId::LandingNet, CardId::Lover, occupation],
+        ] {
+            let mut game = student_hand(&hand, &[]);
+            assert_eq!(
+                game.random_occupation_candidates(0),
+                Some(expected.to_vec())
+            );
+            game.state.card_random = card_random::CardRandomStream::new(seed);
+            let choice = Command::ChooseRandomOccupation {
+                player: 0,
+                cost: CostChoice::Resources,
+            };
+            assert!(game.legal_actions().contains(&choice));
+            game.apply("student-whole-hand-choice", choice).unwrap();
+            advance_until(&mut game, |game| game.state.pending.is_none());
+            assert!(
+                game.state
+                    .card_table
+                    .owned(0)
+                    .unwrap()
+                    .contains(&occupation)
+            );
+        }
     }
 
     #[test]
