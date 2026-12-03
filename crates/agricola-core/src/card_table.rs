@@ -17,6 +17,7 @@ use std::fmt;
 #[serde(rename_all = "snake_case")]
 pub enum ReservationStatus {
     Pending,
+    Redirected,
     Completed,
     Declined,
     Cancelled,
@@ -43,7 +44,27 @@ pub struct Reservation {
     pub resolution: ReservationResolution,
     pub status: ReservationStatus,
 }
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct FutureFood {
+    pub source_card: CardId,
+    pub source_schedule_ordinal: u32,
+    pub target_round: u8,
+}
 impl Reservation {
+    pub(crate) fn future_food(&self, player: usize, round: u8) -> Option<FutureFood> {
+        (self.owner == player
+            && self.round > round
+            && self.status == ReservationStatus::Pending
+            && self.resolution == ReservationResolution::Receive
+            && self.goods.get(&crate::Good::Food).is_some_and(|&n| n > 0))
+        .then_some(FutureFood {
+            source_card: self.source,
+            source_schedule_ordinal: self.source_schedule_ordinal,
+            target_round: self.round,
+        })
+    }
+
     pub(crate) fn reserves_family(&self) -> bool {
         self.source == CardId::LadyInWaiting
     }
@@ -916,6 +937,32 @@ impl CardTable {
         Ok(())
     }
 
+    pub(crate) fn take_future_food(
+        &mut self,
+        player: usize,
+        round: u8,
+        target: FutureFood,
+    ) -> Result<(), TableError> {
+        let receipt = self
+            .reservations
+            .values_mut()
+            .find(|r| r.future_food(player, round) == Some(target))
+            .ok_or(TableError::InvalidState(
+                "scheduled food is no longer available",
+            ))?;
+        let quantity = receipt
+            .goods
+            .get_mut(&crate::Good::Food)
+            .expect("eligible food");
+        *quantity -= 1;
+        if *quantity == 0 {
+            receipt.goods.remove(&crate::Good::Food);
+        }
+        if receipt.goods.is_empty() {
+            receipt.status = ReservationStatus::Redirected;
+        }
+        Ok(())
+    }
     pub fn reservations(&self) -> impl Iterator<Item = &Reservation> {
         self.reservations.values()
     }
@@ -1980,13 +2027,28 @@ impl CardTable {
                     "face-down occupation retains a pending reservation",
                 ));
             }
+            if reservation.status == ReservationStatus::Redirected
+                && (reservation.resolution != ReservationResolution::Receive
+                    || !self.play_history.iter().any(|play| {
+                        play.card == CardId::AngryDuck
+                            && play.owner == reservation.owner
+                            && play.round >= reservation.source_played_round
+                            && play.round < reservation.round
+                    }))
+            {
+                return Err(TableError::InvalidState(
+                    "redirected food requires an earlier Angry Duck play",
+                ));
+            }
             if reservation.cause_event_id == 0
                 || reservation.source_activation_event_id == 0
                 || reservation.source_schedule_ordinal == 0
                 || match &reservation.resolution {
-                    ReservationResolution::Receive | ReservationResolution::Auction => {
+                    ReservationResolution::Receive => {
                         reservation.goods.is_empty()
+                            != (reservation.status == ReservationStatus::Redirected)
                     }
+                    ReservationResolution::Auction => reservation.goods.is_empty(),
                     ReservationResolution::MatureWine => !crate::wine_closet::wine_payload_valid(
                         reservation.source,
                         &reservation.goods,

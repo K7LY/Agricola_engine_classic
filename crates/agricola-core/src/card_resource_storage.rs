@@ -166,7 +166,7 @@ impl Game {
             };
             if matches!(
                 source.card,
-                CardId::FishPond | CardId::Hoarder | CardId::StorehouseMinder
+                CardId::AngryDuck | CardId::FishPond | CardId::Hoarder | CardId::StorehouseMinder
             ) && self.state.card_table.rule_source_live(state.source)
             {
                 stored.insert(

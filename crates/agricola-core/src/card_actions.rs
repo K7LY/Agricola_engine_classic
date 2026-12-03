@@ -657,6 +657,32 @@ impl Game {
         Ok(())
     }
 
+    fn queue_future_food_choice(
+        &mut self,
+        player: usize,
+        activation: u64,
+        parent: u64,
+        cause: Option<ActionUseCause>,
+    ) {
+        let mut options: Vec<_> = self
+            .state
+            .card_table
+            .reservations()
+            .filter_map(|r| r.future_food(player, self.state.round))
+            .map(|target| ImmediateCardOption::StoreFutureFood { target })
+            .collect();
+        if !options.is_empty() {
+            options.push(ImmediateCardOption::KeepFutureFood);
+            self.queue_immediate_card_choice(
+                player,
+                CardId::AngryDuck,
+                activation,
+                options,
+                parent,
+                cause,
+            );
+        }
+    }
     pub(crate) fn queue_immediate_card_choice(
         &mut self,
         player: usize,
@@ -677,6 +703,8 @@ impl Game {
             .into_iter()
             .filter(|option| match option {
                 ImmediateCardOption::ParlorRoom { .. }
+                | ImmediateCardOption::StoreFutureFood { .. }
+                | ImmediateCardOption::KeepFutureFood
                 | ImmediateCardOption::SpittoonNeighbor { .. }
                 | ImmediateCardOption::MarkNeighborCell { .. }
                 | ImmediateCardOption::FishPondSite { .. }
@@ -852,6 +880,57 @@ impl Game {
         let parent_event_id = marker.event.operation.parent_event_id;
         self.state.lifecycle_trace.push(marker.event);
         match option {
+            ImmediateCardOption::KeepFutureFood => {}
+            ImmediateCardOption::StoreFutureFood { target } => {
+                let source = self
+                    .state
+                    .card_table
+                    .rule_source(player, CardId::AngryDuck)
+                    .filter(|s| {
+                        source_card == CardId::AngryDuck
+                            && s.activation_event_id() == activation_event_id
+                    })
+                    .ok_or_else(|| {
+                        RuleError::InvalidDecision(
+                            "future food requires the current Angry Duck play".into(),
+                        )
+                    })?;
+                self.state
+                    .card_table
+                    .take_future_food(player, self.state.round, target)
+                    .map_err(card_error)?;
+                if let Some(state) = self
+                    .state
+                    .card_animal_states
+                    .iter_mut()
+                    .find(|s| s.source == source)
+                {
+                    let card_animals::CardAnimalHolding::StoredGoods { goods: stock } =
+                        &mut state.holding
+                    else {
+                        return Err(RuleError::InvalidDecision(
+                            "invalid Angry Duck stock".into(),
+                        ));
+                    };
+                    let n = stock.entry(Good::Food).or_default();
+                    *n = n
+                        .checked_add(1)
+                        .ok_or_else(|| RuleError::InvalidDecision("stored food overflow".into()))?;
+                } else {
+                    self.state.card_animal_states.push(CardAnimalState {
+                        source,
+                        holding: card_animals::CardAnimalHolding::StoredGoods {
+                            goods: goods(&[(Good::Food, 1)]),
+                        },
+                    });
+                }
+                self.queue_future_food_choice(
+                    player,
+                    activation_event_id,
+                    parent_event_id.expect("card play parent"),
+                    action_cause,
+                );
+            }
             ImmediateCardOption::PlaceMail { good, space } => {
                 let source = self
                     .state
@@ -3226,6 +3305,7 @@ impl Game {
                                 self.queue_immediate_card_choice(pending.player, CardId::Parlor, source_activation_event_id, options, pending.action_event_id, pending.action_cause());
                             }
                         }
+                        cards::Effect::StoreFutureFood => self.queue_future_food_choice(pending.player, source_activation_event_id, pending.action_event_id, pending.action_cause()),
                         cards::Effect::ChooseSpittoonNeighbor => {
                             let options = crate::spittoon::neighbors(pending.player).map(|player| ImmediateCardOption::SpittoonNeighbor {player}).to_vec();
                             self.queue_immediate_card_choice(pending.player, CardId::Spittoon, source_activation_event_id, options, pending.action_event_id, pending.action_cause());

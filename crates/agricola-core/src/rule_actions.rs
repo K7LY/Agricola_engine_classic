@@ -27738,6 +27738,119 @@ mod tests {
     }
 
     #[test]
+    fn pi_angry_duck_moves_only_selected_future_food_and_leaves_the_remainder_due() {
+        let duck = CardId::AngryDuck;
+        let hay = CardId::Haystack;
+        let mut game = fixture(0, [vec![hay, duck], vec![], vec![], vec![], vec![]]);
+        game.state.players[0].inventory.insert(Good::Sheep, 6);
+        let conditions = game.card_play_conditions(0, None);
+        let prepared = game
+            .state
+            .card_table
+            .prepare_play_with_conditions(
+                0,
+                hay,
+                &game.state.players[0].inventory,
+                CostChoice::Resources,
+                conditions,
+                1,
+            )
+            .unwrap();
+        let activation = game.allocate_id().unwrap();
+        game.state
+            .card_table
+            .commit_play_with_farm(
+                prepared,
+                activation,
+                conditions.farm,
+                cards::CardPlayTiming::Ordinary,
+            )
+            .unwrap();
+        game.state.players[0].inventory.clear();
+        activate(&mut game, 1, CardId::Well);
+        apply(
+            &mut game,
+            Command::Place {
+                player: 0,
+                worker: 0,
+                space: "starting_player".into(),
+            },
+        );
+        extra_card_play_select(&mut game, duck);
+        extra_card_play_until(&mut game, |g| {
+            g.immediate_card_choice_observation().is_some()
+        });
+        let transfer = |source_card, target_round| Command::ChooseImmediateCardEffect {
+            player: 0,
+            source_card: duck,
+            option: ImmediateCardOption::StoreFutureFood {
+                target: card_table::FutureFood {
+                    source_card,
+                    source_schedule_ordinal: 1,
+                    target_round,
+                },
+            },
+        };
+        assert!(!game.legal_actions().contains(&transfer(CardId::Well, 2)));
+        assert!(!game.legal_actions().contains(&transfer(hay, 1)));
+        for (round, points) in [
+            (2, 1),
+            (3, 2),
+            (3, 3),
+            (3, 3),
+            (4, 4),
+            (4, 4),
+            (4, 4),
+            (5, 5),
+        ] {
+            apply(&mut game, transfer(hay, round));
+            assert_eq!(game.calculate_outcome().scores[0].cards, points);
+        }
+        assert!(!game.legal_actions().contains(&transfer(hay, 3)));
+        apply(
+            &mut game,
+            Command::ChooseImmediateCardEffect {
+                player: 0,
+                source_card: duck,
+                option: ImmediateCardOption::KeepFutureFood,
+            },
+        );
+        finish_retention_take(&mut game);
+        let mut game: Game = serde_json::from_slice(&serde_json::to_vec(&game).unwrap()).unwrap();
+        assert_eq!(
+            game.stored_card_goods_observations()
+                .into_iter()
+                .find(|s| s.source.card == duck)
+                .unwrap()
+                .goods,
+            goods(&[(Good::Food, 8)])
+        );
+        assert_eq!(game.state.players[0].inventory.get(&Good::Food), None);
+        assert!(
+            !game
+                .state
+                .card_table
+                .due(3)
+                .unwrap()
+                .iter()
+                .any(|r| r.owner == 0)
+        );
+        let due = game.state.card_table.due(2).unwrap();
+        assert!(
+            due.iter()
+                .any(|r| r.owner == 0 && r.goods == goods(&[(Good::Food, 2)]))
+        );
+        assert!(
+            due.iter()
+                .any(|r| r.owner == 1 && r.goods == goods(&[(Good::Food, 1)]))
+        );
+        enter_round_start(&mut game, 2);
+        let key = extra_card_play_offer(&mut game, hay);
+        apply(&mut game, Command::ChooseEffect { player: 0, key });
+        finish_selected(&mut game);
+        assert_eq!(game.state.players[0].inventory[&Good::Food], 2);
+    }
+    #[test]
     fn pi_professor_replaces_only_occupations_and_charges_the_extra_occupations_cost() {
         let card = CardId::Professor;
         let minor = CardId::FishingRod;

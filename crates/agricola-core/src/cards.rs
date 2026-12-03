@@ -1865,6 +1865,9 @@ pub enum EndScoreRule {
     },
     FishPondFood,
     StoredFoodFamilyBonus,
+    StoredFoodThresholds {
+        thresholds: &'static [u32],
+    },
     StoredAnimalThresholds {
         animal: Animal,
         thresholds: [u32; 3],
@@ -3743,7 +3746,9 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
             0,
         ),
         CardId::Retirement => (CardKind::MinorImprovement, Inventory::new(), 1, 1),
-        CardId::LandscapeDesign => (CardKind::MinorImprovement, Inventory::new(), 0, 0),
+        CardId::AngryDuck | CardId::LandscapeDesign => {
+            (CardKind::MinorImprovement, Inventory::new(), 0, 0)
+        }
         CardId::Professor
         | CardId::PestExterminator
         | CardId::MarriageCounselor
@@ -7701,6 +7706,11 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
         }
         CardId::LandscapeDesign => d.modifiers.push(Modifier::EndScore {
             rule: EndScoreRule::IsolatedFields,
+        }),
+        CardId::AngryDuck => d.modifiers.push(Modifier::EndScore {
+            rule: EndScoreRule::StoredFoodThresholds {
+                thresholds: &[1, 2, 3, 5, 8],
+            },
         }),
         CardId::Professor => {}
         CardId::Retirement => {
@@ -13580,6 +13590,20 @@ fn end_score_points(
                 }
             }
         }
+        EndScoreRule::StoredFoodThresholds { thresholds } => {
+            let count = state
+                .and_then(|s| match &s.holding {
+                    crate::card_animals::CardAnimalHolding::StoredGoods { goods } => {
+                        goods.get(&Good::Food).copied()
+                    }
+                    _ => None,
+                })
+                .unwrap_or(0);
+            thresholds
+                .iter()
+                .filter(|&&minimum| count >= minimum)
+                .count() as u32
+        }
         EndScoreRule::StoredFoodFamilyBonus => {
             let count = state
                 .and_then(|state| match &state.holding {
@@ -14345,6 +14369,7 @@ pub enum Effect {
     RowToFishing,
     CollectDisasterDues,
     ChooseSpittoonNeighbor,
+    StoreFutureFood,
     ChooseUnusedCellByLeftNeighbor {
         source: CardId,
     },
@@ -15045,6 +15070,9 @@ pub fn on_play_with_facts(
     }
     card(id)?;
     check_round(round)?;
+    if id == CardId::AngryDuck {
+        return Ok(vec![Effect::StoreFutureFood]);
+    }
     if id == CardId::VegetableGarden {
         return Ok(vec![Effect::PlantCardCrop {
             source: id,
