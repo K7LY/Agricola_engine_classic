@@ -1105,6 +1105,11 @@ pub(crate) enum LifecycleEffect {
         source: AbilityReceiptSource,
         trade: cards::FoodPointTrade,
     },
+    AidFoodlessPlayer {
+        source: AbilityReceiptSource,
+        recipient: usize,
+        reward: Good,
+    },
     ExchangeNurseryReed {
         source: AbilityReceiptSource,
         payment: ReedNurseryPayment,
@@ -3625,6 +3630,33 @@ impl Game {
             }
             LifecycleEffect::ExchangeNurseryReed { source, payment } => {
                 step.event.result = Some(self.exchange_nursery_reed(source, payment)?);
+            }
+            LifecycleEffect::AidFoodlessPlayer {
+                source,
+                recipient,
+                reward,
+            } => {
+                let player = source.source.user();
+                if !self.foodless_aid_offer_active(&source, recipient, reward) {
+                    return Err(RuleError::InvalidDecision(
+                        "food aid lost its active offer".into(),
+                    ));
+                }
+                let food = goods(&[(Good::Food, 1)]);
+                farm_actions::pay_inventory(&mut self.state.players[player].inventory, &food)?;
+                self.state.players[recipient]
+                    .inventory
+                    .insert(Good::Food, 1);
+                self.queue_rule_card_receipts(
+                    source.source,
+                    step.event.operation.event_id,
+                    vec![(player, goods(&[(reward, 1)]))],
+                    step.event.action_cause,
+                )?;
+                step.event.result = Some(LifecycleResult::PlayerTransfer {
+                    recipient,
+                    goods: food,
+                });
             }
             LifecycleEffect::PayPlayerFoodForPoints { source, trade } => {
                 if step.event.actor != Some(trade.payer)

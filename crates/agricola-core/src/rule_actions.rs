@@ -29,6 +29,10 @@ fn same_crop_bonus_target(a: CropStackRef, b: CropStackRef) -> bool {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum EffectOption {
+    AidFoodlessPlayer {
+        recipient: usize,
+        reward: Good,
+    },
     VillageSchoolDiscount {
         position: usize,
         resource: Good,
@@ -143,6 +147,10 @@ pub enum EffectOption {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum TimingEffect {
+    AidFoodlessPlayer {
+        recipients: Vec<usize>,
+        rewards: [Good; 5],
+    },
     BuyMail {
         lot: MailLot,
     },
@@ -1177,6 +1185,10 @@ impl HandBinding {
 }
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum TimingChildEffect {
+    AidFoodlessPlayer {
+        recipient: usize,
+        reward: Good,
+    },
     BuyMail {
         lot: MailLot,
     },
@@ -3282,6 +3294,21 @@ impl Game {
                         && matches!(step.effect, LifecycleEffect::AwaitHousing { player: owner, .. } if owner == player)
                 })
         })
+    }
+
+    pub(crate) fn foodless_aid_offer_active(
+        &self,
+        source: &AbilityReceiptSource,
+        recipient: usize,
+        reward: Good,
+    ) -> bool {
+        let player = source.source.user();
+        self.ability_payment_active(player, source)
+            && self.state.timing_frames.last().is_some_and(|frame| {
+                matches!(self.timing_effect(frame, source.key),
+                Ok(Some(Effect::AidFoodlessPlayer { recipients, rewards, .. }))
+                    if recipients.contains(&recipient) && rewards.contains(&reward))
+            })
     }
 
     pub(crate) fn active_player_food_for_points(
@@ -6901,6 +6928,14 @@ impl Game {
                     Effect::AwardPoints { bonus_points, .. } => {
                         TimingEffect::AwardPoints { bonus_points }
                     }
+                    Effect::AidFoodlessPlayer {
+                        recipients,
+                        rewards,
+                        ..
+                    } => TimingEffect::AidFoodlessPlayer {
+                        recipients,
+                        rewards,
+                    },
                     Effect::ReceiveAndAwardPoints {
                         goods,
                         bonus_points,
@@ -9778,6 +9813,23 @@ impl Game {
             ),
             (Effect::PlaceRoomMarker { .. }, _) => return Err(invalid("select an eligible room")),
             (
+                Effect::AidFoodlessPlayer {
+                    recipients,
+                    rewards,
+                    ..
+                },
+                Some(EffectOption::AidFoodlessPlayer { recipient, reward }),
+            ) if recipients.contains(recipient) && rewards.contains(reward) => (
+                vec![],
+                None,
+                None,
+                Some(TimingChildEffect::AidFoodlessPlayer {
+                    recipient: *recipient,
+                    reward: *reward,
+                }),
+                None,
+            ),
+            (
                 Effect::ReceiveAndAwardPoints {
                     goods,
                     bonus_points,
@@ -10372,6 +10424,7 @@ impl Game {
                     TimingChildEffect::PlaceRoomMarker { .. } => "room-marker-place",
                     TimingChildEffect::AwardPoints { .. } => "bonus-points",
                     TimingChildEffect::PayPlayerFoodForPoints { .. } => "goods-transfer",
+                    TimingChildEffect::AidFoodlessPlayer { .. } => "goods-transfer",
                     TimingChildEffect::ExchangeNurseryReed { .. } => "reed-nursery-exchange",
                     TimingChildEffect::DepositPineForest
                     | TimingChildEffect::DepositSupplyToCardStock { .. }
@@ -10516,6 +10569,17 @@ impl Game {
                             trigger_event_id: trigger.event_id,
                         },
                         payment: *payment,
+                    }
+                }
+                TimingChildEffect::AidFoodlessPlayer { recipient, reward } => {
+                    LifecycleEffect::AidFoodlessPlayer {
+                        source: AbilityReceiptSource {
+                            key,
+                            source: binding.source,
+                            trigger_event_id: trigger.event_id,
+                        },
+                        recipient: *recipient,
+                        reward: *reward,
                     }
                 }
                 TimingChildEffect::PayPlayerFoodForPoints { trade } => {
@@ -11006,6 +11070,16 @@ impl Game {
                             bonus_points: payment
                                 .points()
                                 .expect("selected reed exchange has a scoring threshold"),
+                        }
+                    }
+                    TimingChildEffect::AidFoodlessPlayer { .. } => {
+                        LifecycleSubject::AbilityPayment {
+                            source: AbilityReceiptSource {
+                                key,
+                                source: binding.source,
+                                trigger_event_id: trigger.event_id,
+                            },
+                            goods: goods(&[(Good::Food, 1)]),
                         }
                     }
                     TimingChildEffect::PayPlayerFoodForPoints { trade } => {
@@ -11586,6 +11660,18 @@ impl Game {
                         key: choice.key,
                         option: EffectOption::PlaceRoomMarker { room },
                     }));
+                }
+                TimingEffect::AidFoodlessPlayer {
+                    recipients,
+                    rewards,
+                } => {
+                    for &recipient in recipients {
+                        actions.extend(rewards.iter().map(|&reward| Command::ChooseEffectOption {
+                            player: timing.player,
+                            key: choice.key,
+                            option: EffectOption::AidFoodlessPlayer { recipient, reward },
+                        }));
+                    }
                 }
                 TimingEffect::ExchangeNurseryReed { options } => {
                     actions.extend(options.iter().map(|&payment| Command::ChooseEffectOption {
@@ -30967,6 +31053,58 @@ mod record_regression_tests {
         assert!(game.has_unplaced_worker(0));
         assert_eq!(game.state.current_player, Some(4));
         assert_eq!(game.early_work_turn_player(), None);
+    }
+
+    #[test]
+    fn nl_salvation_army_officer_transfers_real_food_and_houses_the_selected_sheep() {
+        let card = CardId::SalvationArmyOfficer;
+        let mut game = fixture(0, [vec![card], vec![], vec![], vec![], vec![]]);
+        activate(&mut game, 0, card);
+        game.state.phase = Phase::RoundStart;
+        game.state.round = 2;
+        game.state.players[0].inventory = goods(&[(Good::Food, 2)]);
+        for recipient in [1, 2] {
+            game.state.players[recipient].inventory.remove(&Good::Food);
+        }
+        let round = game.operation("round", None).unwrap();
+        game.enter_timing(TimingContext::round_start(round, 2))
+            .unwrap();
+        let timing = game.timing_observation().unwrap();
+        assert_eq!(timing.choices[0].source_card, card);
+        assert_eq!(
+            timing.choices[0].effect,
+            TimingEffect::AidFoodlessPlayer {
+                recipients: vec![1, 2],
+                rewards: [Good::Grain, Good::Wood, Good::Clay, Good::Reed, Good::Sheep],
+            }
+        );
+        let command = Command::ChooseEffectOption {
+            player: 0,
+            key: timing.choices[0].key,
+            option: EffectOption::AidFoodlessPlayer {
+                recipient: 1,
+                reward: Good::Sheep,
+            },
+        };
+        let mut changed = game.clone();
+        changed.state.players[1].inventory.insert(Good::Food, 1);
+        assert!(changed.apply("food-not-needed", command.clone()).is_err());
+        apply(&mut game, command);
+        until(&mut game, |game| game.housing_observation().is_some());
+        let housing = game.housing_observation().unwrap();
+        assert_eq!(housing.owned, goods(&[(Good::Sheep, 1)]));
+        assert_eq!(game.state.players[0].inventory[&Good::Food], 1);
+        assert_eq!(game.state.players[1].inventory[&Good::Food], 1);
+        assert!(!game.state.players[2].inventory.contains_key(&Good::Food));
+        apply(
+            &mut game,
+            Command::ChooseHousing {
+                player: 0,
+                plan: housing.recommended,
+            },
+        );
+        until(&mut game, |game| game.state.timing_frames.is_empty());
+        assert_eq!(game.state.players[0].inventory[&Good::Sheep], 1);
     }
 
     #[test]

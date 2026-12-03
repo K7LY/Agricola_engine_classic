@@ -1053,6 +1053,9 @@ pub struct FoodPointTrade {
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum AbilityEffect {
     KnightHarvest,
+    AidFoodlessPlayer {
+        rewards: [Good; 5],
+    },
     ScheduleWine,
     BuyMail,
     VillageSchoolDiscount,
@@ -3678,6 +3681,7 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
         CardId::MinkBreeder => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::LeftWinger => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::Maidservant => (CardKind::Occupation, Inventory::new(), 0, 0),
+        CardId::SalvationArmyOfficer => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::Companion => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::KitchenMaid => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::Plumber => (CardKind::Occupation, Inventory::new(), 0, 0),
@@ -5661,6 +5665,15 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
             },
             vec![gain(Wood, 1)],
         )),
+        CardId::SalvationArmyOfficer => {
+            let mut aid = ability(Target::Round, Selector::Owner, vec![]);
+            aid.trigger.boundary = Boundary::Start;
+            aid.execution = Execution::Optional;
+            aid.effect = AbilityEffect::AidFoodlessPlayer {
+                rewards: [Grain, Wood, Clay, Reed, Sheep],
+            };
+            d.abilities.push(aid);
+        }
         CardId::Maidservant => d.abilities.push(ability(
             Target::ActionUse,
             Selector::OwnerActionSpaceOrRoundCard {
@@ -12795,6 +12808,11 @@ pub enum Effect {
         goods: Inventory,
         bonus_points: u32,
     },
+    AidFoodlessPlayer {
+        source: CardId,
+        recipients: Vec<usize>,
+        rewards: [Good; 5],
+    },
     PayPlayerFoodForPoints {
         source: CardId,
         trade: FoodPointTrade,
@@ -16558,6 +16576,30 @@ pub fn trigger_effect(
                 source: id,
                 cost,
                 goods: goods(&[(good, 1)]),
+            }
+        }
+        AbilityEffect::AidFoodlessPlayer { rewards } => {
+            if ctx.owner_inventory.get(&Good::Food).copied().unwrap_or(0) == 0 {
+                return Ok(None);
+            }
+            let recipients = ctx
+                .card_facts
+                .players
+                .iter()
+                .enumerate()
+                .filter_map(|(player, facts)| {
+                    (player != ctx.card_facts.owner
+                        && facts.inventory.get(&Good::Food).copied().unwrap_or(0) == 0)
+                        .then_some(player)
+                })
+                .collect::<Vec<_>>();
+            if recipients.is_empty() {
+                return Ok(None);
+            }
+            Effect::AidFoodlessPlayer {
+                source: id,
+                recipients,
+                rewards,
             }
         }
         AbilityEffect::KnightHarvest => {
