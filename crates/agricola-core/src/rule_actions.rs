@@ -3570,6 +3570,7 @@ impl Game {
             .iter()
             .enumerate()
             .map(|(index, player)| cards::PlayerBoundaryFacts {
+                family_members: player.family_count() as u32,
                 occupations: include_occupations.then(|| {
                     self.state
                         .card_table

@@ -349,10 +349,8 @@ impl Game {
                 FarmPlan::Plow { source: crate::PlowSource::Ordinary, cells },
             ) => cells.len() == slots.len(),
             (
-                cards::GrantedAction::CopyExtension {
-                    maximum_rooms,
-                    material,
-                },
+                cards::GrantedAction::CopyExtension { maximum_rooms, material }
+                | cards::GrantedAction::BuildRoomsAtOrdinaryCost { maximum_rooms, material },
                 FarmPlan::Build { rooms, stables },
             ) => {
                 !rooms.is_empty()
@@ -569,8 +567,9 @@ impl Game {
             .into_iter()
             .filter(|plan| actor.farm.plan(plan.clone()).is_ok())
             .collect(),
-            cards::GrantedAction::CopyExtension { .. } => self
-                .copy_extension_farm_choices_for_stock(player, action, stock)
+            cards::GrantedAction::CopyExtension { .. }
+            | cards::GrantedAction::BuildRoomsAtOrdinaryCost { .. } => self
+                .room_group_choices_for_stock(player, action, stock)
                 .into_iter()
                 .map(|choice| match choice.plan {
                     FarmPlan::Build { rooms, .. } => rooms,
@@ -704,13 +703,13 @@ impl Game {
         ])
     }
 
-    fn copy_extension_farm_choices_for_stock(
+    fn room_group_choices_for_stock(
         &self,
         player: usize,
         action: &cards::GrantedAction,
         stock: &Inventory,
     ) -> Vec<FarmChoice> {
-        let cards::GrantedAction::CopyExtension { maximum_rooms, .. } = action.base_action() else {
+        let Some((maximum_rooms, _)) = action.room_group_limit() else {
             return Vec::new();
         };
         let farm = &self.state.players[player].farm;
@@ -719,7 +718,7 @@ impl Game {
             .iter()
             .map(|&choice| {
                 self.room_build_cost(player, farm, choice, Some(action))
-                    .expect("generated copy cost")
+                    .expect("generated group room cost")
             })
             .collect::<Vec<_>>();
         let room_reed = choices
@@ -731,7 +730,7 @@ impl Game {
             .iter()
             .map(|choice| choice.franki_resource().is_some())
             .collect();
-        self.build_plans_with_payment_modifiers(player, farm, stock, &costs, &[vec![Inventory::new()]], crate::farm::BuildPlanOptions { franki_room_costs: Some(&franki_room_costs), wood_carver: self.wood_carver_available(player).is_some(), stable_stone_payment: false, stable_wood_costs: None, maximum_rooms: *maximum_rooms as usize, compact_designer: self.state.card_table.rule_source(player, CardId::AlternativeDesigner).is_some(), stored_reed: Some(crate::farm::StoredReedBudget { room_amounts: &room_reed, available: stored_reed }) },).into_iter().filter_map(|(plan, indices, _, wood_carver)| {
+        self.build_plans_with_payment_modifiers(player, farm, stock, &costs, &[vec![Inventory::new()]], crate::farm::BuildPlanOptions { franki_room_costs: Some(&franki_room_costs), wood_carver: self.wood_carver_available(player).is_some(), stable_stone_payment: false, stable_wood_costs: None, maximum_rooms: maximum_rooms as usize, compact_designer: self.state.card_table.rule_source(player, CardId::AlternativeDesigner).is_some(), stored_reed: Some(crate::farm::StoredReedBudget { room_amounts: &room_reed, available: stored_reed }) },).into_iter().filter_map(|(plan, indices, _, wood_carver)| {
             if !matches!(&plan, FarmPlan::Build { rooms, stables } if !rooms.is_empty() && stables.is_empty())
                 || !self.granted_farm_plan_matches(player, action, &plan) {
                 return None;
@@ -838,8 +837,9 @@ impl Game {
         if matches!(
             action.base_action(),
             cards::GrantedAction::CopyExtension { .. }
+                | cards::GrantedAction::BuildRoomsAtOrdinaryCost { .. }
         ) {
-            return self.copy_extension_farm_choices_for_stock(player, action, stock);
+            return self.room_group_choices_for_stock(player, action, stock);
         }
         let actor = &self.state.players[player];
         self.granted_farm_candidates_for_stock(player, action, stock)
@@ -864,14 +864,10 @@ impl Game {
         player: usize,
         action: &cards::GrantedAction,
     ) -> bool {
-        if let cards::GrantedAction::CopyExtension {
-            maximum_rooms,
-            material,
-        } = action.base_action()
-        {
+        if let Some((maximum_rooms, material)) = action.room_group_limit() {
             let farm = &self.state.players[player].farm;
-            return *maximum_rooms > 0
-                && farm.material() == *material
+            return maximum_rooms > 0
+                && farm.material() == material
                 && !farm.legal_room_cells().is_empty();
         }
         self.granted_farm_candidates_for_stock(
@@ -1627,6 +1623,7 @@ impl Game {
                 matches!(
                     action.base_action(),
                     cards::GrantedAction::CopyExtension { .. }
+                        | cards::GrantedAction::BuildRoomsAtOrdinaryCost { .. }
                         | cards::GrantedAction::CopyRenovation { .. }
                         | cards::GrantedAction::BuildStable { .. }
                         | cards::GrantedAction::BuildBeeStable
@@ -1713,9 +1710,10 @@ impl Game {
             .filter_map(|choice| self.room_build_cost(player, farm, choice, grant).ok())
             .collect::<Vec<_>>();
         let (stable_costs, maximum_rooms) = match grant.map(cards::GrantedAction::base_action) {
-            Some(cards::GrantedAction::CopyExtension { maximum_rooms, .. }) => {
-                (vec![vec![Inventory::new()]], *maximum_rooms as usize)
-            }
+            Some(
+                cards::GrantedAction::CopyExtension { maximum_rooms, .. }
+                | cards::GrantedAction::BuildRoomsAtOrdinaryCost { maximum_rooms, .. },
+            ) => (vec![vec![Inventory::new()]], *maximum_rooms as usize),
             _ => (
                 (0..=4)
                     .map(|count| {
@@ -2643,6 +2641,7 @@ impl Game {
             Some(
                 cards::GrantedAction::RenovateAtOrdinaryCost { .. }
                     | cards::GrantedAction::CopyExtension { .. }
+                    | cards::GrantedAction::BuildRoomsAtOrdinaryCost { .. }
                     | cards::GrantedAction::CopyRenovation { .. }
                     | cards::GrantedAction::SowReducedGrain
                     | cards::GrantedAction::BuildRoomAfterRenovation { .. }
@@ -2890,7 +2889,8 @@ impl Game {
                 | cards::GrantedAction::SowGrainInNewField { .. } => {
                     plans = self.granted_farm_candidates_for_stock(player, action, &stock);
                 }
-                cards::GrantedAction::CopyExtension { .. } => {
+                cards::GrantedAction::CopyExtension { .. }
+                | cards::GrantedAction::BuildRoomsAtOrdinaryCost { .. } => {
                     plans.retain(|plan| !matches!(plan, FarmPlan::Build { .. }));
                 }
                 cards::GrantedAction::Sow { .. }
@@ -2934,12 +2934,7 @@ impl Game {
         if (space == "build_rooms_or_stables"
             || (matches!(space, "renovate_then_improvement" | "renovate_then_fences")
                 && self.glasses_maker_active(player)))
-            && !granted.is_some_and(|action| {
-                matches!(
-                    action.base_action(),
-                    cards::GrantedAction::CopyExtension { .. }
-                )
-            })
+            && !granted.is_some_and(|action| action.room_group_limit().is_some())
         {
             let progress = self
                 .state
@@ -2963,12 +2958,9 @@ impl Game {
             }
         }
         if let Some(action) = granted
-            && matches!(
-                action.base_action(),
-                cards::GrantedAction::CopyExtension { .. }
-            )
+            && action.room_group_limit().is_some()
         {
-            choices.extend(self.copy_extension_farm_choices_for_stock(player, action, &stock));
+            choices.extend(self.room_group_choices_for_stock(player, action, &stock));
         }
         let choices: Vec<_> = choices
             .into_iter()

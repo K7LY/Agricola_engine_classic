@@ -1315,6 +1315,7 @@ pub enum AbilityEffect {
     Irrigate,
     GroundPickaxePlow,
     RockPyramidPlow,
+    WoodSawBuildRooms,
     HarvestOneField,
     HarvestWinterRoom,
     ExtraFieldHarvest,
@@ -1540,6 +1541,10 @@ pub enum GrantedAction {
         maximum_rooms: u32,
         material: HouseMaterial,
     },
+    BuildRoomsAtOrdinaryCost {
+        maximum_rooms: u32,
+        material: HouseMaterial,
+    },
     CopyRenovation {
         from: HouseMaterial,
     },
@@ -1750,6 +1755,20 @@ pub(crate) fn base_improvement_opportunities(
 }
 
 impl GrantedAction {
+    pub(crate) fn room_group_limit(&self) -> Option<(u32, HouseMaterial)> {
+        match self.base_action() {
+            Self::CopyExtension {
+                maximum_rooms,
+                material,
+            }
+            | Self::BuildRoomsAtOrdinaryCost {
+                maximum_rooms,
+                material,
+            } => Some((*maximum_rooms, *material)),
+            _ => None,
+        }
+    }
+
     pub(crate) fn opportunity_space(&self) -> &'static str {
         match self.base_action() {
             Self::GovernorOccupations { .. }
@@ -4620,6 +4639,7 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
             (CardKind::MinorImprovement, goods(&[(Stone, 1)]), 0, 1)
         }
         CardId::Grotto => (CardKind::MinorImprovement, Inventory::new(), 2, 0),
+        CardId::WoodSaw => (CardKind::MinorImprovement, goods(&[(Wood, 1)]), 0, 0),
         CardId::Timetable => (CardKind::MinorImprovement, Inventory::new(), 0, 0),
         CardId::ThePortLeHavre => (CardKind::MinorImprovement, Inventory::new(), 0, 1),
         CardId::RockPyramid => (CardKind::MinorImprovement, Inventory::new(), 0, 0),
@@ -7970,6 +7990,13 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
             slots: 3,
         }),
         CardId::LiquidManure => d.modifiers.push(Modifier::ExtraCropOnSow { amount: 1 }),
+        CardId::WoodSaw => {
+            let mut build = ability(Target::Game, Selector::Owner, vec![]);
+            build.trigger.boundary = Boundary::During;
+            build.execution = Execution::Optional;
+            build.effect = AbilityEffect::WoodSawBuildRooms;
+            d.abilities.push(build);
+        }
         CardId::RockPyramid => {
             let mut plow = ability(Target::RoomBuild, Selector::Owner, vec![]);
             plow.execution = Execution::Optional;
@@ -17946,6 +17973,7 @@ pub struct TriggerFacts<'a> {
 pub struct PlayerBoundaryFacts {
     pub occupations: Option<u32>,
     pub rooms: u32,
+    pub family_members: u32,
     pub inventory: Inventory,
     pub unused_farm_spaces: u32,
 }
@@ -19492,6 +19520,28 @@ pub fn trigger_effect(
         AbilityEffect::RowToFishing => Effect::RowToFishing,
         AbilityEffect::Irrigate => Effect::Irrigate { source: id },
         AbilityEffect::GroundPickaxePlow => Effect::GroundPickaxePlow,
+        AbilityEffect::WoodSawBuildRooms => {
+            let all_others_larger = ctx.card_facts.players.len() > 1
+                && ctx
+                    .card_facts
+                    .players
+                    .iter()
+                    .enumerate()
+                    .all(|(player, facts)| {
+                        player == ctx.card_facts.owner
+                            || facts.family_members > ctx.family_counts.owner_current
+                    });
+            if !ctx.card_facts.between_actions || !all_others_larger {
+                return Ok(None);
+            }
+            Effect::GrantAction {
+                source: id,
+                action: GrantedAction::BuildRoomsAtOrdinaryCost {
+                    maximum_rooms: ctx.owner_farm.unused_cells,
+                    material: ctx.owner_farm.house_material,
+                },
+            }
+        }
         AbilityEffect::RockPyramidPlow => {
             if ctx.farm_change.house_material_after != Some(HouseMaterial::Stone)
                 || ctx.farm_change.rooms_after <= ctx.farm_change.rooms_before

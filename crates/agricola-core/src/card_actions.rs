@@ -8646,6 +8646,42 @@ mod tests {
     }
 
     #[test]
+    fn fr_wood_saw_requires_strictly_larger_foreign_families_and_grants_real_paid_rooms() {
+        let mut game = fixture();
+        let card = CardId::WoodSaw;
+        game.state.card_table =
+            CardTable::new([vec![card], vec![], vec![], vec![], vec![]]).unwrap();
+        game.state.players[0].inventory = goods(&[(Good::Wood, 11), (Good::Reed, 4)]);
+        acquire_at(&mut game, "starting_player", card, CostChoice::Resources);
+        assert!(game.during_ability_choices().is_empty());
+        for player in &mut game.state.players[1..] {
+            player.workers.push(None);
+        }
+        let offer = game.during_ability_choices().into_iter().next().unwrap();
+        let workers = game.state.players[0].workers.clone();
+        let current = game.state.current_player;
+        apply(&mut game, offer);
+        let plan = |g: &Game| {
+            g.legal_actions().into_iter().find(|action| {
+                matches!(action,
+                    Command::ChooseFarm { plan: FarmPlan::Build { rooms, stables }, .. }
+                    if rooms.len() == 2 && stables.is_empty()
+                )
+            })
+        };
+        run_until(&mut game, |g| plan(g).is_some());
+        let build = plan(&game).unwrap();
+        apply(&mut game, build);
+        run_until(&mut game, |g| {
+            g.state.pending.is_none() && g.state.lifecycle.is_empty()
+        });
+        assert_eq!(game.state.players[0].farm.room_count(), 4);
+        assert_eq!(game.state.players[0].workers, workers);
+        assert_eq!(game.state.current_player, current);
+        assert!(game.state.players[0].inventory.is_empty());
+    }
+
+    #[test]
     fn fr_timetable_pays_one_improvement_material_and_keeps_the_other_stock() {
         let mut game = fixture();
         let card = CardId::Timetable;
