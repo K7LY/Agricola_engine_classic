@@ -1073,6 +1073,9 @@ pub(crate) enum LifecycleEffect {
     ReturnPlayingWorker {
         returned: crate::played_worker_returns::PlayedWorkerReturn,
     },
+    OfferMatchmakerRetirement {
+        source: crate::card_table::CardPlayHistory,
+    },
     SendDiscovererWorker {
         traveler: crate::played_worker_returns::PlayedWorkerReturn,
     },
@@ -2488,6 +2491,7 @@ impl Game {
             }
         }
         self.queue_mail_coach_receipts(&mut queue, r);
+        self.queue_matchmaker_retirements(&mut queue, &home)?;
         Self::queue_boundary(&mut queue, Phase::ReturnHome, r, &home, Boundary::End);
         if is_harvest_round(r) {
             let harvest = self.operation("harvest", Some(round.event_id))?;
@@ -5314,6 +5318,22 @@ impl Game {
                 )?);
             }
             LifecycleEffect::None => {}
+            LifecycleEffect::OfferMatchmakerRetirement { source } => {
+                if source.card != CardId::Matchmaker
+                    || source.round != self.state.round
+                    || !self
+                        .state
+                        .card_table
+                        .successful_plays()
+                        .any(|play| play == source)
+                {
+                    return Err(RuleError::InvalidDecision(
+                        "retirement lost its successful card play".into(),
+                    ));
+                }
+                self.offer_matchmaker_retirement(source, &step.event.operation);
+                emit = false;
+            }
             LifecycleEffect::SendDiscovererWorker { traveler } => {
                 if step.event.operation.parent_event_id != Some(traveler.source.event_id)
                     || step.event.actor != Some(traveler.source.owner)

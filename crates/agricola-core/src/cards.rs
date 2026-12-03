@@ -3565,7 +3565,8 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
         | CardId::IceSkateSharpener
         | CardId::GlassesMaker
         | CardId::HomoLudens
-        | CardId::Discoverer => (CardKind::Occupation, Inventory::new(), 0, 0),
+        | CardId::Discoverer
+        | CardId::Matchmaker => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::ClearCutting => (CardKind::MinorImprovement, goods(&[(Wood, 1)]), 1, 0),
         CardId::DebrisDealer => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::HillFarmer
@@ -7565,6 +7566,12 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
             movement.execution = Execution::Optional;
             movement.effect = AbilityEffect::MoveAfterFamilyGrowth;
             d.abilities.push(movement);
+        }
+        CardId::Matchmaker => {
+            let mut bonus = ability(Target::CardPlay, Selector::OwnerSourcePlay, vec![]);
+            bonus.execution = Execution::Optional;
+            bonus.effect = AbilityEffect::AwardPoints { points: 2 };
+            d.abilities.push(bonus);
         }
         CardId::HomoLudens => d.modifiers.extend(
             crate::action_spaces::HOMO_LUDENS_ACTIONS
@@ -13252,6 +13259,27 @@ pub fn on_play_with_facts(
         return Ok(vec![Effect::ChooseStoreGood {
             source: id,
             maximum: 3,
+        }]);
+    }
+    if id == CardId::Matchmaker {
+        let options = [Good::Wood, Good::Clay, Good::Reed, Good::Stone]
+            .into_iter()
+            .map(|resource| {
+                let mut stock = goods(&[
+                    (Good::Wood, 1),
+                    (Good::Sheep, 1),
+                    (Good::Boar, 1),
+                    (Good::Food, 1),
+                    (Good::Grain, 1),
+                    (Good::Vegetable, 1),
+                ]);
+                *stock.entry(resource).or_default() += 1;
+                stock
+            })
+            .collect();
+        return Ok(vec![Effect::ChooseReceive {
+            source: id,
+            options,
         }]);
     }
     if id == CardId::Discoverer {

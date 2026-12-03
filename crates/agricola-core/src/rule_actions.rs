@@ -24665,6 +24665,119 @@ mod tests {
     }
 
     #[test]
+    fn matchmaker_earns_its_reward_and_retires_a_physical_family_member_at_home() {
+        use crate::farm::{CellId, FarmPlan};
+        let card = CardId::Matchmaker;
+        let mut game = fixture(0, [vec![card], vec![], vec![], vec![], vec![]]);
+        let farm = &mut game.state.players[0].farm;
+        *farm = farm
+            .plan(FarmPlan::Build {
+                rooms: vec![],
+                stables: vec![CellId::new(2, 0).unwrap()],
+            })
+            .unwrap()
+            .0;
+        let initial = game.state.players[0].inventory.clone();
+        apply(
+            &mut game,
+            Command::Place {
+                player: 0,
+                worker: 0,
+                space: "occupation".into(),
+            },
+        );
+        let play = Command::ChooseCard {
+            player: 0,
+            card,
+            cost: CostChoice::Resources,
+        };
+        until(&mut game, |game| game.legal_actions().contains(&play));
+        apply(&mut game, play);
+        until(&mut game, |game| {
+            game.immediate_card_choice_observation().is_some()
+        });
+        let reward = game.immediate_card_choice_observation().unwrap();
+        assert_eq!(reward.options.len(), 4);
+        let ImmediateCardOption::Receive { goods: reward } = reward.options.into_iter().find(|option| {
+            matches!(option, ImmediateCardOption::Receive { goods } if goods.get(&Good::Wood) == Some(&2))
+        }).unwrap() else { unreachable!() };
+        apply(
+            &mut game,
+            Command::ChooseImmediateCardEffect {
+                player: 0,
+                source_card: card,
+                option: ImmediateCardOption::Receive { goods: reward },
+            },
+        );
+        for _ in 0..80 {
+            if game.timing_observation().is_some() {
+                break;
+            }
+            let command = game.recommend().expect("settle the receipt");
+            apply(&mut game, command);
+        }
+        let window = game.timing_observation().unwrap();
+        assert_eq!(window.choices[0].execution, Execution::Optional);
+        apply(
+            &mut game,
+            Command::ChooseEffect {
+                player: 0,
+                key: window.choices[0].key,
+            },
+        );
+        finish_retention_take(&mut game);
+        assert_eq!(
+            game.state.players[0].inventory[&Good::Wood],
+            initial[&Good::Wood] + 2
+        );
+        assert_eq!(
+            game.state.players[0].inventory[&Good::Food],
+            initial[&Good::Food] + 1
+        );
+        assert_eq!(game.state.players[0].inventory[&Good::Sheep], 1);
+        assert_eq!(game.state.players[0].inventory[&Good::Boar], 1);
+        assert_eq!(game.state.players[0].family_count(), 2);
+        assert_eq!(
+            crate::earned_points::earned_card_points(
+                &game.state.trace,
+                &game.state.lifecycle_trace,
+                0
+            ),
+            2
+        );
+
+        game.state.phase = Phase::WorkPhaseComplete;
+        game.state.current_player = None;
+        until(&mut game, |game| {
+            game.immediate_card_choice_observation().is_some()
+        });
+        let retirement = game.immediate_card_choice_observation().unwrap();
+        assert_eq!(game.state.phase, Phase::ReturnHome);
+        assert_eq!(
+            retirement.options,
+            [
+                ImmediateCardOption::RetireFamily { worker: 0 },
+                ImmediateCardOption::RetireFamily { worker: 1 },
+            ]
+        );
+        apply(
+            &mut game,
+            Command::ChooseImmediateCardEffect {
+                player: 0,
+                source_card: card,
+                option: ImmediateCardOption::RetireFamily { worker: 0 },
+            },
+        );
+        assert_eq!(game.state.players[0].family_count(), 1);
+        assert_eq!(game.free_family_pieces(0), 3);
+        assert_eq!(game.individual_feeding_requirements(0).len(), 1);
+        assert!(matches!(
+            game.worker_availability(0, 0).unwrap(),
+            crate::worker_availability::WorkerAvailability::Removed
+        ));
+    }
+
+    #[test]
     fn discoverer_reserves_the_playing_person_and_returns_to_the_same_family_slot() {
         let card = CardId::Discoverer;
         let mut game = fixture(0, [vec![card], vec![], vec![], vec![], vec![]]);

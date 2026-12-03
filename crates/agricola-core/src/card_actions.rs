@@ -554,7 +554,7 @@ impl Game {
         Ok(())
     }
 
-    fn queue_immediate_card_choice(
+    pub(crate) fn queue_immediate_card_choice(
         &mut self,
         player: usize,
         source_card: CardId,
@@ -580,7 +580,8 @@ impl Game {
                 | ImmediateCardOption::MedalCategory { .. }
                 | ImmediateCardOption::Receive { .. }
                 | ImmediateCardOption::ScheduleGoods { .. }
-                | ImmediateCardOption::PlaceMail { .. } => true,
+                | ImmediateCardOption::PlaceMail { .. }
+                | ImmediateCardOption::RetireFamily { .. } => true,
                 ImmediateCardOption::ReserveStableDeliveries { rounds } => {
                     available_stables.is_some_and(|pieces| rounds.len() <= pieces)
                 }
@@ -794,6 +795,14 @@ impl Game {
                 }
             }
             ImmediateCardOption::MedalCategory { .. } => {}
+            ImmediateCardOption::RetireFamily { worker } => {
+                if source_card != CardId::Matchmaker {
+                    return Err(RuleError::InvalidDecision(
+                        "invalid retirement card source".into(),
+                    ));
+                }
+                self.retire_matchmaker_family(player, worker, activation_event_id)?;
+            }
             ImmediateCardOption::Receive { goods } => self.queue_card_receipts(
                 source_card,
                 activation_event_id,

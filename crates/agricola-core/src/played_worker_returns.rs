@@ -15,6 +15,9 @@ pub struct PlayedWorkerReturn {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum FamilyAbsence {
+    Retired {
+        source: CardPlayHistory,
+    },
     Traveling {
         source: CardPlayHistory,
         return_round: u8,
@@ -260,16 +263,25 @@ impl Game {
     pub(crate) fn validate_family_absences(&self, player: usize) -> Result<(), RuleError> {
         let actor = &self.state.players[player];
         for (&index, absence) in &actor.family_absences {
-            let FamilyAbsence::Traveling {
-                source,
-                return_round,
-            } = *absence;
+            let (source, qualified) = match *absence {
+                FamilyAbsence::Traveling {
+                    source,
+                    return_round,
+                } => (
+                    source,
+                    source.card == CardId::Discoverer
+                        && source.round.checked_add(3) == Some(return_round)
+                        && return_round >= self.state.round,
+                ),
+                FamilyAbsence::Retired { source } => (
+                    source,
+                    source.card == CardId::Matchmaker && source.round <= self.state.round,
+                ),
+            };
             if !matches!(actor.workers.get(index), Some(None))
                 || actor.newborns.contains(&index)
-                || source.card != CardId::Discoverer
+                || !qualified
                 || source.owner != player
-                || source.round.checked_add(3) != Some(return_round)
-                || return_round < self.state.round
                 || !self
                     .state
                     .card_table
@@ -277,7 +289,7 @@ impl Game {
                     .any(|played| played == source)
             {
                 return Err(RuleError::InvalidSnapshot(
-                    "family absence does not match a committed travel".into(),
+                    "family absence does not match a committed card play".into(),
                 ));
             }
         }
@@ -292,15 +304,13 @@ impl Game {
         let mut returns = Vec::new();
         for offset in 0..PLAYER_COUNT {
             let player = (self.state.round_starting_player + offset) % PLAYER_COUNT;
-            for (
-                &worker,
-                &FamilyAbsence::Traveling {
+            for (&worker, &absence) in &self.state.players[player].family_absences {
+                if let FamilyAbsence::Traveling {
                     source,
                     return_round,
-                },
-            ) in &self.state.players[player].family_absences
-            {
-                if return_round == self.state.round {
+                } = absence
+                    && return_round == self.state.round
+                {
                     returns.push((source, worker));
                 }
             }
@@ -368,6 +378,90 @@ impl Game {
                 bonus_points: 1,
             },
         ));
+        Ok(())
+    }
+
+    pub(crate) fn queue_matchmaker_retirements(
+        &mut self,
+        queue: &mut std::collections::VecDeque<rounds::LifecycleStep>,
+        home: &OperationRef,
+    ) -> Result<(), RuleError> {
+        let plays: Vec<_> = self
+            .state
+            .card_table
+            .successful_plays()
+            .filter(|source| source.card == CardId::Matchmaker && source.round == self.state.round)
+            .collect();
+        for source in plays {
+            let retirement = self.operation("family-retirement", Some(home.event_id))?;
+            queue.push_back(rounds::LifecycleStep::new(
+                Phase::ReturnHome,
+                self.state.round,
+                &retirement,
+                None,
+                Some(source.owner),
+                LifecycleEffect::OfferMatchmakerRetirement { source },
+            ));
+        }
+        Ok(())
+    }
+
+    pub(crate) fn offer_matchmaker_retirement(
+        &mut self,
+        source: CardPlayHistory,
+        operation: &OperationRef,
+    ) {
+        let actor = &self.state.players[source.owner];
+        let options: Vec<_> = (0..actor.workers.len())
+            .filter(|&worker| actor.family_present(worker))
+            .map(|worker| ImmediateCardOption::RetireFamily { worker })
+            .collect();
+        if !options.is_empty() {
+            self.queue_immediate_card_choice(
+                source.owner,
+                source.card,
+                source.event_id,
+                options,
+                operation.event_id,
+                None,
+            );
+        }
+    }
+
+    pub(crate) fn retire_matchmaker_family(
+        &mut self,
+        player: usize,
+        worker: usize,
+        activation_event_id: u64,
+    ) -> Result<(), RuleError> {
+        let source = self
+            .state
+            .card_table
+            .successful_plays()
+            .find(|play| {
+                play.card == CardId::Matchmaker
+                    && play.owner == player
+                    && play.event_id == activation_event_id
+                    && play.round == self.state.round
+            })
+            .ok_or_else(|| RuleError::InvalidDecision("retirement lost its card play".into()))?;
+        let actor = &mut self.state.players[player];
+        if self.state.phase != Phase::ReturnHome
+            || !actor.family_present(worker)
+            || actor
+                .family_absences
+                .values()
+                .any(|absence| *absence == FamilyAbsence::Retired { source })
+        {
+            return Err(RuleError::InvalidDecision(
+                "the retirement no longer has a qualifying family member".into(),
+            ));
+        }
+        actor.workers[worker] = None;
+        actor.newborns.remove(&worker);
+        actor
+            .family_absences
+            .insert(worker, FamilyAbsence::Retired { source });
         Ok(())
     }
 

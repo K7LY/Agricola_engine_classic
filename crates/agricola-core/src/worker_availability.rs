@@ -216,6 +216,7 @@ pub enum WorkerAvailability {
     Traveling {
         return_round: u8,
     },
+    Removed,
     OutsideRound {
         round: u8,
     },
@@ -329,11 +330,15 @@ impl Game {
         crate::check_player(player)?;
         let actor = &self.state.players[player];
         if let WorkerRef::Family { index } = worker
-            && let Some(crate::FamilyAbsence::Traveling { return_round, .. }) =
-                actor.family_absences.get(&index)
+            && let Some(absence) = actor.family_absences.get(&index)
         {
-            return Ok(WorkerAvailability::Traveling {
-                return_round: *return_round,
+            return Ok(match absence {
+                crate::FamilyAbsence::Traveling { return_round, .. } => {
+                    WorkerAvailability::Traveling {
+                        return_round: *return_round,
+                    }
+                }
+                crate::FamilyAbsence::Retired { .. } => WorkerAvailability::Removed,
             });
         }
         if let WorkerRef::Guest { index } = worker {
