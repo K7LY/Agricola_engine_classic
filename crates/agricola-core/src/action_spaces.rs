@@ -880,6 +880,37 @@ impl crate::Game {
         space: &str,
     ) -> Result<Option<crate::stored_goods::PlacementPermission>, crate::RuleError> {
         self.validate_grand_pensionary_access(player, space)?;
+        if self.state.card_table.effect_is_active(CardId::Cart)
+            && !self
+                .state
+                .card_table
+                .owned(player)
+                .is_ok_and(|owned| owned.contains(&CardId::Cart))
+            && self
+                .state
+                .spaces
+                .iter()
+                .find(|action| action.id == space)
+                .is_some_and(|action| {
+                    !action.refill.is_empty()
+                        && [
+                            (Good::Wood, 6),
+                            (Good::Clay, 5),
+                            (Good::Reed, 4),
+                            (Good::Stone, 3),
+                        ]
+                        .into_iter()
+                        .any(|(good, minimum)| {
+                            action
+                                .accumulation
+                                .get(&good)
+                                .is_some_and(|&stock| stock >= minimum)
+                        })
+                })
+            && !self.has_placed_person_this_round(player)
+        {
+            return Err(crate::RuleError::NoLegalAction(space.into()));
+        }
         if self.oyster_requires_skip_before(player, worker) {
             return Err(crate::RuleError::InvalidDecision(
                 "a work turn must be skipped before placing the last family member".into(),

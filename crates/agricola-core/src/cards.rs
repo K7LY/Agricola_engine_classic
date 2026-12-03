@@ -4518,6 +4518,7 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
         CardId::GoldenHelmet => (CardKind::MinorImprovement, goods(&[(Wood, 2)]), 0, 2),
         CardId::WoodenGable => (CardKind::MinorImprovement, goods(&[(Wood, 2)]), 0, 0),
         CardId::GoldenEarring => (CardKind::MinorImprovement, goods(&[(Grain, 1)]), 0, 0),
+        CardId::Cart => (CardKind::MinorImprovement, goods(&[(Wood, 3)]), 0, 0),
         CardId::OxCart => (CardKind::MinorImprovement, goods(&[(Wood, 2)]), 0, 0),
         CardId::TulipField | CardId::CarriageTrip | CardId::PoppyField => {
             (CardKind::MinorImprovement, Inventory::new(), 0, 0)
@@ -5121,6 +5122,7 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
         | CardId::WildBreeding
         | CardId::Raspberries
         | CardId::GoldMedal
+        | CardId::Cart
         | CardId::ResourceCollector
         | CardId::Auctioneer
         | CardId::LadyInWaiting

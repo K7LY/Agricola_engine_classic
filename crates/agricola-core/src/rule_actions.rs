@@ -26956,6 +26956,60 @@ mod tests {
     }
 
     #[test]
+    fn fl_cart_reserves_large_piles_only_for_opponents_first_placement() {
+        let mut game = fixture(1, [vec![CardId::Cart], vec![], vec![], vec![], vec![]]);
+        activate(&mut game, 0, CardId::Cart);
+        let place = Command::Place {
+            player: 1,
+            worker: 0,
+            space: "forest".into(),
+        };
+        for (kind, minimum) in [
+            (Good::Wood, 6),
+            (Good::Clay, 5),
+            (Good::Reed, 4),
+            (Good::Stone, 3),
+        ] {
+            let set_pile = |game: &mut Game, amount| {
+                game.state
+                    .spaces
+                    .iter_mut()
+                    .find(|space| space.id == "forest")
+                    .unwrap()
+                    .accumulation = goods(&[(kind, amount)])
+            };
+            set_pile(&mut game, minimum - 1);
+            assert!(game.legal_actions().contains(&place));
+            set_pile(&mut game, minimum);
+            assert!(!game.legal_actions().contains(&place));
+            assert!(
+                game.placement_permission(0, WorkerRef::Family { index: 0 }, "forest")
+                    .is_ok()
+            );
+        }
+        assert!(game.apply("reserved", place).is_err());
+        apply(
+            &mut game,
+            Command::Place {
+                player: 1,
+                worker: 0,
+                space: "day_laborer".into(),
+            },
+        );
+        finish_retention_take(&mut game);
+        game.state.current_player = Some(1);
+        let next = Command::Place {
+            player: 1,
+            worker: 1,
+            space: "forest".into(),
+        };
+        assert!(game.legal_actions().contains(&next));
+        apply(&mut game, next);
+        finish_retention_take(&mut game);
+        assert_eq!(game.state.players[1].inventory[&Good::Stone], 23);
+    }
+
+    #[test]
     fn fl_lions_mound_opens_after_the_first_harvest_and_scores_the_earliest_occupied_round() {
         let card = CardId::LionsMound;
         let mut base = fixture(0, [vec![card], vec![], vec![], vec![], vec![]]);
