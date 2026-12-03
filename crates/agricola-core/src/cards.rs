@@ -1818,6 +1818,7 @@ pub enum EndScoreComparison {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Modifier {
+    FoodWhenEmptyOncePerRound,
     PayOneFoodPerPlowedField,
     ChooseRoundLatePlacement,
     TemporaryGuest {
@@ -3869,6 +3870,7 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
         CardId::TurnipField => (CardKind::MinorImprovement, Inventory::new(), 3, 1),
         CardId::DutchClaypipe => (CardKind::MinorImprovement, goods(&[(Clay, 1)]), 0, 0),
         CardId::Spittoon => (CardKind::MinorImprovement, goods(&[(Wood, 1)]), 0, 0),
+        CardId::MinimumWage => (CardKind::MinorImprovement, Inventory::new(), 0, 0),
         CardId::WaterHouse => (
             CardKind::MinorImprovement,
             goods(&[(Stone, 1), (Clay, 1)]),
@@ -4649,7 +4651,7 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
             CardId::Brook => Prerequisite::OwnerFamilyOnFishing,
             CardId::Spittoon => Prerequisite::NonHarvestRound,
             CardId::DwellingMound => Prerequisite::RoundAtMost { maximum: 2 },
-            CardId::Maypole => Prerequisite::RoundAtMost { maximum: 4 },
+            CardId::Maypole | CardId::MinimumWage => Prerequisite::RoundAtMost { maximum: 4 },
             CardId::Honeymoon | CardId::HolidayHouse => Prerequisite::RoundAtMost { maximum: 13 },
             CardId::Ratcatcher => Prerequisite::RoundAtMost { maximum: 9 },
             CardId::GoldMedal | CardId::CarrotMuseum => Prerequisite::RoundAtMost { maximum: 7 },
@@ -5982,6 +5984,7 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
             a.effect = AbilityEffect::DoubleActionFood;
             d.abilities.push(a);
         }
+        CardId::MinimumWage => d.modifiers.push(Modifier::FoodWhenEmptyOncePerRound),
         CardId::DutchClaypipe => {
             let mut reward = ability(Target::ReturnHome, Selector::Owner, vec![gain(Food, 2)]);
             reward.trigger.boundary = Boundary::Start;
@@ -12696,6 +12699,7 @@ pub fn evaluate_end_score(
                 | Modifier::BibleFeedingDiscount
                 | Modifier::StoredResourceEndBonus { .. }
                 | Modifier::StoredCropEndBonus { .. }
+                | Modifier::FoodWhenEmptyOncePerRound
                 | Modifier::EndWorkMovement { .. }
                 | Modifier::PersonPlacementPair { .. }
                 | Modifier::KeepFamilyHome { .. }

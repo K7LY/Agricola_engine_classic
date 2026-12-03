@@ -5650,6 +5650,109 @@ mod tests {
     }
 
     #[test]
+    fn minimum_wage_replaces_the_last_food_once_each_round_even_on_an_opponents_turn() {
+        let mut game = fixture();
+        let wage = CardId::MinimumWage;
+        let passing = CardId::Spittoon;
+        game.state.card_table = CardTable::new([
+            vec![passing],
+            vec![wage, CardId::GardenWood],
+            vec![],
+            vec![],
+            vec![],
+        ])
+        .unwrap();
+        game.state.players[1].inventory = goods(&[(Good::Food, 1)]);
+        direct_play(&mut game, 1, wage, CostChoice::Resources);
+        apply(
+            &mut game,
+            Command::Place {
+                player: 0,
+                worker: 0,
+                space: "starting_player".into(),
+            },
+        );
+        let play = Command::ChooseCard {
+            player: 0,
+            card: passing,
+            cost: CostChoice::Resources,
+        };
+        run_until(&mut game, |g| g.legal_actions().contains(&play));
+        apply(&mut game, play);
+        run_until(&mut game, |g| {
+            g.immediate_card_choice_observation().is_some()
+        });
+        apply(
+            &mut game,
+            Command::ChooseImmediateCardEffect {
+                player: 0,
+                source_card: passing,
+                option: ImmediateCardOption::SpittoonNeighbor { player: 1 },
+            },
+        );
+        run_until(&mut game, |g| {
+            g.state.pending.is_none() && g.state.lifecycle.is_empty()
+        });
+        let food = |g: &Game, p: usize| {
+            g.state.players[p]
+                .inventory
+                .get(&Good::Food)
+                .copied()
+                .unwrap_or(0)
+        };
+        assert_eq!((food(&game, 0), food(&game, 1)), (1, 1));
+        assert_eq!(game.state.current_player, Some(1));
+        apply(
+            &mut game,
+            Command::Place {
+                player: 1,
+                worker: 0,
+                space: "major_or_minor".into(),
+            },
+        );
+        let buy = Command::ChooseCard {
+            player: 1,
+            card: CardId::GardenWood,
+            cost: CostChoice::Resources,
+        };
+        run_until(&mut game, |g| g.legal_actions().contains(&buy));
+        apply(&mut game, buy);
+        run_until(&mut game, |g| {
+            g.state.pending.is_none() && g.state.lifecycle.is_empty()
+        });
+        assert_eq!(food(&game, 1), 0);
+        game.state.round = 2;
+        let start = game.operation("round", None).unwrap();
+        game.state.lifecycle.push_back(rounds::LifecycleStep::new(
+            Phase::RoundStart,
+            2,
+            &start,
+            Some(Boundary::Start),
+            None,
+            rounds::LifecycleEffect::None,
+        ));
+        run_until(&mut game, |g| {
+            g.state.lifecycle.is_empty() && g.state.timing_frames.is_empty()
+        });
+        assert_eq!(food(&game, 1), 1);
+        assert_eq!(
+            game.state
+                .lifecycle_trace
+                .iter()
+                .filter(|e| e.boundary.is_none()
+                    && matches!(
+                        e.result,
+                        Some(LifecycleResult::ImmediateCardReceipt {
+                            card: CardId::MinimumWage,
+                            ..
+                        })
+                    ))
+                .count(),
+            2
+        );
+    }
+
+    #[test]
     fn spittoon_steals_available_food_and_passes_to_the_same_neighbor() {
         let card = CardId::Spittoon;
         let mut game = fixture();
