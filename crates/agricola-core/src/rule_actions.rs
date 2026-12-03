@@ -30503,6 +30503,65 @@ mod tests {
     }
 
     #[test]
+    fn fr_wealthiest_european_offers_mixed_resources_only_for_the_first_occupation_play() {
+        let card = CardId::WealthiestEuropean;
+        let earlier = CardId::Woodcutter;
+        let mut game = fixture(0, [vec![card, earlier], vec![], vec![], vec![], vec![]]);
+        game.state.round = 4;
+        let mut prior = game.clone();
+        activate(&mut prior, 0, earlier);
+        prior.state.card_table.discard_owned_card(0, earlier);
+        let play = |game: &mut Game| {
+            apply(
+                game,
+                Command::Place {
+                    player: 0,
+                    worker: 0,
+                    space: "occupation".into(),
+                },
+            );
+            extra_card_play_select(game, card);
+        };
+        let before_wood = game.state.players[0].inventory[&Good::Wood];
+        let before_stone = game.state.players[0].inventory[&Good::Stone];
+        play(&mut game);
+        until(&mut game, |game| {
+            game.immediate_card_choice_observation().is_some()
+        });
+        let offer = game.immediate_card_choice_observation().unwrap();
+        assert_eq!(offer.options.len(), 20);
+        let mixed = ImmediateCardOption::Receive {
+            goods: goods(&[(Good::Wood, 2), (Good::Stone, 1)]),
+        };
+        assert!(
+            offer.options.contains(&mixed),
+            "{mixed:?} absent from {offer:?}"
+        );
+        apply(
+            &mut game,
+            Command::ChooseImmediateCardEffect {
+                player: 0,
+                source_card: card,
+                option: mixed,
+            },
+        );
+        finish_retention_take(&mut game);
+        assert_eq!(
+            game.state.players[0].inventory[&Good::Wood],
+            before_wood + 2
+        );
+        assert_eq!(
+            game.state.players[0].inventory[&Good::Stone],
+            before_stone + 1
+        );
+
+        play(&mut prior);
+        finish_retention_take(&mut prior);
+        assert_eq!(prior.state.players[0].inventory[&Good::Wood], before_wood);
+        assert_eq!(prior.state.players[0].inventory[&Good::Stone], before_stone);
+    }
+
+    #[test]
     fn fr_head_of_the_revolution_rewards_the_next_completion_alongside_ebony_shoe() {
         use crate::farm::{CellId, FarmPlan};
 

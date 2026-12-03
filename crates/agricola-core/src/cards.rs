@@ -5084,9 +5084,10 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
         CardId::AnimalWelfarist | CardId::DrinkerOfAbsinthe | CardId::LemonTrader => {
             (CardKind::Occupation, Inventory::new(), 0, 0)
         }
-        CardId::DoveHunter | CardId::HeadOfTheRevolution | CardId::ParquetSetter => {
-            (CardKind::Occupation, Inventory::new(), 0, 0)
-        }
+        CardId::DoveHunter
+        | CardId::HeadOfTheRevolution
+        | CardId::ParquetSetter
+        | CardId::WealthiestEuropean => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::OldMaster => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::Grafter => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::FieldMessenger
@@ -10057,6 +10058,7 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
         | CardId::CloisterRuins
         | CardId::HeadOfTheRevolution
         | CardId::DrinkerOfAbsinthe
+        | CardId::WealthiestEuropean
         | CardId::GrainSpeculator => {}
         CardId::Fireplace2
         | CardId::Fireplace3
@@ -14284,6 +14286,7 @@ pub(crate) fn required_play_stock(
             farm,
             active_ploughs: 0,
             uniquely_fewest_occupations: false,
+            first_occupation_play: false,
             timing: CardPlayTiming::Ordinary,
         },
     )? {
@@ -16445,6 +16448,7 @@ pub struct OnPlayFacts {
     pub farm: FarmFacts,
     pub active_ploughs: u32,
     pub uniquely_fewest_occupations: bool,
+    pub first_occupation_play: bool,
     pub timing: CardPlayTiming,
 }
 
@@ -16510,6 +16514,7 @@ pub fn on_play(id: CardId, round: u8) -> Result<Vec<Effect>, CardError> {
             farm: FarmFacts::default(),
             active_ploughs: 0,
             uniquely_fewest_occupations: false,
+            first_occupation_play: false,
             timing: CardPlayTiming::Ordinary,
         },
     )
@@ -17498,6 +17503,30 @@ pub fn on_play_with_facts(
                 },
             })
             .collect());
+    }
+    if id == CardId::WealthiestEuropean {
+        if !facts.first_occupation_play || round == 1 {
+            return Ok(Vec::new());
+        }
+        let completed = u32::from(round - 1);
+        let mut options = Vec::new();
+        for wood in 0..=completed {
+            for clay in 0..=completed - wood {
+                for reed in 0..=completed - wood - clay {
+                    let stone = completed - wood - clay - reed;
+                    options.push(crate::goods(&[
+                        (Good::Wood, wood),
+                        (Good::Clay, clay),
+                        (Good::Reed, reed),
+                        (Good::Stone, stone),
+                    ]));
+                }
+            }
+        }
+        return Ok(vec![Effect::ChooseReceive {
+            source: id,
+            options,
+        }]);
     }
     if matches!(
         id,
@@ -23408,6 +23437,7 @@ mod fence_deliveryman_tests {
                     },
                     active_ploughs: 0,
                     uniquely_fewest_occupations: false,
+                    first_occupation_play: false,
                     timing: CardPlayTiming::Ordinary,
                 },
             )
@@ -23454,6 +23484,7 @@ mod fence_deliveryman_tests {
                     },
                     active_ploughs: 0,
                     uniquely_fewest_occupations: false,
+                    first_occupation_play: false,
                     timing: CardPlayTiming::Ordinary,
                 }
             )

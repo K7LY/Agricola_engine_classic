@@ -2770,6 +2770,7 @@ impl Game {
                     farm,
                     active_ploughs: 0,
                     uniquely_fewest_occupations: false,
+                    first_occupation_play: false,
                     timing: cards::CardPlayTiming::Ordinary,
                 },
             )
