@@ -1804,6 +1804,9 @@ pub enum EndScoreRule {
     HopsFencePieces,
     UniformFarmColumns,
     UnusedHomeNeighbors,
+    UnusedStoneHouseNeighbors {
+        points_per_cell: u32,
+    },
     SheepAndBoarPairsWithAllAnimals,
     RoomMarkers,
     OwnedCardBonus {
@@ -3725,6 +3728,12 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
         ),
         CardId::GrainMarket => (CardKind::MinorImprovement, Inventory::new(), 0, 1),
         CardId::HolidayPresent => (CardKind::MinorImprovement, Inventory::new(), 0, 0),
+        CardId::CourtyardGarden => (
+            CardKind::MinorImprovement,
+            goods(&[(Stone, 1), (Wood, 3)]),
+            0,
+            0,
+        ),
         CardId::FrontGarden => (CardKind::MinorImprovement, goods(&[(Stone, 1)]), 0, 0),
         CardId::Caravan => (CardKind::MinorImprovement, goods(&[(Wood, 3)]), 0, 0),
         CardId::TreeHouse => (
@@ -4886,6 +4895,9 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
             CardId::Hayrick => Prerequisite::Fields { minimum: 1 },
             CardId::EdibleRoots => Prerequisite::Fields { minimum: 3 },
             CardId::Haystack => Prerequisite::TotalAnimals { minimum: 6 },
+            CardId::CourtyardGarden => Prerequisite::HouseMaterial {
+                material: HouseMaterial::Wood,
+            },
             CardId::StarMeal => Prerequisite::HouseMaterial {
                 material: HouseMaterial::Stone,
             },
@@ -5282,6 +5294,9 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
             d.abilities.push(a);
         }
         CardId::HolidayPresent => {}
+        CardId::CourtyardGarden => d.modifiers.push(Modifier::EndScore {
+            rule: EndScoreRule::UnusedStoneHouseNeighbors { points_per_cell: 2 },
+        }),
         CardId::FrontGarden => d.modifiers.push(Modifier::EndScore {
             rule: EndScoreRule::UnusedHomeNeighbors,
         }),
@@ -13193,6 +13208,13 @@ fn end_score_points(
                 0
             }
         }
+        EndScoreRule::UnusedStoneHouseNeighbors { points_per_cell } => {
+            if owner.farm.material() == HouseMaterial::Stone {
+                owner.farm.unused_house_neighbors() * points_per_cell
+            } else {
+                0
+            }
+        }
         EndScoreRule::UnusedHomeNeighbors => {
             use crate::farm::{Cell, CellId};
             owner
@@ -20288,6 +20310,53 @@ mod tests {
             quote_play(CardId::Keys, &context, swap(Good::Stone)),
             Err(CardError::InvalidCostChoice)
         );
+    }
+
+    #[test]
+    fn fl_courtyard_garden_scores_each_unused_orthogonal_neighbor_of_the_stone_home() {
+        use crate::farm::{CellId, FarmPlan, RenovationRoute};
+        let card = CardId::CourtyardGarden;
+        let inventory = Inventory::new();
+        let wood = Farm::new()
+            .mark_poppy_field(CellId::new(2, 0).unwrap())
+            .unwrap();
+        let stone = wood
+            .plan(FarmPlan::Renovate {
+                route: RenovationRoute::DirectToStone,
+            })
+            .unwrap()
+            .0;
+        let developed = stone
+            .plan(FarmPlan::Build {
+                rooms: vec![CellId::new(1, 1).unwrap()],
+                stables: vec![CellId::new(2, 1).unwrap()],
+            })
+            .unwrap()
+            .0;
+        for (farm, bonus) in [(&wood, 0), (&stone, 6), (&developed, 6)] {
+            let players = [ScorePlayerContext {
+                farm,
+                inventory: &inventory,
+                external_crops: Inventory::new(),
+                family_members: 2,
+                worked_people_in_round14: 0,
+                housing: &[],
+                owned_cards: &[card],
+                played_cards: &[(card, 1)],
+            }];
+            let base = base_score(farm, &inventory);
+            let score = evaluate_end_score(
+                &ScoreContext {
+                    players: &players,
+                    card_animal_states: &[],
+                },
+                0,
+                base.clone(),
+            )
+            .unwrap();
+            assert_eq!(score.cards, bonus);
+            assert_eq!(score.farm.unused_cells, base.farm.unused_cells);
+        }
     }
 
     #[test]
