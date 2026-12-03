@@ -2,7 +2,7 @@
 //!
 //! This is deliberately not a complete Agricola engine. Unsupported action
 //! branches remain visible and reject execution. The trace exposes extension
-//! points. Ten majors and 676 handcards execute through explicit effects;
+//! points. Ten majors and 677 handcards execute through explicit effects;
 //! the remaining physical cards are dealt but reject unsupported play.
 
 use serde::{Deserialize, Serialize};
@@ -15,7 +15,7 @@ mod back_door;
 mod gold_medal;
 mod raspberries;
 pub use gold_medal::MedalCategory;
-pub use raspberries::RaspberryPatch;
+pub use raspberries::{IslandsFood, RaspberryPatch};
 mod animal_actions;
 mod animal_purchases;
 pub mod auctions;
@@ -1360,6 +1360,8 @@ pub struct Player {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub raspberries: Option<RaspberryPatch>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub islands_food: Option<IslandsFood>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fruitcake_harvest: Option<u8>,
     #[serde(default)]
     pub card_crops: CardCropState,
@@ -2107,6 +2109,7 @@ impl Game {
                 workers: vec![None; WORKERS_PER_PLAYER],
                 farm: Farm::new(),
                 raspberries: None,
+                islands_food: None,
                 fruitcake_harvest: None,
                 card_crops: CardCropState::default(),
                 newborns: BTreeSet::new(),
@@ -2701,7 +2704,7 @@ impl Game {
             }
         };
         if !matches!(command, Command::Undo { .. }) {
-            self.collect_used_raspberries(&events, lifecycle_start)?;
+            self.collect_farm_site_food(&events, lifecycle_start)?;
         }
         let current_round_action_space = self
             .state
@@ -4063,6 +4066,9 @@ impl Game {
                 ));
             }
             if let Some(patch) = &actor.raspberries {
+                patch.validate(self, player)?;
+            }
+            if let Some(patch) = &actor.islands_food {
                 patch.validate(self, player)?;
             }
             if actor.farm.detached_pasture_sources().any(|source| {

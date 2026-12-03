@@ -162,6 +162,9 @@ pub enum Prerequisite {
     Fields {
         minimum: u32,
     },
+    PhysicalFields {
+        minimum: u32,
+    },
     Pastures {
         minimum: u32,
     },
@@ -3747,6 +3750,7 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
         CardId::AnimalHolder => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::BeerTable => (CardKind::MinorImprovement, goods(&[(Wood, 2)]), 0, 0),
         CardId::BeerParlor => (CardKind::MinorImprovement, goods(&[(Clay, 2)]), 0, 0),
+        CardId::IslandsOfPeace => (CardKind::MinorImprovement, goods(&[(Food, 1)]), 0, 0),
         CardId::FrankiPile => (CardKind::MinorImprovement, Inventory::new(), 2, 0),
         CardId::BowlerHat => (CardKind::MinorImprovement, goods(&[(Reed, 1)]), 0, 0),
         CardId::SteamEngine => (CardKind::MinorImprovement, goods(&[(Wood, 2)]), 0, 1),
@@ -4625,6 +4629,7 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
             },
             CardId::LiquidManure => Prerequisite::TotalAnimals { minimum: 4 },
             CardId::Hayrick => Prerequisite::Fields { minimum: 1 },
+            CardId::IslandsOfPeace => Prerequisite::PhysicalFields { minimum: 2 },
             CardId::EdibleRoots => Prerequisite::Fields { minimum: 3 },
             CardId::Haystack => Prerequisite::TotalAnimals { minimum: 6 },
             CardId::StarMeal => Prerequisite::HouseMaterial {
@@ -10157,7 +10162,11 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
             grow.limit = Limit::OncePerSource;
             d.abilities.push(grow);
         }
-        CardId::BeggingLetter | CardId::FrankiPile | CardId::Governor | CardId::Nicholas => {}
+        CardId::BeggingLetter
+        | CardId::FrankiPile
+        | CardId::IslandsOfPeace
+        | CardId::Governor
+        | CardId::Nicholas => {}
         CardId::JackOfAllTrades => {
             for (target, boundary) in [
                 (Target::Game, Boundary::During),
@@ -11189,6 +11198,9 @@ pub fn plan_play(
         Prerequisite::GrainFields { minimum } if ctx.farm.grain_plantings < minimum => {
             return Err(CardError::PrerequisiteNotMet);
         }
+        Prerequisite::PhysicalFields { minimum } if ctx.farm.fields < minimum => {
+            return Err(CardError::PrerequisiteNotMet);
+        }
         Prerequisite::Fields { minimum }
             if ctx
                 .farm
@@ -11297,6 +11309,7 @@ pub fn plan_play(
         | Prerequisite::EmptyPhysicalFields { .. }
         | Prerequisite::EmptyCropFields { .. }
         | Prerequisite::Fields { .. }
+        | Prerequisite::PhysicalFields { .. }
         | Prerequisite::Pastures { .. }
         | Prerequisite::CultivatedFields { .. }
         | Prerequisite::PlantedFields { .. }
@@ -12979,6 +12992,7 @@ pub enum Effect {
     DrawGovernorOccupations,
     BeggingLetterExchange,
     PlaceFrankiStones,
+    PlaceIslandsFood,
     ReturnPriceMarker {
         source: CardId,
         remaining: u8,
@@ -13493,6 +13507,9 @@ pub fn on_play_with_facts(
             source: id,
             goods: goods(&[(Good::Grain, 1)]),
         }]);
+    }
+    if id == CardId::IslandsOfPeace {
+        return Ok(vec![Effect::PlaceIslandsFood]);
     }
     if id == CardId::FrankiPile {
         return Ok(vec![Effect::PlaceFrankiStones]);

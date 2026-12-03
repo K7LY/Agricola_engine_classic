@@ -2745,6 +2745,10 @@ impl Game {
                                 },
                             )?;
                         }
+                        cards::Effect::PlaceIslandsFood => {
+                            let actor = &mut self.state.players[pending.player];
+                            actor.islands_food = IslandsFood::place(&actor.farm, source_activation_event_id);
+                        }
                         cards::Effect::PlaceFrankiStones => self.queue_franki_stones(
                             pending.player, source_activation_event_id, pending.action_event_id, pending.action_cause(),
                         ),
@@ -5536,6 +5540,89 @@ mod tests {
             stores
                 .iter()
                 .any(|s| s.source.card == pond && s.goods == goods(&[(Good::Food, 3)]))
+        );
+    }
+
+    #[test]
+    fn wa_islands_of_peace_pays_once_when_all_four_marked_cells_become_used() {
+        let card = CardId::IslandsOfPeace;
+        let mut game = fixture();
+        game.state.card_table =
+            CardTable::new([vec![card], vec![], vec![], vec![], vec![]]).unwrap();
+        let actor = &mut game.state.players[0];
+        actor.farm = actor
+            .farm
+            .plan(FarmPlan::Plow {
+                source: PlowSource::Ordinary,
+                cells: vec![c(2, 0), c(2, 1)],
+            })
+            .unwrap()
+            .0;
+        actor.inventory = goods(&[(Good::Food, 1)]);
+        let square = vec![c(0, 1), c(1, 1), c(0, 2), c(1, 2)];
+        acquire_at(&mut game, "starting_player", card, CostChoice::Resources);
+        assert!(
+            game.state.players[0]
+                .islands_food
+                .as_ref()
+                .unwrap()
+                .junctions
+                .contains(&square[0])
+        );
+        assert_eq!(game.state.players[0].inventory.get(&Good::Food), None);
+        game.state.players[0].inventory = goods(&[(Good::Wood, 20), (Good::Reed, 8)]);
+        game.state.current_player = Some(0);
+        apply(
+            &mut game,
+            Command::Place {
+                player: 0,
+                worker: 1,
+                space: "build_rooms_or_stables".into(),
+            },
+        );
+        run_until(&mut game, |game| {
+            game.state
+                .pending
+                .as_ref()
+                .is_some_and(|pending| pending.stage == Stage::ActionChoice)
+        });
+        apply(
+            &mut game,
+            Command::ChooseFarm {
+                player: 0,
+                plan: FarmPlan::Build {
+                    rooms: square.clone(),
+                    stables: vec![],
+                },
+                room_costs: vec![cards::RoomCostChoice::Ordinary; 4],
+                renovation_cost: None,
+                wood_substitution: None,
+                wood_carver: None,
+                decline_hedge_keeper: false,
+                construction_payment: None,
+            },
+        );
+        run_until(&mut game, |game| {
+            game.state.players[0].farm.room_count() == 5
+        });
+        assert_eq!(game.state.players[0].inventory.get(&Good::Food), None);
+        assert!(
+            game.state.players[0]
+                .islands_food
+                .as_ref()
+                .unwrap()
+                .junctions
+                .contains(&square[0])
+        );
+        run_until(&mut game, |game| {
+            game.state.pending.is_none() && game.state.lifecycle.is_empty()
+        });
+        assert_eq!(game.state.players[0].inventory, goods(&[(Good::Food, 1)]));
+        assert!(
+            game.state.players[0]
+                .islands_food
+                .as_ref()
+                .is_none_or(|food| !food.junctions.contains(&square[0]))
         );
     }
 
