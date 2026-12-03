@@ -1861,6 +1861,11 @@ impl CardTable {
                 farm,
                 active_ploughs: self.active_plough_count(),
                 well_has_goblet: id == CardId::Well && owned_cards.contains(&CardId::Goblet),
+                first_occupation_play: id == CardId::WealthiestEuropean
+                    && !self.successful_plays().any(|play| {
+                        play.owner == player
+                            && cards::metadata(play.card).kind == CardKind::Occupation
+                    }),
                 uniquely_fewest_occupations: id == CardId::Apprenticeship && {
                     let owner_count = self.occupation_count(player)?
                         + u32::from(owned_cards.contains(&CardId::Academic));

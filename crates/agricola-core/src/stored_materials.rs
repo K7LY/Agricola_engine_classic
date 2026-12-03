@@ -4,6 +4,75 @@ use crate::occupation_sources::RuleSource;
 use crate::*;
 
 impl Game {
+    pub(crate) fn housed_animal_count(&self, player: usize) -> u32 {
+        self.state.players[player]
+            .housing
+            .iter()
+            .map(|placement| placement.count)
+            .fold(0, u32::saturating_add)
+    }
+
+    pub(crate) fn workaholic_materials(
+        &self,
+        player: usize,
+        source: RuleSource,
+    ) -> Option<Inventory> {
+        if source.card() != CardId::Workaholic
+            || source.user() != player
+            || !self.state.card_table.rule_source_live(source)
+        {
+            return None;
+        }
+        let material = match self.housed_animal_count(player) {
+            5 => Good::Wood,
+            7 => Good::Clay,
+            9 => Good::Stone,
+            _ => return None,
+        };
+        let amount = self.stored_materials(source)?.get(&material).copied()?;
+        let personal = self.state.players[player]
+            .inventory
+            .get(&material)
+            .copied()
+            .unwrap_or(0);
+        (amount > 0 && personal.checked_add(amount).is_some()).then(|| goods(&[(material, amount)]))
+    }
+
+    pub(crate) fn good_friend_materials(&self, source: RuleSource, play: u64) -> Vec<Inventory> {
+        let player = source.user();
+        let Some((buyer, receipt)) = self.completed_card_play(play) else {
+            return vec![];
+        };
+        if buyer == player
+            || !(cards::metadata(receipt.card).kind == cards::CardKind::MinorImprovement
+                || receipt
+                    .result
+                    .as_ref()
+                    .is_some_and(|result| result.major_played_as_minor))
+        {
+            return vec![];
+        }
+        let Some(stock) = self.stored_materials(source) else {
+            return vec![];
+        };
+        receipt
+            .payment
+            .iter()
+            .filter_map(|(&good, &paid)| {
+                (cards::is_building_resource(good)
+                    && paid > 0
+                    && stock.get(&good).copied().unwrap_or(0) > 0
+                    && self.state.players[player]
+                        .inventory
+                        .get(&good)
+                        .copied()
+                        .unwrap_or(0)
+                        < u32::MAX)
+                    .then(|| goods(&[(good, 1)]))
+            })
+            .collect()
+    }
+
     fn fraudster_payment(&self, player: usize, cost: &Inventory) -> Option<CardMaterialPayment> {
         let source = self
             .state

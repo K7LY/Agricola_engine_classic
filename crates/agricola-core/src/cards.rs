@@ -13,6 +13,7 @@ use std::collections::BTreeSet;
 use std::fmt;
 
 pub(crate) const DISTANT_PRINCESS_POINTS: u32 = 2;
+pub(crate) const STROLLER_STOCK_SIZE: u32 = 6;
 pub(crate) const MINK_BREEDER_FIRST_ROUND: u8 = 5;
 pub(crate) const FISHING_NEIGHBORHOOD: [&str; 3] = ["fishing", "day_laborer", "reed_bank"];
 
@@ -547,6 +548,10 @@ pub enum Condition {
     ActualFieldsPlowedAtLeast {
         amount: u32,
     },
+    ActualFieldsPlowedExactly {
+        amount: u32,
+    },
+    NewlyEnclosedThreeSpacePasture,
     ActualStablesBuiltAtLeast {
         amount: u32,
     },
@@ -604,6 +609,12 @@ pub enum Condition {
     },
     RoundIn {
         rounds: Vec<u8>,
+    },
+    OwnerOtherOccupationPlayOrdinal {
+        ordinals: Vec<usize>,
+    },
+    OwnerSpentConstructionWood {
+        minimum: u32,
     },
     PlannedCardPrintedCostIncludes {
         good: Good,
@@ -1462,6 +1473,7 @@ pub enum AbilityEffect {
     PayUnusedCells,
     ArchiveHandCard,
     DiscardMinorForBuildingMaterial,
+    DiscardMinorsForFood,
     ExchangeMinorForOccupation,
     RepeatWorkerAction,
     ReceiveLastNeighborAccumulation,
@@ -1485,6 +1497,7 @@ pub enum AbilityEffect {
     CollectPaidMajorResource {
         additional: bool,
     },
+    ReceiveSingleRoundBuildingType,
     BuyLargestActionSpaceGood,
     ExtraAccumulationOnPlacement {
         ordinal: u32,
@@ -1500,6 +1513,10 @@ pub enum AbilityEffect {
         cost: Inventory,
         gains: Vec<Gain>,
     },
+    ChoosePayThenReceive {
+        cost: Inventory,
+        options: Vec<Inventory>,
+    },
     ReceiveGoodsSequence {
         top_first: &'static [Good],
     },
@@ -1510,6 +1527,12 @@ pub enum AbilityEffect {
     },
     BuyGoodsSequence {
         top_first: &'static [Good],
+    },
+    ReceiveStrollerMaterial,
+    ClaimWorkaholicMaterials,
+    CollectGoodFriendMaterial,
+    BuySailboatStack {
+        stack: usize,
     },
     TakeOrderedCardGoods {
         top_first: &'static [(Good, u32)],
@@ -2229,6 +2252,10 @@ pub enum EndScoreProviderRule {
         minimum: u32,
         points: u32,
     },
+    MinimumFinalHarvestGoods {
+        minimum: u32,
+        points: u32,
+    },
 }
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -2446,6 +2473,9 @@ pub enum Modifier {
     RoomCropCultivation,
     VegetableFieldGaps,
     GrainOrVegetableCardField,
+    GrainOrVegetableCardFields {
+        slots: u8,
+    },
     CardCropField {
         crop: crate::farm::Crop,
         slots: u8,
@@ -4118,6 +4148,31 @@ pub(crate) const SIXTH_SENSE_GOODS: [Good; 6] = [
     Good::Stone,
 ];
 
+const SAILBOAT_STACKS: [&[(Good, u32)]; 4] = [
+    &[(Good::Wood, 3)],
+    &[(Good::Clay, 3)],
+    &[(Good::Stone, 2)],
+    &[(Good::Grain, 1), (Good::Vegetable, 1)],
+];
+
+pub(crate) fn sailboat_stack_terms(
+    stock: &Inventory,
+    index: usize,
+) -> Option<(Inventory, Inventory)> {
+    let fits = |stack: &[(Good, u32)]| {
+        stack
+            .iter()
+            .all(|(good, count)| stock.get(good) >= Some(count))
+    };
+    let stack = SAILBOAT_STACKS
+        .get(index)
+        .copied()
+        .filter(|stack| fits(stack))?;
+    let remaining = SAILBOAT_STACKS.iter().filter(|&&stack| fits(stack)).count();
+    let price = 2 + (SAILBOAT_STACKS.len() - remaining) as u32;
+    Some((goods(&[(Good::Food, price)]), goods(stack)))
+}
+
 fn goods(entries: &[(Good, u32)]) -> Inventory {
     entries.iter().copied().collect()
 }
@@ -5495,8 +5550,31 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
         CardId::Priest => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::Recluse => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::Necklace => (CardKind::MinorImprovement, goods(&[(Stone, 1)]), 1, 0),
-        CardId::AnimalWelfarist => (CardKind::Occupation, Inventory::new(), 0, 0),
-        CardId::ParquetSetter => (CardKind::Occupation, Inventory::new(), 0, 0),
+        CardId::AnimalWelfarist
+        | CardId::DrinkerOfAbsinthe
+        | CardId::LemonTrader
+        | CardId::Journeyman
+        | CardId::Fiddler
+        | CardId::ManualLabourer
+        | CardId::ImmigrantsSon
+        | CardId::Oceanographer
+        | CardId::ChildCareWorker
+        | CardId::CattleDealer
+        | CardId::DrawingGenius
+        | CardId::PearPeeler
+        | CardId::WoodGatherers
+        | CardId::LandscapeGardener
+        | CardId::MartialArtist
+        | CardId::Stroller
+        | CardId::Harvester
+        | CardId::Workaholic
+        | CardId::GoodFriend
+        | CardId::SailboatConstructor
+        | CardId::StageStar => (CardKind::Occupation, Inventory::new(), 0, 0),
+        CardId::DoveHunter
+        | CardId::HeadOfTheRevolution
+        | CardId::ParquetSetter
+        | CardId::WealthiestEuropean => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::OldMaster => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::Grafter => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::FieldMessenger
@@ -6914,6 +6992,31 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
             a.effect = AbilityEffect::BuyMail;
             d.abilities.push(a);
         }
+        CardId::LemonTrader => {
+            let materials = [Wood, Clay, Reed, Stone];
+            for (index, material) in materials.into_iter().enumerate() {
+                let mut grain_sale = inventory_recipe(
+                    goods(&[(Grain, 1)]),
+                    goods(&[(material, 1)]),
+                    Target::Game,
+                    None,
+                    ConversionCondition::Always,
+                );
+                grain_sale.limit = Limit::InputPerCardOpportunity { maximum: 2 };
+                d.conversions.push(grain_sale);
+                for &other in &materials[index + 1..] {
+                    let mut vegetable_sale = inventory_recipe(
+                        goods(&[(Vegetable, 1)]),
+                        goods(&[(material, 1), (other, 1)]),
+                        Target::Game,
+                        None,
+                        ConversionCondition::Always,
+                    );
+                    vegetable_sale.limit = Limit::InputPerCardOpportunity { maximum: 2 };
+                    d.conversions.push(vegetable_sale);
+                }
+            }
+        }
         CardId::Politician => {
             for (input, output) in [(Reed, Stone), (Stone, Reed)] {
                 let mut exchange = inventory_recipe(
@@ -7020,6 +7123,141 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
                 rounds: vec![5, 8, 10, 12, 14],
             };
             d.abilities.push(a);
+        }
+        CardId::ImmigrantsSon => d.abilities.push(granted_action_ability(
+            Target::CardPlay,
+            Boundary::After,
+            Selector::OwnerOccupationPlay,
+            Condition::OwnerOtherOccupationPlayOrdinal {
+                ordinals: vec![5, 6, 7],
+            },
+            GrantedAction::Plow {
+                maximum_fields: 1,
+                cost: Inventory::new(),
+            },
+        )),
+        CardId::SailboatConstructor => {
+            for stack in 0..SAILBOAT_STACKS.len() {
+                let mut purchase = ability(Target::HarvestField, Selector::Owner, vec![]);
+                purchase.trigger.boundary = Boundary::Start;
+                purchase.execution = Execution::Optional;
+                purchase.effect = AbilityEffect::BuySailboatStack { stack };
+                d.abilities.push(purchase);
+            }
+        }
+        CardId::GoodFriend => {
+            let mut claim = ability(Target::CardPlay, Selector::OtherPlayer, vec![]);
+            claim.execution = Execution::Optional;
+            claim.limit = Limit::OncePerBoundary;
+            claim.effect = AbilityEffect::CollectGoodFriendMaterial;
+            d.abilities.push(claim);
+        }
+        CardId::Workaholic => {
+            let mut claim = ability(Target::Game, Selector::Owner, vec![]);
+            claim.trigger.boundary = Boundary::During;
+            claim.execution = Execution::Optional;
+            claim.effect = AbilityEffect::ClaimWorkaholicMaterials;
+            d.abilities.push(claim);
+        }
+        CardId::WoodGatherers => {
+            let mut reward = ability(Target::Round, Selector::Owner, vec![gain(Wood, 2)]);
+            reward.trigger.boundary = Boundary::End;
+            reward.condition = Condition::OwnerSpentConstructionWood { minimum: 4 };
+            d.abilities.push(reward);
+        }
+        CardId::DrawingGenius => d.abilities.push(granted_action_ability(
+            Target::ActionUse,
+            Boundary::After,
+            Selector::OwnerCurrentRoundActionSpace,
+            Condition::Always,
+            GrantedAction::PlayImprovement {
+                opportunity: ImprovementOpportunity::MajorOrMinor { major_food_cost: 0 },
+                required_printed_resource: None,
+            },
+        )),
+        CardId::CattleDealer => {
+            let mut purchase = ability(Target::FenceBuild, Selector::Owner, vec![]);
+            purchase.execution = Execution::Optional;
+            purchase.condition = Condition::NewlyEnclosedThreeSpacePasture;
+            purchase.effect = AbilityEffect::PayThenReceive {
+                cost: goods(&[(Reed, 1)]),
+                gains: vec![gain(Cattle, 2)],
+            };
+            d.abilities.push(purchase);
+        }
+        CardId::ChildCareWorker => {
+            for (input, food) in [
+                (goods(&[(Wood, 1)]), 2),
+                (goods(&[(Wood, 1), (Reed, 1)]), 5),
+            ] {
+                let mut option = ability(Target::FamilyGrowth, Selector::OtherPlayer, vec![]);
+                option.execution = Execution::Optional;
+                option.limit = Limit::OncePerBoundary;
+                option.condition = Condition::SuccessfulFamilyGrowthAction;
+                option.effect = AbilityEffect::Convert {
+                    input,
+                    output: goods(&[(Food, food)]),
+                    bonus_points: 0,
+                };
+                d.abilities.push(option);
+            }
+        }
+        CardId::Oceanographer => {
+            let top_first = &[(Wood, 1), (Clay, 1), (Grain, 1), (Stone, 1), (Vegetable, 1)];
+            let mut reward = ability(Target::FieldPlow, Selector::Owner, vec![]);
+            reward.execution = Execution::Optional;
+            reward.condition = Condition::ActualFieldsPlowedExactly { amount: 1 };
+            reward.limit = Limit::TimesPerSource {
+                maximum: top_first.len() as u32,
+            };
+            reward.effect = AbilityEffect::TakeOrderedCardGoods {
+                top_first,
+                after_depleted: None,
+            };
+            d.abilities.push(reward);
+        }
+        CardId::ManualLabourer => {
+            let mut reward = ability(Target::Round, Selector::Owner, vec![]);
+            reward.trigger.boundary = Boundary::End;
+            reward.effect = AbilityEffect::ReceiveSingleRoundBuildingType;
+            d.abilities.push(reward);
+        }
+        CardId::Fiddler => {
+            for (rounds, gains) in [
+                (vec![1, 3, 5, 7, 9, 11, 13], vec![gain(Wood, 1)]),
+                (
+                    vec![2, 4, 6, 8, 10, 12, 14],
+                    vec![gain(Wood, 1), gain(Food, 1)],
+                ),
+            ] {
+                let mut reward = ability(Target::Round, Selector::Owner, gains);
+                reward.trigger.boundary = Boundary::End;
+                reward.condition = Condition::RoundIn { rounds };
+                d.abilities.push(reward);
+            }
+        }
+        CardId::Journeyman => {
+            let mut purchase = ability(Target::Round, Selector::Owner, vec![]);
+            purchase.trigger.boundary = Boundary::Start;
+            purchase.execution = Execution::Optional;
+            purchase.condition = Condition::OwnerHouseMaterial {
+                material: HouseMaterial::Stone,
+            };
+            purchase.effect = AbilityEffect::ChoosePayThenReceive {
+                cost: goods(&[(Food, 1)]),
+                options: [Sheep, Boar, Cattle]
+                    .into_iter()
+                    .map(|animal| goods(&[(animal, 1)]))
+                    .collect(),
+            };
+            d.abilities.push(purchase);
+        }
+        CardId::DoveHunter => {
+            for (animal, food) in [(Sheep, 4), (Cattle, 6)] {
+                let mut conversion = recipe(animal, food, Target::HarvestFeeding, None);
+                conversion.limit = Limit::InputPerCardOpportunity { maximum: 1 };
+                d.conversions.push(conversion);
+            }
         }
         CardId::Studio => {
             for (good, food) in [(Wood, 2), (Clay, 2), (Stone, 3)] {
@@ -7554,6 +7792,26 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
             a.effect = AbilityEffect::BuyActionAnimals;
             d.abilities.push(a);
         }
+        CardId::StageStar => {
+            for selector in [
+                Selector::OtherPlayerActionSpace {
+                    space: "traveling_players",
+                },
+                Selector::OtherPlayerActionBranch {
+                    space: "p5_build_room_or_traveling_players",
+                    branch: ActionBranch::TravelingPlayers,
+                },
+            ] {
+                let mut reward = ability(Target::ActionUse, selector, vec![]);
+                reward.condition = Condition::OwnerHoldsGoods {
+                    goods: goods(&[(Wood, 1)]),
+                };
+                reward.effect = AbilityEffect::ReceiveTriggerActor {
+                    gains: vec![gain(Wood, 1)],
+                };
+                d.abilities.push(reward);
+            }
+        }
         CardId::ConArtist => {
             for selector in [
                 Selector::OtherPlayerActionSpace {
@@ -7669,6 +7927,27 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
             a.trigger.boundary = Boundary::Before;
             a.effect = AbilityEffect::DivertActionSpaceGoods { good, amount };
             d.abilities.push(a);
+        }
+        CardId::PearPeeler => {
+            for (wood, reward) in [
+                (1, goods(&[(Grain, 1)])),
+                (2, goods(&[(Vegetable, 1)])),
+                (3, goods(&[(Grain, 1), (Vegetable, 1)])),
+            ] {
+                let mut trade = ability(
+                    Target::GoodsTake,
+                    Selector::OwnerTakeFromActionSpace { good: Wood },
+                    vec![],
+                );
+                trade.trigger.boundary = Boundary::Before;
+                trade.execution = Execution::Optional;
+                trade.limit = Limit::OncePerBoundary;
+                trade.effect = AbilityEffect::LeaveGoodsOnActionSpace {
+                    left: goods(&[(Wood, wood)]),
+                    reward,
+                };
+                d.abilities.push(trade);
+            }
         }
         CardId::Basket | CardId::MushroomCollector | CardId::Storyteller | CardId::PigCatcher => {
             let (selector, left, reward) = match id {
@@ -8587,6 +8866,29 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
                 other_player_food_fee: 0,
             },
         }),
+        CardId::Harvester => d.modifiers.push(Modifier::EndScoreProvider {
+            rule: EndScoreProviderRule::MinimumFinalHarvestGoods {
+                minimum: 5,
+                points: 3,
+            },
+        }),
+        CardId::Stroller => {
+            let mut receipt = ability(Target::HarvestField, Selector::Owner, vec![]);
+            receipt.trigger.boundary = Boundary::Start;
+            receipt.limit = Limit::TimesPerSource {
+                maximum: STROLLER_STOCK_SIZE,
+            };
+            receipt.effect = AbilityEffect::ReceiveStrollerMaterial;
+            d.abilities.push(receipt);
+        }
+        CardId::MartialArtist => {
+            let mut discard = ability(Target::Harvest, Selector::Owner, vec![]);
+            discard.trigger.boundary = Boundary::Start;
+            discard.execution = Execution::Optional;
+            discard.limit = Limit::OncePerFullHarvest;
+            discard.effect = AbilityEffect::DiscardMinorsForFood;
+            d.abilities.push(discard);
+        }
         CardId::MaterneJam => {
             let mut discard = ability(Target::Harvest, Selector::Owner, vec![]);
             discard.trigger.boundary = Boundary::Start;
@@ -8766,6 +9068,9 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
             d.abilities.push(reward);
         }
         CardId::CashCrop => d.modifiers.push(Modifier::GrainOrVegetableCardField),
+        CardId::LandscapeGardener => d
+            .modifiers
+            .push(Modifier::GrainOrVegetableCardFields { slots: 2 }),
         CardId::SeedScatterer => {
             d.modifiers.push(Modifier::CardCropField {
                 crop: crate::farm::Crop::Grain,
@@ -10843,6 +11148,9 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
         | CardId::Barge
         | CardId::Game
         | CardId::CloisterRuins
+        | CardId::HeadOfTheRevolution
+        | CardId::DrinkerOfAbsinthe
+        | CardId::WealthiestEuropean
         | CardId::GrainSpeculator => {}
         CardId::Fireplace2
         | CardId::Fireplace3
@@ -15567,6 +15875,7 @@ pub(crate) fn required_play_stock(
             farm,
             active_ploughs: 0,
             uniquely_fewest_occupations: false,
+            first_occupation_play: false,
             timing: CardPlayTiming::Ordinary,
         },
     )? {
@@ -15843,6 +16152,7 @@ pub struct ScorePlayerContext<'a> {
     pub external_crops: Inventory,
     /// Distinct people who acted in the final work phase, frozen before return.
     pub worked_people_in_round14: u32,
+    pub goods_harvested_in_round14: u32,
     pub farm: &'a Farm,
     pub inventory: &'a Inventory,
     pub housing: &'a [AnimalPlacement],
@@ -16856,6 +17166,9 @@ fn end_score_provider_points(
         EndScoreProviderRule::WorkedPeople { minimum, .. } => {
             owner.worked_people_in_round14 >= minimum
         }
+        EndScoreProviderRule::MinimumFinalHarvestGoods { minimum, .. } => {
+            owner.goods_harvested_in_round14 >= minimum
+        }
     };
     let points = match rule {
         EndScoreProviderRule::PlayedDeckThresholds { deck, thresholds } => {
@@ -16870,7 +17183,8 @@ fn end_score_provider_points(
         | EndScoreProviderRule::FewestPlayedCards { points }
         | EndScoreProviderRule::NoNegativeCategories { points }
         | EndScoreProviderRule::HouseMaterial { points, .. }
-        | EndScoreProviderRule::WorkedPeople { points, .. } => points,
+        | EndScoreProviderRule::WorkedPeople { points, .. }
+        | EndScoreProviderRule::MinimumFinalHarvestGoods { points, .. } => points,
     };
     i32::try_from(if qualifies { points } else { 0 }).map_err(|_| CardError::QuantityOverflow)
 }
@@ -17094,6 +17408,7 @@ pub fn evaluate_end_score(
                 | Modifier::VegetableFieldGaps
                 | Modifier::CardCropField { .. }
                 | Modifier::GrainOrVegetableCardField
+                | Modifier::GrainOrVegetableCardFields { .. }
                 | Modifier::FewFieldsSowBonus
                 | Modifier::RoomAdjacentSowBonus
                 | Modifier::StableAdjacentSowBonus
@@ -17658,6 +17973,9 @@ pub enum Effect {
     DiscardMinorForBuildingMaterial {
         source: CardId,
     },
+    DiscardMinorsForFood {
+        source: CardId,
+    },
     ArchiveHandCard {
         source: CardId,
         hand_size: usize,
@@ -17725,6 +18043,7 @@ pub enum Effect {
     ChooseParlorRoom,
     PlaceFishPond,
     PlaceCosmography,
+    PrepareStrollerStock,
     ReturnEmptyField,
     PlaceParkCemeteryStones,
     DiscountNextFamilyFeeding,
@@ -17887,6 +18206,7 @@ pub struct OnPlayFacts {
     pub well_has_goblet: bool,
     pub active_ploughs: u32,
     pub uniquely_fewest_occupations: bool,
+    pub first_occupation_play: bool,
     pub timing: CardPlayTiming,
 }
 
@@ -17953,6 +18273,7 @@ pub fn on_play(id: CardId, round: u8) -> Result<Vec<Effect>, CardError> {
             farm: FarmFacts::default(),
             active_ploughs: 0,
             uniquely_fewest_occupations: false,
+            first_occupation_play: false,
             timing: CardPlayTiming::Ordinary,
         },
     )
@@ -18139,6 +18460,9 @@ pub fn on_play_with_facts(
     }
     if id == CardId::ParkBench {
         return Ok(vec![Effect::ChooseUnusedCellByLeftNeighbor { source: id }]);
+    }
+    if id == CardId::Stroller {
+        return Ok(vec![Effect::PrepareStrollerStock]);
     }
     if id == CardId::Cosmographer {
         return Ok(vec![Effect::PlaceCosmography]);
@@ -18490,6 +18814,41 @@ pub fn on_play_with_facts(
                 .collect(),
         }]);
     }
+    if id == CardId::StageStar {
+        return Ok((round <= 4)
+            .then(|| Effect::Receive {
+                source: id,
+                goods: goods(&[(Good::Wood, 6)]),
+            })
+            .into_iter()
+            .collect());
+    }
+    if id == CardId::SailboatConstructor {
+        return Ok(vec![Effect::ReserveConstructionMaterials {
+            source: id,
+            goods: SAILBOAT_STACKS
+                .iter()
+                .flat_map(|stack| stack.iter().copied())
+                .collect(),
+        }]);
+    }
+    if id == CardId::GoodFriend {
+        return Ok(vec![Effect::ReserveConstructionMaterials {
+            source: id,
+            goods: goods(&[
+                (Good::Wood, 3),
+                (Good::Clay, 2),
+                (Good::Reed, 1),
+                (Good::Stone, 2),
+            ]),
+        }]);
+    }
+    if id == CardId::Workaholic {
+        return Ok(vec![Effect::ReserveConstructionMaterials {
+            source: id,
+            goods: goods(&[(Good::Wood, 5), (Good::Clay, 4), (Good::Stone, 3)]),
+        }]);
+    }
     if id == CardId::GoodsFraudster {
         return Ok(vec![Effect::ReserveConstructionMaterials {
             source: id,
@@ -18616,7 +18975,7 @@ pub fn on_play_with_facts(
             },
             false,
         )),
-        CardId::TurnipField => Some((
+        CardId::TurnipField | CardId::LandscapeGardener => Some((
             GrantedAction::Sow {
                 maximum_plantings: None,
                 crop: None,
@@ -18862,8 +19221,13 @@ pub fn on_play_with_facts(
             })
             .collect());
     }
-    if id == CardId::CloisterRuins {
-        return Ok(((round + 1)..=14)
+    if matches!(id, CardId::CloisterRuins | CardId::DrinkerOfAbsinthe) {
+        let start = if id == CardId::DrinkerOfAbsinthe {
+            (round + 1).max(7)
+        } else {
+            round + 1
+        };
+        return Ok((start..=14)
             .map(|round| Effect::ScheduleReceive {
                 source: id,
                 round,
@@ -19023,6 +19387,8 @@ pub fn on_play_with_facts(
     if matches!(
         id,
         CardId::EbonyShoe
+            | CardId::Harvester
+            | CardId::HeadOfTheRevolution
             | CardId::HumbleFarmboy
             | CardId::AnimalHolder
             | CardId::TileMaker
@@ -19094,6 +19460,30 @@ pub fn on_play_with_facts(
                 },
             })
             .collect());
+    }
+    if id == CardId::WealthiestEuropean {
+        if !facts.first_occupation_play || round == 1 {
+            return Ok(Vec::new());
+        }
+        let completed = u32::from(round - 1);
+        let mut options = Vec::new();
+        for wood in 0..=completed {
+            for clay in 0..=completed - wood {
+                for reed in 0..=completed - wood - clay {
+                    let stone = completed - wood - clay - reed;
+                    options.push(crate::goods(&[
+                        (Good::Wood, wood),
+                        (Good::Clay, clay),
+                        (Good::Reed, reed),
+                        (Good::Stone, stone),
+                    ]));
+                }
+            }
+        }
+        return Ok(vec![Effect::ChooseReceive {
+            source: id,
+            options,
+        }]);
     }
     if matches!(
         id,
@@ -19771,6 +20161,11 @@ pub struct TriggerFacts<'a> {
     pub owner_unused_people_at_home: usize,
     pub first_paid_resource_claim: Option<Good>,
     pub largest_action_space_goods: Vec<Good>,
+    pub only_round_building_material: Option<Good>,
+    pub owner_construction_wood_paid: u32,
+    pub stroller_material: Option<Good>,
+    pub workaholic_materials: Option<Inventory>,
+    pub good_friend_materials: Vec<Inventory>,
     /// Actual Food retained on cards whose stock is part of personal supply.
     pub owner_card_supply_food: u32,
     pub bountiful_harvest: Option<crate::bountiful_harvest::BountifulHarvestFacts>,
@@ -19819,6 +20214,7 @@ pub struct TriggerFacts<'a> {
     pub owner_cards: &'a [CardId],
     /// Physical occupations retained for action fees, including face-down cards.
     pub owner_occupation_count: u32,
+    pub owner_occupation_play_ordinal: Option<usize>,
     pub played_cards: &'a [CardId],
     /// Shuffled action-space identities indexed by their one-based round.
     pub round_action_spaces: &'a [String],
@@ -19846,6 +20242,7 @@ pub struct TriggerFacts<'a> {
     pub conversion_harvest_event_id: Option<u64>,
     pub source_resolved_this_window: bool,
     pub newly_fenced_unused_pastures: u32,
+    pub newly_enclosed_three_space_pasture: bool,
     pub between_actions: bool,
     pub owner_grain_square: bool,
     pub owner_used_family_growth_space: bool,
@@ -20955,6 +21352,16 @@ pub fn trigger_effect(
         {
             return Ok(None);
         }
+        Condition::NewlyEnclosedThreeSpacePasture
+            if !ctx.card_facts.newly_enclosed_three_space_pasture =>
+        {
+            return Ok(None);
+        }
+        Condition::ActualFieldsPlowedExactly { amount }
+            if ctx.farm_change.fields_plowed != *amount =>
+        {
+            return Ok(None);
+        }
         Condition::ActualFieldsPlowedAtLeast { amount }
             if ctx.farm_change.fields_plowed < *amount =>
         {
@@ -21112,6 +21519,20 @@ pub fn trigger_effect(
             return Ok(None);
         }
         Condition::RoundIn { rounds } if !rounds.contains(&ctx.round) => return Ok(None),
+        Condition::OwnerSpentConstructionWood { minimum }
+            if ctx.card_facts.owner_construction_wood_paid < *minimum =>
+        {
+            return Ok(None);
+        }
+        Condition::OwnerOtherOccupationPlayOrdinal { ordinals }
+            if ctx.played_card == Some(id)
+                || !ctx
+                    .card_facts
+                    .owner_occupation_play_ordinal
+                    .is_some_and(|ordinal| ordinals.contains(&ordinal)) =>
+        {
+            return Ok(None);
+        }
         Condition::OvenBuilt {
             permit_earlier_play,
         } => {
@@ -21364,6 +21785,8 @@ pub fn trigger_effect(
         | Condition::CompletedPloughUpgrade
         | Condition::CompletedSourcePlough
         | Condition::ActualFieldsPlowedAtLeast { .. }
+        | Condition::ActualFieldsPlowedExactly { .. }
+        | Condition::NewlyEnclosedThreeSpacePasture
         | Condition::ActualStablesBuiltAtLeast { .. }
         | Condition::OwnerHasNoEmptyField
         | Condition::OwnerHasEmptyHomeRoom
@@ -21382,6 +21805,8 @@ pub fn trigger_effect(
         | Condition::OwnerHasAnimalDivisor { .. }
         | Condition::RoundAtLeastAndSharedCardNotPlayed { .. }
         | Condition::RoundIn { .. }
+        | Condition::OwnerOtherOccupationPlayOrdinal { .. }
+        | Condition::OwnerSpentConstructionWood { .. }
         | Condition::BorrowedRoundGrant { .. }
         | Condition::OwnerGoodExactly { .. }
         | Condition::CardStockCount { .. }
@@ -22103,6 +22528,15 @@ pub fn trigger_effect(
                     .collect(),
             }
         }
+        AbilityEffect::ReceiveSingleRoundBuildingType => {
+            let Some(material) = ctx.card_facts.only_round_building_material else {
+                return Ok(None);
+            };
+            Effect::Receive {
+                source: id,
+                goods: goods(&[(material, 1)]),
+            }
+        }
         AbilityEffect::CollectPaidMajorResource { additional } => {
             if ctx.actor_is_owner
                 || ctx
@@ -22238,6 +22672,16 @@ pub fn trigger_effect(
                 goods: goods(&[(Good::Wood, 6)]),
             }
         }
+        AbilityEffect::ChoosePayThenReceive { cost, options } => {
+            if affordable(ctx.owner_inventory, &cost).is_err() {
+                return Ok(None);
+            }
+            Effect::ChoosePayThenReceive {
+                source: id,
+                cost,
+                options,
+            }
+        }
         AbilityEffect::PayThenReceive { cost, gains } => {
             if affordable(ctx.owner_inventory, &cost).is_err() {
                 return Ok(None);
@@ -22327,6 +22771,56 @@ pub fn trigger_effect(
                     cost,
                     goods: withdrawal,
                 }
+            }
+        }
+        AbilityEffect::BuySailboatStack { stack } => {
+            let Some((cost, goods)) = ctx
+                .card_facts
+                .stored_card_goods
+                .and_then(|stock| sailboat_stack_terms(stock, stack))
+            else {
+                return Ok(None);
+            };
+            if affordable(ctx.owner_inventory, &cost).is_err()
+                || goods.iter().any(|(good, &count)| {
+                    ctx.owner_inventory
+                        .get(good)
+                        .copied()
+                        .unwrap_or(0)
+                        .checked_add(count)
+                        .is_none()
+                })
+            {
+                return Ok(None);
+            }
+            Effect::PayThenReceive {
+                source: id,
+                cost,
+                goods,
+            }
+        }
+        AbilityEffect::CollectGoodFriendMaterial => {
+            if ctx.card_facts.good_friend_materials.is_empty() {
+                return Ok(None);
+            }
+            Effect::ChooseReceive {
+                source: id,
+                options: ctx.card_facts.good_friend_materials.clone(),
+            }
+        }
+        AbilityEffect::ClaimWorkaholicMaterials => {
+            let Some(goods) = ctx.card_facts.workaholic_materials.clone() else {
+                return Ok(None);
+            };
+            Effect::Receive { source: id, goods }
+        }
+        AbilityEffect::ReceiveStrollerMaterial => {
+            let Some(good) = ctx.card_facts.stroller_material else {
+                return Ok(None);
+            };
+            Effect::Receive {
+                source: id,
+                goods: goods(&[(good, 1)]),
             }
         }
         AbilityEffect::TakeOrderedCardGoods {
@@ -22854,6 +23348,12 @@ pub fn trigger_effect(
                 },
                 None => return Ok(None),
             }
+        }
+        AbilityEffect::DiscardMinorsForFood => {
+            if ctx.card_facts.full_harvest_event_id.is_none() {
+                return Ok(None);
+            }
+            Effect::DiscardMinorsForFood { source: id }
         }
         AbilityEffect::DiscardMinorForBuildingMaterial => {
             if ctx.card_facts.full_harvest_event_id.is_none() {
@@ -24476,6 +24976,7 @@ mod tests {
                 players: &[ScorePlayerContext {
                     family_members: 2,
                     worked_people_in_round14: 0,
+                    goods_harvested_in_round14: 0,
                     hand_size: 0,
                     external_crops: goods(&[(Good::Grain, 3)]),
                     farm,
@@ -24548,6 +25049,7 @@ mod tests {
                 external_crops: Inventory::new(),
                 family_members: 2,
                 worked_people_in_round14: 0,
+                goods_harvested_in_round14: 0,
                 housing: &[],
                 owned_cards: &[card],
                 played_cards: &[(card, 1)],
@@ -24591,6 +25093,7 @@ mod tests {
                     hand_size: 0,
                     family_members: 2,
                     worked_people_in_round14: 0,
+                    goods_harvested_in_round14: 0,
                     external_crops: Inventory::new(),
                     farm,
                     inventory: &inventory,
@@ -24625,6 +25128,7 @@ mod tests {
                 hand_size: 0,
                 family_members: 2,
                 worked_people_in_round14: 0,
+                goods_harvested_in_round14: 0,
                 external_crops: Inventory::new(),
                 farm: &farm,
                 inventory: &inventory,
@@ -24687,6 +25191,7 @@ mod tests {
                 hand_size: 0,
                 family_members: 2,
                 worked_people_in_round14: 0,
+                goods_harvested_in_round14: 0,
                 external_crops: Inventory::new(),
                 farm: &farm,
                 inventory: &inventory,
@@ -24732,6 +25237,7 @@ mod tests {
                     hand_size: 0,
                     family_members: 2,
                     worked_people_in_round14: 0,
+                    goods_harvested_in_round14: 0,
                     external_crops: Inventory::new(),
                     farm: &farm,
                     inventory: &inventory,
@@ -24771,6 +25277,7 @@ mod tests {
                     hand_size: 0,
                     family_members: 2,
                     worked_people_in_round14: 0,
+                    goods_harvested_in_round14: 0,
                     external_crops: Inventory::new(),
                     farm,
                     inventory: &inventory,
@@ -24802,6 +25309,7 @@ mod tests {
                     hand_size: 0,
                     family_members: 2,
                     worked_people_in_round14: 0,
+                    goods_harvested_in_round14: 0,
                     external_crops: Inventory::new(),
                     farm: &farm,
                     inventory: &inventory,
@@ -24856,6 +25364,7 @@ mod tests {
             hand_size: 0,
             family_members: 2,
             worked_people_in_round14: 0,
+            goods_harvested_in_round14: 0,
             external_crops: Inventory::new(),
             farm: &farm,
             inventory: &inventory,
@@ -24897,6 +25406,7 @@ mod tests {
                 hand_size: 0,
                 family_members: 2,
                 worked_people_in_round14: 0,
+                goods_harvested_in_round14: 0,
                 external_crops: Inventory::new(),
                 farm: &farms[index],
                 inventory: &inventories[index],
@@ -24970,6 +25480,7 @@ mod tests {
                 hand_size: 0,
                 family_members: 2,
                 worked_people_in_round14: 0,
+                goods_harvested_in_round14: 0,
                 external_crops: Inventory::new(),
                 farm: &farms[player],
                 inventory: &inventories[player],
@@ -25016,6 +25527,7 @@ mod tests {
                 hand_size: 0,
                 family_members: 2,
                 worked_people_in_round14: 0,
+                goods_harvested_in_round14: 0,
                 external_crops: Inventory::new(),
                 farm: &farm,
                 inventory: &inventory,
@@ -25048,6 +25560,7 @@ mod tests {
             hand_size: 0,
             family_members: 2,
             worked_people_in_round14: 0,
+            goods_harvested_in_round14: 0,
             external_crops: Inventory::new(),
             farm: &farm,
             inventory: &inventory,
@@ -25087,6 +25600,7 @@ mod tests {
                 hand_size: 0,
                 family_members: 2,
                 worked_people_in_round14: 0,
+                goods_harvested_in_round14: 0,
                 external_crops: Inventory::new(),
                 farm: &reeve_farms[player],
                 inventory: &reeve_inventories[player],
@@ -25162,6 +25676,7 @@ mod tests {
                 hand_size: 0,
                 family_members: 2,
                 worked_people_in_round14: 0,
+                goods_harvested_in_round14: 0,
                 external_crops: Inventory::new(),
                 farm: &farms[player],
                 inventory: &inventories[player],
@@ -25193,6 +25708,23 @@ mod tests {
         );
     }
     #[test]
+    fn fr_drinker_of_absinthe_schedules_only_later_rounds_from_seven_through_fourteen() {
+        let card = CardId::DrinkerOfAbsinthe;
+        for (played_round, first_due) in [(3, 7), (7, 8), (10, 11), (14, 15)] {
+            let scheduled = on_play(card, played_round).unwrap();
+            let expected: Vec<_> = (first_due..=14)
+                .map(|round| Effect::ScheduleReceive {
+                    source: card,
+                    round,
+                    goods: goods(&[(Good::Food, 1)]),
+                    resolution: ReservationResolution::Receive,
+                })
+                .collect();
+            assert_eq!(scheduled, expected);
+        }
+    }
+
+    #[test]
     fn wa_signed_printed_points_are_checked_before_other_card_points_and_yeoman_can_offset_them() {
         let farm = Farm::new();
         let inventory = goods(&[
@@ -25220,6 +25752,7 @@ mod tests {
             let players = [ScorePlayerContext {
                 family_members: 2,
                 worked_people_in_round14: 0,
+                goods_harvested_in_round14: 0,
                 hand_size: 0,
                 external_crops: Inventory::new(),
                 farm: &farm,
@@ -25268,6 +25801,7 @@ mod tests {
                     hand_size: 0,
                     family_members: 2,
                     worked_people_in_round14: 0,
+                    goods_harvested_in_round14: 0,
                     farm: &farm,
                     inventory: &inventory,
                     housing: &[],
@@ -25400,6 +25934,7 @@ mod fence_deliveryman_tests {
                     },
                     active_ploughs: 0,
                     uniquely_fewest_occupations: false,
+                    first_occupation_play: false,
                     timing: CardPlayTiming::Ordinary,
                 },
             )
@@ -25447,6 +25982,7 @@ mod fence_deliveryman_tests {
                     },
                     active_ploughs: 0,
                     uniquely_fewest_occupations: false,
+                    first_occupation_play: false,
                     timing: CardPlayTiming::Ordinary,
                 }
             )

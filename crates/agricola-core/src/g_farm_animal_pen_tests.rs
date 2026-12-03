@@ -71,6 +71,7 @@ fn g_corral_tracks_current_physical_empty_fields_and_scores_each_occupied_field(
                 family_members: 2,
                 external_crops: Inventory::new(),
                 worked_people_in_round14: 0,
+                goods_harvested_in_round14: 0,
                 farm: &farm,
                 inventory: &inventory,
                 housing: &housing,
