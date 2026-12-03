@@ -3916,6 +3916,7 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
             1,
         ),
         CardId::Returnee => (CardKind::Occupation, Inventory::new(), 0, 0),
+        CardId::FlemishPatriot => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::GoldWeigher => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::Anatomist => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::PillarBiter => (CardKind::Occupation, Inventory::new(), 0, 0),
@@ -7674,6 +7675,14 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
                 };
                 d.abilities.push(trade);
             }
+        }
+        CardId::FlemishPatriot => {
+            let mut reward = ability(Target::ActionUse, Selector::Owner, vec![gain(Food, 1)]);
+            reward.condition = Condition::RoundIn {
+                rounds: vec![2, 4, 6, 8, 10, 12, 14],
+            };
+            reward.limit = Limit::OncePerRound;
+            d.abilities.push(reward);
         }
         CardId::RubenesqueWoman => {
             d.modifiers

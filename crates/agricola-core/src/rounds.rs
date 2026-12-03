@@ -1815,6 +1815,10 @@ pub(crate) enum LifecycleEffect {
         marker: crate::returnee::ReturneeGrain,
         action_event_id: u64,
     },
+    PlaceFlemishFood {
+        source: AbilityReceiptSource,
+        space: String,
+    },
     PlaceGoodsOnActionSpace {
         goods: Inventory,
         space: String,
@@ -5548,6 +5552,9 @@ impl Game {
                 } else {
                     receipt_from
                 };
+                if source.card() == CardId::FlemishPatriot {
+                    self.queue_flemish_food_placements(&source, &step.event.operation)?;
+                }
                 let placement = if source.card() == CardId::ShepherdsCrook {
                     let destinations = self
                         .state
@@ -6993,6 +7000,14 @@ impl Game {
                     goods: goods(&[(Good::Grain, 1)]),
                     space: marker.space,
                 });
+            }
+            LifecycleEffect::PlaceFlemishFood { source, space } => {
+                if self.place_flemish_food(&source, &step.event.operation, &space)? {
+                    step.event.result = Some(LifecycleResult::ActionSpaceGoodsPlacement {
+                        goods: goods(&[(Good::Food, 1)]),
+                        space,
+                    });
+                }
             }
             LifecycleEffect::PlaceGoodsOnActionSpace { goods, space } => {
                 let target = self

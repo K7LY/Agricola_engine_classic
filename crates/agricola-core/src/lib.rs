@@ -94,6 +94,7 @@ mod early_work_turns;
 mod earned_points;
 pub mod farm;
 mod fishing_purchases;
+mod flemish_patriot;
 pub mod grain_sales;
 mod harvest_order;
 mod headmaster;

@@ -5518,6 +5518,14 @@ impl Game {
         {
             return Ok(None);
         }
+        if card == CardId::FlemishPatriot
+            && (self.state.phase != Phase::Work
+                || self
+                    .flemish_first_used_space(owner, context.operation.event_id)
+                    .is_none())
+        {
+            return Ok(None);
+        }
         if card == CardId::SpeculoosBakery
             && (self.state.phase != Phase::Work
                 || context.target() != Some(Target::BreadBake)
@@ -28822,6 +28830,53 @@ mod tests {
                 (4, ReservationStatus::Cancelled),
             ]
         );
+    }
+
+    #[test]
+    fn fl_flemish_patriot_marks_unoccupied_column_spaces_and_the_next_visitor_collects() {
+        let card = CardId::FlemishPatriot;
+        let mut game = fixture(0, [vec![card], vec![], vec![], vec![], vec![]]);
+        activate(&mut game, 0, card);
+        game.state.round = 2;
+        game.state.players[2].workers[0] = Some("reed_bank".into());
+        let owner_food = game.state.players[0].inventory[&Good::Food];
+        let visitor_food = game.state.players[1].inventory[&Good::Food];
+        let mut odd = game.clone();
+        odd.state.round = 3;
+
+        begin_retention_take(&mut odd, "forest");
+        finish_retention_take(&mut odd);
+        assert!(odd.state.wood_worker_food.is_empty());
+        assert_eq!(odd.state.players[0].inventory[&Good::Food], owner_food);
+
+        begin_retention_take(&mut game, "forest");
+        let key = extra_card_play_offer(&mut game, card);
+        apply(&mut game, Command::ChooseEffect { player: 0, key });
+        finish_retention_take(&mut game);
+        assert_eq!(game.state.players[0].inventory[&Good::Food], owner_food + 1);
+        for marked in ["clay_pit", "fishing"] {
+            assert_eq!(game.state.wood_worker_food.get(marked), Some(&1));
+        }
+        for unmarked in ["forest", "reed_bank", "starting_player"] {
+            assert!(!game.state.wood_worker_food.contains_key(unmarked));
+        }
+        game.state.round += 1;
+        game.state.current_player = Some(1);
+        apply(
+            &mut game,
+            Command::Place {
+                player: 1,
+                worker: 0,
+                space: "clay_pit".into(),
+            },
+        );
+        finish_retention_take(&mut game);
+        assert_eq!(
+            game.state.players[1].inventory[&Good::Food],
+            visitor_food + 1
+        );
+        assert!(!game.state.wood_worker_food.contains_key("clay_pit"));
+        assert_eq!(game.state.wood_worker_food.get("fishing"), Some(&1));
     }
 
     #[test]
