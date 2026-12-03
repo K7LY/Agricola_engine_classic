@@ -54,16 +54,17 @@ pub struct FamilyGrowthFact {
 }
 impl FamilyGrowthFact {
     pub fn offspring_workers(&self) -> impl Iterator<Item = usize> + '_ {
-        let immediate_adult = match self.origin {
+        let adults = match self.origin {
             FamilyGrowthOrigin::ImmediateAdult { worker, .. } => {
-                Some(worker.unwrap_or(self.before_count))
+                let first = worker.unwrap_or(self.before_count);
+                first..first.saturating_add(self.after_count.saturating_sub(self.before_count))
             }
-            _ => None,
+            _ => 0..0,
         };
         self.newborn_workers
             .iter()
             .copied()
-            .chain(immediate_adult)
+            .chain(adults)
             .filter(|worker| {
                 !self
                     .reed_hut_admission

@@ -26952,6 +26952,89 @@ mod tests {
     }
 
     #[test]
+    fn fl_beguine_courtyard_admits_all_available_adults_on_play_or_on_the_last_room() {
+        use crate::farm::{CellId, FarmPlan};
+        let courtyard = CardId::BeguineCourtyard;
+        let last = CellId::new(1, 2).unwrap();
+        for play_into_finished_house in [true, false] {
+            let mut game = fixture(0, [vec![courtyard], vec![], vec![], vec![], vec![]]);
+            game.state.players[0].inventory = goods(&[
+                (Good::Clay, 2),
+                (Good::Stone, 2),
+                (Good::Wood, 5),
+                (Good::Reed, 2),
+            ]);
+            let mut rooms = vec![CellId::new(0, 1).unwrap(), CellId::new(0, 2).unwrap()];
+            if play_into_finished_house {
+                rooms.push(last);
+            }
+            game.state.players[0].farm = farm::Farm::new()
+                .plan(FarmPlan::Build {
+                    rooms,
+                    stables: vec![],
+                })
+                .unwrap()
+                .0;
+            if play_into_finished_house {
+                apply(
+                    &mut game,
+                    Command::Place {
+                        player: 0,
+                        worker: 0,
+                        space: "starting_player".into(),
+                    },
+                );
+                extra_card_play_select(&mut game, courtyard);
+            } else {
+                activate(&mut game, 0, courtyard);
+                assert!(game.occupied_beguine_courtyard().is_none());
+                apply(
+                    &mut game,
+                    Command::Place {
+                        player: 0,
+                        worker: 0,
+                        space: "build_rooms_or_stables".into(),
+                    },
+                );
+                until(&mut game, |g| {
+                    g.state
+                        .pending
+                        .as_ref()
+                        .is_some_and(|p| p.stage == Stage::ActionChoice)
+                });
+                let cmd = game.legal_actions().into_iter().find(|cmd| matches!(cmd,
+                    Command::ChooseFarm { plan: FarmPlan::Build { rooms, stables }, .. } if rooms == &[last] && stables.is_empty())).unwrap();
+                apply(&mut game, cmd);
+            }
+            until(&mut game, |g| g.state.players[0].family_count() == 5);
+            let actor = &game.state.players[0];
+            assert!(actor.newborns.is_empty());
+            assert!(actor.workers[2..5].iter().all(Option::is_none));
+            let facts = game
+                .completed_family_growths()
+                .filter(|(p, _)| *p == 0)
+                .collect::<Vec<_>>();
+            assert_eq!(facts.len(), 1);
+            let fact = facts[0].1;
+            assert!(
+                matches!(fact.origin, FamilyGrowthOrigin::ImmediateAdult{source,..} if source.card()==courtyard)
+            );
+            assert_eq!(fact.offspring_workers().collect::<Vec<_>>(), [2, 3, 4]);
+            assert_eq!(game.free_family_pieces(0), 0);
+            assert!(game.occupied_beguine_courtyard().is_some());
+            game.state.players[0].farm = game.state.players[0]
+                .farm
+                .plan(FarmPlan::Build {
+                    rooms: vec![CellId::new(2, 0).unwrap()],
+                    stables: vec![],
+                })
+                .unwrap()
+                .0;
+            assert!(game.occupied_beguine_courtyard().is_none());
+        }
+    }
+
+    #[test]
     fn fl_belgian_shepherd_limits_its_cell_and_overrides_other_house_capacity() {
         use crate::farm::{Animal, AnimalPen, AnimalPlacement};
         let shepherd = CardId::BelgianShepherd;

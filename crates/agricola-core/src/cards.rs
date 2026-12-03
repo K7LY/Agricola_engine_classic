@@ -1972,6 +1972,7 @@ pub enum Modifier {
         rule: crate::temporary_guests::TemporaryGuestRule,
     },
     BreedingBeforeField,
+    AdultsForCourtyardHouse,
     AdultFamilyGrowthBelowAllOthers,
     ReturnPersonalResources,
     ReturnPersonalFood,
@@ -3772,6 +3773,12 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
         CardId::LovableVagabond => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::MailCoachDriver => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::Herald => (CardKind::Occupation, Inventory::new(), 0, 0),
+        CardId::BeguineCourtyard => (
+            CardKind::MinorImprovement,
+            goods(&[(Clay, 2), (Stone, 2)]),
+            0,
+            1,
+        ),
         CardId::FarmCart => (CardKind::MinorImprovement, goods(&[(Good::Wood, 3)]), 0, 1),
         CardId::Scarecrow => (CardKind::MinorImprovement, Inventory::new(), 0, 0),
         CardId::GiantPumpkin => (CardKind::MinorImprovement, Inventory::new(), 0, 0),
@@ -10519,6 +10526,7 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
             }
         }
         CardId::LateSleeper => d.modifiers.push(Modifier::ChooseRoundLatePlacement),
+        CardId::BeguineCourtyard => d.modifiers.push(Modifier::AdultsForCourtyardHouse),
         CardId::LateBloomer => d.modifiers.push(Modifier::AdultFamilyGrowthBelowAllOthers),
         CardId::EastIndiaCompany => {
             let mut draw = ability(Target::Round, Selector::Owner, vec![]);
@@ -13990,6 +13998,7 @@ pub fn evaluate_end_score(
                 | Modifier::PloughIdentity
                 | Modifier::PlowUpgrade { .. }
                 | Modifier::ChooseRoundLatePlacement
+                | Modifier::AdultsForCourtyardHouse
                 | Modifier::AdultFamilyGrowthBelowAllOthers
                 | Modifier::WoodStoneConstructionPayment
                 | Modifier::SecondFamilyOnOwnSpace
