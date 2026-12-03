@@ -114,6 +114,8 @@ pub struct CardStockObservation {
 pub struct CardObservation {
     pub occupation_lease: Option<crate::occupation_sources::OccupationLease>,
     pub major_supply: Vec<CardId>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub meeting_occupations: Vec<CardId>,
     pub owned: [Vec<CardId>; PLAYER_COUNT],
     pub face_down_occupations: Vec<CardId>,
     #[serde(default)]
@@ -765,7 +767,8 @@ impl Game {
                 ImmediateCardOption::BeggingLetterCard { .. } => false,
                 ImmediateCardOption::FrankiStone { .. }
                 | ImmediateCardOption::FinishFrankiStones => true,
-                ImmediateCardOption::KeepGeodeMinor { .. }
+                ImmediateCardOption::ContributeOccupation { .. }
+                | ImmediateCardOption::KeepGeodeMinor { .. }
                 | ImmediateCardOption::StockMarketSquare { .. }
                 | ImmediateCardOption::KeepDrawnResource { .. }
                 | ImmediateCardOption::PlaceChiselArrow { .. }
@@ -932,8 +935,16 @@ impl Game {
         Some(ImmediateCardChoiceObservation {
             player: *player,
             source_card: *source_card,
-            options: options.clone(),
-            private_cards: if *source_card == CardId::Geode && viewer == Some(*player) {
+            options: if *source_card == CardId::MeetingPost
+                && viewer.is_some_and(|viewer| viewer != *player)
+            {
+                vec![]
+            } else {
+                options.clone()
+            },
+            private_cards: if *source_card == CardId::MeetingPost && viewer == Some(*player) {
+                self.meeting_post_hand(*player)
+            } else if *source_card == CardId::Geode && viewer == Some(*player) {
                 self.state
                     .card_table
                     .activation(CardId::Geode)
@@ -988,15 +999,43 @@ impl Game {
         else {
             unreachable!("observation matched immediate-card choice")
         };
-        marker.event.result = Some(LifecycleResult::ImmediateCardChoice {
-            source_card,
-            option: option.clone(),
-        });
+        marker.event.result = Some(
+            if let ImmediateCardOption::ContributeOccupation { position } = option {
+                let card = self
+                    .meeting_post_hand(player)
+                    .get(position)
+                    .copied()
+                    .ok_or_else(|| {
+                        RuleError::InvalidDecision(
+                            "occupation has left the contributor's hand".into(),
+                        )
+                    })?;
+                self.state
+                    .card_table
+                    .contribute_meeting_occupation(player, card)
+                    .map_err(card_error)?;
+                self.undo = None;
+                LifecycleResult::MeetingPostContribution { card }
+            } else {
+                LifecycleResult::ImmediateCardChoice {
+                    source_card,
+                    option: option.clone(),
+                }
+            },
+        );
         let action_cause = marker.event.action_cause;
         let parent_event_id = marker.event.operation.parent_event_id;
         let operation = marker.event.operation.clone();
         self.state.lifecycle_trace.push(marker.event);
         match option {
+            ImmediateCardOption::ContributeOccupation { .. } => {
+                self.queue_meeting_contribution(
+                    Some(player),
+                    activation_event_id,
+                    parent_event_id.expect("Meeting Post's card play"),
+                    action_cause,
+                )?;
+            }
             ImmediateCardOption::KeepGeodeMinor { position } if source_card == CardId::Geode => {
                 self.keep_geode_minor(player, activation_event_id, position)?;
             }
@@ -1449,6 +1488,7 @@ impl Game {
     pub(crate) fn card_observation(&self, viewer: usize) -> CardObservation {
         CardObservation {
             occupation_lease: self.state.card_table.occupation_lease(),
+            meeting_occupations: self.state.card_table.meeting_occupations().to_vec(),
             mail_lots: self.live_mail().cloned().collect(),
             pawned_improvements: self
                 .state
@@ -1933,6 +1973,17 @@ impl Game {
         action: &cards::GrantedAction,
         card: CardId,
     ) -> Option<(Option<u32>, Inventory)> {
+        if self.state.card_table.meeting_occupations().contains(&card)
+            && !matches!(
+                action.base_action(),
+                cards::GrantedAction::PlayCard {
+                    allow_occupation: true,
+                    ..
+                }
+            )
+        {
+            return None;
+        }
         match action.base_action() {
             cards::GrantedAction::PlayGeodeMinor {
                 activation_event_id,
@@ -2302,6 +2353,7 @@ impl Game {
             .major_supply()
             .iter()
             .chain(self.state.card_table.hand(player).expect("known player"))
+            .chain(self.state.card_table.meeting_occupations())
         {
             choices.extend(self.card_choices_for_card(player, space, occupation_food_cost, card));
         }
@@ -2463,6 +2515,7 @@ impl Game {
             .major_supply()
             .iter()
             .chain(self.state.card_table.hand(player).expect("known player"))
+            .chain(self.state.card_table.meeting_occupations())
         {
             if !Self::supported_card(card) {
                 continue;
@@ -2527,6 +2580,7 @@ impl Game {
             .major_supply()
             .iter()
             .chain(self.state.card_table.hand(player).expect("known player"))
+            .chain(self.state.card_table.meeting_occupations())
             .copied()
             .filter(|&card| Self::supported_card(card))
             .any(|card| {
@@ -2974,6 +3028,11 @@ impl Game {
                     &mut self.state.players[pending.player].inventory,
                     &personal,
                 )?;
+                self.pay_meeting_post(
+                    pending,
+                    &prepared,
+                    personal.get(&Good::Food).copied().unwrap_or(0),
+                )?;
                 for source in prepared.gold_weigher_sources().iter().rev() {
                     self.queue_card_receipts_from(
                         CardId::GoldWeigher,
@@ -3413,6 +3472,7 @@ impl Game {
                             pending.player, source_activation_event_id, pending.action_event_id, pending.action_cause(),
                         ),
                         cards::Effect::BeggingLetterExchange => self.queue_begging_letter(pending)?,
+                        cards::Effect::SetUpMeetingPost => self.queue_meeting_contribution(None, source_activation_event_id, pending.action_event_id, pending.action_cause())?,
                         cards::Effect::DrawGovernorOccupations => {
                             self.queue_governor_draw(
                                 pending.player,

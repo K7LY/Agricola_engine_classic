@@ -339,6 +339,7 @@ impl Game {
             *payment.entry(Good::Food).or_default() += card_food.amount.get();
         }
         self.state.players[pending.player].inventory = remaining;
+        self.pay_meeting_post(pending, &prepared, food)?;
         self.receive_begging(pending.player, BeggingOrigin::Other, begging)?;
         pending.forced_occupation_payment = Some(card_actions::OccupationPayment {
             goods: payment,

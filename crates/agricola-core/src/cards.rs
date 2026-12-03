@@ -4174,6 +4174,7 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
         | CardId::PestExterminator
         | CardId::MarriageCounselor
         | CardId::WoundedVeteran => (CardKind::Occupation, Inventory::new(), 0, 0),
+        CardId::MeetingPost => (CardKind::MinorImprovement, Inventory::new(), 0, 1),
         CardId::MarketSquare => (CardKind::MinorImprovement, goods(&[(Wood, 2)]), 0, 1),
         CardId::FishingPier => (CardKind::MinorImprovement, goods(&[(Wood, 2)]), 1, 1),
         CardId::WoodenDraisine => (CardKind::MinorImprovement, goods(&[(Wood, 2)]), 0, 0),
@@ -5360,9 +5361,11 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
         _ => return Err(CardError::UnsupportedCard(id)),
     };
     let cost = match id {
-        CardId::HolidayPresent => CardCost::ResourceAlternatives {
-            options: vec![goods(&[(Wood, 1)]), goods(&[(Clay, 1)])],
-        },
+        CardId::MeetingPost | CardId::HelpfulNeighbors | CardId::HolidayPresent => {
+            CardCost::ResourceAlternatives {
+                options: vec![goods(&[(Wood, 1)]), goods(&[(Clay, 1)])],
+            }
+        }
         CardId::Chronicle => CardCost::ResourceAlternatives {
             options: vec![goods(&[(Wood, 2)]), goods(&[(Clay, 2)])],
         },
@@ -5394,9 +5397,6 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
         },
         CardId::PicnicOnGrass => CardCost::ResourceAlternatives {
             options: vec![goods(&[(Grain, 2)]), goods(&[(Vegetable, 1)])],
-        },
-        CardId::HelpfulNeighbors => CardCost::ResourceAlternatives {
-            options: vec![goods(&[(Wood, 1)]), goods(&[(Clay, 1)])],
         },
         CardId::ReedExchange | CardId::StoneExchange => CardCost::ResourceAlternatives {
             options: vec![goods(&[(Wood, 2)]), goods(&[(Clay, 2)])],
@@ -8746,7 +8746,11 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
             a.effect = AbilityEffect::GrowFromHousedOffspring;
             d.abilities.push(a);
         }
-        CardId::Professor | CardId::Geode | CardId::Spars | CardId::Pitchfork => {}
+        CardId::MeetingPost
+        | CardId::Professor
+        | CardId::Geode
+        | CardId::Spars
+        | CardId::Pitchfork => {}
         CardId::Retirement => {
             let mut food = ability(Target::Round, Selector::Owner, vec![gain(Food, 1)]);
             food.trigger.boundary = Boundary::Start;
@@ -16232,6 +16236,7 @@ pub enum Effect {
     DrawGovernorOccupations,
     DrawFieldMessengerCell,
     BeggingLetterExchange,
+    SetUpMeetingPost,
     PlaceFrankiStones,
     PlaceIslandsFood,
     ReturnPriceMarker {
@@ -17354,6 +17359,9 @@ pub fn on_play_with_facts(
             action,
             optional,
         }]);
+    }
+    if id == CardId::MeetingPost {
+        return Ok(vec![Effect::SetUpMeetingPost]);
     }
     if id == CardId::Geode {
         return Ok(vec![Effect::DrawGeodeMinors]);

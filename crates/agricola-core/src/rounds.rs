@@ -513,6 +513,9 @@ pub enum LifecycleResult {
         source_card: CardId,
         space: String,
     },
+    MeetingPostContribution {
+        card: CardId,
+    },
     ImmediateCardChoice {
         source_card: CardId,
         option: ImmediateCardOption,

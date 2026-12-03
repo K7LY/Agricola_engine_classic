@@ -2,7 +2,7 @@
 //!
 //! This is deliberately not a complete Agricola engine. Unsupported action
 //! branches remain visible and reject execution. The trace exposes extension
-//! points. Ten majors and 880 handcards execute through explicit effects;
+//! points. Ten majors and 881 handcards execute through explicit effects;
 //! the remaining physical cards are dealt but reject unsupported play.
 
 use serde::{Deserialize, Serialize};
@@ -40,6 +40,7 @@ pub mod individual_feeding;
 pub mod irrigation;
 pub mod late_sleep;
 pub mod marked_baking;
+mod meeting_post;
 mod minor_redraw;
 pub mod mooch;
 mod occupation_fees;
@@ -279,6 +280,7 @@ pub enum ImmediateCardOption {
     ParlorRoom { cell: Option<farm::CellId> },
     MarkNeighborCell { owner: usize, cell: farm::CellId },
     BeggingLetterCard { position: usize },
+    ContributeOccupation { position: usize },
     FrankiStone { cell: farm::CellId },
     FinishFrankiStones,
     FishPondSite { cell: farm::CellId },

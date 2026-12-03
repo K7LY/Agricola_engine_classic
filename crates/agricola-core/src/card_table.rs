@@ -112,6 +112,8 @@ pub struct CardPlayConditions {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct PreparedPlay {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    meeting_post: Option<crate::occupation_sources::PhysicalRuleSource>,
     player: usize,
     card: CardId,
     round: u8,
@@ -208,6 +210,7 @@ impl From<CardError> for TableError {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(try_from = "TableWire", into = "TableWire")]
 pub struct CardTable {
+    meeting_occupations: Vec<CardId>,
     occupation_pile: Vec<CardId>,
     occupation_draw: Option<crate::governor::OccupationDraw>,
     geode_draw: Vec<CardId>,
@@ -251,6 +254,8 @@ struct FenceActionMarker {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct TableWire {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    meeting_occupations: Vec<CardId>,
     occupation_pile: Vec<CardId>,
     occupation_draw: Option<crate::governor::OccupationDraw>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -313,6 +318,7 @@ impl TryFrom<TableWire> for CardTable {
         }
         let table = Self {
             occupation_markers: wire.occupation_markers,
+            meeting_occupations: wire.meeting_occupations,
             occupation_pile: wire.occupation_pile,
             occupation_draw: wire.occupation_draw,
             geode_draw: wire.geode_draw,
@@ -338,6 +344,7 @@ impl From<CardTable> for TableWire {
     fn from(table: CardTable) -> Self {
         Self {
             occupation_markers: table.occupation_markers,
+            meeting_occupations: table.meeting_occupations,
             occupation_pile: table.occupation_pile,
             occupation_draw: table.occupation_draw,
             geode_draw: table.geode_draw,
@@ -395,6 +402,7 @@ impl CardTable {
         let hands = card_sets(hands)?;
         let dealt = hands.iter().flatten().copied().collect();
         let table = Self {
+            meeting_occupations: vec![],
             occupation_pile: vec![],
             occupation_markers: vec![],
             occupation_draw: None,
@@ -421,6 +429,52 @@ impl CardTable {
         table.occupation_pile = dealt.remaining_occupations;
         table.validate()?;
         Ok(table)
+    }
+    pub(crate) fn meeting_occupations(&self) -> &[CardId] {
+        &self.meeting_occupations
+    }
+    pub(crate) fn meeting_post_source(
+        &self,
+    ) -> Option<crate::occupation_sources::PhysicalRuleSource> {
+        let activation = self.activation(CardId::MeetingPost)?;
+        let owner = self
+            .play_history
+            .iter()
+            .rev()
+            .find(|play| play.event_id == activation.event_id)?
+            .owner;
+        self.physical_rule_source(owner, CardId::MeetingPost)
+    }
+    fn meeting_source_for(
+        &self,
+        card: CardId,
+    ) -> Option<crate::occupation_sources::PhysicalRuleSource> {
+        self.meeting_occupations
+            .contains(&card)
+            .then(|| self.meeting_post_source())
+            .flatten()
+    }
+    pub(crate) fn contribute_meeting_occupation(
+        &mut self,
+        player: usize,
+        card: CardId,
+    ) -> Result<(), TableError> {
+        check_player(player)?;
+        if cards::metadata(card).kind != CardKind::Occupation || !self.hands[player].remove(&card) {
+            return Err(TableError::MissingFromHand(card));
+        }
+        self.meeting_occupations.push(card);
+        Ok(())
+    }
+    pub(crate) fn fill_meeting_occupations(&mut self) -> bool {
+        let count = PLAYER_COUNT
+            .saturating_sub(self.meeting_occupations.len())
+            .min(self.occupation_pile.len());
+        for card in self.occupation_pile.drain(..count) {
+            self.dealt.insert(card);
+            self.meeting_occupations.push(card);
+        }
+        count > 0
     }
     pub(crate) fn occupation_pile(&self) -> &[CardId] {
         &self.occupation_pile
@@ -1184,7 +1238,10 @@ impl CardTable {
             if !self.major_supply.contains(&id) {
                 return Err(TableError::MajorUnavailable(id));
             }
-        } else if !self.hands[player].contains(&id) {
+        } else if !(self.hands[player].contains(&id)
+            || (self.meeting_occupations.contains(&id)
+                && self.effect_is_active(CardId::MeetingPost)))
+        {
             return Err(TableError::MissingFromHand(id));
         }
         Ok(())
@@ -1379,6 +1436,7 @@ impl CardTable {
         let resource_reduction_sources =
             self.chosen_resource_reduction_sources(player, id, &choice, farm)?;
         Ok(PreparedPlay {
+            meeting_post: self.meeting_source_for(id),
             resource_reduction_sources,
             player,
             card: id,
@@ -1582,7 +1640,8 @@ impl CardTable {
             &prepared.cost_choice,
             farm,
         )?;
-        if expected != prepared.resource_reduction_sources
+        if self.meeting_source_for(prepared.card) != prepared.meeting_post
+            || expected != prepared.resource_reduction_sources
             || expected
                 .iter()
                 .any(|&source| !self.rule_source_live(source))
@@ -1618,6 +1677,7 @@ impl CardTable {
     ) -> Result<PlayOutcome, TableError> {
         self.validate_resource_reduction_sources(&prepared, farm)?;
         let PreparedPlay {
+            meeting_post: _,
             resource_reduction_sources: _,
             player,
             card: id,
@@ -1692,8 +1752,8 @@ impl CardTable {
         let mut next = self.clone();
         if definition.kind == CardKind::MajorImprovement {
             next.major_supply.remove(&id);
-        } else {
-            next.hands[player].remove(&id);
+        } else if !next.hands[player].remove(&id) {
+            next.meeting_occupations.retain(|&card| card != id);
         }
         for &returned in &quote.return_cards {
             next.owned[player].remove(&returned);
@@ -2248,6 +2308,17 @@ impl CardTable {
                 }
                 nonmajor_all.insert(card);
             }
+        }
+        if self.meeting_occupations.len() > PLAYER_COUNT
+            || (!self.meeting_occupations.is_empty() && !self.has_been_played(CardId::MeetingPost))
+        {
+            return Err(TableError::InvalidState("invalid Meeting Post pool"));
+        }
+        for &card in &self.meeting_occupations {
+            if cards::metadata(card).kind != CardKind::Occupation || !located.insert(card) {
+                return Err(TableError::InvalidState("invalid public occupation"));
+            }
+            nonmajor_all.insert(card);
         }
         for &card in &self.occupation_pile {
             if cards::metadata(card).kind != CardKind::Occupation
