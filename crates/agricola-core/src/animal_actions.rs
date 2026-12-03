@@ -43,6 +43,22 @@ pub struct BreedingObservation {
     pub player: usize,
     pub parents: Inventory,
     pub eligible: Vec<Good>,
+    /// One selected species may cost one Food to double its offspring.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub livestock_keeper_paid_species: Vec<Good>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct PaidOffspring {
+    pub source: crate::occupation_sources::RuleSource,
+    pub animal: Good,
+}
+
+#[derive(Clone)]
+struct BreedingPlan {
+    offspring: Inventory,
+    placements: Vec<AnimalPlacement>,
+    paid: Option<PaidOffspring>,
 }
 pub(crate) fn has_animals(goods: &Inventory) -> bool {
     ANIMAL_GOODS
@@ -652,7 +668,36 @@ impl Game {
             player,
             parents: animal_inventory(&self.state.players[player].inventory),
             eligible,
+            livestock_keeper_paid_species: if self.livestock_breeding_source(player).is_some() {
+                self.current_breeding_yields(player)
+                    .ok()?
+                    .into_iter()
+                    .filter_map(|(animal, count)| (count == 1).then_some(animal))
+                    .collect()
+            } else {
+                vec![]
+            },
         })
+    }
+    fn livestock_breeding_source(
+        &self,
+        player: usize,
+    ) -> Option<crate::occupation_sources::RuleSource> {
+        let marker = self.state.lifecycle.front()?;
+        if marker.event.operation.target != "harvest-breeding"
+            || !matches!(marker.effect, LifecycleEffect::AwaitBreeding { player: owner, scope: crate::rounds::BreedingScope::Normal | crate::rounds::BreedingScope::EarlyNormal { .. } } if owner == player)
+            || self.state.players[player]
+                .inventory
+                .get(&Good::Food)
+                .copied()
+                .unwrap_or(0)
+                == 0
+        {
+            return None;
+        }
+        self.state
+            .card_table
+            .rule_source(player, CardId::LivestockKeeper)
     }
     fn current_breeding_yields(&self, player: usize) -> Result<Inventory, cards::CardError> {
         let Some(LifecycleEffect::AwaitBreeding { scope, .. }) =
@@ -691,13 +736,19 @@ impl Game {
             }
         }
     }
-    fn feasible_birth_plans(&self, player: usize) -> Vec<(Inventory, Vec<AnimalPlacement>)> {
+    fn feasible_birth_plans(&self, player: usize) -> Vec<BreedingPlan> {
         let actor = &self.state.players[player];
         let yields = self
             .current_breeding_yields(player)
             .expect("owned supported cards");
+        let upgrade = self.livestock_breeding_source(player);
         let mut vectors = vec![Inventory::new()];
         for (&good, &maximum) in &yields {
+            let maximum = if upgrade.is_some() && maximum == 1 {
+                2
+            } else {
+                maximum
+            };
             vectors = vectors
                 .into_iter()
                 .flat_map(|vector| {
@@ -714,6 +765,16 @@ impl Game {
         let capacities = self.effective_animal_capacities(player);
         let mut feasible = Vec::new();
         for offspring in vectors {
+            let mut upgrades = offspring
+                .iter()
+                .filter(|(good, count)| **count > yields[*good]);
+            let paid = upgrades.next().map(|(&animal, _)| PaidOffspring {
+                source: upgrade.expect("optional higher yield"),
+                animal,
+            });
+            if upgrades.next().is_some() {
+                continue;
+            }
             let mut owned = actor.inventory.clone();
             let mut valid = true;
             for (&good, &count) in &offspring {
@@ -728,7 +789,11 @@ impl Game {
             }
             if self.early_breeding_scope(player).is_some() {
                 if self.can_settle_early_births(player, &offspring, &owned) {
-                    feasible.push((offspring.clone(), Vec::new()));
+                    feasible.push(BreedingPlan {
+                        offspring,
+                        placements: Vec::new(),
+                        paid,
+                    });
                 }
             } else if capacities
                 .iter()
@@ -737,24 +802,33 @@ impl Game {
                 let plan = recommend_housing(&capacities, &owned)
                     .expect("valid farm has a release-all layout");
                 if plan.released.is_empty() {
-                    feasible.push((offspring.clone(), plan.placements));
+                    feasible.push(BreedingPlan {
+                        offspring,
+                        placements: plan.placements,
+                        paid,
+                    });
                 }
             } else {
                 for plan in legal_housing_plans(&capacities, &owned) {
                     if plan.released.is_empty() {
-                        feasible.push((offspring.clone(), plan.placements));
+                        feasible.push(BreedingPlan {
+                            offspring: offspring.clone(),
+                            placements: plan.placements,
+                            paid,
+                        });
                     }
                 }
             }
         }
         feasible
             .iter()
-            .filter(|(births, _)| {
-                !feasible.iter().any(|(other, _)| {
-                    other != births
+            .filter(|plan| {
+                !feasible.iter().any(|other| {
+                    other.paid == plan.paid
+                        && other.offspring != plan.offspring
                         && ANIMAL_GOODS.iter().all(|good| {
-                            other.get(good).copied().unwrap_or(0)
-                                >= births.get(good).copied().unwrap_or(0)
+                            other.offspring.get(good).copied().unwrap_or(0)
+                                >= plan.offspring.get(good).copied().unwrap_or(0)
                         })
                 })
             })
@@ -765,17 +839,23 @@ impl Game {
     pub(crate) fn breeding_choices(&self, player: usize) -> Vec<Command> {
         self.feasible_birth_plans(player)
             .into_iter()
-            .map(|(offspring, placements)| {
-                if self.early_breeding_scope(player).is_some() {
-                    Command::ChooseEarlyBreeding { player, offspring }
-                } else {
-                    Command::ChooseBreeding {
-                        player,
-                        offspring,
-                        placements,
+            .map(
+                |BreedingPlan {
+                     offspring,
+                     placements,
+                     ..
+                 }| {
+                    if self.early_breeding_scope(player).is_some() {
+                        Command::ChooseEarlyBreeding { player, offspring }
+                    } else {
+                        Command::ChooseBreeding {
+                            player,
+                            offspring,
+                            placements,
+                        }
                     }
-                }
-            })
+                },
+            )
             .fold(Vec::new(), |mut choices, command| {
                 if !choices.contains(&command) {
                     choices.push(command);
@@ -802,24 +882,8 @@ impl Game {
                 actual: player,
             });
         }
-        let yields = self.current_breeding_yields(player).map_err(invalid)?;
-        if offspring
-            .iter()
-            .any(|(good, count)| *count == 0 || *count > yields.get(good).copied().unwrap_or(0))
-        {
-            return Err(invalid(
-                "offspring must fit the current species breeding yield",
-            ));
-        }
-        if !self
-            .feasible_birth_plans(player)
-            .iter()
-            .any(|(births, _)| *births == offspring)
-        {
-            return Err(invalid(
-                "birth selection must be feasible and inclusion-maximal while retaining every parent",
-            ));
-        }
+        let plan = self.feasible_birth_plans(player).into_iter().find(|plan| plan.offspring == offspring)
+            .ok_or_else(|| invalid("birth selection must be feasible and inclusion-maximal while retaining every parent"))?;
         let mut final_owned = self.state.players[player].inventory.clone();
         add_goods(&mut final_owned, &offspring);
         validate_housing(
@@ -831,7 +895,7 @@ impl Game {
             },
         )
         .map_err(invalid)?;
-        self.begin_breeding_births(player, offspring, Some(placements))
+        self.begin_breeding_births(player, offspring, Some(placements), plan.paid)
     }
     pub(crate) fn choose_early_breeding(
         &mut self,
@@ -839,27 +903,38 @@ impl Game {
         offspring: Inventory,
     ) -> Result<(), RuleError> {
         check_player(player)?;
-        if self.early_breeding_scope(player).is_none()
-            || !self
-                .feasible_birth_plans(player)
-                .iter()
-                .any(|(births, _)| *births == offspring)
-        {
-            return Err(invalid(
-                "early births must be feasible and inclusion-maximal while retaining every parent",
-            ));
-        }
-        self.begin_breeding_births(player, offspring, None)
+        let plan = self.early_breeding_scope(player).and_then(|_| self.feasible_birth_plans(player)
+            .into_iter().find(|plan| plan.offspring == offspring))
+            .ok_or_else(|| invalid("early births must be feasible and inclusion-maximal while retaining every parent"))?;
+        self.begin_breeding_births(player, offspring, None, plan.paid)
     }
     fn begin_breeding_births(
         &mut self,
         player: usize,
         offspring: Inventory,
         placements: Option<Vec<AnimalPlacement>>,
+        paid: Option<PaidOffspring>,
     ) -> Result<(), RuleError> {
         self.begin_attempt(player);
         let marker = self.state.lifecycle.pop_front().expect("breeding marker");
         let mut steps = VecDeque::new();
+        if let Some(paid) = paid {
+            let operation = self.operation("goods-pay", Some(marker.event.operation.event_id))?;
+            Self::queue_operation(
+                &mut steps,
+                self.state.phase,
+                self.state.round,
+                &operation,
+                Some(player),
+                LifecycleEffect::PayLivestockBreeding { player, paid },
+            );
+            for step in &mut steps {
+                step.event.subject = Some(LifecycleSubject::LivestockBreedingFee {
+                    source: paid.source,
+                    animal: paid.animal,
+                });
+            }
+        }
         for &animal in offspring.keys() {
             let parents = self.state.players[player].inventory[&animal];
             let count = offspring[&animal];
@@ -1881,6 +1956,110 @@ mod tests {
         apply(&mut game, Command::Undo { player: 0 });
         assert_eq!(game.state, before);
     }
+    #[test]
+    fn livestock_keeper_breeding_offers_free_births_and_one_food_for_one_species() {
+        let mut game = Game::new(0, 0).unwrap();
+        let first = c(3, 2);
+        let second = c(4, 2);
+        game.state.players[0].farm = Farm::new()
+            .plan(FarmPlan::Build {
+                rooms: vec![],
+                stables: vec![first, second],
+            })
+            .unwrap()
+            .0
+            .plan(FarmPlan::Fence {
+                edges: first
+                    .edges()
+                    .into_iter()
+                    .chain(second.edges())
+                    .collect::<BTreeSet<_>>()
+                    .into_iter()
+                    .collect(),
+            })
+            .unwrap()
+            .0;
+        sheep_owned(&mut game, &[CardId::LivestockKeeper]);
+        assign(
+            &mut game,
+            goods(&[(Good::Boar, 2), (Good::Cattle, 2), (Good::Food, 1)]),
+        );
+        enter_breeding(&mut game);
+        let mut ordinary = game.clone();
+        let choice = |game: &Game, boar, cattle| {
+            game.breeding_choices(0).into_iter().find(|decision| {
+                matches!(decision, Command::ChooseBreeding { offspring, .. }
+                if *offspring == goods(&[(Good::Boar, boar), (Good::Cattle, cattle)]))
+            })
+        };
+        let ordinary_births = choice(&ordinary, 1, 1).unwrap();
+        apply(&mut ordinary, ordinary_births);
+        advance_until(&mut ordinary, |game| game.state.lifecycle.is_empty());
+        assert_eq!(ordinary.state.players[0].inventory[&Good::Food], 1);
+
+        assert!(choice(&game, 2, 2).is_none());
+        let bonus = choice(&game, 2, 1).unwrap();
+        apply(&mut game, bonus);
+        advance_until(&mut game, |game| game.state.lifecycle.is_empty());
+        assert_eq!(
+            game.state.players[0].inventory,
+            goods(&[(Good::Boar, 4), (Good::Cattle, 3)])
+        );
+        let payment = game
+            .state
+            .lifecycle_trace
+            .iter()
+            .position(|event| {
+                event.boundary.is_none()
+                    && matches!(
+                        event.subject,
+                        Some(LifecycleSubject::LivestockBreedingFee {
+                            animal: Good::Boar,
+                            ..
+                        })
+                    )
+            })
+            .unwrap();
+        let birth = game
+            .state
+            .lifecycle_trace
+            .iter()
+            .position(|event| {
+                event.boundary.is_none()
+                    && matches!(
+                        event.result,
+                        Some(LifecycleResult::Breeding {
+                            animal: Good::Boar,
+                            offspring: 2,
+                            ..
+                        })
+                    )
+            })
+            .unwrap();
+        assert!(payment < birth);
+
+        let mut doubled = Game::new(0, 0).unwrap();
+        doubled.state.players[0].farm = sheep_pasture(true);
+        doubled.state.players[0].inventory = goods(&[(Good::Sheep, 4), (Good::Food, 1)]);
+        sheep_owned(
+            &mut doubled,
+            &[
+                CardId::ShepherdsPipe,
+                CardId::Shepherd,
+                CardId::LivestockKeeper,
+            ],
+        );
+        assign(&mut doubled, goods(&[(Good::Sheep, 4), (Good::Food, 1)]));
+        enter_breeding(&mut doubled);
+        assert!(
+            doubled
+                .breeding_observation()
+                .unwrap()
+                .livestock_keeper_paid_species
+                .is_empty()
+        );
+    }
+
     #[test]
     fn breeding_must_take_a_fitting_child_and_cannot_cook_or_discard_parents() {
         let mut game = Game::new(0, 0).unwrap();

@@ -493,6 +493,10 @@ pub enum LifecycleResult {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum LifecycleSubject {
+    LivestockBreedingFee {
+        source: RuleSource,
+        animal: Good,
+    },
     HandArchive {
         source: RuleSource,
     },
@@ -843,6 +847,10 @@ pub(crate) struct PastureReceiptPlacement {
 }
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) enum LifecycleEffect {
+    PayLivestockBreeding {
+        player: usize,
+        paid: crate::animal_actions::PaidOffspring,
+    },
     PlaceRoomMarker {
         source: AbilityReceiptSource,
         room: crate::farm::CellId,
@@ -4827,6 +4835,22 @@ impl Game {
                     step.event.operation.event_id,
                     step.event.action_cause,
                 )?;
+            }
+            LifecycleEffect::PayLivestockBreeding { player, paid } => {
+                if paid.source.card() != CardId::LivestockKeeper
+                    || paid.source.user() != player
+                    || !self.state.card_table.rule_source_live(paid.source)
+                    || !self.state.lifecycle.iter().any(|next| {
+                        next.event.actor == Some(player)
+                            && next.event.operation.parent_event_id == step.event.operation.parent_event_id
+                            && matches!(next.effect, LifecycleEffect::Breed { animal, offspring: 2, .. } if animal == paid.animal)
+                    })
+                {
+                    return Err(RuleError::InvalidDecision("Livestock Keeper requires its selected birth".into()));
+                }
+                let goods = goods(&[(Good::Food, 1)]);
+                farm_actions::pay_inventory(&mut self.state.players[player].inventory, &goods)?;
+                step.event.result = Some(LifecycleResult::Payment { goods });
             }
             LifecycleEffect::Breed {
                 animal,

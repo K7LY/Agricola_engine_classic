@@ -3963,6 +3963,7 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
         CardId::HutBuilder => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::Chef => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::TavernKeeper => (CardKind::Occupation, Inventory::new(), 0, 0),
+        CardId::LivestockKeeper => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::PloughDriver => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::FieldWatchman => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::Groom => (CardKind::Occupation, Inventory::new(), 0, 0),
@@ -7236,6 +7237,7 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
         CardId::Chef => d
             .modifiers
             .push(Modifier::CardWorkerPlacement { points: 0 }),
+        CardId::LivestockKeeper => {}
         CardId::HutBuilder => {
             let mut a = ability(Target::Round, Selector::Owner, vec![]);
             a.trigger.boundary = Boundary::Before;
@@ -12013,6 +12015,11 @@ pub fn evaluate_end_score(
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Effect {
+    ReceiveAnimalOrAlternate {
+        source: CardId,
+        primary: Animal,
+        alternate: Animal,
+    },
     ChooseMoochPeer {
         source: CardId,
     },
@@ -13028,6 +13035,13 @@ pub fn on_play_with_facts(
         return Ok(vec![Effect::Receive {
             source: id,
             goods: goods(&[(Good::Wood, 2)]),
+        }]);
+    }
+    if id == CardId::LivestockKeeper {
+        return Ok(vec![Effect::ReceiveAnimalOrAlternate {
+            source: id,
+            primary: Animal::Boar,
+            alternate: Animal::Cattle,
         }]);
     }
     if id == CardId::HutBuilder {

@@ -2523,6 +2523,16 @@ impl Game {
                                 pending.action_cause(),
                             )?;
                         }
+                        cards::Effect::ReceiveAnimalOrAlternate { source, primary, alternate } => {
+                            let inventory = &self.state.players[pending.player].inventory;
+                            let animal = if inventory.get(&primary.good()).is_some_and(|&count| count > 0) {
+                                alternate
+                            } else {
+                                primary
+                            };
+                            self.queue_card_receipts(source, source_activation_event_id, source_activation_event_id,
+                                vec![(pending.player, goods(&[(animal.good(), 1)]))], pending.action_cause())?;
+                        }
                         cards::Effect::ReceiveBegging { source, amount } => {
                             let source = crate::card_table::CardPlayHistory {
                                 event_id: source_activation_event_id,
@@ -7753,6 +7763,44 @@ mod tests {
                 .contains(&CardId::Outrider)
         );
         assert_eq!(game.state.players[0].inventory[&Good::Food], 4);
+    }
+
+    #[test]
+    fn livestock_keeper_live_stock_selects_the_play_receipt() {
+        let card = CardId::LivestockKeeper;
+        for (boar, received) in [(0, Good::Boar), (1, Good::Cattle)] {
+            let mut game = fixture();
+            game.state.card_table =
+                CardTable::new([vec![card], vec![], vec![], vec![], vec![]]).unwrap();
+            game.state.players[0].inventory = goods(&[(Good::Food, 3), (Good::Boar, boar)]);
+            apply(
+                &mut game,
+                Command::Place {
+                    player: 0,
+                    worker: 0,
+                    space: "occupation".into(),
+                },
+            );
+            run_until(&mut game, |game| {
+                game.state
+                    .pending
+                    .as_ref()
+                    .is_some_and(|p| p.stage == Stage::ActionChoice)
+            });
+            apply(
+                &mut game,
+                Command::ChooseCard {
+                    player: 0,
+                    card,
+                    cost: CostChoice::Resources,
+                },
+            );
+            run_until(&mut game, |game| {
+                game.state.players[0].inventory.get(&received) == Some(&1)
+            });
+            assert_eq!(game.state.players[0].inventory[&received], 1);
+            assert_eq!(game.state.players[0].inventory[&Good::Boar], 1);
+        }
     }
 
     #[test]
