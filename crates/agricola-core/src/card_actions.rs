@@ -11225,7 +11225,7 @@ mod tests {
         setup_owned(&mut game, CardId::Joinery);
         setup_owned(&mut game, CardId::Pottery);
         setup_owned(&mut game, CardId::BasketmakersWorkshop);
-        let expected: [u32; 3] = [
+        let expected: [i32; 3] = [
             CardId::Joinery,
             CardId::Pottery,
             CardId::BasketmakersWorkshop,
@@ -11235,7 +11235,7 @@ mod tests {
         run_until(&mut game, |game| game.state.phase == Phase::GameComplete);
         let score = &game.state.outcome.as_ref().unwrap().scores[0];
         // Recommendation may convert at feeding, so score the final stock.
-        let final_expected: u32 = [
+        let final_expected: i32 = [
             CardId::Joinery,
             CardId::Pottery,
             CardId::BasketmakersWorkshop,
@@ -11243,7 +11243,7 @@ mod tests {
         .into_iter()
         .map(|card| cards::score(card, &game.state.players[0].inventory).unwrap())
         .sum();
-        assert!(expected.iter().sum::<u32>() >= final_expected);
+        assert!(expected.iter().sum::<i32>() >= final_expected);
         assert_eq!(score.cards, i64::from(final_expected));
         assert_eq!(
             score.total,

@@ -13372,6 +13372,63 @@ mod tests {
     }
 
     #[test]
+    fn smoking_mantlepiece_awards_remaining_rounds_and_closes_renovation() {
+        let card = CardId::SmokingMantlepiece;
+        let mut game = fixture(0, [vec![card], vec![], vec![], vec![], vec![]]);
+        game.state.round = 5;
+        crate::set_current_round_space_for_test(&mut game, "renovate_then_improvement");
+        let play = Command::ChooseCard {
+            player: 0,
+            card,
+            cost: CostChoice::Resources,
+        };
+        apply(
+            &mut game,
+            Command::Place {
+                player: 0,
+                worker: 0,
+                space: "starting_player".into(),
+            },
+        );
+        until(&mut game, |g| {
+            g.state
+                .pending
+                .as_ref()
+                .is_some_and(|p| p.stage == Stage::ActionChoice)
+        });
+        assert!(!game.legal_actions().contains(&play));
+        game.state.players[0].farm = game.state.players[0]
+            .farm
+            .plan(farm::FarmPlan::Renovate {
+                route: farm::RenovationRoute::NextMaterial,
+            })
+            .unwrap()
+            .0;
+        let stone = game.state.players[0].inventory[&Good::Stone];
+        assert!(game.legal_actions().contains(&play));
+        apply(&mut game, play);
+        for _ in 0..80 {
+            if game.state.pending.is_none() && game.state.lifecycle.is_empty() {
+                break;
+            }
+            let command = game.recommend().unwrap_or(Command::Advance);
+            apply(&mut game, command);
+        }
+        assert!(game.state.pending.is_none());
+        assert_eq!(cards::card(card).unwrap().printed_points, -3);
+        assert_eq!(game.state.players[0].inventory[&Good::Stone], stone - 1);
+        assert_eq!(game.calculate_outcome().scores[0].cards, 6);
+
+        game.state.current_player = Some(0);
+        assert!(!game.legal_actions().iter().any(|command| matches!(
+            command, Command::Place { player: 0, space, .. } if space == "renovate_then_improvement"
+        )));
+        assert!(game.legal_actions().iter().any(|command| matches!(
+            command, Command::Place { player: 0, space, .. } if space == "build_rooms_or_stables"
+        )));
+    }
+
+    #[test]
     fn i_corn_storehouse_availability_is_exact_after_payment_without_enumeration() {
         let mut game = i_corn_fixture(0, 1);
         game.state.players[0].farm = crate::farm::Farm::default()

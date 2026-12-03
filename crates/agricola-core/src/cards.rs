@@ -180,6 +180,9 @@ pub enum Prerequisite {
     HouseMaterial {
         material: HouseMaterial,
     },
+    HouseMaterialAtLeast {
+        material: HouseMaterial,
+    },
     /// One of the owner's family members is currently placed on Fishing.
     OwnerFamilyOnFishing,
     RoundAtMost {
@@ -897,8 +900,9 @@ impl Quantity {
                 .filter(|&&owned_card| {
                     (metadata(owned_card).kind == CardKind::MajorImprovement
                         || owned_card == CardId::GlassblowersShop)
-                        && card(owned_card)
-                            .is_ok_and(|definition| definition.printed_points >= minimum)
+                        && card(owned_card).is_ok_and(|definition| {
+                            i64::from(definition.printed_points) >= i64::from(minimum)
+                        })
                 })
                 .count() as u32,
             Self::ByOtherPlayersSheepOwnersCeilingPlusCattleOwners => {
@@ -1086,6 +1090,7 @@ pub enum AbilityEffect {
     AwardPoints {
         points: u32,
     },
+    AwardPointsForRemainingRounds,
     PayForPoints {
         good: Good,
         cost_per_point: std::num::NonZeroU32,
@@ -1809,6 +1814,7 @@ pub enum Modifier {
     ReturnPersonalResources,
     ForbidAnimalToFoodConversion,
     WoodConstructionSubstitution,
+    NoRenovation,
     BibleFeedingDiscount,
     StoredResourceEndBonus {
         good: Good,
@@ -3306,7 +3312,7 @@ pub struct CardDefinition {
     /// Printed receipt resolved while the chosen card is still in its own hand.
     pub self_before_payment_receipt: Inventory,
     pub prerequisite: Prerequisite,
-    pub printed_points: u32,
+    pub printed_points: i32,
     pub play_disposition: PlayDisposition,
     pub returned_reservations: ReturnedReservationPolicy,
     pub bonus_points: Option<BonusPoints>,
@@ -4176,6 +4182,7 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
         CardId::MilkingHand => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::Greenhouse => (CardKind::MinorImprovement, goods(&[(Wood, 2)]), 1, 1),
         CardId::Maid => (CardKind::Occupation, Inventory::new(), 0, 0),
+        CardId::SmokingMantlepiece => (CardKind::MinorImprovement, goods(&[(Stone, 1)]), 0, -3),
         CardId::Honeymoon => (CardKind::MinorImprovement, goods(&[(Food, 2)]), 0, 5),
         CardId::SiloGirl | CardId::Manservant => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::ClayHutBuilder => (CardKind::Occupation, Inventory::new(), 0, 0),
@@ -4525,6 +4532,9 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
             CardId::Hayrick => Prerequisite::Fields { minimum: 1 },
             CardId::EdibleRoots => Prerequisite::Fields { minimum: 3 },
             CardId::Haystack => Prerequisite::TotalAnimals { minimum: 6 },
+            CardId::SmokingMantlepiece => Prerequisite::HouseMaterialAtLeast {
+                material: HouseMaterial::Clay,
+            },
             CardId::StarMeal => Prerequisite::HouseMaterial {
                 material: HouseMaterial::Stone,
             },
@@ -6758,6 +6768,12 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
                 amount: 2,
                 house_materials,
             });
+        }
+        CardId::SmokingMantlepiece => {
+            d.modifiers.push(Modifier::NoRenovation);
+            let mut points = ability(Target::CardPlay, Selector::OwnerSourcePlay, vec![]);
+            points.effect = AbilityEffect::AwardPointsForRemainingRounds;
+            d.abilities.push(points);
         }
         CardId::Honeymoon => d.modifiers.push(Modifier::KeepFamilyHome {
             round: 14,
@@ -11110,6 +11126,9 @@ pub fn plan_play(
         Prerequisite::HouseMaterial { material } if ctx.farm.house_material != material => {
             return Err(CardError::PrerequisiteNotMet);
         }
+        Prerequisite::HouseMaterialAtLeast { material } if ctx.farm.house_material < material => {
+            return Err(CardError::PrerequisiteNotMet);
+        }
         Prerequisite::RoundAtMost { maximum } if ctx.round > maximum => {
             return Err(CardError::PrerequisiteNotMet);
         }
@@ -11148,6 +11167,7 @@ pub fn plan_play(
         | Prerequisite::AnimalSpecies { .. }
         | Prerequisite::TotalAnimals { .. }
         | Prerequisite::HouseMaterial { .. }
+        | Prerequisite::HouseMaterialAtLeast { .. }
         | Prerequisite::RoundAtMost { .. }
         | Prerequisite::UnusedFarmCells { .. }
         | Prerequisite::MinimumUnusedFarmCells { .. }
@@ -11653,7 +11673,7 @@ pub(crate) fn quote_conversion_with_reserved_inputs(
     })
 }
 /// Printed points plus the remaining-resource bonus; no goods are consumed.
-pub fn score(id: CardId, inventory: &Inventory) -> Result<u32, CardError> {
+pub fn score(id: CardId, inventory: &Inventory) -> Result<i32, CardError> {
     let d = card(id)?;
     Ok(d.printed_points
         + d.bonus_points.map_or(0, |b| {
@@ -11661,7 +11681,7 @@ pub fn score(id: CardId, inventory: &Inventory) -> Result<u32, CardError> {
             b.thresholds
                 .iter()
                 .filter(|&&threshold| n >= threshold)
-                .count() as u32
+                .count() as i32
         }))
 }
 
@@ -12524,7 +12544,7 @@ pub fn evaluate_end_score(
     });
     let cards = owner.owned_cards.iter().try_fold(0_i32, |sum, &id| {
         let definition = card(id)?;
-        let ordinary = i32::try_from({
+        let ordinary = {
             let mut bonus_stock = owner.inventory.clone();
             if let Some(bonus) = &definition.bonus_points
                 && let Some(amount) = storehouse_goods.and_then(|goods| goods.get(&bonus.good))
@@ -12546,14 +12566,14 @@ pub fn evaluate_end_score(
             } else {
                 score(id, &bonus_stock)?
             }
-        })
-        .map_err(|_| CardError::QuantityOverflow)?;
+        };
         definition.modifiers.iter().try_fold(
             sum.checked_add(ordinary)
                 .ok_or(CardError::QuantityOverflow)?,
             |sum, modifier| match modifier {
                 Modifier::BreedingBeforeField
                 | Modifier::WoodConstructionSubstitution
+                | Modifier::NoRenovation
                 | Modifier::BibleFeedingDiscount
                 | Modifier::StoredResourceEndBonus { .. }
                 | Modifier::StoredCropEndBonus { .. }
@@ -16659,6 +16679,16 @@ pub fn trigger_effect(
             source: id,
             bonus_points: points,
         },
+        AbilityEffect::AwardPointsForRemainingRounds => {
+            let bonus_points = u32::from(14u8.saturating_sub(ctx.round));
+            if bonus_points == 0 {
+                return Ok(None);
+            }
+            Effect::AwardPoints {
+                source: id,
+                bonus_points,
+            }
+        }
         AbilityEffect::PlaceRoomMarker { material } => {
             if ctx.card_facts.room_marker_choices.is_empty() {
                 return Ok(None);
@@ -18546,7 +18576,7 @@ mod tests {
             score.cards
                 - cards[player]
                     .iter()
-                    .map(|&id| i32::try_from(card(id).unwrap().printed_points).unwrap())
+                    .map(|&id| card(id).unwrap().printed_points)
                     .sum::<i32>()
         });
         assert_eq!(points, [0, 3, 3]);

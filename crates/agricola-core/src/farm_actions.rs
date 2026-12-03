@@ -2506,6 +2506,17 @@ impl Game {
         player: usize,
         plan: &FarmPlan,
     ) -> Result<(), RuleError> {
+        if matches!(plan, FarmPlan::Renovate { .. })
+            && self
+                .state
+                .card_table
+                .physical_rule_source(player, CardId::SmokingMantlepiece)
+                .is_some()
+        {
+            return Err(RuleError::InvalidFarmPlan(
+                "Smoking Mantlepiece prevents renovation".into(),
+            ));
+        }
         if matches!(
             plan,
             FarmPlan::Renovate {
