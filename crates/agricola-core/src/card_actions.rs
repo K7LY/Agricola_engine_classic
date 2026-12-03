@@ -7985,6 +7985,66 @@ mod tests {
     }
 
     #[test]
+    fn fr_grotto_sells_one_piece_each_round_and_houses_only_after_the_final_receipt() {
+        let mut game = fixture();
+        let card = CardId::Grotto;
+        game.state.card_table = CardTable::new([
+            vec![card, CardId::Woodcutter, CardId::Fisherman],
+            vec![],
+            vec![],
+            vec![],
+            vec![],
+        ])
+        .unwrap();
+        setup_owned(&mut game, CardId::Woodcutter);
+        setup_owned(&mut game, CardId::Fisherman);
+        game.state.players[0].inventory = goods(&[(Good::Food, 30)]);
+        acquire_at(&mut game, "starting_player", card, CostChoice::Resources);
+        let activation = game.state.card_table.activation(card).unwrap().event_id;
+        let offer = |game: &Game, index| {
+            game.legal_actions().into_iter().find(|command| {
+                matches!(command, Command::ChooseEffect {
+                player: 0, key: BoundaryKey::Ability { instance_id, ability_index }
+            } if *instance_id == activation && *ability_index == index)
+            })
+        };
+        for (index, round) in [(1, 1), (0, 2), (1, 3), (0, 4), (0, 5)] {
+            assert_eq!(game.family_room_capacity_in_home(0), 2);
+            game.state.phase = Phase::WorkPhaseComplete;
+            game.state.current_player = None;
+            run_until(&mut game, |g| offer(g, index).is_some());
+            let choice = offer(&game, index).unwrap();
+            apply(&mut game, choice);
+            assert_eq!(game.family_room_capacity_in_home(0), 2);
+            run_until(&mut game, |g| {
+                g.state.round == round + 1
+                    && g.state.phase == Phase::Work
+                    && g.state.lifecycle.is_empty()
+            });
+            assert_eq!(
+                game.state.players[0]
+                    .inventory
+                    .get(&Good::Clay)
+                    .copied()
+                    .unwrap_or(0),
+                u32::from(round / 2) + u32::from(round == 5)
+            );
+            assert_eq!(
+                game.state.players[0].inventory[&Good::Stone],
+                if round < 3 { 1 } else { 2 }
+            );
+        }
+        assert_eq!(game.family_room_capacity_in_home(0), 3);
+        assert_eq!(game.vacant_family_rooms(0), 1);
+        let stock = game
+            .card_stock_observations()
+            .into_iter()
+            .find(|state| state.card == card)
+            .unwrap();
+        assert!(stock.goods.is_empty());
+    }
+
+    #[test]
     fn fr_grain_mill_oven_discards_for_an_actual_oven_without_becoming_a_baking_source() {
         let card = CardId::GrainMillOven;
         let mut game = fixture();

@@ -4570,6 +4570,7 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
         CardId::FullBottomedWig => (CardKind::MinorImprovement, Inventory::new(), 0, 1),
         CardId::Goblet => (CardKind::MinorImprovement, goods(&[(Wood, 1)]), 0, 0),
         CardId::GoldenRose => (CardKind::MinorImprovement, Inventory::new(), 0, 1),
+        CardId::Grotto => (CardKind::MinorImprovement, Inventory::new(), 2, 0),
         CardId::GrainMillOven => (
             CardKind::MinorImprovement,
             goods(&[(Clay, 1), (Stone, 1)]),
@@ -5600,6 +5601,20 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
                 maximum: None,
             };
             d.abilities.extend([store, withdraw]);
+        }
+        CardId::Grotto => {
+            for (good, quantity) in [(Clay, 3), (Stone, 2)] {
+                let mut sale = ability(Target::Round, Selector::Owner, vec![]);
+                sale.trigger.boundary = Boundary::End;
+                sale.execution = Execution::Optional;
+                sale.limit = Limit::OncePerRound;
+                sale.effect = AbilityEffect::BuyCardStock {
+                    good,
+                    quantity,
+                    food_cost: 2,
+                };
+                d.abilities.push(sale);
+            }
         }
         CardId::Brickyard => {
             let mut deposit = ability(Target::Round, Selector::Owner, vec![]);

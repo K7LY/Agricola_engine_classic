@@ -7653,7 +7653,7 @@ impl Game {
                 _ => None,
             })
             .sum();
-        actor.farm.family_room_count() as u32 + extra
+        actor.farm.family_room_count() as u32 + extra + u32::from(self.grotto_room_is_ready(player))
     }
     pub(crate) fn feeding_modifiers(&self, player: usize) -> Vec<cards::Modifier> {
         self.state

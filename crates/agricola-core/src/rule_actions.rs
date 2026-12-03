@@ -2088,6 +2088,37 @@ impl Game {
             .unwrap_or(&fact.goods)
             .clone())
     }
+    pub(crate) fn grotto_room_is_ready(&self, player: usize) -> bool {
+        let Some(source) = self
+            .state
+            .card_table
+            .physical_rule_source(player, CardId::Grotto)
+        else {
+            return false;
+        };
+        let key = crate::occupation_sources::RuleSource::Physical { source }.use_key();
+        self.source_uses(key) >= 5
+            && self.completed_finite_stock_receipts(key, Good::Clay) >= 3
+            && self.completed_finite_stock_receipts(key, Good::Stone) >= 2
+    }
+
+    fn completed_finite_stock_receipts(&self, key: AbilityUseKey, good: Good) -> u32 {
+        self.state
+            .lifecycle_trace
+            .iter()
+            .filter(|event| event.boundary.is_none())
+            .filter_map(|event| match &event.result {
+                Some(LifecycleResult::AbilityReceipt {
+                    source,
+                    goods,
+                    from: GoodsSource::CardStock { .. },
+                    ..
+                }) if source.use_key() == key => goods.get(&good).copied(),
+                _ => None,
+            })
+            .sum()
+    }
+
     fn finite_card_stock_remaining(
         &self,
         card: CardId,
@@ -2113,21 +2144,7 @@ impl Game {
             }
             _ => return 0,
         };
-        let received: u32 = self
-            .state
-            .lifecycle_trace
-            .iter()
-            .filter(|event| event.boundary.is_none())
-            .filter_map(|event| match &event.result {
-                Some(LifecycleResult::AbilityReceipt {
-                    source: actual,
-                    goods,
-                    from: GoodsSource::CardStock { .. },
-                    ..
-                }) if actual.use_key() == source.use_key() => goods.get(good).copied(),
-                _ => None,
-            })
-            .sum();
+        let received = self.completed_finite_stock_receipts(source.use_key(), *good);
         let reserved: u32 = self
             .state
             .lifecycle
