@@ -3764,6 +3764,7 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
         CardId::LoversTryst => (CardKind::MinorImprovement, Inventory::new(), 0, 0),
         CardId::BielefeldCards => (CardKind::MinorImprovement, Inventory::new(), 0, 5),
         CardId::BakingPowder => (CardKind::MinorImprovement, Inventory::new(), 0, 0),
+        CardId::Spielwiese => (CardKind::MinorImprovement, goods(&[(Food, 1)]), 0, 0),
         CardId::SparrenCastle => (
             CardKind::MinorImprovement,
             goods(&[(Wood, 1), (Clay, 1), (Stone, 2)]),
@@ -5113,6 +5114,7 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
                 | CardId::CarriageTrip
                 | CardId::StuckCart
                 | CardId::LoversTryst
+                | CardId::Spielwiese
                 | CardId::PoppyField
         ) {
             PlayDisposition::PassLeft
@@ -11309,6 +11311,7 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
         | CardId::JeannekePis => {}
         CardId::LoversTryst => d.prerequisite = Prerequisite::Occupations { minimum: 2 },
         CardId::BielefeldCards => d.prerequisite = Prerequisite::NoOccupations,
+        CardId::Spielwiese => d.prerequisite = Prerequisite::AtMostOccupations { maximum: 1 },
         CardId::BakingPowder => {
             d.prerequisite = Prerequisite::OccupationsAndBakingImprovement { occupations: 0 }
         }
@@ -14515,6 +14518,7 @@ pub enum Effect {
     },
     RemovePlayingFamily,
     DrawGovernorOccupations,
+    DrawSpielwieseOccupations,
     DrawFieldMessengerCell,
     ReturnPriceMarker {
         source: CardId,
@@ -15096,6 +15100,9 @@ pub fn on_play_with_facts(
     }
     if id == CardId::Governor {
         return Ok(vec![Effect::DrawGovernorOccupations]);
+    }
+    if id == CardId::Spielwiese {
+        return Ok(vec![Effect::DrawSpielwieseOccupations]);
     }
     if id == CardId::Hero {
         return Ok(vec![Effect::Receive {

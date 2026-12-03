@@ -380,6 +380,26 @@ impl CardTable {
     pub(crate) fn occupation_pile(&self) -> &[CardId] {
         &self.occupation_pile
     }
+    pub(crate) fn draw_occupations_into_hand(
+        &mut self,
+        player: usize,
+        count: usize,
+    ) -> Result<Vec<CardId>, TableError> {
+        check_player(player)?;
+        if self.occupation_draw.is_some() {
+            return Err(TableError::InvalidState(
+                "an occupation draw is already active",
+            ));
+        }
+        let cards: Vec<_> = self
+            .occupation_pile
+            .drain(..count.min(self.occupation_pile.len()))
+            .collect();
+        self.hands[player].extend(cards.iter().copied());
+        self.dealt.extend(cards.iter().copied());
+        Ok(cards)
+    }
+
     pub(crate) fn occupation_draw(&self) -> Option<&crate::governor::OccupationDraw> {
         self.occupation_draw.as_ref()
     }

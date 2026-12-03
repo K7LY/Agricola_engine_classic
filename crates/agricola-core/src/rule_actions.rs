@@ -28800,6 +28800,63 @@ mod tests {
     }
 
     #[test]
+    fn bi_spielwiese_reveals_the_draw_and_uses_the_lower_player_minimum() {
+        let card = CardId::Spielwiese;
+        let drawn = [CardId::Acrobat, CardId::Fieldsman];
+        let hidden = CardId::Mason;
+        let hands = [vec![card], vec![], vec![], vec![], vec![]];
+        let mut game = fixture(0, hands.clone());
+        game.state.card_table = CardTable::from_deal(crate::setup::DealtCards {
+            hands,
+            remaining_occupations: vec![drawn[0], drawn[1], hidden],
+        })
+        .unwrap();
+        let food = game.state.players[0].inventory[&Good::Food];
+        let stone = game.state.players[0].inventory[&Good::Stone];
+        apply(
+            &mut game,
+            Command::Place {
+                player: 0,
+                worker: 0,
+                space: "starting_player".into(),
+            },
+        );
+        extra_card_play_select(&mut game, card);
+        extra_card_play_until(&mut game, |game| {
+            game.immediate_card_choice_observation().is_some()
+        });
+
+        let reveal = game.observe_state_only(3).unwrap().lifecycle_trace;
+        assert!(reveal.iter().any(|event| matches!(&event.result,
+            Some(LifecycleResult::RevealedOccupations { owner: 0, cards }) if cards == &drawn)));
+        assert_eq!(game.state.card_table.occupation_pile(), [hidden]);
+        assert!(!game.state.card_table.hand(1).unwrap().contains(&card));
+        let choice = ImmediateCardOption::Receive {
+            goods: goods(&[(Good::Stone, 1)]),
+        };
+        let choices = game.immediate_card_choice_observation().unwrap().options;
+        assert_eq!(choices.len(), 4);
+        assert!(choices.contains(&choice));
+        apply(
+            &mut game,
+            Command::ChooseImmediateCardEffect {
+                player: 0,
+                source_card: card,
+                option: choice,
+            },
+        );
+        finish_retention_take(&mut game);
+        assert_eq!(game.state.players[0].inventory[&Good::Food], food - 1);
+        assert_eq!(game.state.players[0].inventory[&Good::Stone], stone + 1);
+        assert!(
+            drawn
+                .iter()
+                .all(|id| game.state.card_table.hand(0).unwrap().contains(id))
+        );
+        assert!(game.state.card_table.hand(1).unwrap().contains(&card));
+    }
+
+    #[test]
     fn bi_baking_powder_moves_each_major_improvements_grain_on_an_actual_occupation_play() {
         let card = CardId::BakingPowder;
         let occupation = CardId::Fieldsman;

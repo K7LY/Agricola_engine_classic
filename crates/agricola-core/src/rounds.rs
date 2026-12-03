@@ -279,6 +279,10 @@ pub enum LifecycleResult {
     JoyHousePair {
         pair: crate::joy_house::JoyHousePair,
     },
+    RevealedOccupations {
+        owner: usize,
+        cards: Vec<CardId>,
+    },
     GovernorDraw {
         count: usize,
     },
@@ -1300,6 +1304,10 @@ pub(crate) enum LifecycleEffect {
     },
     UseJoyHouseLowerSpace {
         pair: crate::joy_house::JoyHousePair,
+    },
+    DrawSpielwieseOccupations {
+        player: usize,
+        activation_event_id: u64,
     },
     DrawGovernorOccupations {
         player: usize,
@@ -6122,6 +6130,16 @@ impl Game {
                 )?;
                 self.undo = None;
                 step.event.result = Some(LifecycleResult::FieldMessengerCell { cell });
+            }
+            LifecycleEffect::DrawSpielwieseOccupations {
+                player,
+                activation_event_id,
+            } => {
+                step.event.result = Some(self.resolve_spielwiese_draw(
+                    player,
+                    activation_event_id,
+                    step.event.action_cause,
+                )?);
             }
             LifecycleEffect::DrawGovernorOccupations {
                 player,

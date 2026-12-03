@@ -2995,6 +2995,9 @@ impl Game {
                                 self.state.lifecycle.push_front(step);
                             }
                         }
+                        cards::Effect::DrawSpielwieseOccupations => {
+                            self.queue_spielwiese_draw(pending)?;
+                        }
                         cards::Effect::DrawGovernorOccupations => {
                             self.queue_governor_draw(
                                 pending.player,
