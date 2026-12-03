@@ -6942,7 +6942,13 @@ impl Game {
                     key: candidate.key,
                     source_card,
                     source_activation_event_id,
-                    execution: candidate.execution,
+                    execution: if source_card == CardId::Thresher
+                        && self.thresher_purchase_required(&frame.context, candidate.owner)
+                    {
+                        Execution::Mandatory
+                    } else {
+                        candidate.execution
+                    },
                     effect,
                 }
             })
@@ -6955,6 +6961,14 @@ impl Game {
             player: frame.window.current_owner().expect("active owner"),
             choices,
         })
+    }
+    fn thresher_purchase_required(&self, context: &TimingContext, player: usize) -> bool {
+        context.boundary == Boundary::Before
+            && context.target() == Some(Target::ActionUse)
+            && context.action_space.as_deref().is_some_and(|space| {
+                matches!(space, "sow_and_bake" | "plow_and_sow")
+                    && !self.has_printed_farm_action(player, space)
+            })
     }
     pub(crate) fn timing_observation_for(&self, viewer: usize) -> Option<TimingObservation> {
         let mut timing = self.timing_observation()?;
@@ -11228,6 +11242,14 @@ impl Game {
                 expected,
                 actual: player,
             });
+        }
+        if frame.bindings.iter().any(|binding| {
+            binding.card() == CardId::Thresher
+                && binding.owner() == player
+                && !frame.window.resolved().contains(&binding.key)
+        }) && self.thresher_purchase_required(&frame.context, player)
+        {
+            return Err(invalid("the grain purchase is needed for this action"));
         }
         let live = self.live_timing_keys(frame);
         let applicable = self.applicable_timing_keys(frame)?;
@@ -24326,6 +24348,81 @@ mod tests {
                     .as_ref()
                     .is_some_and(|operation| operation.target == "crop-sow")
         }));
+    }
+
+    #[test]
+    fn thresher_buys_grain_before_sowing_and_keeps_an_existing_sow_optional() {
+        use crate::farm::{CellId, Crop, FarmPlan, Planting};
+        let card = CardId::Thresher;
+        let mut game = fixture(0, [vec![card], vec![], vec![], vec![], vec![]]);
+        activate(&mut game, 0, card);
+        let actor = &mut game.state.players[0];
+        actor.inventory = goods(&[(Good::Food, 1)]);
+        crate::set_current_round_space_for_test(&mut game, "sow_and_bake");
+        let place = Command::Place {
+            player: 0,
+            worker: 0,
+            space: "sow_and_bake".into(),
+        };
+        assert!(!game.legal_actions().contains(&place));
+
+        let field = CellId::new(2, 0).unwrap();
+        let farm = &mut game.state.players[0].farm;
+        *farm = farm
+            .plan(FarmPlan::Plow {
+                cells: vec![field],
+                source: crate::PlowSource::Ordinary,
+            })
+            .unwrap()
+            .0;
+        assert!(game.legal_actions().contains(&place));
+        apply(&mut game, place);
+        until(&mut game, |game| game.timing_observation().is_some());
+        let window = game.timing_observation().unwrap();
+        assert_eq!(window.operation.target, "action-use");
+        assert_eq!(window.boundary, Boundary::Before);
+        let choice = &window.choices[0];
+        assert_eq!(choice.source_card, card);
+        assert_eq!(choice.execution, Execution::Mandatory);
+        let decline = Command::FinishTiming { player: 0 };
+        assert!(!game.legal_actions().contains(&decline));
+        assert!(
+            game.apply("thresher-unfunded-sow", decline.clone())
+                .is_err()
+        );
+        let mut optional = game.clone();
+        optional.state.players[0].inventory.insert(Good::Grain, 1);
+        assert!(optional.legal_actions().contains(&decline));
+        apply(&mut optional, decline);
+        assert_eq!(
+            optional.state.players[0].inventory.get(&Good::Food),
+            Some(&1)
+        );
+
+        apply(
+            &mut game,
+            Command::ChooseEffect {
+                player: 0,
+                key: choice.key,
+            },
+        );
+        until(&mut game, |game| {
+            game.state.lifecycle.is_empty() && game.timing_observation().is_none()
+        });
+        let sow = game
+            .legal_actions()
+            .into_iter()
+            .find(|command| {
+                matches!(command,
+                    Command::ChooseFarm { plan: FarmPlan::Sow { plantings }, .. }
+                    if plantings == &[Planting { site: field.into(), crop: Crop::Grain }]
+                )
+            })
+            .unwrap();
+        apply(&mut game, sow);
+        finish_retention_take(&mut game);
+        assert!(game.state.players[0].inventory.is_empty());
+        assert_eq!(game.state.players[0].farm.field_stacks(field)[0].count, 3);
     }
 
     #[test]

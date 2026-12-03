@@ -179,6 +179,10 @@ impl Game {
             .clone()
     }
     pub(crate) fn has_farm_action(&self, player: usize, space: &str) -> bool {
+        self.has_printed_farm_action(player, space)
+            || self.thresher_unlocks_farm_action(player, space)
+    }
+    pub(crate) fn has_printed_farm_action(&self, player: usize, space: &str) -> bool {
         if space == "p5_build_room_or_traveling_players" && !self.traveling_goods().is_empty() {
             return true;
         }
@@ -207,6 +211,36 @@ impl Game {
                     self.farm_work_turn(),
                 )))
             || (space == "sow_and_bake" && !self.begin_bake_candidates(player).is_empty())
+    }
+    fn thresher_unlocks_farm_action(&self, player: usize, space: &str) -> bool {
+        if !matches!(space, "sow_and_bake" | "plow_and_sow")
+            || self
+                .state
+                .card_table
+                .rule_source(player, CardId::Thresher)
+                .is_none()
+        {
+            return false;
+        }
+        let mut stock = self.state.players[player].inventory.clone();
+        if farm_actions::pay_inventory(&mut stock, &goods(&[(Good::Food, 1)])).is_err() {
+            return false;
+        }
+        let grain = stock.entry(Good::Grain).or_default();
+        let Some(total) = grain.checked_add(1) else {
+            return false;
+        };
+        *grain = total;
+        if self.has_legal_sow_plan(player, &stock, None) {
+            return true;
+        }
+        if space == "sow_and_bake" {
+            let mut projected = self.clone();
+            projected.state.players[player].inventory = stock;
+            !projected.begin_bake_candidates(player).is_empty()
+        } else {
+            false
+        }
     }
     pub(crate) fn compound_choices(&self, player: usize) -> Vec<Command> {
         let pending = self.state.pending.as_ref().expect("compound choice");

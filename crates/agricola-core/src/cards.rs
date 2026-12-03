@@ -3542,7 +3542,7 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
         CardId::Mailman => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::Politician => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::BargainingBaker => (CardKind::Occupation, Inventory::new(), 0, 0),
-        CardId::GemHunter | CardId::Rationalist | CardId::ProlificWriter => {
+        CardId::GemHunter | CardId::Rationalist | CardId::ProlificWriter | CardId::Thresher => {
             (CardKind::Occupation, Inventory::new(), 0, 0)
         }
         CardId::ClearCutting => (CardKind::MinorImprovement, goods(&[(Wood, 1)]), 1, 0),
@@ -7503,6 +7503,22 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
                 amount: 3,
             };
             d.abilities.push(a);
+        }
+        CardId::Thresher => {
+            let mut purchase = ability(
+                Target::ActionUse,
+                Selector::OwnerActionSpaceAny {
+                    spaces: vec!["sow_and_bake", "plow_field", "plow_and_sow"],
+                },
+                vec![],
+            );
+            purchase.trigger.boundary = Boundary::Before;
+            purchase.execution = Execution::Optional;
+            purchase.effect = AbilityEffect::PayThenReceive {
+                cost: goods(&[(Food, 1)]),
+                gains: vec![gain(Grain, 1)],
+            };
+            d.abilities.push(purchase);
         }
         CardId::Serf => {
             let mut a = ability(
