@@ -442,6 +442,10 @@ impl Game {
             extra_person_placement_possible: false,
             placed_family_members: None,
             owned_bielefeld_cards: None,
+            linen_weaver_original_holder: self
+                .state
+                .card_table
+                .linen_weaver_original_holder(player.id),
             remodeling_possible: None,
             built_stables: player.farm.stables().len() as u32,
             has_bee_stable: bee_keeper.is_some_and(|source| player.farm.has_bee_stable(source)),

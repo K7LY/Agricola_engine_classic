@@ -79,6 +79,10 @@ impl FamilyGrowthFact {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum LifecycleResult {
+    LinenWeaverPassed {
+        source: crate::occupation_sources::PhysicalRuleSource,
+        recipient: usize,
+    },
     RowedToFishing {
         source: AbilityReceiptSource,
         worker: WorkerRef,
@@ -1829,6 +1833,7 @@ pub(crate) enum LifecycleEffect {
     },
     EndRound,
     PrepareNextRound,
+    PassLinenWeaver,
     RevealRound,
     Replenish,
     StartWork,
@@ -3647,6 +3652,16 @@ impl Game {
         };
         let mut queue = VecDeque::new();
         Self::queue_boundary(&mut queue, Phase::RoundStart, r, &round, Boundary::Before);
+        if self.state.card_table.effect_is_active(CardId::LinenWeaver) {
+            queue.push_back(LifecycleStep::new(
+                Phase::RoundStart,
+                r,
+                &round,
+                None,
+                self.state.card_table.linen_weaver_holder(),
+                LifecycleEffect::PassLinenWeaver,
+            ));
+        }
         queue.push_back(LifecycleStep::new(
             Phase::RoundStart,
             r,
@@ -7053,6 +7068,19 @@ impl Game {
                 self.plan_next_round()?;
                 emit = false;
             }
+            LifecycleEffect::PassLinenWeaver => {
+                if let Some((source, recipient)) = self
+                    .state
+                    .card_table
+                    .pass_linen_weaver(self.state.round)
+                    .map_err(|error| RuleError::InvalidDecision(error.to_string()))?
+                {
+                    step.event.result =
+                        Some(LifecycleResult::LinenWeaverPassed { source, recipient });
+                } else {
+                    emit = false;
+                }
+            }
             LifecycleEffect::RevealRound => {
                 // Revealing the shuffled card is an information/randomness
                 // barrier. The preceding observation warns before this step.
@@ -8838,6 +8866,91 @@ mod tests {
         }
         game
     }
+    #[test]
+    fn bi_linen_weaver_rotates_one_physical_occupation_and_restores_its_original_discount() {
+        let card = CardId::LinenWeaver;
+        let mut game = Game::new(7, 0).unwrap();
+        game.state.card_table =
+            CardTable::new([vec![card], vec![], vec![], vec![], vec![]]).unwrap();
+        let prepared = game
+            .state
+            .card_table
+            .prepare_play(
+                0,
+                card,
+                &Inventory::new(),
+                CostChoice::Resources,
+                Some(0),
+                1,
+            )
+            .unwrap();
+        let activation = game.allocate_id().unwrap();
+        game.state
+            .card_table
+            .commit_play(prepared, activation)
+            .unwrap();
+        let quote = |game: &Game, player, improvement| {
+            game.state
+                .card_table
+                .plan_play(
+                    player,
+                    improvement,
+                    CostChoice::Resources,
+                    None,
+                    game.state.round,
+                )
+                .unwrap()
+                .quote()
+                .pay
+                .clone()
+        };
+        for holder in [0, 1, 2, 3, 4, 0] {
+            if game.state.card_table.linen_weaver_holder() != Some(holder) {
+                game.plan_next_round().unwrap();
+                game.refresh_lifecycle_state();
+                let prefix = format!("linen-round-{}", game.state.round);
+                run_until(&mut game, &prefix, |game| {
+                    game.state.phase == Phase::Work && game.state.lifecycle.is_empty()
+                });
+            }
+            assert_eq!(game.state.card_table.linen_weaver_holder(), Some(holder));
+            assert_eq!(
+                game.state.card_table.activation(card).unwrap().event_id,
+                activation
+            );
+            assert_eq!(game.state.card_table.occupation_count(holder).unwrap(), 1);
+            assert_eq!(
+                game.state
+                    .card_table
+                    .occupation_count((holder + 1) % PLAYER_COUNT)
+                    .unwrap(),
+                0
+            );
+            assert_eq!(
+                quote(&game, holder, CardId::Well),
+                goods(&[(Good::Stone, if holder == 0 { 2 } else { 3 })])
+            );
+            assert_eq!(
+                quote(&game, (holder + 1) % PLAYER_COUNT, CardId::Well),
+                goods(&[(Good::Stone, 3), (Good::Wood, 1)])
+            );
+            if holder == 0 {
+                assert_eq!(
+                    quote(&game, 0, CardId::Pottery),
+                    goods(&[(Good::Clay, 1), (Good::Stone, 1)])
+                );
+                assert_eq!(
+                    quote(&game, 0, CardId::BasketmakersWorkshop),
+                    goods(&[(Good::Reed, 1), (Good::Stone, 1)])
+                );
+            }
+            let saved = serde_json::to_value(&game.state.card_table).unwrap();
+            let restored: CardTable = serde_json::from_value(saved).unwrap();
+            assert_eq!(restored, game.state.card_table);
+        }
+        assert_eq!(game.state.card_table.successful_plays().count(), 1);
+    }
+
     #[test]
     fn z_earned_cube_cutter_field_body_is_optional_atomic_once_and_retry_safe() {
         let mut game = harvest_card_fixture(CardId::CubeCutter);

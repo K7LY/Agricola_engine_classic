@@ -3795,6 +3795,7 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
         CardId::Alm => (CardKind::MinorImprovement, goods(&[(Sheep, 1)]), 0, 1),
         CardId::Skybridge => (CardKind::MinorImprovement, Inventory::new(), 0, 0),
         CardId::WoodenButtons => (CardKind::MinorImprovement, goods(&[(Wood, 1)]), 0, 0),
+        CardId::LinenWeaver => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::SchlachterChurch => (
             CardKind::MinorImprovement,
             goods(&[(Wood, 1), (Clay, 1), (Stone, 1)]),
@@ -11365,6 +11366,13 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
             d.prerequisite = Prerequisite::MinimumVacantFamilyRooms { minimum: 2 };
             d.play_disposition = PlayDisposition::PassLeft;
         }
+        CardId::LinenWeaver => d.modifiers.push(Modifier::CostReduction {
+            rule: CostReduction {
+                scope: CostReductionScope::AnyImprovement,
+                good: Wood,
+                amount: 1,
+            },
+        }),
         CardId::Alm => {
             d.modifiers.push(Modifier::CardAnimalPen {
                 rule: CardAnimalPenRule::SingleSpecies {
@@ -12310,6 +12318,8 @@ pub struct FarmFacts {
     pub placed_family_members: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub owned_bielefeld_cards: Option<u32>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub linen_weaver_original_holder: bool,
     pub remodeling_possible: Option<bool>,
     pub built_stables: u32,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -12365,6 +12375,7 @@ impl Default for FarmFacts {
             extra_person_placement_possible: false,
             placed_family_members: None,
             owned_bielefeld_cards: None,
+            linen_weaver_original_holder: false,
             remodeling_possible: None,
             built_stables: 0,
             has_bee_stable: false,
@@ -13051,6 +13062,14 @@ pub fn plan_play(
             CostOperation::Improvement { card: id },
             ctx.owned_cards,
         )?;
+        if ctx.farm.linen_weaver_original_holder && ctx.owned_cards.contains(&CardId::LinenWeaver) {
+            for material in [Good::Clay, Good::Reed, Good::Stone] {
+                if let Some(amount) = pay.get_mut(&material) {
+                    *amount = amount.saturating_sub(1);
+                }
+            }
+            pay.retain(|_, amount| *amount > 0);
+        }
         if ctx.owned_cards.contains(&CardId::StoneBank)
             && let Some(stone) = pay.get_mut(&Good::Stone)
         {
