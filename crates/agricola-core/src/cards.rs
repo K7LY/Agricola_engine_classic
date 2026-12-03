@@ -2467,6 +2467,12 @@ pub enum ReedCostPlan {
         wood: u32,
         amount: std::num::NonZeroU32,
     },
+    Fresco {
+        stone: std::num::NonZeroU32,
+        clay: u32,
+        wood: u32,
+        stored: Option<std::num::NonZeroU32>,
+    },
     Collector,
 }
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
@@ -2558,12 +2564,30 @@ pub(crate) fn wood_replacement_choices(
 impl ReedCostPlan {
     pub(crate) fn stored_reed(self) -> u32 {
         match self {
-            Self::PeltRoof { amount, .. } => amount.get(),
+            Self::PeltRoof { amount, .. }
+            | Self::Fresco {
+                stored: Some(amount),
+                ..
+            } => amount.get(),
+            _ => 0,
+        }
+    }
+}
+impl ReedCostPlan {
+    pub(crate) fn fresco_replacements(self) -> u32 {
+        match self {
+            Self::Fresco { stone, .. } => stone.get(),
             _ => 0,
         }
     }
 }
 impl RoomCostChoice {
+    pub(crate) fn fresco_replacements(self) -> u32 {
+        match self {
+            Self::Modified { substitutions, .. } => substitutions.reed.fresco_replacements(),
+            _ => 0,
+        }
+    }
     pub(crate) fn stored_reed(self) -> u32 {
         match self {
             Self::Modified { substitutions, .. } => substitutions.reed.stored_reed(),
@@ -2724,34 +2748,29 @@ fn roof_maximum(replacement: Good, owned: &[CardId]) -> Result<u32, CardError> {
         })
         .ok_or(CardError::InvalidCostChoice)
 }
+fn fresco_reed_limit(operation: CostOperation, owned: &[CardId]) -> u32 {
+    if !owned.contains(&CardId::FrescoPainter) {
+        return 0;
+    }
+    match operation {
+        CostOperation::Room { .. } => 2,
+        CostOperation::Renovation { .. } => 1,
+        _ => 0,
+    }
+}
+
 fn replace_reed(
     mut base: Inventory,
     plan: ReedCostPlan,
+    operation: CostOperation,
     owned: &[CardId],
 ) -> Result<Inventory, CardError> {
     let reed = base.get(&Good::Reed).copied().unwrap_or(0);
-    match plan {
-        ReedCostPlan::Ordinary => {}
-        ReedCostPlan::Roofs { clay, wood } | ReedCostPlan::PeltRoof { clay, wood, .. } => {
-            let stored = plan.stored_reed();
-            let total = clay.checked_add(wood).ok_or(CardError::QuantityOverflow)?;
-            if (total == 0 && stored == 0)
-                || (stored > 0
-                    && (!owned.contains(&CardId::PeltRoof) || stored > reed.saturating_sub(total)))
-                || total > reed
-                || clay > roof_maximum(Good::Clay, owned)?
-                || wood > roof_maximum(Good::Wood, owned)?
-            {
-                return Err(CardError::InvalidCostChoice);
-            }
-            base.insert(Good::Reed, reed - total);
-            for (good, amount) in [(Good::Clay, clay), (Good::Wood, wood)] {
-                let entry = base.entry(good).or_default();
-                *entry = entry
-                    .checked_add(amount)
-                    .ok_or(CardError::QuantityOverflow)?;
-            }
-        }
+    let (clay, wood) = match plan {
+        ReedCostPlan::Ordinary => return Ok(base),
+        ReedCostPlan::Roofs { clay, wood }
+        | ReedCostPlan::PeltRoof { clay, wood, .. }
+        | ReedCostPlan::Fresco { clay, wood, .. } => (clay, wood),
         ReedCostPlan::Collector => {
             if reed == 0 || !owned.contains(&CardId::BrushwoodCollector) {
                 return Err(CardError::InvalidCostChoice);
@@ -2759,6 +2778,32 @@ fn replace_reed(
             base.remove(&Good::Reed);
             let wood = base.entry(Good::Wood).or_default();
             *wood = wood.checked_add(1).ok_or(CardError::QuantityOverflow)?;
+            return Ok(base);
+        }
+    };
+    let stone = plan.fresco_replacements();
+    let stored = plan.stored_reed();
+    let total = clay
+        .checked_add(wood)
+        .and_then(|count| count.checked_add(stone))
+        .ok_or(CardError::QuantityOverflow)?;
+    if (total == 0 && stored == 0)
+        || (stored > 0
+            && (!owned.contains(&CardId::PeltRoof) || stored > reed.saturating_sub(total)))
+        || total > reed
+        || clay > roof_maximum(Good::Clay, owned)?
+        || wood > roof_maximum(Good::Wood, owned)?
+        || stone > fresco_reed_limit(operation, owned)
+    {
+        return Err(CardError::InvalidCostChoice);
+    }
+    base.insert(Good::Reed, reed - total);
+    for (good, amount) in [(Good::Clay, clay), (Good::Wood, wood), (Good::Stone, stone)] {
+        if amount > 0 {
+            let entry = base.entry(good).or_default();
+            *entry = entry
+                .checked_add(amount)
+                .ok_or(CardError::QuantityOverflow)?;
         }
     }
     Ok(base)
@@ -2797,6 +2842,7 @@ fn quote_house_cost(
     let mut cost = replace_reed(
         house_reed_base(base, owned, room_discount.reed)?,
         plan.map_or(ReedCostPlan::Ordinary, |p| p.reed),
+        operation,
         owned,
     )?;
     let mut budgets = cost_reduction_budgets(operation, owned)?;
@@ -2917,6 +2963,27 @@ fn house_cost_plans_with_room_discount(
             }
         }
     }
+    for stone in 1..=reed.min(fresco_reed_limit(operation, owned)) {
+        let remaining = reed - stone;
+        let stone = std::num::NonZeroU32::new(stone).expect("positive stone substitution");
+        for clay in 0..=remaining.min(roof_maximum(Good::Clay, owned)?) {
+            for wood in 0..=(remaining - clay).min(roof_maximum(Good::Wood, owned)?) {
+                let max_stored = if owned.contains(&CardId::PeltRoof) {
+                    remaining - clay - wood
+                } else {
+                    0
+                };
+                for stored in 0..=max_stored {
+                    reeds.push(ReedCostPlan::Fresco {
+                        stone,
+                        clay,
+                        wood,
+                        stored: std::num::NonZeroU32::new(stored),
+                    });
+                }
+            }
+        }
+    }
     if reed > 0 && owned.contains(&CardId::BrushwoodCollector) {
         reeds.push(ReedCostPlan::Collector);
     }
@@ -2949,6 +3016,7 @@ fn house_cost_plans_with_room_discount(
     let mut costs = std::collections::BTreeSet::from([(
         quote_house_cost(base.clone(), operation, None, owned, room_discount)?,
         0,
+        0,
     )]);
     for reed in reeds {
         for frame in [None, Some(FrameMaterial::Clay), Some(FrameMaterial::Stone)] {
@@ -2963,7 +3031,7 @@ fn house_cost_plans_with_room_discount(
                 if !plan.is_ordinary()
                     && let Ok(cost) =
                         quote_house_cost(base.clone(), operation, Some(plan), owned, room_discount)
-                    && costs.insert((cost, reed.stored_reed()))
+                    && costs.insert((cost, reed.stored_reed(), reed.fresco_replacements()))
                 {
                     plans.push(Some(plan));
                 }
@@ -2989,7 +3057,11 @@ fn house_cost_plans_with_room_discount(
                 plan.contractor_resource = Some(resource);
                 if let Ok(cost) =
                     quote_house_cost(base.clone(), operation, Some(plan), owned, room_discount)
-                    && costs.insert((cost, plan.reed.stored_reed()))
+                    && costs.insert((
+                        cost,
+                        plan.reed.stored_reed(),
+                        plan.reed.fresco_replacements(),
+                    ))
                 {
                     plans.push(Some(plan));
                 }
@@ -4230,6 +4302,7 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
         CardId::JourneymanThatcher | CardId::Docker | CardId::ObedientBrother => {
             (CardKind::Occupation, Inventory::new(), 0, 0)
         }
+        CardId::FrescoPainter => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::SixthSenseAcademy => (CardKind::MinorImprovement, goods(&[(Food, 2)]), 1, 0),
         CardId::Archway => (CardKind::MinorImprovement, goods(&[(Clay, 2)]), 0, 4),
         CardId::RiverPort => (CardKind::MinorImprovement, goods(&[(Food, 1)]), 0, 1),
@@ -10251,7 +10324,10 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
         | CardId::Schoolhouse
         | CardId::Businesswoman
         | CardId::SunriseAdmirer => {}
-        CardId::ClayStarter | CardId::JourneymanThatcher | CardId::ObedientBrother => {}
+        CardId::ClayStarter
+        | CardId::JourneymanThatcher
+        | CardId::ObedientBrother
+        | CardId::FrescoPainter => {}
         _ => unreachable!("definition match above rejects unsupported identities"),
     }
     Ok(d)

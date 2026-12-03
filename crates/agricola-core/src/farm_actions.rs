@@ -3509,6 +3509,43 @@ impl Game {
                             Some(pending.work_turn_event_id),
                         )?;
                     }
+                    let fresco_replacements = if pending
+                        .granted_action
+                        .as_ref()
+                        .and_then(cards::GrantedAction::fixed_cost)
+                        .is_none()
+                    {
+                        fact.room_costs
+                            .iter()
+                            .map(|choice| choice.fresco_replacements())
+                            .sum::<u32>()
+                            + fact
+                                .renovation_cost
+                                .map_or(0, |cost| cost.reed.fresco_replacements())
+                    } else {
+                        0
+                    };
+                    if fresco_replacements > 0 {
+                        let source = self
+                            .state
+                            .card_table
+                            .rule_source(pending.player, CardId::FrescoPainter)
+                            .ok_or_else(|| {
+                                RuleError::InvalidDecision(
+                                    "Fresco Painter substitution lost its source".into(),
+                                )
+                            })?;
+                        self.queue_card_receipts(
+                            source.card(),
+                            source.activation_event_id(),
+                            operation.event_id,
+                            vec![(
+                                pending.player,
+                                goods(&[(Good::Food, fresco_replacements * 2)]),
+                            )],
+                            pending.action_cause(),
+                        )?;
+                    }
                     self.state.players[pending.player].farm = after.clone();
                     if let FarmStep::Operation { fact, .. } =
                         &mut pending.farm_steps[pending.farm_step_index]
@@ -3658,6 +3695,59 @@ mod tests {
             },
             frame: None,
         }
+    }
+
+    #[test]
+    fn fresco_painter_rewards_each_completed_building_reed_substitution() {
+        let mut game = cost_reduction_fixture(
+            goods(&[(Good::Wood, 10), (Good::Clay, 1), (Good::Stone, 3)]),
+            &[CardId::FrescoPainter, CardId::ClayRoof],
+        );
+        start(&mut game, "build_rooms_or_stables");
+        let command = game
+            .legal_actions()
+            .into_iter()
+            .find(|command| {
+                matches!(command, Command::ChooseFarm {
+                plan: FarmPlan::Build { rooms, stables }, room_costs, ..
+            } if rooms.len() == 2 && stables.is_empty()
+                && room_costs.iter().map(|cost| cost.fresco_replacements()).sum::<u32>() == 3)
+            })
+            .expect("one fresco-and-roof room plus one fully fresco room");
+        game.apply("build-fresco-rooms", command).unwrap();
+        assert!(!game.state.players[0].inventory.contains_key(&Good::Food));
+        finish(&mut game);
+        assert_eq!(game.state.players[0].farm.room_count(), 4);
+        assert_eq!(game.state.players[0].inventory, goods(&[(Good::Food, 6)]));
+
+        let mut renovation = cost_reduction_fixture(
+            goods(&[(Good::Clay, 2), (Good::Stone, 1)]),
+            &[CardId::FrescoPainter],
+        );
+        renovation
+            .state
+            .spaces
+            .push(round_space("renovate_then_improvement"));
+        start(&mut renovation, "renovate_then_improvement");
+        let command = renovation
+            .legal_actions()
+            .into_iter()
+            .find(|command| {
+                matches!(command, Command::ChooseFarm {
+                plan: FarmPlan::Renovate { .. }, renovation_cost: Some(cost), ..
+            } if cost.reed.fresco_replacements() == 1)
+            })
+            .expect("fresco renovation");
+        renovation.apply("renovate-with-fresco", command).unwrap();
+        finish(&mut renovation);
+        assert_eq!(
+            renovation.state.players[0].farm.material(),
+            HouseMaterial::Clay
+        );
+        assert_eq!(
+            renovation.state.players[0].inventory,
+            goods(&[(Good::Food, 2)])
+        );
     }
 
     #[test]
