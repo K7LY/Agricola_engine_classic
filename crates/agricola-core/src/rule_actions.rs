@@ -5724,30 +5724,55 @@ impl Game {
             self.owner_completed_movement_action(owner, context.action_cause),
         )
     }
-    fn family_took_one_accumulated_building_resource(
+    fn completed_family_goods_action(
         &self,
         owner: usize,
         context: &TimingContext,
-    ) -> bool {
+    ) -> Option<(&Pending, ActionUseCause)> {
         if context.target() != Some(Target::ActionUse)
             || context.boundary != Boundary::After
             || context.actor != Some(owner)
         {
-            return false;
+            return None;
         }
-        let Some(pending) = self.state.pending.as_ref().filter(|pending| {
+        let pending = self.state.pending.as_ref().filter(|pending| {
             pending.player == owner
                 && pending.action_operation() == context.operation
                 && pending.taken
                 && matches!(pending.worker, WorkerRef::Family { .. })
                 && (pending.action_use.placement.is_some() || pending.action_use.movement.is_some())
-        }) else {
-            return false;
-        };
-        let Some(cause) = pending
+        })?;
+        let cause = pending
             .action_cause()
-            .filter(|&cause| Some(cause) == context.action_cause)
-        else {
+            .filter(|&cause| Some(cause) == context.action_cause)?;
+        Some((pending, cause))
+    }
+
+    fn family_action_single_material(&self, owner: usize, context: &TimingContext) -> Option<Good> {
+        let (pending, cause) = self.completed_family_goods_action(owner, context)?;
+        let held = self.deferred_action_receipts();
+        let kinds: BTreeSet<_> = pending
+            .bundles
+            .iter()
+            .chain(
+                held.iter()
+                    .filter(|receipt| receipt.cause == cause)
+                    .flat_map(|receipt| &receipt.bundles),
+            )
+            .filter(|bundle| bundle.base)
+            .flat_map(|bundle| &bundle.goods)
+            .filter_map(|(&good, &amount)| (amount > 0).then_some(good))
+            .collect();
+        let material = kinds.first().copied()?;
+        (kinds.len() == 1 && cards::is_building_resource(material)).then_some(material)
+    }
+
+    fn family_took_one_accumulated_building_resource(
+        &self,
+        owner: usize,
+        context: &TimingContext,
+    ) -> bool {
+        let Some((pending, cause)) = self.completed_family_goods_action(owner, context) else {
             return false;
         };
         if !self.state.spaces.iter().any(|space| {
@@ -6546,6 +6571,8 @@ impl Game {
                         && self
                             .willow_offer(owner, context.operation.event_id)
                             .is_some(),
+                    family_action_single_material: (card == CardId::SculptorsSon)
+                        .then(|| self.family_action_single_material(owner, context)).flatten(),
                     family_took_one_accumulated_building_resource: card
                         == CardId::WheelbarrowPusher
                         && self.family_took_one_accumulated_building_resource(owner, context),
@@ -9418,6 +9445,7 @@ impl Game {
                                         vegetable_food_reduction: self.vegetable_reduction_for_ability(binding.owner(), binding.card(), ability),
                                         owner_card_supply_food: 0,
                                         family_took_one_accumulated_building_resource: false,
+                                        family_action_single_material: None,
                                         village_school_offer: None,
                                         village_school_funds_ability: false,
                                         from_accumulation_space: false,
@@ -30932,6 +30960,63 @@ mod tests {
                 .card_choices_for_card_at(0, "starting_player", broom)
                 .is_empty()
         );
+    }
+
+    #[test]
+    fn fr_sculptors_son_counts_workshop_upgrades_and_only_the_base_family_take() {
+        let card = CardId::SculptorsSon;
+        let upgrade = CardId::Sawmill;
+        let berry = CardId::BerryPicker;
+        let mut game = fixture(
+            0,
+            [vec![card, upgrade, berry], vec![], vec![], vec![], vec![]],
+        );
+        for owned in [CardId::Joinery, card, berry] {
+            activate(&mut game, 0, owned);
+        }
+        let prepared = game
+            .state
+            .card_table
+            .prepare_play_with_conditions(
+                0,
+                upgrade,
+                &game.state.players[0].inventory,
+                CostChoice::ReturnImprovement {
+                    card: CardId::Joinery,
+                },
+                game.card_play_conditions(0, None),
+                game.state.round,
+            )
+            .unwrap();
+        let event = game.allocate_id().unwrap();
+        game.state.card_table.commit_play(prepared, event).unwrap();
+        let wood = game.state.players[0].inventory[&Good::Wood];
+        let food = game.state.players[0].inventory[&Good::Food];
+
+        let take = |game: &mut Game, pile| {
+            game.state
+                .spaces
+                .iter_mut()
+                .find(|space| space.id == "forest")
+                .unwrap()
+                .accumulation = pile;
+            apply(
+                game,
+                Command::Place {
+                    player: 0,
+                    worker: 0,
+                    space: "forest".into(),
+                },
+            );
+            finish_retention_take(game);
+        };
+        let mut mixed = game.clone();
+        take(&mut mixed, goods(&[(Good::Wood, 1), (Good::Food, 1)]));
+        assert_eq!(mixed.state.players[0].inventory[&Good::Wood], wood + 1);
+
+        take(&mut game, goods(&[(Good::Wood, 1)]));
+        assert_eq!(game.state.players[0].inventory[&Good::Food], food + 1);
+        assert_eq!(game.state.players[0].inventory[&Good::Wood], wood + 3);
     }
 
     #[test]

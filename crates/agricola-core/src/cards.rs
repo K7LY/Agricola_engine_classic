@@ -603,6 +603,10 @@ pub enum Condition {
         maximum: Option<u32>,
     },
     FamilyTookOneAccumulatedBuildingResource,
+    FamilyTookOnlyMaterialWithWorkshop {
+        good: Good,
+        any_of: &'static [CardId],
+    },
     OwnerUnusedPeopleAtHome {
         minimum: usize,
     },
@@ -5174,7 +5178,8 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
         | CardId::CowboyAndMother
         | CardId::GardeningEnthusiast
         | CardId::Mastermind
-        | CardId::Prefect => (CardKind::Occupation, Inventory::new(), 0, 0),
+        | CardId::Prefect
+        | CardId::SculptorsSon => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::DoveHunter
         | CardId::HeadOfTheRevolution
         | CardId::ParquetSetter
@@ -5758,6 +5763,21 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
             discount.limit = Limit::OncePerWorkTurn;
             discount.effect = AbilityEffect::VillageSchoolDiscount;
             d.abilities.push(discount);
+        }
+        CardId::SculptorsSon => {
+            for (good, amount, workshops) in [
+                (Wood, 2, &[CardId::Joinery, CardId::Sawmill][..]),
+                (Clay, 2, &[CardId::Pottery, CardId::GlassblowersShop][..]),
+                (Reed, 1, &[CardId::BasketmakersWorkshop][..]),
+            ] {
+                let mut bonus =
+                    ability(Target::ActionUse, Selector::Owner, vec![gain(good, amount)]);
+                bonus.condition = Condition::FamilyTookOnlyMaterialWithWorkshop {
+                    good,
+                    any_of: workshops,
+                };
+                d.abilities.push(bonus);
+            }
         }
         CardId::WheelbarrowPusher => {
             let mut a = receive_choice_ability(
@@ -18565,6 +18585,7 @@ pub struct TriggerFacts<'a> {
     pub owner_renovated_this_round: bool,
     pub actual_card_payment: Option<&'a Inventory>,
     pub family_took_one_accumulated_building_resource: bool,
+    pub family_action_single_material: Option<Good>,
     pub owner_unused_people_at_home: usize,
     pub first_paid_resource_claim: Option<Good>,
     pub largest_action_space_goods: Vec<Good>,
@@ -19976,6 +19997,14 @@ pub fn trigger_effect(
             return Ok(None);
         }
         Condition::CanPayWillowWood if !ctx.card_facts.can_pay_willow_wood => return Ok(None),
+        Condition::FamilyTookOnlyMaterialWithWorkshop { good, any_of }
+            if ctx.card_facts.family_action_single_material != Some(*good)
+                || !any_of
+                    .iter()
+                    .any(|card| ctx.card_facts.owner_cards.contains(card)) =>
+        {
+            return Ok(None);
+        }
         Condition::FamilyTookOneAccumulatedBuildingResource
             if !ctx.card_facts.family_took_one_accumulated_building_resource =>
         {
@@ -20218,6 +20247,7 @@ pub fn trigger_effect(
         | Condition::FromAccumulationSpace
         | Condition::CanPayWillowWood
         | Condition::FamilyTookOneAccumulatedBuildingResource
+        | Condition::FamilyTookOnlyMaterialWithWorkshop { .. }
         | Condition::OwnerUnusedPeopleAtHome { .. }
         | Condition::OwnerHarvestedGrainExactly { .. }
         | Condition::OwnerFamilyExactly { .. }
