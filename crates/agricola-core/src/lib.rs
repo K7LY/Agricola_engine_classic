@@ -155,6 +155,7 @@ mod rule_actions;
 pub use abilities::BoundaryKey;
 pub mod action_purchases;
 mod action_receipts;
+mod agrarian;
 mod delayed_guests;
 #[cfg(test)]
 mod delayed_guests_tests;
@@ -1615,6 +1616,8 @@ pub struct ActionSpaceObservation {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub returnee_grain: Vec<returnee::ReservedGrain>,
 
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agrarian_food: Option<usize>,
     pub refill: Inventory,
     pub immediate: Inventory,
     pub source: action_spaces::ActionSpaceSource,
@@ -3564,6 +3567,7 @@ impl Game {
                 self.queue_badger_food(&pending)?;
                 self.queue_next_visitor_food(&pending)?;
                 self.queue_returnee_grain_receipt(&pending)?;
+                self.queue_agrarian_food_for_visitor(&pending)?;
                 self.queue_pickaxe_wood(&pending)?;
                 self.queue_action_space_fee(&mut pending)?;
                 self.queue_marked_action_choice(&pending)?;

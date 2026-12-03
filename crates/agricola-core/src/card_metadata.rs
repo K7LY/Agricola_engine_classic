@@ -1198,7 +1198,9 @@ impl CardId {
     pub const TurkeyBreeder: Self = Self(115114);
     pub const Boatswain: Self = Self(115066);
     pub const CabbageLover: Self = Self(115067);
-    pub const IMPLEMENTED: [Self; 1009] = [
+    pub const Agrarian: Self = Self(115061);
+    pub const IMPLEMENTED: [Self; 1010] = [
+        Self::Agrarian,
         Self::TurkeyBreeder,
         Self::FencingMaster,
         Self::Miser,

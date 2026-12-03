@@ -5735,9 +5735,11 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
         CardId::Priest => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::Recluse => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::Necklace => (CardKind::MinorImprovement, goods(&[(Stone, 1)]), 1, 0),
-        CardId::Boatswain | CardId::CabbageLover | CardId::Musketeer | CardId::UnicycleDriver => {
-            (CardKind::Occupation, Inventory::new(), 0, 0)
-        }
+        CardId::Agrarian
+        | CardId::Boatswain
+        | CardId::CabbageLover
+        | CardId::Musketeer
+        | CardId::UnicycleDriver => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::AnimalWelfarist
         | CardId::DrinkerOfAbsinthe
         | CardId::LemonTrader
@@ -6900,6 +6902,30 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
             baking.execution = Execution::Optional;
             baking.effect = AbilityEffect::BakeOpportunity;
             d.abilities.push(baking);
+        }
+        CardId::Agrarian => {
+            let mut mark = ability(Target::Round, Selector::Owner, vec![]);
+            mark.trigger.boundary = Boundary::Start;
+            mark.execution = Execution::Optional;
+            mark.limit = Limit::OncePerRound;
+            mark.effect = AbilityEffect::PlaceGoodsOnActionSpace {
+                goods: goods(&[(Food, 1)]),
+                payment: goods(&[(Food, 1)]),
+                reward: Inventory::new(),
+            };
+            d.abilities.extend([
+                mark,
+                granted_action_ability(
+                    Target::GoodsReceive,
+                    Boundary::After,
+                    Selector::OwnerReceiptFromSource,
+                    Condition::Always,
+                    GrantedAction::Plow {
+                        maximum_fields: 1,
+                        cost: Inventory::new(),
+                    },
+                ),
+            ]);
         }
         CardId::Boatswain => {
             let mut grain = ability(

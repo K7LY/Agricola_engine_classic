@@ -9914,6 +9914,113 @@ mod tests {
     }
 
     #[test]
+    fn fr_agrarian_sends_its_real_food_to_the_first_visitor_or_refunds_before_plowing() {
+        let card = CardId::Agrarian;
+        let mut game = fixture();
+        game.state.card_table =
+            CardTable::new([vec![card], vec![], vec![], vec![], vec![]]).unwrap();
+        setup_owned(&mut game, card);
+        game.state.players[0].inventory = goods(&[(Good::Food, 1)]);
+        game.state.starting_player = 1;
+        game.state.phase = Phase::WorkPhaseComplete;
+        game.state.current_player = None;
+        run_until(&mut game, |g| {
+            g.timing_observation().is_some_and(|timing| {
+                timing
+                    .choices
+                    .iter()
+                    .any(|choice| choice.source_card == card)
+            })
+        });
+        let timing = game.timing_observation().unwrap();
+        let coin = timing
+            .choices
+            .iter()
+            .find(|choice| choice.source_card == card)
+            .unwrap();
+        apply(
+            &mut game,
+            Command::ChooseEffectOption {
+                player: 0,
+                key: coin.key,
+                option: EffectOption::ActionSpace {
+                    space: "plow_field".into(),
+                },
+            },
+        );
+        run_until(&mut game, |g| {
+            g.state.phase == Phase::Work && g.state.lifecycle.is_empty()
+        });
+        assert_eq!(game.state.round, 2);
+        assert!(game.state.players[0].inventory.is_empty());
+        let observed = game.observe(1).unwrap();
+        assert!(
+            observed
+                .spaces
+                .iter()
+                .any(|space| space.id == "plow_field" && space.agrarian_food == Some(1))
+        );
+        let mut visited = game.clone();
+        let food_before = visited.state.players[1].inventory[&Good::Food];
+        visited.add_visitor_food("plow_field").unwrap();
+        apply(
+            &mut visited,
+            Command::Place {
+                player: 1,
+                worker: 0,
+                space: "plow_field".into(),
+            },
+        );
+        run_until(&mut visited, |g| {
+            g.state.pending.is_none() && g.state.lifecycle.is_empty()
+        });
+        assert_eq!(visited.state.players[1].farm.fields().len(), 1);
+        assert_eq!(
+            visited.state.players[1].inventory[&Good::Food],
+            food_before + 2
+        );
+        assert_eq!(visited.agrarian_food_on_field(), 0);
+        visited.state.phase = Phase::WorkPhaseComplete;
+        visited.state.current_player = None;
+        run_until(&mut visited, |g| g.state.round == 3);
+        assert!(visited.state.players[0].inventory.is_empty());
+        assert!(visited.state.players[0].farm.fields().is_empty());
+
+        game.state.phase = Phase::WorkPhaseComplete;
+        game.state.current_player = None;
+        run_until(&mut game, |g| {
+            g.timing_observation().is_some_and(|timing| {
+                timing
+                    .choices
+                    .iter()
+                    .any(|choice| choice.source_card == card)
+            })
+        });
+        assert_eq!(game.state.players[0].inventory[&Good::Food], 1);
+        assert_eq!(game.state.round, 2);
+        let timing = game.timing_observation().unwrap();
+        let plow = timing
+            .choices
+            .iter()
+            .find(|choice| choice.source_card == card)
+            .unwrap();
+        assert!(
+            matches!(&plow.effect, TimingEffect::GrantAction { action: cards::GrantedAction::Plow { maximum_fields: 1, cost } } if cost.is_empty())
+        );
+        apply(
+            &mut game,
+            Command::ChooseEffect {
+                player: 0,
+                key: plow.key,
+            },
+        );
+        run_until(&mut game, |g| g.state.round == 3);
+        assert_eq!(game.state.players[0].farm.fields().len(), 1);
+        assert_eq!(game.state.players[0].inventory[&Good::Food], 1);
+        assert_eq!(game.agrarian_food_on_field(), 0);
+    }
+
+    #[test]
     fn fr_cabbage_lover_counts_each_converted_vegetable_and_caps_score_at_five() {
         let card = CardId::CabbageLover;
         let mut game = fixture();

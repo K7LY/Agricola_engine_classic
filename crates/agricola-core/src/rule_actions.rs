@@ -1350,6 +1350,21 @@ impl TimingContext {
                             cause: cards::GoodsReceiptCause::Action,
                         })
                     }
+                    Some(LifecycleResult::AgrarianFoodReceived { refund, .. }) => {
+                        Some(cards::GoodsReceiveFact {
+                            goods: goods(&[(Good::Food, 1)]),
+                            from: GoodsSource::ActionSpace {
+                                space: crate::agrarian::FIELD_SPACE.into(),
+                            },
+                            cause: if *refund {
+                                cards::GoodsReceiptCause::Card {
+                                    card: CardId::Agrarian,
+                                }
+                            } else {
+                                cards::GoodsReceiptCause::Action
+                            },
+                        })
+                    }
                     Some(LifecycleResult::WoodWorkerFood { space, food }) => {
                         Some(cards::GoodsReceiveFact {
                             goods: goods(&[(Good::Food, *food)]),
@@ -4090,6 +4105,9 @@ impl Game {
         card: CardId,
         context: &TimingContext,
     ) -> Vec<String> {
+        if card == CardId::Agrarian {
+            return vec![crate::agrarian::FIELD_SPACE.into()];
+        }
         if card == CardId::Absinthe {
             return self.next_visitor_food_destinations();
         }
@@ -16251,6 +16269,15 @@ impl Game {
                     },
                     card: *card,
                 },
+                TimingChildEffect::Place { .. } if binding.card() == CardId::Agrarian => {
+                    LifecycleEffect::PlaceAgrarianFood {
+                        source: AbilityReceiptSource {
+                            key,
+                            source: binding.source,
+                            trigger_event_id: trigger.event_id,
+                        },
+                    }
+                }
                 TimingChildEffect::Place { space, .. } if binding.card() == CardId::Absinthe => {
                     LifecycleEffect::PlaceReservedVisitorFood {
                         source: AbilityReceiptSource {

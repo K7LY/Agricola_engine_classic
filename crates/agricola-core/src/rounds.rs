@@ -117,6 +117,13 @@ pub enum LifecycleResult {
         source: AbilityReceiptSource,
         person: WorkerIdentity,
     },
+    AgrarianFoodPlaced {
+        source: AbilityReceiptSource,
+    },
+    AgrarianFoodReceived {
+        placement: u64,
+        refund: bool,
+    },
     UnicycleRoadBuilt {
         source: AbilityReceiptSource,
         road: crate::board_layout::RoadChoice,
@@ -765,6 +772,10 @@ pub enum LifecycleSubject {
     VirtuousFenceTransfer {
         source: AbilityReceiptSource,
     },
+    AgrarianFoodReceipt {
+        placement: u64,
+        refund: bool,
+    },
     PlantSupplyGrain {
         source: AbilityReceiptSource,
     },
@@ -1247,6 +1258,14 @@ pub(crate) enum LifecycleEffect {
     },
     ServeHashWithFries {
         source: crate::card_table::CardPlayHistory,
+    },
+    PlaceAgrarianFood {
+        source: AbilityReceiptSource,
+    },
+    ReceiveAgrarianFood {
+        player: usize,
+        placement: u64,
+        refund: bool,
     },
     PlantSupplyGrain {
         source: AbilityReceiptSource,
@@ -6539,6 +6558,31 @@ impl Game {
                 let wood = self.take_pickaxe_wood(player, &space, step.event.action_cause)?;
                 step.event.result = Some(LifecycleResult::GroundPickaxeWood { space, wood });
             }
+            LifecycleEffect::PlaceAgrarianFood { source } => {
+                if source.card() != CardId::Agrarian
+                    || source.trigger_event_id != self.state.round_context.round_id
+                    || !self.ability_payment_active(source.source.user(), &source)
+                {
+                    return Err(RuleError::InvalidDecision(
+                        "Agrarian food marker lost its round source".into(),
+                    ));
+                }
+                step.event.result = Some(LifecycleResult::AgrarianFoodPlaced { source });
+            }
+            LifecycleEffect::ReceiveAgrarianFood {
+                player,
+                placement,
+                refund,
+            } => {
+                let result = self.receive_agrarian_food(player, placement, refund, &step.event)?;
+                if let Some(after) = self.state.lifecycle.iter_mut().find(|queued| {
+                    queued.event.operation == step.event.operation
+                        && queued.event.boundary == Some(Boundary::After)
+                }) {
+                    after.event.result = Some(result.clone());
+                }
+                step.event.result = Some(result);
+            }
             LifecycleEffect::TakeWoodWorkerFood {
                 player,
                 space,
@@ -8642,6 +8686,7 @@ impl Game {
                 {
                     step.event.result = Some(self.replay_backpacker(stay)?);
                 }
+                self.queue_agrarian_refunds(step.event.operation.event_id)?;
                 self.expire_homo_ludens_space();
                 for (index, player) in self.state.players.iter_mut().enumerate() {
                     let skipped = self.state.round_context.harvest_skips.iter().any(|fact| {
