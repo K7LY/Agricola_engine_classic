@@ -27304,6 +27304,113 @@ mod tests {
     }
 
     #[test]
+    fn fl_love_garden_needs_the_revealed_round_card_and_all_current_growth_and_build_spaces() {
+        let card = CardId::LoveGarden;
+        let mut base = fixture(0, [vec![card], vec![], vec![], vec![], vec![]]);
+        base.state.round = 7;
+        let can_play = |game: &Game| {
+            let mut conditions = game.card_play_conditions(0, None);
+            conditions.farm = game.card_farm_facts_for_play(0, card);
+            game.state
+                .card_table
+                .prepare_play_with_conditions(
+                    0,
+                    card,
+                    &game.state.players[0].inventory,
+                    CostChoice::Resources,
+                    conditions,
+                    game.state.round,
+                )
+                .is_ok()
+        };
+        assert!(!can_play(&base));
+        base.state
+            .spaces
+            .push(round_space("family_growth_then_minor"));
+        assert!(can_play(&base));
+        apply(
+            &mut base,
+            Command::Place {
+                player: 0,
+                worker: 0,
+                space: "starting_player".into(),
+            },
+        );
+        extra_card_play_select(&mut base, card);
+        finish_retention_take(&mut base);
+        assert_eq!(base.state.players[0].inventory[&Good::Food], 18);
+        for (spare_room, late_growth, skipped, newborn) in [
+            (true, false, None, true),
+            (false, false, None, false),
+            (
+                true,
+                false,
+                Some("p5_build_room_or_traveling_players"),
+                false,
+            ),
+            (true, false, Some("p5_occupation_or_family_growth"), false),
+            (true, true, Some("family_growth_without_room"), false),
+        ] {
+            let mut game = base.clone();
+            if spare_room {
+                let owner = &mut game.state.players[0];
+                owner.farm = owner
+                    .farm
+                    .plan(farm::FarmPlan::Build {
+                        rooms: vec![farm::CellId::new(2, 0).unwrap()],
+                        stables: vec![],
+                    })
+                    .unwrap()
+                    .0;
+            }
+            if late_growth {
+                game.state.round = 13;
+                game.state
+                    .spaces
+                    .push(round_space("family_growth_without_room"));
+            }
+            let spaces = [
+                "build_rooms_or_stables",
+                "p5_build_room_or_traveling_players",
+                "family_growth_then_minor",
+                "p5_occupation_or_family_growth",
+                "family_growth_without_room",
+            ];
+            for (i, space) in spaces.into_iter().enumerate() {
+                if Some(space) != skipped && (i != 4 || late_growth) {
+                    game.state.players[1 + i / 2].workers[i % 2] = Some(space.into());
+                }
+            }
+            game.state.current_player = None;
+            game.state.phase = Phase::WorkPhaseComplete;
+            for _ in 0..150 {
+                if game.state.lifecycle_trace.iter().any(|event| {
+                    event.round == game.state.round
+                        && event.operation.target == "return-home-phase"
+                        && event.boundary == Some(Boundary::Start)
+                }) {
+                    break;
+                }
+                let command = game.recommend().unwrap();
+                apply(&mut game, command);
+            }
+            assert!(
+                game.state
+                    .lifecycle_trace
+                    .iter()
+                    .any(|event| event.round == game.state.round
+                        && event.operation.target == "return-home-phase"
+                        && event.boundary == Some(Boundary::Start))
+            );
+            assert_eq!(game.state.players[0].newborns.contains(&2), newborn);
+            assert_eq!(
+                game.state.players[0].family_count(),
+                2 + usize::from(newborn)
+            );
+        }
+    }
+
+    #[test]
     fn fl_lions_mound_opens_after_the_first_harvest_and_scores_the_earliest_occupied_round() {
         let card = CardId::LionsMound;
         let mut base = fixture(0, [vec![card], vec![], vec![], vec![], vec![]]);

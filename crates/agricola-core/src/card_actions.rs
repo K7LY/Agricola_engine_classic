@@ -186,6 +186,7 @@ impl Game {
     pub(crate) fn capture_work_phase_start(&mut self) {
         self.state.round_context.work_trace_start = self.state.trace.len();
         self.state.work_phase_facts = cards::WorkPhaseFacts {
+            growth_and_build_spaces_full: false,
             players: self
                 .state
                 .players
@@ -215,6 +216,20 @@ impl Game {
     }
 
     pub(crate) fn capture_work_phase_end(&mut self) {
+        self.state.work_phase_facts.growth_and_build_spaces_full =
+            self.state.card_table.effect_is_active(CardId::LoveGarden)
+                && self
+                    .state
+                    .spaces
+                    .iter()
+                    .filter(|space| {
+                        cards::family_growth_space(&space.id, self.state.round)
+                            || matches!(
+                                space.id.as_str(),
+                                "build_rooms_or_stables" | "p5_build_room_or_traveling_players"
+                            )
+                    })
+                    .all(|space| !self.space_occupants(&space.id).is_empty());
         let lowest_occupants = if self.state.card_table.effect_is_active(CardId::LionsMound) {
             self.round_order
                 .iter()
@@ -440,6 +455,7 @@ impl Game {
             family_members: player.family_count() as u32,
             eligible_family_action: false,
             remaining_harvests_at_most_players: false,
+            normal_growth_space_in_play: false,
             vacant_family_rooms: player
                 .farm
                 .family_room_count()
@@ -519,6 +535,13 @@ impl Game {
         farm: &mut cards::FarmFacts,
         pending: Option<&Pending>,
     ) {
+        if card == CardId::LoveGarden {
+            farm.normal_growth_space_in_play = self
+                .state
+                .spaces
+                .iter()
+                .any(|space| space.id == "family_growth_then_minor");
+        }
         if card == CardId::LionsMound {
             farm.remaining_harvests_at_most_players =
                 self.remaining_full_harvests() as usize <= self.state.players.len();

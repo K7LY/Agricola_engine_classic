@@ -213,6 +213,7 @@ pub enum Prerequisite {
     /// One of the owner's family members is currently placed on Fishing.
     NonHarvestRound,
     OwnerFamilyOnFishing,
+    NormalGrowthSpaceInPlay,
     RemainingHarvestsAtMostPlayers,
     RoundAtMost {
         maximum: u8,
@@ -413,6 +414,7 @@ pub enum Condition {
     OwnerLastPersonPlacement,
     OwnerFinalPlacementAction,
     OwnerFinalMovementAction,
+    LoveGardenGrowth,
     OwnerOnLowestOccupiedRoundSpace,
     OwnerHasGrainFieldSquare,
     OwnerUsedFamilyGrowthSpaceThisRound,
@@ -3730,6 +3732,7 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
             0,
             0,
         ),
+        CardId::LoveGarden => (CardKind::MinorImprovement, goods(&[(Food, 2)]), 0, 0),
         CardId::LionsMound => (CardKind::MinorImprovement, goods(&[(Clay, 5)]), 0, 1),
         CardId::CornMaze => (CardKind::MinorImprovement, goods(&[(Food, 2)]), 0, 0),
         CardId::GrainMarket => (CardKind::MinorImprovement, Inventory::new(), 0, 1),
@@ -5003,6 +5006,7 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
                 good: Sheep,
                 minimum: 1,
             },
+            CardId::LoveGarden => Prerequisite::NormalGrowthSpaceInPlay,
             CardId::LionsMound => Prerequisite::RemainingHarvestsAtMostPlayers,
             CardId::CornMaze => Prerequisite::GrainFields { minimum: 2 },
             CardId::GrainMarket => Prerequisite::GrainFields { minimum: 3 },
@@ -6084,6 +6088,21 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
                 material: None,
             };
             d.abilities.push(a);
+        }
+        CardId::LoveGarden => {
+            let mut birth = granted_action_ability(
+                Target::WorkPhase,
+                Boundary::End,
+                Selector::Owner,
+                Condition::LoveGardenGrowth,
+                GrantedAction::FamilyGrowth {
+                    source: id,
+                    room_rule: FamilyGrowthRoomRule::VacantRoomsOnly,
+                    count: 1,
+                },
+            );
+            birth.execution = Execution::Mandatory;
+            d.abilities.push(birth);
         }
         CardId::LionsMound => {
             let mut point = ability(Target::WorkPhase, Selector::Owner, vec![]);
@@ -11976,6 +11995,8 @@ pub struct FarmFacts {
     pub eligible_family_action: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub remaining_harvests_at_most_players: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub normal_growth_space_in_play: bool,
     pub vacant_family_rooms: u32,
     pub unused_cells: u32,
     #[serde(default)]
@@ -12024,6 +12045,7 @@ impl Default for FarmFacts {
             family_members: 0,
             eligible_family_action: false,
             remaining_harvests_at_most_players: false,
+            normal_growth_space_in_play: false,
             vacant_family_rooms: 0,
             unused_cells: 15,
             unused_house_neighbors: 0,
@@ -12430,6 +12452,9 @@ pub fn plan_play(
         Prerequisite::ResourceStockAndRound { maximum_round, .. } if ctx.round > maximum_round => {
             return Err(CardError::PrerequisiteNotMet);
         }
+        Prerequisite::NormalGrowthSpaceInPlay if !ctx.farm.normal_growth_space_in_play => {
+            return Err(CardError::PrerequisiteNotMet);
+        }
         Prerequisite::RemainingHarvestsAtMostPlayers
             if !ctx.farm.remaining_harvests_at_most_players =>
         {
@@ -12477,6 +12502,7 @@ pub fn plan_play(
         | Prerequisite::TotalAnimals { .. }
         | Prerequisite::HouseMaterial { .. }
         | Prerequisite::NonHarvestRound
+        | Prerequisite::NormalGrowthSpaceInPlay
         | Prerequisite::RemainingHarvestsAtMostPlayers
         | Prerequisite::RoundAtMost { .. }
         | Prerequisite::RoundAtLeast { .. }
@@ -16409,6 +16435,8 @@ pub(crate) fn covetous_farmer_resources(
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct WorkPhaseFacts {
     pub players: Vec<WorkPhasePlayerFacts>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub growth_and_build_spaces_full: bool,
     pub wood_accumulation: u32,
     pub forest_wood_accumulation: u32,
     pub clay_accumulation: u32,
@@ -17176,6 +17204,15 @@ pub fn trigger_effect(
             return Ok(None);
         }
 
+        Condition::LoveGardenGrowth
+            if ctx.owner_farm.rooms <= ctx.owner_farm.family_members
+                || !ctx
+                    .card_facts
+                    .work_phase
+                    .is_some_and(|facts| facts.growth_and_build_spaces_full) =>
+        {
+            return Ok(None);
+        }
         Condition::OwnerOnLowestOccupiedRoundSpace
             if !work_player(ctx).is_some_and(|p| p.on_lowest_occupied_round_space) =>
         {
@@ -17839,6 +17876,7 @@ pub fn trigger_effect(
         | Condition::OwnerHasAtLeastAny { .. }
         | Condition::OwnerUsedFarmSpacesStrictlyGreatest
         | Condition::DuringHarvestFeeding
+        | Condition::LoveGardenGrowth
         | Condition::OwnerOnLowestOccupiedRoundSpace
         | Condition::OwnerHasGrainFieldSquare
         | Condition::OwnerUsedFamilyGrowthSpaceThisRound
