@@ -5135,6 +5135,17 @@ impl Game {
         context: &TimingContext,
         between_actions: bool,
     ) -> Result<Option<Effect>, RuleError> {
+        if card == CardId::BeerParlor
+            && !cards::all_placed_on_one_board(
+                self.state.players[owner]
+                    .workers
+                    .iter()
+                    .map(Option::as_deref),
+                &self.round_order,
+            )
+        {
+            return Ok(None);
+        }
         if card == CardId::CovetousFarmer && self.covetous_farmer_turn() != Some(owner) {
             return Ok(None);
         }

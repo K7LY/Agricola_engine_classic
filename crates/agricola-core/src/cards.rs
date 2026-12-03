@@ -3662,6 +3662,7 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
         CardId::Magnate => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::AnimalHolder => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::BeerTable => (CardKind::MinorImprovement, goods(&[(Wood, 2)]), 0, 0),
+        CardId::BeerParlor => (CardKind::MinorImprovement, goods(&[(Clay, 2)]), 0, 0),
         CardId::BeerMuseum => (
             CardKind::MinorImprovement,
             goods(&[(Wood, 2), (Clay, 2)]),
@@ -9506,6 +9507,18 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
             };
             d.abilities.push(a);
         }
+        CardId::BeerParlor => {
+            let mut a = ability(Target::ReturnHome, Selector::Owner, vec![]);
+            a.trigger.boundary = Boundary::Start;
+            a.execution = Execution::Optional;
+            a.limit = Limit::OncePerRound;
+            a.effect = AbilityEffect::Convert {
+                bonus_points: 0,
+                input: goods(&[(Grain, 1)]),
+                output: goods(&[(Food, 3)]),
+            };
+            d.abilities.push(a);
+        }
         CardId::BeerMuseum => {
             d.prerequisite = Prerequisite::OwnedGrain { minimum: 2 };
             let mut conversion = inventory_recipe(
@@ -13357,6 +13370,12 @@ pub fn on_play_with_facts(
             Effect::ReturnPlayingFamily { source: id },
         ]);
     }
+    if id == CardId::BeerParlor {
+        return Ok(vec![Effect::Receive {
+            source: id,
+            goods: goods(&[(Good::Grain, 1)]),
+        }]);
+    }
     if id == CardId::BeggingLetter {
         return Ok(vec![Effect::BeggingLetterExchange]);
     }
@@ -14801,6 +14820,19 @@ fn action_space_board(space: &str, rounds: &[String]) -> Option<u8> {
         action_space_position(space, rounds, None).map(|p| p.0)
     }
 }
+pub(crate) fn all_placed_on_one_board<'a>(
+    spaces: impl IntoIterator<Item = Option<&'a str>>,
+    rounds: &[String],
+) -> bool {
+    let mut boards = spaces
+        .into_iter()
+        .map(|space| space.and_then(|space| action_space_board(space, rounds)));
+    let Some(Some(first)) = boards.next() else {
+        return false;
+    };
+    boards.all(|board| board == Some(first))
+}
+
 fn has_owned_adjacency(spaces: &[String], rounds: &[String], green: Option<&[String; 6]>) -> bool {
     spaces.iter().enumerate().any(|(index, left)| {
         spaces[index + 1..]
@@ -15828,18 +15860,10 @@ pub fn trigger_effect(
             if !work_player(ctx).is_some_and(|facts| {
                 facts.spaces.len() >= *minimum
                     && maximum.is_none_or(|maximum| facts.spaces.len() <= maximum)
-                    && {
-                        let mut boards = facts.spaces.iter().filter_map(|space| {
-                            action_space_board(space, ctx.card_facts.round_action_spaces)
-                        });
-                        let first = boards.next();
-                        first.is_some_and(|first| {
-                            facts.spaces.iter().all(|space| {
-                                action_space_board(space, ctx.card_facts.round_action_spaces)
-                                    == Some(first)
-                            })
-                        })
-                    }
+                    && all_placed_on_one_board(
+                        facts.spaces.iter().map(|space| Some(space.as_str())),
+                        ctx.card_facts.round_action_spaces,
+                    )
             }) =>
         {
             return Ok(None);

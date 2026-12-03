@@ -5487,6 +5487,65 @@ mod tests {
     }
 
     #[test]
+    fn wa_beer_parlor_gains_grain_and_checks_the_entire_family_before_worker_return() {
+        let card = CardId::BeerParlor;
+        let mut game = fixture();
+        game.state.card_table =
+            CardTable::new([vec![card], vec![], vec![], vec![], vec![]]).unwrap();
+        game.state.players[0].inventory = goods(&[(Good::Clay, 2)]);
+        acquire_at(&mut game, "starting_player", card, CostChoice::Resources);
+        assert_eq!(game.state.players[0].inventory, goods(&[(Good::Grain, 1)]));
+
+        game.state.phase = Phase::WorkPhaseComplete;
+        game.state.current_player = None;
+        game.state.players[0].workers[1] = Some("occupation".into());
+        game.state.players[0].guest_workers.push(GuestWorker {
+            round: game.state.round,
+            space: Some("fishing".into()),
+            use_decision: worker_availability::GuestUseDecision::Accepted,
+            timing: worker_availability::GuestPlacementTiming::Ordinary,
+        });
+        let offered = |game: &Game| {
+            game.timing_observation().is_some_and(|window| {
+                window
+                    .choices
+                    .iter()
+                    .any(|choice| choice.source_card == card)
+            })
+        };
+        for incompatible in [None, Some("fishing".into())] {
+            let mut branch = game.clone();
+            branch.state.players[0].workers[1] = incompatible;
+            run_until(&mut branch, |game| {
+                offered(game)
+                    || game.state.lifecycle.front().is_some_and(|step| {
+                        matches!(step.effect, rounds::LifecycleEffect::ReturnWorker { .. })
+                    })
+            });
+            assert!(!offered(&branch));
+        }
+        run_until(&mut game, offered);
+        let window = game.timing_observation().unwrap();
+        assert_eq!(window.operation.target, "return-home-phase");
+        assert_eq!(window.boundary, Boundary::Start);
+        let key = window
+            .choices
+            .iter()
+            .find(|choice| choice.source_card == card)
+            .unwrap()
+            .key;
+        apply(&mut game, Command::ChooseEffect { player: 0, key });
+        run_until(&mut game, |game| {
+            game.state.players[0].inventory.get(&Good::Food) == Some(&3)
+        });
+        assert_eq!(game.state.players[0].inventory, goods(&[(Good::Food, 3)]));
+        assert_eq!(
+            game.state.players[0].workers[0].as_deref(),
+            Some("starting_player")
+        );
+    }
+
+    #[test]
     fn epsilon_pig_wallow_can_fence_the_returned_field_and_triggers_fence_building() {
         let card = CardId::PigWallow;
         let mut game = fixture();
