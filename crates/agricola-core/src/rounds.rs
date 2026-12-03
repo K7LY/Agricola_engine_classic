@@ -900,6 +900,9 @@ pub(crate) struct PastureReceiptPlacement {
 }
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) enum LifecycleEffect {
+    RevealNextRoundForOwner {
+        source: AbilityReceiptSource,
+    },
     RowToFishing {
         source: AbilityReceiptSource,
         worker: WorkerRef,
@@ -3725,6 +3728,12 @@ impl Game {
                     step.event.action_cause,
                 )?;
                 step.event.result = Some(LifecycleResult::PrivateRoundInspection { source, count });
+            }
+            LifecycleEffect::RevealNextRoundForOwner { source } => {
+                let schedule = self.reveal_next_round_for_owner(&source)?;
+                step.event.result = Some(LifecycleResult::FutureRoundCards {
+                    schedule: vec![schedule],
+                });
             }
             LifecycleEffect::RevealFutureRounds { reveal } => {
                 self.reveal_future_rounds(&reveal)?;
@@ -7038,7 +7047,10 @@ impl Game {
     pub(crate) fn undo_barrier_warning(&self) -> Option<String> {
         if matches!(
             self.state.lifecycle.front().map(|s| &s.effect),
-            Some(LifecycleEffect::RevealFutureRounds { .. })
+            Some(
+                LifecycleEffect::RevealFutureRounds { .. }
+                    | LifecycleEffect::RevealNextRoundForOwner { .. }
+            )
         ) || self.private_round_inspection_will_reveal()
         {
             Some(

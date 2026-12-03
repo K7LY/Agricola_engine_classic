@@ -152,6 +152,7 @@ pub enum EffectOption {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum TimingEffect {
+    RevealNextRoundForOwner,
     RowToFishing {
         people: Vec<WorkerRef>,
     },
@@ -1217,6 +1218,7 @@ impl HandBinding {
 }
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum TimingChildEffect {
+    RevealNextRoundForOwner,
     RowToFishing {
         worker: WorkerRef,
     },
@@ -5546,6 +5548,7 @@ impl Game {
                     | Effect::RevealFutureRoundActions { .. }
             )) && self.terminal_effect_available(owner, effect)
                 && match effect {
+                    Effect::RevealNextRoundForOwner => self.next_unexposed_round_space().is_some(),
                     Effect::RevealFutureRoundActions { source } => {
                         activation.is_some_and(|active| {
                             self.quote_future_rounds(
@@ -7089,6 +7092,7 @@ impl Game {
                     Effect::TakeFirstWorkTurn { recipient, fee, .. } => {
                         TimingEffect::TakeFirstWorkTurn { recipient, fee }
                     }
+                    Effect::RevealNextRoundForOwner => TimingEffect::RevealNextRoundForOwner,
                     Effect::RevealFutureRoundActions { .. } => {
                         TimingEffect::RevealFutureRoundActions
                     }
@@ -9224,6 +9228,13 @@ impl Game {
                 }),
                 None,
             ),
+            (Effect::RevealNextRoundForOwner, None) => (
+                vec![],
+                None,
+                None,
+                Some(TimingChildEffect::RevealNextRoundForOwner),
+                None,
+            ),
             (Effect::RevealFutureRoundActions { .. }, None) => (
                 vec![],
                 None,
@@ -10918,6 +10929,7 @@ impl Game {
                     TimingChildEffect::DrawAnimals => "card-random-draw",
                     TimingChildEffect::CollectGrowthFood { .. } => "goods-receive",
                     TimingChildEffect::TakeFirstWorkTurn { .. } => "goods-transfer",
+                    TimingChildEffect::RevealNextRoundForOwner => "round-card-reveal",
                     TimingChildEffect::RevealFutureRounds => "round-cards-request",
                     TimingChildEffect::PlaceCrops { .. } => "crop-place",
                     TimingChildEffect::SettleActionAdvance { .. }
@@ -11223,6 +11235,15 @@ impl Game {
                         trigger_event_id: trigger.event_id,
                     },
                 },
+                TimingChildEffect::RevealNextRoundForOwner => {
+                    LifecycleEffect::RevealNextRoundForOwner {
+                        source: AbilityReceiptSource {
+                            key,
+                            source: binding.source,
+                            trigger_event_id: trigger.event_id,
+                        },
+                    }
+                }
                 TimingChildEffect::RevealFutureRounds => LifecycleEffect::RequestFutureRounds {
                     source: crate::action_spaces::CardActionSpaceRef {
                         card: binding.card(),
@@ -11654,7 +11675,8 @@ impl Game {
                             source: binding.source,
                         }
                     }
-                    TimingChildEffect::RevealFutureRounds => LifecycleSubject::FutureRoundCards {
+                    TimingChildEffect::RevealNextRoundForOwner
+                    | TimingChildEffect::RevealFutureRounds => LifecycleSubject::FutureRoundCards {
                         source: crate::action_spaces::CardActionSpaceRef {
                             card: binding.card(),
                             owner: player,
@@ -12347,6 +12369,7 @@ impl Game {
                 | TimingEffect::ExtraBreeding { .. }
                 | TimingEffect::CollectGrowthFood { .. }
                 | TimingEffect::TakeFirstWorkTurn { .. }
+                | TimingEffect::RevealNextRoundForOwner
                 | TimingEffect::RevealFutureRoundActions
                 | TimingEffect::ReplaceOccupation
                 | TimingEffect::WoodWorkerTrade { .. }

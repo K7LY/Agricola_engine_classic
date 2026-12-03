@@ -5650,6 +5650,96 @@ mod tests {
     }
 
     #[test]
+    fn wooden_shoes_reveal_only_the_next_space_until_its_public_round() {
+        let mut game = fixture();
+        let card = CardId::WoodenShoes;
+        game.state.card_table =
+            CardTable::new([vec![card], vec![], vec![], vec![], vec![]]).unwrap();
+        let fences = game
+            .round_order
+            .iter()
+            .position(|id| id == "fences")
+            .unwrap();
+        game.round_order.swap(1, fences);
+        game.state.players[1].inventory.insert(Good::Wood, 5);
+        let play = Command::ChooseCard {
+            player: 0,
+            card,
+            cost: CostChoice::Resources,
+        };
+        apply(
+            &mut game,
+            Command::Place {
+                player: 0,
+                worker: 0,
+                space: "major_or_minor".into(),
+            },
+        );
+        run_until(&mut game, |g| g.legal_actions().contains(&play));
+        apply(&mut game, play);
+        run_until(&mut game, |g| {
+            g.timing_observation()
+                .is_some_and(|obs| obs.choices.iter().any(|c| c.source_card == card))
+        });
+        assert!(!game.state.spaces.iter().any(|space| space.id == "fences"));
+        let key = game
+            .timing_observation()
+            .unwrap()
+            .choices
+            .iter()
+            .find(|c| c.source_card == card)
+            .unwrap()
+            .key;
+        apply(&mut game, Command::ChooseEffect { player: 0, key });
+        run_until(&mut game, |g| g.undo_barrier_warning().is_some());
+        assert!(!game.state.spaces.iter().any(|space| space.id == "fences"));
+        apply(&mut game, Command::Advance);
+        assert!(game.undo.is_none());
+        run_until(&mut game, |g| {
+            g.state.pending.is_none() && g.state.lifecycle.is_empty()
+        });
+        let access = game.early_round_access("fences").unwrap();
+        assert_eq!(
+            (
+                access.source.owner,
+                access.source.card,
+                access.opening_round
+            ),
+            (0, card, 2)
+        );
+        let visitor = Command::Place {
+            player: 1,
+            worker: 0,
+            space: "fences".into(),
+        };
+        assert!(!game.legal_actions().contains(&visitor));
+        let mut owner = game.clone();
+        owner.state.current_player = Some(0);
+        let early = Command::Place {
+            player: 0,
+            worker: 1,
+            space: "fences".into(),
+        };
+        assert!(owner.legal_actions().contains(&early));
+        apply(&mut owner, early);
+        assert_eq!(
+            owner.state.pending.as_ref().unwrap().early_round_permission,
+            Some(access.source.physical_rule_source())
+        );
+        game.state.round = 2;
+        assert!(game.early_round_access("fences").is_none());
+        assert!(game.legal_actions().contains(&visitor));
+        assert_eq!(
+            game.state
+                .spaces
+                .iter()
+                .filter(|space| space.id == "fences")
+                .count(),
+            1
+        );
+    }
+
+    #[test]
     fn minimum_wage_replaces_the_last_food_once_each_round_even_on_an_opponents_turn() {
         let mut game = fixture();
         let wage = CardId::MinimumWage;

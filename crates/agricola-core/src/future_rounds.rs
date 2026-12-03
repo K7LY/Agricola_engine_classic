@@ -48,6 +48,58 @@ impl Game {
             .map(|i| i as u8 + 1)
     }
 
+    pub(crate) fn next_unexposed_round_space(&self) -> Option<&str> {
+        let id = self.round_order.get(usize::from(self.state.round))?;
+        (!self.state.spaces.iter().any(|s| s.id == *id)).then_some(id.as_str())
+    }
+
+    pub(crate) fn reveal_next_round_for_owner(
+        &mut self,
+        source: &AbilityReceiptSource,
+    ) -> Result<RoundCardSchedule, RuleError> {
+        if source.card() != CardId::WoodenShoes
+            || !self.ability_payment_active(source.source.user(), source)
+        {
+            return Err(RuleError::InvalidDecision(
+                "next round reveal lost its source".into(),
+            ));
+        }
+        let space = self
+            .next_unexposed_round_space()
+            .ok_or_else(|| RuleError::InvalidDecision("next round card is already exposed".into()))?
+            .to_owned();
+        self.undo = None;
+        let mut action = round_space(&space);
+        action.accumulation.clear();
+        self.state.spaces.push(action);
+        Ok(RoundCardSchedule {
+            round: self.state.round + 1,
+            space,
+        })
+    }
+
+    fn wooden_shoes_access(&self, space: &str) -> Option<CardActionSpaceRef> {
+        self.state
+            .lifecycle_trace
+            .iter()
+            .rev()
+            .take_while(|event| event.round == self.state.round)
+            .find_map(|event| match (&event.subject, &event.result) {
+                (
+                    Some(LifecycleSubject::FutureRoundCards { source }),
+                    Some(LifecycleResult::FutureRoundCards { schedule }),
+                ) if event.boundary.is_none()
+                    && source.card == CardId::WoodenShoes
+                    && schedule.iter().any(|entry| {
+                        entry.space == space && entry.round == self.state.round + 1
+                    }) =>
+                {
+                    Some(*source)
+                }
+                _ => None,
+            })
+    }
+
     pub(crate) fn early_round_source(&self) -> Option<CardActionSpaceRef> {
         (0..PLAYER_COUNT).find_map(|owner| {
             self.state.card_table.active_owned(owner).ok()?.iter().find_map(|&card| {
@@ -88,6 +140,11 @@ impl Game {
         if self.scheduled_space_round(space)? <= self.state.round {
             return None;
         }
+        if let Some(exclusive) = self.wooden_shoes_access(space) {
+            let source = exclusive.physical_rule_source();
+            return (player == exclusive.owner && self.state.card_table.rule_source_live(source))
+                .then_some(source);
+        }
         self.state.card_table.rule_cards(player).ok()?.into_iter().find_map(|card| {
             let definition=cards::card(card).ok()?;
             definition.modifiers.iter().any(|modifier|matches!(modifier,cards::Modifier::EarlyRoundActions {first_round} if self.state.round>=*first_round))
@@ -102,7 +159,9 @@ impl Game {
         }
         Some(EarlyRoundAccess {
             opening_round,
-            source: self.early_round_source()?,
+            source: self
+                .wooden_shoes_access(space)
+                .or_else(|| self.early_round_source())?,
         })
     }
 
@@ -509,6 +568,7 @@ impl Game {
             matches!(
                 step.effect,
                 rounds::LifecycleEffect::RevealFutureRounds { .. }
+                    | rounds::LifecycleEffect::RevealNextRoundForOwner { .. }
             )
         })
     }

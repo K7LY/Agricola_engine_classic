@@ -1122,6 +1122,7 @@ pub enum AbilityEffect {
     BuyHarvestAnimals,
     BuyReceivedAnimal,
     RevealFutureRoundActions,
+    RevealNextRoundForOwner,
     DeactivateOccupation,
     ReplaceOccupation,
     OfferGrainSale,
@@ -3873,6 +3874,7 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
         CardId::Spittoon => (CardKind::MinorImprovement, goods(&[(Wood, 1)]), 0, 0),
         CardId::MinimumWage => (CardKind::MinorImprovement, Inventory::new(), 0, 0),
         CardId::RowBoat => (CardKind::MinorImprovement, goods(&[(Wood, 1)]), 1, 1),
+        CardId::WoodenShoes => (CardKind::MinorImprovement, goods(&[(Wood, 1)]), 0, 0),
         CardId::WaterHouse => (
             CardKind::MinorImprovement,
             goods(&[(Stone, 1), (Clay, 1)]),
@@ -6385,6 +6387,13 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
                 worker: 2,
             },
         }),
+        CardId::WoodenShoes => {
+            let mut reveal = ability(Target::ActionUse, Selector::Owner, vec![]);
+            reveal.trigger.boundary = Boundary::After;
+            reveal.execution = Execution::Optional;
+            reveal.effect = AbilityEffect::RevealNextRoundForOwner;
+            d.abilities.push(reveal);
+        }
         CardId::Chamberlain => {
             d.modifiers
                 .push(Modifier::EarlyRoundActions { first_round: 11 });
@@ -13064,6 +13073,7 @@ pub enum Effect {
         source: CardId,
         budget: u32,
     },
+    RevealNextRoundForOwner,
     RevealFutureRoundActions {
         source: CardId,
     },
@@ -16622,6 +16632,18 @@ pub fn trigger_effect(
                 recipient,
                 fee,
             }
+        }
+        AbilityEffect::RevealNextRoundForOwner => {
+            if !ctx
+                .card_facts
+                .round_action_spaces
+                .iter()
+                .take(4)
+                .any(|space| Some(space.as_str()) == ctx.action_space)
+            {
+                return Ok(None);
+            }
+            Effect::RevealNextRoundForOwner
         }
         AbilityEffect::RevealFutureRoundActions => Effect::RevealFutureRoundActions { source: id },
         AbilityEffect::ClaimMajorFoodMarker => {
