@@ -346,6 +346,7 @@ pub enum Selector {
     OwnerSourcePlay,
     OwnerCardWorkerPlacement,
     OwnerPositiveGrainHarvest,
+    OwnerReceiptFromSource,
     OwnerEmptiedCropFields,
     OwnerFamilyGrowthSpace,
     OwnerVegetableReceiptOutsideFullHarvest,
@@ -1321,6 +1322,7 @@ pub enum AbilityEffect {
     ExtraFieldHarvest,
     HarvestOtherGrainField,
     SowReceivedVegetables,
+    SowReceivedCrop,
     ExtraBreeding {
         animal: Animal,
     },
@@ -4639,6 +4641,12 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
             (CardKind::MinorImprovement, goods(&[(Stone, 1)]), 0, 1)
         }
         CardId::Grotto => (CardKind::MinorImprovement, Inventory::new(), 2, 0),
+        CardId::TuileriesGarden => (
+            CardKind::MinorImprovement,
+            goods(&[(Wood, 1), (Stone, 3)]),
+            4,
+            1,
+        ),
         CardId::WoodSaw => (CardKind::MinorImprovement, goods(&[(Wood, 1)]), 0, 0),
         CardId::Timetable => (CardKind::MinorImprovement, Inventory::new(), 0, 0),
         CardId::ThePortLeHavre => (CardKind::MinorImprovement, Inventory::new(), 0, 1),
@@ -7877,6 +7885,29 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
             a.execution = Execution::Optional;
             a.effect = AbilityEffect::HarvestOtherGrainField;
             d.abilities.push(a);
+        }
+        CardId::TuileriesGarden => {
+            let mut seed = ability(
+                Target::ActionUse,
+                Selector::OwnerActionSpace {
+                    space: "plow_field",
+                },
+                vec![],
+            );
+            seed.execution = Execution::Optional;
+            seed.effect = AbilityEffect::ChooseReceive {
+                options: [Grain, Vegetable]
+                    .into_iter()
+                    .map(|good| gain_option(good, GainOptionCondition::Always))
+                    .collect(),
+            };
+            let mut sow = ability(
+                Target::GoodsReceive,
+                Selector::OwnerReceiptFromSource,
+                vec![],
+            );
+            sow.effect = AbilityEffect::SowReceivedCrop;
+            d.abilities.extend([seed, sow]);
         }
         CardId::Sower => {
             let mut a = ability(
@@ -18335,6 +18366,13 @@ fn matches_trigger(id: CardId, a: &Ability, ctx: &TriggerContext<'_>) -> bool {
             Selector::OwnerPositiveGrainHarvest => {
                 ctx.actor_is_owner && ctx.card_facts.owner_grain_harvested_in_phase > 0
             }
+            Selector::OwnerReceiptFromSource => {
+                ctx.actor_is_owner
+                    && ctx.card_facts.goods_receipt.is_some_and(|receipt| {
+                        receipt.cause == GoodsReceiptCause::Card { card: id }
+                    })
+            }
+
             Selector::OwnerEmptiedCropFields => {
                 ctx.actor_is_owner && ctx.card_facts.owner_emptied_crop_fields > 0
             }
@@ -20903,7 +20941,33 @@ pub fn trigger_effect(
                 },
             }
         }
+        AbilityEffect::SowReceivedCrop => {
+            let Some(receipt) = ctx.card_facts.goods_receipt else {
+                return Ok(None);
+            };
+            let Some(crop) = [crate::farm::Crop::Grain, crate::farm::Crop::Vegetable]
+                .into_iter()
+                .find(|crop| receipt.goods.get(&crop.good()) == Some(&1))
+            else {
+                return Ok(None);
+            };
+            Effect::GrantAction {
+                source: id,
+                action: GrantedAction::Sow {
+                    maximum_plantings: Some(1),
+                    crop: Some(crop),
+                },
+            }
+        }
         AbilityEffect::SowReceivedVegetables => {
+            if ctx.card_facts.goods_receipt.is_some_and(|receipt| {
+                receipt.cause
+                    == GoodsReceiptCause::Card {
+                        card: CardId::TuileriesGarden,
+                    }
+            }) {
+                return Ok(None);
+            }
             let quantity = ctx
                 .card_facts
                 .goods_receipt

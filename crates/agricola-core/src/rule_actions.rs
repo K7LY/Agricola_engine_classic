@@ -6116,8 +6116,40 @@ impl Game {
                 context.farm_change.fields_plowed += 1;
             }
         }
-        let effect =
+        let mut effect =
             cards::trigger_effect(card, usize::from(ability_index), &context).map_err(invalid)?;
+        if let Some(Effect::ChooseReceive {
+            source: CardId::TuileriesGarden,
+            options,
+        }) = &mut effect
+        {
+            options.retain(|seed| {
+                let crop = if seed.contains_key(&Good::Grain) {
+                    farm::Crop::Grain
+                } else {
+                    farm::Crop::Vegetable
+                };
+                let mut projected = inventory.clone();
+                let count = projected.entry(crop.good()).or_default();
+                let Some(new) = count.checked_add(1) else {
+                    return false;
+                };
+                *count = new;
+                !self
+                    .granted_farm_choices_for_stock(
+                        owner,
+                        &cards::GrantedAction::Sow {
+                            maximum_plantings: Some(1),
+                            crop: Some(crop),
+                        },
+                        &projected,
+                    )
+                    .is_empty()
+            });
+            if options.is_empty() {
+                return Ok(None);
+            }
+        }
         Ok(effect.filter(|effect| {
             !(source.is_some_and(|source| {
                 matches!(

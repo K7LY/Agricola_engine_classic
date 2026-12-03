@@ -8646,6 +8646,89 @@ mod tests {
     }
 
     #[test]
+    fn fr_tuileries_garden_receives_a_real_seed_then_sows_that_crop() {
+        let mut game = fixture();
+        let card = CardId::TuileriesGarden;
+        let occupations = [
+            CardId::MarketWoman,
+            CardId::Fisherman,
+            CardId::Woodcutter,
+            CardId::Bricklayer,
+        ];
+        game.state.card_table = CardTable::new([
+            occupations.into_iter().chain([card]).collect(),
+            vec![],
+            vec![],
+            vec![],
+            vec![],
+        ])
+        .unwrap();
+        for occupation in occupations {
+            setup_owned(&mut game, occupation);
+        }
+        game.state.players[0].inventory.clear();
+        game.state.players[0].inventory = goods(&[(Good::Wood, 1), (Good::Stone, 3)]);
+        acquire_at(&mut game, "starting_player", card, CostChoice::Resources);
+        game.state.phase = Phase::WorkPhaseComplete;
+        game.state.current_player = None;
+        run_until(&mut game, |g| {
+            g.state.round == 2 && g.state.phase == Phase::Work && g.state.lifecycle.is_empty()
+        });
+        apply(
+            &mut game,
+            Command::Place {
+                player: 0,
+                worker: 0,
+                space: "plow_field".into(),
+            },
+        );
+        let field = |g: &Game| {
+            g.legal_actions().into_iter().find(|action| {
+                matches!(
+                    action,
+                    Command::ChooseFarm {
+                        plan: FarmPlan::Plow { .. },
+                        ..
+                    }
+                )
+            })
+        };
+        run_until(&mut game, |g| field(g).is_some());
+        let plow = field(&game).unwrap();
+        apply(&mut game, plow);
+        let vegetable = |g: &Game| {
+            g.legal_actions().into_iter().find(|action| matches!(action,
+            Command::ChooseEffectOption { option: EffectOption::Receive { goods: seed }, .. }
+            if seed == &goods(&[(Good::Vegetable, 1)])
+        ))
+        };
+        run_until(&mut game, |g| vegetable(g).is_some());
+        let receive = vegetable(&game).unwrap();
+        apply(&mut game, receive);
+        let sow = |g: &Game| {
+            g.legal_actions().into_iter().find(|action| {
+                matches!(action,
+                    Command::ChooseFarm { plan: FarmPlan::Sow { plantings }, .. }
+                    if plantings.len() == 1 && plantings[0].crop == farm::Crop::Vegetable
+                )
+            })
+        };
+        run_until(&mut game, |g| sow(g).is_some());
+        assert!(
+            !game
+                .legal_actions()
+                .contains(&Command::FinishAction { player: 0 })
+        );
+        let plant = sow(&game).unwrap();
+        apply(&mut game, plant);
+        run_until(&mut game, |g| {
+            g.state.pending.is_none() && g.state.lifecycle.is_empty()
+        });
+        assert_eq!(game.state.players[0].farm.crops()[&Good::Vegetable], 2);
+        assert_eq!(game.state.players[0].inventory, goods(&[(Good::Grain, 2)]));
+    }
+
+    #[test]
     fn fr_wood_saw_requires_strictly_larger_foreign_families_and_grants_real_paid_rooms() {
         let mut game = fixture();
         let card = CardId::WoodSaw;
