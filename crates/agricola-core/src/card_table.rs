@@ -740,6 +740,73 @@ impl CardTable {
         check_player(player)?;
         Ok(&self.hands[player])
     }
+    pub(crate) fn exchange_begging_letter(
+        &mut self,
+        source: CardPlayHistory,
+        offers: &[(usize, CardId)],
+        kept: Option<CardId>,
+        redistribution: &[(usize, CardId)],
+    ) -> Result<(), TableError> {
+        check_player(source.owner)?;
+        if source.card != CardId::BeggingLetter
+            || !self.owned[source.owner].contains(&source.card)
+            || self.activation(source.card).is_none_or(|active| {
+                active.event_id != source.event_id
+                    || active.round != source.round
+                    || active.status != OccupationEffectStatus::Active
+            })
+            || kept.is_some() == offers.is_empty()
+            || kept.is_some_and(|kept| !offers.iter().any(|&(_, card)| card == kept))
+        {
+            return Err(TableError::InvalidState("invalid Begging Letter exchange"));
+        }
+        let donors: BTreeSet<_> = offers.iter().map(|&(player, _)| player).collect();
+        let recipients: BTreeSet<_> = redistribution.iter().map(|&(player, _)| player).collect();
+        let expected: BTreeSet<_> = std::iter::once(source.card)
+            .chain(
+                offers
+                    .iter()
+                    .map(|&(_, card)| card)
+                    .filter(|&card| Some(card) != kept),
+            )
+            .collect();
+        let dealt: BTreeSet<_> = redistribution.iter().map(|&(_, card)| card).collect();
+        if donors.len() != offers.len()
+            || recipients.len() != redistribution.len()
+            || recipients.contains(&source.owner)
+            || (!donors.is_empty() && donors != recipients)
+            || dealt.len() != redistribution.len()
+            || dealt != expected
+        {
+            return Err(TableError::InvalidState(
+                "Begging Letter distribution changed",
+            ));
+        }
+        let mut next = self.clone();
+        for &(donor, card) in offers {
+            check_player(donor)?;
+            if cards::metadata(card).kind != CardKind::MinorImprovement
+                || !next.hands[donor].remove(&card)
+            {
+                return Err(TableError::InvalidState(
+                    "Begging Letter offers require a minor improvement from hand",
+                ));
+            }
+        }
+        next.owned[source.owner].remove(&source.card);
+        next.activations.remove(&source.card);
+        if let Some(card) = kept {
+            next.hands[source.owner].insert(card);
+        }
+        for &(recipient, card) in redistribution {
+            check_player(recipient)?;
+            next.hands[recipient].insert(card);
+        }
+        next.validate()?;
+        *self = next;
+        Ok(())
+    }
+
     pub(crate) fn archive_hand_card(
         &mut self,
         player: usize,

@@ -587,6 +587,7 @@ impl Game {
         let options: Vec<_> = options
             .into_iter()
             .filter(|option| match option {
+                ImmediateCardOption::BeggingLetterCard { .. } => false,
                 ImmediateCardOption::FishPondSite { .. }
                 | ImmediateCardOption::ReturnEmptyField { .. }
                 | ImmediateCardOption::BackDoorFamily { .. }
@@ -693,6 +694,40 @@ impl Game {
     pub(crate) fn immediate_card_choice_observation(
         &self,
     ) -> Option<ImmediateCardChoiceObservation> {
+        self.immediate_card_choice_with_viewer(None)
+    }
+
+    pub(crate) fn immediate_card_choice_for(
+        &self,
+        viewer: usize,
+    ) -> Option<ImmediateCardChoiceObservation> {
+        self.immediate_card_choice_with_viewer(Some(viewer))
+    }
+
+    fn immediate_card_choice_with_viewer(
+        &self,
+        viewer: Option<usize>,
+    ) -> Option<ImmediateCardChoiceObservation> {
+        if let rounds::LifecycleEffect::AwaitBeggingLetter { exchange } =
+            &self.state.lifecycle.front()?.effect
+        {
+            let player = exchange.actor();
+            let (options, cards) = self.begging_letter_choices(exchange);
+            return Some(ImmediateCardChoiceObservation {
+                player,
+                source_card: CardId::BeggingLetter,
+                options: if viewer.is_none_or(|viewer| viewer == player) {
+                    options
+                } else {
+                    vec![]
+                },
+                private_cards: if viewer == Some(player) {
+                    cards
+                } else {
+                    vec![]
+                },
+            });
+        }
         let rounds::LifecycleEffect::AwaitImmediateCardChoice {
             player,
             source_card,
@@ -706,6 +741,7 @@ impl Game {
             player: *player,
             source_card: *source_card,
             options: options.clone(),
+            private_cards: Vec::new(),
         })
     }
 
@@ -736,6 +772,9 @@ impl Game {
             ));
         }
 
+        if let ImmediateCardOption::BeggingLetterCard { position } = option {
+            return self.choose_begging_letter_card(player, position);
+        }
         let mut marker = self
             .state
             .lifecycle
@@ -756,6 +795,9 @@ impl Game {
         let parent_event_id = marker.event.operation.parent_event_id;
         self.state.lifecycle_trace.push(marker.event);
         match option {
+            ImmediateCardOption::BeggingLetterCard { .. } => {
+                unreachable!("letter choice handled above")
+            }
             ImmediateCardOption::PlaceMail { good, space } => {
                 let source = self
                     .state
@@ -2653,6 +2695,7 @@ impl Game {
                                 },
                             )?;
                         }
+                        cards::Effect::BeggingLetterExchange => self.queue_begging_letter(pending)?,
                         cards::Effect::DrawGovernorOccupations => {
                             self.queue_governor_draw(
                                 pending.player,
@@ -9877,6 +9920,7 @@ mod tests {
                 player: 0,
                 source_card: CardId::BuildingMaterial,
                 options: vec![wood.clone(), clay.clone()],
+                private_cards: vec![],
             }
         );
         assert_eq!(

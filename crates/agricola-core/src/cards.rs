@@ -120,6 +120,9 @@ pub enum Prerequisite {
     OtherPlayerOccupationsBelow {
         maximum_exclusive: u32,
     },
+    NoInventoryGood {
+        good: Good,
+    },
     InventoryGood {
         good: Good,
         minimum: u32,
@@ -3615,6 +3618,7 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
             0,
             1,
         ),
+        CardId::BeggingLetter => (CardKind::MinorImprovement, Inventory::new(), 0, 0),
         CardId::ClutchDrive => (CardKind::MinorImprovement, goods(&[(Clay, 1)]), 1, 0),
         CardId::CarrotMuseum => (
             CardKind::MinorImprovement,
@@ -4528,6 +4532,7 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
             CardId::StarMeal => Prerequisite::HouseMaterial {
                 material: HouseMaterial::Stone,
             },
+            CardId::BeggingLetter => Prerequisite::NoInventoryGood { good: Food },
             CardId::ArdennesForest => Prerequisite::InventoryGood {
                 good: Clay,
                 minimum: 6,
@@ -10007,7 +10012,7 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
             grow.limit = Limit::OncePerSource;
             d.abilities.push(grow);
         }
-        CardId::Governor | CardId::Nicholas => {}
+        CardId::BeggingLetter | CardId::Governor | CardId::Nicholas => {}
         CardId::JackOfAllTrades => {
             for (target, boundary) in [
                 (Target::Game, Boundary::During),
@@ -10964,7 +10969,9 @@ pub fn plan_play(
         }
         Prerequisite::VacantFamilyRoom => None,
         Prerequisite::None => None,
-        Prerequisite::InventoryGood { .. } | Prerequisite::OwnedGrain { .. } => None,
+        Prerequisite::NoInventoryGood { .. }
+        | Prerequisite::InventoryGood { .. }
+        | Prerequisite::OwnedGrain { .. } => None,
         Prerequisite::NoOccupations if prerequisite_occupations > 0 => {
             return Err(CardError::PrerequisiteNotMet);
         }
@@ -11413,6 +11420,11 @@ pub(crate) fn validate_play_stock(
         ctx.inventory,
         &required_play_stock(id, ctx.round, ctx.farm, &quote.pay)?,
     )?;
+    if let Prerequisite::NoInventoryGood { good } = card(id)?.prerequisite
+        && ctx.inventory.get(&good).copied().unwrap_or(0) > 0
+    {
+        return Err(CardError::PrerequisiteNotMet);
+    }
     if let Prerequisite::InventoryGood { good, minimum } = card(id)?.prerequisite
         && ctx.inventory.get(&good).copied().unwrap_or(0) < minimum
     {
@@ -12811,6 +12823,7 @@ pub enum Effect {
         source: CardId,
     },
     DrawGovernorOccupations,
+    BeggingLetterExchange,
     ReturnPriceMarker {
         source: CardId,
         remaining: u8,
@@ -13318,6 +13331,9 @@ pub fn on_play_with_facts(
             },
             Effect::ReturnPlayingFamily { source: id },
         ]);
+    }
+    if id == CardId::BeggingLetter {
+        return Ok(vec![Effect::BeggingLetterExchange]);
     }
     if id == CardId::Governor {
         return Ok(vec![Effect::DrawGovernorOccupations]);

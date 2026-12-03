@@ -50,6 +50,9 @@ impl FamilyGrowthFact {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum LifecycleResult {
+    BeggingLetterDeal {
+        offer_count: usize,
+    },
     MailPurchase {
         lot: MailLot,
     },
@@ -836,6 +839,8 @@ pub struct ImmediateCardChoiceObservation {
     pub player: usize,
     pub source_card: CardId,
     pub options: Vec<ImmediateCardOption>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub private_cards: Vec<CardId>,
 }
 
 /// A source activation consumes exactly one full-harvest operation.
@@ -1318,6 +1323,13 @@ pub(crate) enum LifecycleEffect {
     AwaitFenceMarker {
         player: usize,
         source_card: CardId,
+    },
+    AwaitBeggingLetter {
+        exchange: crate::begging_letter::BeggingLetterExchange,
+    },
+    DealBeggingLetter {
+        exchange: crate::begging_letter::BeggingLetterExchange,
+        keep: Option<usize>,
     },
     AwaitImmediateCardChoice {
         player: usize,
@@ -3325,6 +3337,7 @@ impl Game {
                     | LifecycleEffect::AwaitGrainSale { .. }
                     | LifecycleEffect::AwaitTableConversion { .. }
                     | LifecycleEffect::AwaitFenceMarker { .. }
+                    | LifecycleEffect::AwaitBeggingLetter { .. }
                     | LifecycleEffect::AwaitImmediateCardChoice { .. }
                     | LifecycleEffect::AwaitImmediateRemodel { .. }
                     | LifecycleEffect::AwaitImmediateAnimalPurchase { .. }
@@ -5230,6 +5243,7 @@ impl Game {
             | LifecycleEffect::AwaitGrainSale { .. }
             | LifecycleEffect::AwaitTableConversion { .. }
             | LifecycleEffect::AwaitFenceMarker { .. }
+            | LifecycleEffect::AwaitBeggingLetter { .. }
             | LifecycleEffect::AwaitImmediateCardChoice { .. }
             | LifecycleEffect::AwaitImmediateRemodel { .. }
             | LifecycleEffect::AwaitImmediateAnimalPurchase { .. }
@@ -5239,6 +5253,9 @@ impl Game {
             | LifecycleEffect::AwaitBake { .. }
             | LifecycleEffect::AwaitTiming { .. } => {
                 unreachable!()
+            }
+            LifecycleEffect::DealBeggingLetter { exchange, keep } => {
+                step.event.result = Some(self.deal_begging_letter(exchange, keep)?);
             }
             LifecycleEffect::DrawGovernorOccupations {
                 player,
@@ -6131,6 +6148,7 @@ impl Game {
                     auction.actor(self.state.round_starting_player)
                 }
                 LifecycleEffect::AwaitGrainSale { ref sale } => Some(sale.actor()),
+                LifecycleEffect::AwaitBeggingLetter { ref exchange } => Some(exchange.actor()),
                 LifecycleEffect::AwaitTiming { frame_id } => self.timing_player(frame_id),
                 LifecycleEffect::AwaitBakingMarker {
                     source: crate::occupation_sources::PhysicalRuleSource { owner: player, .. },
@@ -6936,6 +6954,7 @@ impl Game {
                         | LifecycleEffect::AwaitGrainSale { .. }
                         | LifecycleEffect::AwaitTableConversion { .. }
                         | LifecycleEffect::AwaitFenceMarker { .. }
+                        | LifecycleEffect::AwaitBeggingLetter { .. }
                         | LifecycleEffect::AwaitImmediateCardChoice { .. }
                         | LifecycleEffect::AwaitImmediateRemodel { .. }
                         | LifecycleEffect::AwaitImmediateAnimalPurchase { .. }
