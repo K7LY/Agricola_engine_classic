@@ -1629,6 +1629,7 @@ pub enum GrantedAction {
     PlayMajorImprovement {
         major_food_cost: u32,
     },
+    HeatwaveCooking,
     InvestorMajors {
         purchased: u8,
     },
@@ -1741,6 +1742,7 @@ impl GrantedAction {
             | Self::PlayCard { .. }
             | Self::PlayImprovement { .. }
             | Self::PlayMajorImprovement { .. }
+            | Self::HeatwaveCooking
             | Self::InvestorMajors { .. }
             | Self::OriginalImprovementSequence { .. }
             | Self::AdditionalImprovementSequence { .. } => "card_grant",
@@ -4600,6 +4602,7 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
             (CardKind::MinorImprovement, goods(&[(Stone, 1)]), 0, 1)
         }
         CardId::Grotto => (CardKind::MinorImprovement, Inventory::new(), 2, 0),
+        CardId::Heatwave => (CardKind::MinorImprovement, goods(&[(Stone, 1)]), 0, 0),
         CardId::GroundPickaxePlow => (CardKind::MinorImprovement, goods(&[(Wood, 1)]), 0, 0),
         CardId::KidsCorner => (CardKind::MinorImprovement, goods(&[(Reed, 1)]), 0, 1),
         CardId::Lighthouse => (
@@ -8153,6 +8156,12 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
                 Selector::Owner,
                 vec![gain(Stone, 1)],
             ));
+        }
+        CardId::Heatwave => {
+            d.play_disposition = PlayDisposition::PassLeft;
+            d.prerequisite = Prerequisite::HouseMaterialAtLeast {
+                material: HouseMaterial::Clay,
+            };
         }
         CardId::WateringCan => {
             d.play_disposition = PlayDisposition::PassLeft;
@@ -12914,6 +12923,8 @@ pub struct FarmFacts {
     pub five_rings_material: Option<Good>,
     #[serde(default)]
     pub banked_stone: u32,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub heatwave_fireplace: bool,
     #[serde(default)]
     pub begging_cards: u32,
     #[serde(default)]
@@ -12968,6 +12979,7 @@ impl Default for FarmFacts {
     fn default() -> Self {
         Self {
             banked_stone: 0,
+            heatwave_fireplace: false,
             five_rings_material: None,
             begging_cards: 0,
             owned_sheep: 0,
@@ -13251,6 +13263,18 @@ pub fn plan_play(
         return Err(CardError::AlreadyOwned);
     }
     let mut d = card(id)?;
+    if ctx.farm.heatwave_fireplace && ImprovementGroup::Fireplace.contains(id) {
+        if choice != CostChoice::Resources {
+            return Err(CardError::InvalidCostChoice);
+        }
+        return Ok(PlayQuote {
+            card: id,
+            pay: Inventory::new(),
+            card_food: None,
+            card_materials: Vec::new(),
+            return_cards: Vec::new(),
+        });
+    }
     d.cost = d.cost.for_family_size(ctx.farm.family_members)?;
     offer_grain_mill_oven_return(&mut d, ctx.owned_cards);
     if d.modifiers.iter().any(|modifier| matches!(modifier, Modifier::IncompatibleCard { card } if ctx.owned_cards.contains(card)))
@@ -16281,6 +16305,13 @@ pub fn on_play_with_facts(
                 resolution: ReservationResolution::PlaceNextVisitorFood,
             })
             .collect());
+    }
+    if id == CardId::Heatwave {
+        return Ok(vec![Effect::ImmediateAction {
+            source: id,
+            action: GrantedAction::HeatwaveCooking,
+            optional: false,
+        }]);
     }
     if id == CardId::FiveRings {
         return Ok(vec![Effect::PlaceFiveRingsMarker]);

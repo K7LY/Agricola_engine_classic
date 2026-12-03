@@ -9237,6 +9237,7 @@ impl Game {
             | cards::GrantedAction::PlayCard { .. }
             | cards::GrantedAction::PlayImprovement { .. }
             | cards::GrantedAction::PlayMajorImprovement { .. }
+            | cards::GrantedAction::HeatwaveCooking
             | cards::GrantedAction::InvestorMajors { .. }
             | cards::GrantedAction::OriginalImprovementSequence { .. }
             | cards::GrantedAction::AdditionalImprovementSequence { .. } => {
@@ -9287,6 +9288,7 @@ impl Game {
             | cards::GrantedAction::PlayCard { .. }
             | cards::GrantedAction::PlayImprovement { .. }
             | cards::GrantedAction::PlayMajorImprovement { .. }
+            | cards::GrantedAction::HeatwaveCooking
             | cards::GrantedAction::InvestorMajors { .. }
             | cards::GrantedAction::OriginalImprovementSequence { .. }
             | cards::GrantedAction::AdditionalImprovementSequence { .. } => {

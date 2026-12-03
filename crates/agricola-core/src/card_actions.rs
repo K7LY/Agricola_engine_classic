@@ -417,6 +417,7 @@ impl Game {
                     }
                     _ => None,
                 }),
+            heatwave_fireplace: false,
             banked_stone: self
                 .stored_good_source(player.id, CardId::StoneBank)
                 .map_or(0, |source| self.stored_good_remaining(source, Good::Stone)),
@@ -606,6 +607,28 @@ impl Game {
     ) -> CardPlayConditions {
         let mut conditions = self.card_play_conditions(player, occupation_food_cost);
         self.fill_card_specific_farm_facts(player, card, &mut conditions.farm, pending);
+        conditions.farm.heatwave_fireplace = pending.is_some_and(|active| {
+            matches!(
+                active.granted_action,
+                Some(cards::GrantedAction::HeatwaveCooking)
+            ) && matches!(
+                active.completion,
+                PendingCompletion::ImmediateCardEffect { .. }
+            ) && active.suspended_pending.as_ref().is_some_and(|parent| {
+                parent.player == player
+                    && parent
+                        .card_play
+                        .as_ref()
+                        .is_some_and(|play| play.card() == CardId::Heatwave)
+                    && self
+                        .state
+                        .card_table
+                        .physical_rule_source(player, CardId::Heatwave)
+                        .is_some_and(|source| {
+                            Some(source.activation_event_id) == parent.card_event_id
+                        })
+            })
+        });
         conditions
     }
     pub(crate) fn queue_card_receipts(
@@ -1875,6 +1898,14 @@ impl Game {
                     }
                 }
             }
+            cards::GrantedAction::HeatwaveCooking => matches!(
+                card,
+                CardId::Fireplace2
+                    | CardId::Fireplace3
+                    | CardId::CookingHearth4
+                    | CardId::CookingHearth5
+            )
+            .then(|| (None, Inventory::new())),
             cards::GrantedAction::InvestorMajors { .. } => (cards::metadata(card).kind
                 == cards::CardKind::MajorImprovement)
                 .then(|| (None, Inventory::new())),
@@ -2281,7 +2312,32 @@ impl Game {
         ) {
             return self.investor_cost(player).into_iter().collect();
         }
+        if matches!(action.base_action(), cards::GrantedAction::HeatwaveCooking) {
+            return if cards::ImprovementGroup::Fireplace.contains(card) {
+                vec![CostChoice::Resources]
+            } else {
+                owned
+                    .iter()
+                    .copied()
+                    .filter(|&id| cards::ImprovementGroup::Fireplace.contains(id))
+                    .map(|card| CostChoice::ReturnImprovement { card })
+                    .collect()
+            };
+        }
         self.card_cost_choices(player, card, owned)
+    }
+
+    fn grant_card_play_conditions(
+        &self,
+        player: usize,
+        card: CardId,
+        fee: Option<u32>,
+        action: &cards::GrantedAction,
+    ) -> CardPlayConditions {
+        let mut conditions = self.card_play_conditions_for(player, card, fee);
+        conditions.farm.heatwave_fireplace |=
+            matches!(action.base_action(), cards::GrantedAction::HeatwaveCooking);
+        conditions
     }
 
     pub(crate) fn granted_card_choices_for_stock(
@@ -2349,7 +2405,8 @@ impl Game {
                 occupation_food_cost,
                 &contextual_play_cost,
             ) {
-                let conditions = self.card_play_conditions_for(player, card, occupation_food_cost);
+                let conditions =
+                    self.grant_card_play_conditions(player, card, occupation_food_cost, action);
                 if self
                     .state
                     .card_table
@@ -2415,7 +2472,12 @@ impl Game {
                             player,
                             card,
                             cost,
-                            self.card_play_conditions_for(player, card, occupation_food_cost),
+                            self.grant_card_play_conditions(
+                                player,
+                                card,
+                                occupation_food_cost,
+                                action,
+                            ),
                             contextual_play_cost.clone(),
                             self.state.round,
                         )
@@ -2538,12 +2600,38 @@ impl Game {
                 "Surrealist requires a major improvement opportunity".into(),
             ));
         }
+        if let Some(action @ cards::GrantedAction::HeatwaveCooking) =
+            pending.granted_action.as_ref()
+            && !self
+                .granted_card_cost_choices(
+                    player,
+                    action,
+                    card,
+                    &self
+                        .state
+                        .card_table
+                        .rule_cards(player)
+                        .map_err(card_error)?
+                        .into_iter()
+                        .collect::<Vec<_>>(),
+                )
+                .contains(&cost)
+        {
+            return Err(RuleError::InvalidDecision(
+                "invalid Heatwave cooking improvement payment".into(),
+            ));
+        }
         self.validate_wood_carver_choice(player, &cost)?;
         pending.wood_carver_activation = cost
             .uses_wood_carver()
             .then(|| self.wood_carver_available(player))
             .flatten();
-        let conditions = self.card_play_conditions_for(player, card, occupation_food_cost);
+        let conditions = self.card_play_conditions_with_pending(
+            player,
+            card,
+            occupation_food_cost,
+            Some(&pending),
+        );
         let prepared = self
             .state
             .card_table
@@ -8686,6 +8774,87 @@ mod tests {
         assert!(!house(&[card, CardId::HouseGoat]).fits([1, 0, 0]));
         assert!(house(&[CardId::Sheepdog, card]).fits([2, 0, 0]));
         assert!(!house(&[CardId::Sheepdog, card]).fits([1, 1, 0]));
+    }
+
+    #[test]
+    fn fr_heatwave_builds_or_exchanges_only_a_real_cooking_major_then_passes_left() {
+        for old_fireplace in [false, true] {
+            let mut game = fixture();
+            let card = CardId::Heatwave;
+            game.state.card_table =
+                CardTable::new([vec![card], vec![], vec![], vec![], vec![]]).unwrap();
+            game.state.players[0].farm = game.state.players[0]
+                .farm
+                .plan(FarmPlan::Renovate {
+                    route: farm::RenovationRoute::NextMaterial,
+                })
+                .unwrap()
+                .0;
+            if old_fireplace {
+                setup_owned(&mut game, CardId::Fireplace2);
+            }
+            game.state.players[0].inventory = goods(&[(Good::Stone, 1)]);
+            let purchase = if old_fireplace {
+                CardId::CookingHearth4
+            } else {
+                CardId::Fireplace2
+            };
+            let cost = if old_fireplace {
+                CostChoice::ReturnImprovement {
+                    card: CardId::Fireplace2,
+                }
+            } else {
+                CostChoice::Resources
+            };
+            assert!(
+                !game
+                    .card_choices_for_card_at(0, "major_or_minor", purchase)
+                    .iter()
+                    .any(|command| matches!(
+                        command,
+                        Command::ChooseCard {
+                            cost: CostChoice::Resources,
+                            ..
+                        }
+                    ))
+            );
+            apply(
+                &mut game,
+                Command::Place {
+                    player: 0,
+                    worker: 0,
+                    space: "starting_player".into(),
+                },
+            );
+            let play = Command::ChooseCard {
+                player: 0,
+                card,
+                cost: CostChoice::Resources,
+            };
+            run_until(&mut game, |g| g.legal_actions().contains(&play));
+            apply(&mut game, play);
+            let build = Command::ChooseCard {
+                player: 0,
+                card: purchase,
+                cost,
+            };
+            run_until(&mut game, |g| g.legal_actions().contains(&build));
+            apply(&mut game, build);
+            run_until(&mut game, |g| {
+                g.state.pending.is_none() && g.state.lifecycle.is_empty()
+            });
+            assert!(game.state.players[0].inventory.is_empty());
+            assert!(game.state.card_table.owned(0).unwrap().contains(&purchase));
+            assert!(game.state.card_table.hand(1).unwrap().contains(&card));
+            if old_fireplace {
+                assert!(
+                    game.state
+                        .card_table
+                        .major_supply()
+                        .contains(&CardId::Fireplace2)
+                );
+            }
+        }
     }
 
     #[test]
