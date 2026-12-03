@@ -31056,6 +31056,36 @@ mod record_regression_tests {
     }
 
     #[test]
+    fn nl_gauger_is_shared_and_the_owner_receives_once_per_actual_foreign_conversion() {
+        let card = CardId::Gauger;
+        for actor in [0, 1] {
+            let mut game = fixture(actor, [vec![card], vec![], vec![], vec![], vec![]]);
+            activate(&mut game, 0, card);
+            game.state.players[actor].inventory = goods(&[(Good::Grain, 3)]);
+            let convert = Command::ConvertCard {
+                player: actor,
+                card,
+                recipe_index: 0,
+                units: 2,
+            };
+            assert!(game.legal_actions().contains(&convert));
+            apply(&mut game, convert);
+            crate::e_crop_tests::drive(&mut game, |game| game.state.lifecycle.is_empty());
+            assert_eq!(
+                game.state.players[actor].inventory,
+                goods(&[(Good::Grain, 1), (Good::Food, 4)])
+            );
+            if actor != 0 {
+                assert_eq!(game.state.players[0].inventory[&Good::Food], 21);
+                assert!(game.state.lifecycle_trace.iter().any(|event| event.boundary.is_none() && matches!(&event.result,
+                    Some(LifecycleResult::CardConversion { source: crate::mooch::ConversionSource::Shared { equipment, user: 1 }, .. })
+                    if equipment.owner == 0 && equipment.card == card
+                )));
+            }
+        }
+    }
+
+    #[test]
     fn nl_salvation_army_officer_transfers_real_food_and_houses_the_selected_sheep() {
         let card = CardId::SalvationArmyOfficer;
         let mut game = fixture(0, [vec![card], vec![], vec![], vec![], vec![]]);

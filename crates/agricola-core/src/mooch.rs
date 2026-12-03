@@ -12,6 +12,10 @@ pub enum ConversionSource {
         equipment: PhysicalRuleSource,
         access: RuleSource,
     },
+    Shared {
+        equipment: PhysicalRuleSource,
+        user: usize,
+    },
 }
 impl<'de> Deserialize<'de> for ConversionSource {
     fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
@@ -25,6 +29,10 @@ impl<'de> Deserialize<'de> for ConversionSource {
                 equipment: PhysicalRuleSource,
                 access: RuleSource,
             },
+            Shared {
+                equipment: PhysicalRuleSource,
+                user: usize,
+            },
         }
         match Wire::deserialize(deserializer)? {
             Wire::Owned { source } => Ok(Self::Owned { source }),
@@ -35,7 +43,14 @@ impl<'de> Deserialize<'de> for ConversionSource {
             {
                 Ok(Self::Mooch { equipment, access })
             }
-            _ => Err(serde::de::Error::custom("invalid Mooch conversion source")),
+            Wire::Shared { equipment, user }
+                if equipment.card == CardId::Gauger
+                    && user < PLAYER_COUNT
+                    && user != equipment.owner =>
+            {
+                Ok(Self::Shared { equipment, user })
+            }
+            _ => Err(serde::de::Error::custom("invalid conversion access source")),
         }
     }
 }
@@ -43,18 +58,22 @@ impl ConversionSource {
     pub fn card(self) -> CardId {
         match self {
             Self::Owned { source } => source.card(),
-            Self::Mooch { equipment, .. } => equipment.card,
+            Self::Mooch { equipment, .. } | Self::Shared { equipment, .. } => equipment.card,
         }
     }
     pub fn user(self) -> usize {
         match self {
             Self::Owned { source } => source.user(),
             Self::Mooch { access, .. } => access.user(),
+            Self::Shared { user, .. } => user,
         }
     }
     pub(crate) fn use_key(self) -> (AbilityUseKey, Option<AbilityUseKey>) {
         match self {
             Self::Owned { source } => (source.use_key(), None),
+            Self::Shared { equipment, .. } => {
+                (RuleSource::Physical { source: equipment }.use_key(), None)
+            }
             Self::Mooch { equipment, access } => (
                 RuleSource::Physical { source: equipment }.use_key(),
                 Some(access.use_key()),
@@ -132,6 +151,17 @@ impl Game {
             .filter(|card| cards::metadata(*card).kind != cards::CardKind::Occupation)
             .collect()
     }
+    fn foreign_gauger(&self, user: usize) -> Option<PhysicalRuleSource> {
+        self.state
+            .players
+            .iter()
+            .filter(|player| player.id != user)
+            .find_map(|player| {
+                self.state
+                    .card_table
+                    .physical_rule_source(player.id, CardId::Gauger)
+            })
+    }
     pub(crate) fn conversion_cards(&self, player: usize) -> Result<Vec<CardId>, RuleError> {
         let mut cards = self
             .state
@@ -139,6 +169,9 @@ impl Game {
             .rule_cards(player)
             .map_err(crate::card_actions::card_error)?;
         cards.extend(self.mooch_cards(player));
+        if self.foreign_gauger(player).is_some() {
+            cards.insert(CardId::Gauger);
+        }
         Ok(cards.into_iter().collect())
     }
     pub(crate) fn conversion_source(
@@ -149,6 +182,14 @@ impl Game {
     ) -> Result<ConversionSource, RuleError> {
         if let Some(source) = self.state.card_table.rule_source(player, card) {
             return Ok(ConversionSource::Owned { source });
+        }
+        if card == CardId::Gauger
+            && let Some(equipment) = self.foreign_gauger(player)
+        {
+            return Ok(ConversionSource::Shared {
+                equipment,
+                user: player,
+            });
         }
         let (access, selected) = self
             .live_mooch_access(player)

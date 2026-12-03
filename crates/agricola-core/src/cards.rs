@@ -344,6 +344,10 @@ pub enum Selector {
         good: Good,
         cards: Vec<CardId>,
     },
+    OtherPlayerGoodToFoodConversionByCards {
+        good: Good,
+        cards: Vec<CardId>,
+    },
 }
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
@@ -1871,6 +1875,7 @@ pub enum Modifier {
         required_spaces: &'static [&'static str],
     },
     SkipNextFullHarvest,
+    SharedAnytimeConversion,
     SharedFieldConversion {
         rule: crate::shared_conversions::SharedFieldConversionRule,
     },
@@ -3690,6 +3695,7 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
         CardId::FreedomFighter => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::Knight => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::BasketmakersSon => (CardKind::Occupation, Inventory::new(), 0, 0),
+        CardId::Gauger => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::WellInspector => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::ArdennesForest => (CardKind::MinorImprovement, Inventory::new(), 0, 0),
         CardId::GuestWorker => (CardKind::MinorImprovement, Inventory::new(), 0, 1),
@@ -8114,6 +8120,18 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
             settle.effect = AbilityEffect::SettleActionAdvance;
             d.abilities.extend([claim, settle]);
             d.unresolved_clauses.push("Additional stone receipt chains must preserve the fee on the original receipt and the resources backing advance payments.");
+        }
+        CardId::Gauger => {
+            d.modifiers.push(Modifier::SharedAnytimeConversion);
+            d.conversions.push(recipe(Grain, 2, Target::Game, None));
+            d.abilities.push(ability(
+                Target::GoodsConvert,
+                Selector::OtherPlayerGoodToFoodConversionByCards {
+                    good: Grain,
+                    cards: vec![id],
+                },
+                vec![gain(Food, 1)],
+            ));
         }
         CardId::Quarryman => d.conversions.push(recipe(Stone, 2, Target::Game, None)),
         CardId::Butcher => {
@@ -12646,6 +12664,7 @@ pub fn evaluate_end_score(
                     .ok_or(CardError::QuantityOverflow),
                 Modifier::SkipNextFullHarvest
                 | Modifier::SharedFieldConversion { .. }
+                | Modifier::SharedAnytimeConversion
                 | Modifier::EndScoreProvider { .. }
                 | Modifier::ReedSubstitution { .. }
                 | Modifier::WholeReedForWood
@@ -15206,8 +15225,13 @@ fn matches_trigger(id: CardId, a: &Ability, ctx: &TriggerContext<'_>) -> bool {
                             })
                     }
             }
-            Selector::OwnerGoodToFoodConversionByCards { good, ref cards } => {
+            Selector::OwnerGoodToFoodConversionByCards { good, ref cards }
+            | Selector::OtherPlayerGoodToFoodConversionByCards { good, ref cards } => {
                 ctx.actor_is_owner
+                    == matches!(
+                        a.selector,
+                        Selector::OwnerGoodToFoodConversionByCards { .. }
+                    )
                     && (if ctx.card_facts.conversion_contributions.is_empty() {
                         ctx.conversion_source_card
                             .is_some_and(|card| cards.contains(&card))
@@ -15268,7 +15292,8 @@ fn scoped_conversion(
                 has_pan_icon(contribution.card)
                     && contribution.output.get(&Good::Food).copied().unwrap_or(0) > 0
             }
-            Selector::OwnerGoodToFoodConversionByCards { cards, .. } => {
+            Selector::OwnerGoodToFoodConversionByCards { cards, .. }
+            | Selector::OtherPlayerGoodToFoodConversionByCards { cards, .. } => {
                 cards.contains(&contribution.card)
                     && contribution.output.get(&Good::Food).copied().unwrap_or(0) > 0
             }
