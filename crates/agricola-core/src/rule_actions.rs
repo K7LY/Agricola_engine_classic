@@ -23190,6 +23190,88 @@ mod tests {
     }
 
     #[test]
+    fn impossible_crate_reserves_physical_pieces_until_the_dated_ordinary_fence_action() {
+        let card = CardId::ImpossibleCrate;
+        let mut game = fixture(0, [vec![card], vec![], vec![], vec![], vec![]]);
+        game.state.players[0].inventory = goods(&[(Good::Wood, 6)]);
+        let mut edges = farm::CellId::new(3, 0).unwrap().edges().to_vec();
+        edges.sort_unstable();
+        let mut fenced = game.clone();
+        fenced.state.players[0].farm = fenced.state.players[0]
+            .farm
+            .plan(farm::FarmPlan::Fence {
+                edges: edges.clone(),
+            })
+            .unwrap()
+            .0;
+        assert!(
+            fenced
+                .card_choices_for_card_at(0, "starting_player", card)
+                .is_empty()
+        );
+
+        apply(
+            &mut game,
+            Command::Place {
+                player: 0,
+                worker: 0,
+                space: "starting_player".into(),
+            },
+        );
+        extra_card_play_select(&mut game, card);
+        finish_retention_take(&mut game);
+        assert_eq!(game.state.players[0].inventory[&Good::Wood], 4);
+        assert_eq!(game.available_fence_pieces(0, None), 3);
+        assert!(!game.has_farm_action(0, "fences"));
+        let reservation = game
+            .state
+            .card_table
+            .reservations()
+            .find(|reservation| reservation.source == card)
+            .unwrap()
+            .id;
+        let mut no_wood = game.clone();
+        no_wood.state.players[0].inventory.remove(&Good::Wood);
+        enter_round_start(&mut no_wood, 4);
+        if no_wood.timing_observation().is_some() {
+            apply(&mut no_wood, Command::FinishTiming { player: 0 });
+        }
+        assert_eq!(no_wood.available_fence_pieces(0, None), 15);
+
+        enter_round_start(&mut game, 4);
+        let timing = game.timing_observation().unwrap();
+        assert_eq!(timing.choices[0].source_card, card);
+        assert_eq!(timing.choices[0].execution, Execution::Mandatory);
+        apply(
+            &mut game,
+            Command::ChooseEffect {
+                player: 0,
+                key: timing.choices[0].key,
+            },
+        );
+        until(&mut game, |game| {
+            game.state
+                .pending
+                .as_ref()
+                .is_some_and(|pending| pending.stage == Stage::ActionChoice)
+        });
+        let build = game.legal_actions().into_iter().find(|command| matches!(command,
+            Command::ChooseFarm { plan: farm::FarmPlan::Fence { edges: proposed }, .. } if *proposed == edges
+        )).unwrap();
+        apply(&mut game, build);
+        finish_granted_action(&mut game, 0);
+        assert!(game.state.players[0].inventory.is_empty());
+        assert_eq!(game.available_fence_pieces(0, None), 11);
+        assert!(
+            game.state
+                .card_table
+                .reservations()
+                .any(|candidate| candidate.id == reservation
+                    && candidate.status == ReservationStatus::Completed)
+        );
+    }
+
+    #[test]
     fn con_artist_collects_another_players_traveling_fee_and_an_independent_food() {
         let card = CardId::ConArtist;
         let mut game = fixture(

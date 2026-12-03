@@ -126,6 +126,9 @@ pub enum Prerequisite {
     UnusedFarmCells {
         maximum: u32,
     },
+    UnbuiltFences {
+        minimum: u32,
+    },
     NoOccupations,
     VacantFamilyRoom,
     OtherPlayerOccupationsBelow {
@@ -1356,6 +1359,7 @@ pub enum GrantedAction {
     Fence,
     /// A separate ordinary fence action after the completed marked action.
     FenceAfterAction,
+    FenceAfterCrate,
     SplitPastures {
         maximum_fences: u32,
     },
@@ -1616,7 +1620,12 @@ pub enum ReservationResolution {
 impl ReservationResolution {
     pub fn execution(&self) -> Execution {
         match self {
-            Self::Receive | Self::Auction | Self::MatureWine => Execution::Mandatory,
+            Self::Receive
+            | Self::Auction
+            | Self::MatureWine
+            | Self::GrantAction {
+                action: GrantedAction::FenceAfterCrate,
+            } => Execution::Mandatory,
             Self::PayThenReceive { .. } | Self::GrantAction { .. } | Self::AdmitAdult { .. } => {
                 Execution::Optional
             }
@@ -4140,6 +4149,7 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
         CardId::Heiress => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::Chef => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::WoodenGable => (CardKind::MinorImprovement, goods(&[(Wood, 2)]), 0, 0),
+        CardId::ImpossibleCrate => (CardKind::MinorImprovement, goods(&[(Wood, 2)]), 0, 2),
         CardId::BeanBasket => (
             CardKind::MinorImprovement,
             goods(&[(Reed, 1), (Vegetable, 1)]),
@@ -4752,6 +4762,7 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
             a.effect = AbilityEffect::ScheduleWine;
             d.abilities.push(a);
         }
+        CardId::ImpossibleCrate => d.prerequisite = Prerequisite::UnbuiltFences { minimum: 12 },
         CardId::BeanBasket => {
             use crate::stored_goods::CardStockDestination;
             let mut store = ability(
@@ -10969,6 +10980,9 @@ pub fn plan_play(
         Prerequisite::CultivatedFields { minimum } if ctx.farm.crop_plantings() < minimum => {
             return Err(CardError::PrerequisiteNotMet);
         }
+        Prerequisite::UnbuiltFences { minimum } if ctx.farm.unbuilt_fences < minimum => {
+            return Err(CardError::PrerequisiteNotMet);
+        }
         Prerequisite::UnusedFarmCells { maximum } if ctx.farm.unused_cells > maximum => {
             return Err(CardError::PrerequisiteNotMet);
         }
@@ -11034,6 +11048,7 @@ pub fn plan_play(
         | Prerequisite::HouseMaterial { .. }
         | Prerequisite::RoundAtMost { .. }
         | Prerequisite::UnusedFarmCells { .. }
+        | Prerequisite::UnbuiltFences { .. }
         | Prerequisite::OwnerFamilyOnFishing => None,
     };
     let validate_return = |one_of: ImprovementGroup, card: CardId| {
@@ -13738,6 +13753,19 @@ pub fn on_play_with_facts(
     if id == CardId::FencePlacer {
         return Ok((farm.unbuilt_fences > 0)
             .then_some(Effect::PlaceFenceMarker { source: id })
+            .into_iter()
+            .collect());
+    }
+    if id == CardId::ImpossibleCrate {
+        return Ok((round <= 11)
+            .then_some(Effect::ScheduleReceive {
+                source: id,
+                round: round + 3,
+                goods: Inventory::new(),
+                resolution: ReservationResolution::GrantAction {
+                    action: GrantedAction::FenceAfterCrate,
+                },
+            })
             .into_iter()
             .collect());
     }
