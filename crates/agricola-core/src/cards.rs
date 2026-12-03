@@ -1518,6 +1518,11 @@ pub enum GrantedAction {
     /// A separate ordinary fence action after the completed marked action.
     FenceAfterAction,
     FenceAfterCrate,
+    FenceWithDiscount {
+        minimum: u32,
+        maximum: u32,
+        wood_discount: u32,
+    },
     SplitPastures {
         maximum_fences: u32,
     },
@@ -3904,6 +3909,7 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
         CardId::WildBoarHunt => (CardKind::MinorImprovement, Inventory::new(), 0, 1),
         CardId::ShepherdWithFlock => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::ChansonSinger => (CardKind::Occupation, Inventory::new(), 0, 0),
+        CardId::PillarBiter => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::CafeSinger => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::RubenesqueWoman => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::NorthSeaFisherman => (CardKind::Occupation, Inventory::new(), 0, 0),
@@ -8545,6 +8551,17 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
                     maximum_plantings: None,
                     crop: None,
                 }),
+            },
+        )),
+        CardId::PillarBiter => d.abilities.push(granted_action_ability(
+            Target::FenceBuild,
+            Boundary::After,
+            Selector::OtherPlayer,
+            Condition::ActualFencesBuiltAtLeast { amount: 1 },
+            GrantedAction::FenceWithDiscount {
+                minimum: 3,
+                maximum: 4,
+                wood_discount: 1,
             },
         )),
         CardId::FenceHelper => d.abilities.push(granted_action_ability(

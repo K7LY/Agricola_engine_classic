@@ -28816,6 +28816,59 @@ mod tests {
     }
 
     #[test]
+    fn fl_pillar_biter_resolves_four_real_fences_for_three_wood_after_foreign_fencing() {
+        let card = CardId::PillarBiter;
+        let mut game = fixture(1, [vec![card], vec![], vec![], vec![], vec![]]);
+        activate(&mut game, 0, card);
+        game.state.players[0].inventory = goods(&[(Good::Wood, 3)]);
+        game.state.players[1].inventory = goods(&[(Good::Wood, 4)]);
+        crate::set_current_round_space_for_test(&mut game, "fences");
+        apply(
+            &mut game,
+            Command::Place {
+                player: 1,
+                worker: 0,
+                space: "fences".into(),
+            },
+        );
+        until(&mut game, |game| {
+            game.state
+                .pending
+                .as_ref()
+                .is_some_and(|p| p.stage == Stage::ActionChoice)
+        });
+        let build_four = |game: &Game, actor| {
+            game.legal_actions().into_iter().find(|command| matches!(command,
+            Command::ChooseFarm { player, plan: crate::farm::FarmPlan::Fence { edges }, .. }
+                if *player == actor && edges.len() == 4
+        )).expect("an ordinary four-fence pasture can be built")
+        };
+        let opponent_builds = build_four(&game, 1);
+        apply(&mut game, opponent_builds);
+        let key = extra_card_play_offer(&mut game, card);
+        let window = game.timing_observation().unwrap();
+        assert_eq!(
+            (&*window.operation.target, window.boundary),
+            ("fence-build", Boundary::After)
+        );
+        apply(&mut game, Command::ChooseEffect { player: 0, key });
+        until(&mut game, |game| {
+            game.state
+                .pending
+                .as_ref()
+                .is_some_and(|p| p.player == 0 && p.stage == Stage::ActionChoice)
+        });
+        let owner_builds = build_four(&game, 0);
+        apply(&mut game, owner_builds);
+        finish_retention_take(&mut game);
+        assert_eq!(game.state.players[0].farm.fences().len(), 4);
+        assert_eq!(game.state.players[0].farm.pastures().len(), 1);
+        assert!(!game.state.players[0].inventory.contains_key(&Good::Wood));
+        assert_eq!(game.state.players[1].farm.fences().len(), 4);
+        assert!(game.state.players[0].workers.iter().all(Option::is_none));
+    }
+
+    #[test]
     fn fl_cockaigne_awards_once_for_sitting_out_all_placements() {
         let card = CardId::Cockaigne;
         let mut game = fixture(0, [vec![card], vec![], vec![], vec![], vec![]]);
