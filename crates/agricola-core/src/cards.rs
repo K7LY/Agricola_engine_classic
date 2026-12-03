@@ -412,6 +412,7 @@ pub enum Condition {
     OwnerLastPersonPlacement,
     OwnerFinalPlacementAction,
     OwnerFinalMovementAction,
+    OwnerHasGrainFieldSquare,
     OwnerUsedFamilyGrowthSpaceThisRound,
     NewPastureWithPreviouslyUnusedCell,
     OwnerActionStoneAdvanceAvailable,
@@ -3726,6 +3727,7 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
             0,
             0,
         ),
+        CardId::CornMaze => (CardKind::MinorImprovement, goods(&[(Food, 2)]), 0, 0),
         CardId::GrainMarket => (CardKind::MinorImprovement, Inventory::new(), 0, 1),
         CardId::HolidayPresent => (CardKind::MinorImprovement, Inventory::new(), 0, 0),
         CardId::CourtyardGarden => (
@@ -4987,6 +4989,7 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
                 good: Sheep,
                 minimum: 1,
             },
+            CardId::CornMaze => Prerequisite::GrainFields { minimum: 2 },
             CardId::GrainMarket => Prerequisite::GrainFields { minimum: 3 },
             _ if prerequisite == 0 => Prerequisite::None,
             _ => Prerequisite::Occupations {
@@ -6061,6 +6064,16 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
                 material: None,
             };
             d.abilities.push(a);
+        }
+        CardId::CornMaze => {
+            let mut reward = ability(
+                Target::Round,
+                Selector::Owner,
+                vec![gain(Wood, 1), gain(Reed, 1)],
+            );
+            reward.trigger.boundary = Boundary::Start;
+            reward.condition = Condition::OwnerHasGrainFieldSquare;
+            d.abilities.push(reward);
         }
         CardId::LandscapePainter => {
             let mut a = ability(Target::Round, Selector::Owner, vec![gain(Food, 1)]);
@@ -16294,6 +16307,7 @@ pub struct TriggerFacts<'a> {
     pub source_resolved_this_window: bool,
     pub newly_fenced_unused_pastures: u32,
     pub between_actions: bool,
+    pub owner_grain_square: bool,
     pub owner_used_family_growth_space: bool,
     pub action_adjacent_to_occupied_family_growth: bool,
     pub owner_births_before_play: u32,
@@ -17101,6 +17115,9 @@ pub fn trigger_effect(
             return Ok(None);
         }
 
+        Condition::OwnerHasGrainFieldSquare if !ctx.card_facts.owner_grain_square => {
+            return Ok(None);
+        }
         Condition::OwnerUsedFamilyGrowthSpaceThisRound
             if !ctx.card_facts.owner_used_family_growth_space =>
         {
@@ -17756,6 +17773,7 @@ pub fn trigger_effect(
         | Condition::OwnerHasAtLeastAny { .. }
         | Condition::OwnerUsedFarmSpacesStrictlyGreatest
         | Condition::DuringHarvestFeeding
+        | Condition::OwnerHasGrainFieldSquare
         | Condition::OwnerUsedFamilyGrowthSpaceThisRound
         | Condition::SuccessfulFamilyGrowth
         | Condition::FamilyFedNormallyInRound { .. }

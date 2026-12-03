@@ -1178,6 +1178,20 @@ impl Farm {
             _ => &[],
         }
     }
+    pub(crate) fn has_grain_square(&self) -> bool {
+        (0..4).any(|x| {
+            (0..2).any(|y| {
+                [(x, y), (x + 1, y), (x, y + 1), (x + 1, y + 1)]
+                    .into_iter()
+                    .all(|(x, y)| {
+                        self.field_stacks(CellId::new(x, y).expect("square within the farm"))
+                            .iter()
+                            .any(|stack| stack.crop == Crop::Grain)
+                    })
+            })
+        })
+    }
+
     pub fn planted_field_count(&self, crop: Crop) -> u32 {
         self.fields()
             .iter()

@@ -5767,6 +5767,7 @@ impl Game {
                     },
                     occupied_fishing_neighborhood: 0,
                     owner_has_available_family: self.has_available_family(owner),
+                    owner_grain_square: card == CardId::CornMaze && self.state.players[owner].farm.has_grain_square(),
                     owner_used_family_growth_space: self.owner_used_family_growth_space(owner),
                     action_adjacent_to_occupied_family_growth: card == CardId::Godfather
                         && self.action_adjacent_to_occupied_family_growth(context),
@@ -7136,6 +7137,8 @@ impl Game {
                     owner_has_available_family: self.has_available_family(owner),
                     normal_family_feed_completed: self
                         .normal_family_feed_completed(&context, owner),
+                    owner_grain_square: owner_cards.contains(&CardId::CornMaze)
+                        && self.state.players[owner].farm.has_grain_square(),
                     owner_used_family_growth_space: self.owner_used_family_growth_space(owner),
                     action_adjacent_to_occupied_family_growth: owner_cards
                         .contains(&CardId::Godfather)
@@ -8557,6 +8560,7 @@ impl Game {
                                         occupied_fishing_neighborhood: 0,
                                         owner_has_available_family: self
                                             .has_available_family(binding.owner()),
+                                        owner_grain_square: binding.card()==CardId::CornMaze && self.state.players[binding.owner()].farm.has_grain_square(),
                                         owner_used_family_growth_space: self
                                             .owner_used_family_growth_space(binding.owner()),
                                         action_adjacent_to_occupied_family_growth: binding.card() == CardId::Godfather
@@ -26949,6 +26953,83 @@ mod tests {
         );
         assert!(nested.space_occupants("occupation").is_empty());
         assert_eq!(nested.state.players[0].family_count(), 2);
+    }
+
+    #[test]
+    fn fl_corn_maze_rewards_one_physical_square_and_its_grain_harvests_normally() {
+        use crate::farm::{CellId, Crop, FarmPlan, Planting};
+        let maze = CardId::CornMaze;
+        let mut game = fixture(0, [vec![maze], vec![], vec![], vec![], vec![]]);
+        let cells = [2u8, 3, 7, 8].map(|id| CellId::try_from(id).unwrap());
+        let fields = game.state.players[0]
+            .farm
+            .plan(FarmPlan::Plow {
+                source: PlowSource::Ordinary,
+                cells: cells.to_vec(),
+            })
+            .unwrap()
+            .0;
+        let plant = |cells: &[CellId]| FarmPlan::Sow {
+            plantings: cells
+                .iter()
+                .copied()
+                .map(|cell| Planting {
+                    site: cell.into(),
+                    crop: Crop::Grain,
+                })
+                .collect(),
+        };
+        let three = fields.plan(plant(&cells[..3])).unwrap().0;
+        game.state.players[0].farm = three.clone();
+        apply(
+            &mut game,
+            Command::Place {
+                player: 0,
+                worker: 0,
+                space: "starting_player".into(),
+            },
+        );
+        extra_card_play_select(&mut game, maze);
+        extra_card_play_until(&mut game, |g| {
+            g.state.pending.is_none() && g.state.lifecycle.is_empty()
+        });
+        assert!(game.state.card_table.effect_is_active(maze));
+        let mut incomplete = game.clone();
+        enter_round_start(&mut incomplete, 3);
+        assert!(
+            !incomplete
+                .timing_observation()
+                .is_some_and(|window| window.choices.iter().any(|c| c.source_card == maze))
+        );
+        game.state.players[0].farm = three.plan(plant(&cells[3..])).unwrap().0;
+        let before = game.state.players[0].inventory.clone();
+        enter_round_start(&mut game, 4);
+        let key = game
+            .timing_observation()
+            .unwrap()
+            .choices
+            .iter()
+            .find(|c| c.source_card == maze)
+            .unwrap()
+            .key;
+        apply(&mut game, Command::ChooseEffect { player: 0, key });
+        extra_card_play_until(&mut game, |g| g.state.lifecycle.is_empty());
+        for material in [Good::Wood, Good::Reed] {
+            assert_eq!(
+                game.state.players[0].inventory[&material],
+                before[&material] + 1
+            );
+        }
+        game.state.phase = Phase::WorkPhaseComplete;
+        game.state.current_player = None;
+        crate::e_crop_tests::drive(&mut game, |g| {
+            g.state.players[0].inventory.get(&Good::Grain) == Some(&4)
+        });
+        assert!(
+            cells
+                .iter()
+                .all(|&cell| game.state.players[0].farm.field_stacks(cell)[0].count == 2)
+        );
     }
 
     #[test]
