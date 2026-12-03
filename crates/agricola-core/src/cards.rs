@@ -3909,6 +3909,7 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
         CardId::WildBoarHunt => (CardKind::MinorImprovement, Inventory::new(), 0, 1),
         CardId::ShepherdWithFlock => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::ChansonSinger => (CardKind::Occupation, Inventory::new(), 0, 0),
+        CardId::Returnee => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::Anatomist => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::PillarBiter => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::CafeSinger => (CardKind::Occupation, Inventory::new(), 0, 0),
@@ -7602,7 +7603,7 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
                 d.abilities.push(deferred_take);
             }
         }
-        CardId::Anatomist => {}
+        CardId::Anatomist | CardId::Returnee => {}
         CardId::ShepherdWithFlock => {
             use crate::action_spaces::{
                 AdditionalActionSpaceReward, AdditionalActionSpaceRule, SHEPHERD_FLOCK_SPACE,

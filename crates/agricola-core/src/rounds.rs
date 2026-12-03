@@ -1811,6 +1811,10 @@ pub(crate) enum LifecycleEffect {
         destinations: Vec<String>,
         amount_each: u32,
     },
+    PlaceReturneeGrain {
+        marker: crate::returnee::ReturneeGrain,
+        action_event_id: u64,
+    },
     PlaceGoodsOnActionSpace {
         goods: Inventory,
         space: String,
@@ -2783,6 +2787,7 @@ impl Game {
             &work,
             Boundary::End,
         );
+        self.queue_returnee_grain_placements(&mut queue, &work)?;
         let home = self.operation("return-home-phase", Some(round.event_id))?;
         Self::queue_boundary(&mut queue, Phase::ReturnHome, r, &home, Boundary::Start);
         for offset in 0..PLAYER_COUNT {
@@ -3594,6 +3599,9 @@ impl Game {
         let coffee = self.coffee_next_round_turn();
         self.state.round += 1;
         let r = self.state.round;
+        self.state
+            .returnee_grain
+            .retain(|marker| marker.due_round >= r);
         self.state.round_starting_player = self.state.starting_player;
         let round = self.operation("round", None)?;
         let start = self.operation("round-start-phase", Some(round.event_id))?;
@@ -5142,10 +5150,11 @@ impl Game {
                 activation_event_id,
                 goods,
             } => {
-                if self
-                    .state
-                    .card_table
-                    .activation_is_face_down(card, activation_event_id)
+                if card != CardId::Returnee
+                    && self
+                        .state
+                        .card_table
+                        .activation_is_face_down(card, activation_event_id)
                 {
                     return Err(RuleError::InvalidDecision(
                         "immediate receipt source is face down".into(),
@@ -5160,7 +5169,14 @@ impl Game {
                     )?;
                 }
                 let mut stored_food = None;
-                let from = if card == CardId::Spittoon {
+                let from = if card == CardId::Returnee {
+                    self.take_returnee_grain(
+                        player,
+                        activation_event_id,
+                        &step.event.operation,
+                        &goods,
+                    )?
+                } else if card == CardId::Spittoon {
                     let payer = self.spittoon_neighbor(player, activation_event_id)?;
                     if !matches!(&step.event.subject, Some(LifecycleSubject::ImmediateCardReceipt { from: GoodsSource::PlayerStock { player }, .. }) if *player == payer)
                     {
@@ -6916,6 +6932,16 @@ impl Game {
                     .pawn_improvement(player, card)
                     .map_err(crate::card_actions::card_error)?;
                 step.event.result = Some(LifecycleResult::PawnImprovement { source, card });
+            }
+            LifecycleEffect::PlaceReturneeGrain {
+                marker,
+                action_event_id,
+            } => {
+                self.place_returnee_grain(&step.event.operation, marker.clone(), action_event_id)?;
+                step.event.result = Some(LifecycleResult::ActionSpaceGoodsPlacement {
+                    goods: goods(&[(Good::Grain, 1)]),
+                    space: marker.space,
+                });
             }
             LifecycleEffect::PlaceGoodsOnActionSpace { goods, space } => {
                 let target = self

@@ -28816,6 +28816,83 @@ mod tests {
     }
 
     #[test]
+    fn fl_returnee_reserves_grain_from_the_last_space_until_the_next_round() {
+        let card = CardId::Returnee;
+        let space = "grain_seeds";
+        let mut game = fixture(0, [vec![card], vec![], vec![], vec![], vec![]]);
+        apply(
+            &mut game,
+            Command::Place {
+                player: 0,
+                worker: 0,
+                space: "occupation".into(),
+            },
+        );
+        extra_card_play_select(&mut game, card);
+        finish_retention_take(&mut game);
+        game.state.current_player = Some(0);
+        apply(
+            &mut game,
+            Command::Place {
+                player: 0,
+                worker: 1,
+                space: space.into(),
+            },
+        );
+        finish_retention_take(&mut game);
+
+        let next_round = |game: &mut Game| {
+            game.state.phase = Phase::WorkPhaseComplete;
+            game.state.current_player = None;
+            apply(game, Command::Advance);
+            until(game, |game| {
+                game.state.phase == Phase::Work && game.state.lifecycle.is_empty()
+            });
+        };
+        next_round(&mut game);
+        assert_eq!(game.state.round, 2);
+        let markers = |game: &Game| {
+            game.action_space_observations()
+                .into_iter()
+                .find(|candidate| candidate.id == space)
+                .unwrap()
+                .returnee_grain
+        };
+        assert_eq!(
+            markers(&game),
+            [crate::returnee::ReservedGrain {
+                owner: 0,
+                due_round: 2
+            }]
+        );
+        game.state.players[0].inventory.clear();
+        let place = |player| Command::Place {
+            player,
+            worker: 0,
+            space: space.into(),
+        };
+
+        let mut foreign = game.clone();
+        foreign.state.current_player = Some(1);
+        apply(&mut foreign, place(1));
+        finish_retention_take(&mut foreign);
+        assert_eq!(foreign.state.players[1].inventory[&Good::Grain], 1);
+        assert_eq!(markers(&foreign), markers(&game));
+
+        let mut expired = game.clone();
+        next_round(&mut expired);
+        assert_eq!(expired.state.round, 3);
+        assert!(markers(&expired).is_empty());
+
+        game = serde_json::from_str(&serde_json::to_string(&game).unwrap()).unwrap();
+        apply(&mut game, place(0));
+        until(&mut game, |game| markers(game).is_empty());
+        assert_eq!(game.state.players[0].inventory[&Good::Grain], 1);
+        finish_retention_take(&mut game);
+        assert_eq!(game.state.players[0].inventory[&Good::Grain], 2);
+    }
+
+    #[test]
     fn fl_anatomist_guest_waits_for_its_household_and_uses_only_accumulation() {
         let card = CardId::Anatomist;
         let mut game = fixture(0, [vec![card], vec![], vec![], vec![], vec![]]);

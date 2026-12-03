@@ -1433,6 +1433,7 @@ impl crate::Game {
             .iter()
             .map(|space| crate::ActionSpaceObservation {
                 wood_worker_food: self.state.wood_worker_food.get(&space.id).copied(),
+                returnee_grain: self.returnee_grain_observations(space),
                 early_access: self.early_round_access(&space.id),
                 grand_pensionary_marked_by: self
                     .state

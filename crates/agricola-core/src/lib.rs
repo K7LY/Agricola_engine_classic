@@ -47,6 +47,8 @@ mod personal_returns;
 mod poorhouse;
 pub use personal_returns::PersonalReturnDomain;
 mod played_worker_returns;
+pub mod returnee;
+
 pub use backyard::BackyardResidence;
 pub use crown_prince::CrownPrinceChoice;
 pub use played_worker_returns::FamilyAbsence;
@@ -1480,6 +1482,9 @@ pub struct ActionSpaceObservation {
     pub accumulation: Inventory,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub wood_worker_food: Option<u32>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub returnee_grain: Vec<returnee::ReservedGrain>,
+
     pub refill: Inventory,
     pub immediate: Inventory,
     pub source: action_spaces::ActionSpaceSource,
@@ -1921,6 +1926,9 @@ struct State {
     spaces: Vec<ActionSpace>,
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     wood_worker_food: BTreeMap<String, u32>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    returnee_grain: Vec<returnee::ReturneeGrain>,
+
     pending: Option<Pending>,
     trace: Vec<TraceEntry>,
     private_round_view: Option<future_rounds::PrivateRoundView>,
@@ -1957,6 +1965,8 @@ struct StateWire {
     spaces: Vec<ActionSpace>,
     #[serde(default)]
     wood_worker_food: BTreeMap<String, u32>,
+    #[serde(default)]
+    returnee_grain: Vec<returnee::ReturneeGrain>,
     pending: Option<Pending>,
     trace: Vec<TraceEntry>,
     private_round_view: Option<future_rounds::PrivateRoundView>,
@@ -1996,6 +2006,7 @@ impl From<StateWire> for State {
             begging_origins: wire.begging_origins,
             spaces: wire.spaces,
             wood_worker_food: wire.wood_worker_food,
+            returnee_grain: wire.returnee_grain,
             pending: wire.pending,
             trace: wire.trace,
             private_round_view: wire.private_round_view,
@@ -2273,6 +2284,7 @@ impl Game {
                 begging_origins: None,
                 spaces,
                 wood_worker_food: BTreeMap::new(),
+                returnee_grain: Vec::new(),
                 pending: None,
                 trace: Vec::new(),
                 private_round_view: None,
@@ -3288,6 +3300,7 @@ impl Game {
             Stage::WorkerPlaceAfter => Stage::ActionUseBefore,
             Stage::ActionUseBefore => {
                 self.queue_wood_worker_food(&pending)?;
+                self.queue_returnee_grain_receipt(&pending)?;
                 self.queue_action_space_fee(&mut pending)?;
                 self.queue_marked_action_choice(&pending)?;
                 if Self::family_space(&pending.space)

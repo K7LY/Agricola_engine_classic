@@ -560,7 +560,7 @@ impl Game {
             action_cause,
         )
     }
-    fn queue_card_receipts_from(
+    pub(crate) fn queue_card_receipts_from(
         &mut self,
         card: CardId,
         activation_event_id: u64,
@@ -1896,6 +1896,7 @@ impl Game {
             })
             || self
                 .wood_worker_food_projection(player, space)
+                .or_else(|| self.returnee_grain_projection(player, space))
                 .is_some_and(|projected| projected.has_card_opportunity_at(player, space))
     }
     pub(crate) fn card_choices_at(&self, player: usize, space: &str) -> Vec<Command> {
