@@ -1231,6 +1231,10 @@ pub enum AbilityEffect {
     },
     PlaceGoodsOnActionSpace {
         goods: Inventory,
+        #[serde(skip_serializing_if = "Inventory::is_empty")]
+        payment: Inventory,
+        #[serde(skip_serializing_if = "Inventory::is_empty")]
+        reward: Inventory,
     },
     GrantAction {
         action: GrantedAction,
@@ -3534,7 +3538,7 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
         CardId::Mailman => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::Politician => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::BargainingBaker => (CardKind::Occupation, Inventory::new(), 0, 0),
-        CardId::GemHunter => (CardKind::Occupation, Inventory::new(), 0, 0),
+        CardId::Chemist | CardId::GemHunter => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::ClearCutting => (CardKind::MinorImprovement, goods(&[(Wood, 1)]), 1, 0),
         CardId::DebrisDealer => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::HillFarmer | CardId::BeeKeeper | CardId::Cowboy | CardId::FenceDealer => {
@@ -5279,6 +5283,16 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
             );
             grain.trigger.boundary = Boundary::Before;
             d.abilities.push(grain);
+        }
+        CardId::Chemist => {
+            let mut a = ability(Target::GoodsTake, Selector::Owner, vec![]);
+            a.execution = Execution::Optional;
+            a.effect = AbilityEffect::PlaceGoodsOnActionSpace {
+                goods: goods(&[(Clay, 1)]),
+                payment: goods(&[(Clay, 1)]),
+                reward: goods(&[(Food, 2)]),
+            };
+            d.abilities.push(a);
         }
         CardId::GemHunter => {
             let mut a = ability(
@@ -9278,6 +9292,8 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
             a.execution = Execution::Optional;
             a.effect = AbilityEffect::PlaceGoodsOnActionSpace {
                 goods: goods(&[(Food, 1)]),
+                payment: Inventory::new(),
+                reward: Inventory::new(),
             };
             d.abilities.push(a);
         }
@@ -12813,6 +12829,10 @@ pub enum Effect {
     PlaceGoodsOnActionSpace {
         source: CardId,
         goods: Inventory,
+        #[serde(default, skip_serializing_if = "Inventory::is_empty")]
+        payment: Inventory,
+        #[serde(default, skip_serializing_if = "Inventory::is_empty")]
+        reward: Inventory,
     },
     GrantAction {
         source: CardId,
@@ -16615,8 +16635,20 @@ pub fn trigger_effect(
             from: from.into(),
             destinations: destinations.into_iter().map(str::to_owned).collect(),
         },
-        AbilityEffect::PlaceGoodsOnActionSpace { goods } => {
-            Effect::PlaceGoodsOnActionSpace { source: id, goods }
+        AbilityEffect::PlaceGoodsOnActionSpace {
+            goods,
+            payment,
+            reward,
+        } => {
+            if affordable(ctx.owner_inventory, &payment).is_err() {
+                return Ok(None);
+            }
+            Effect::PlaceGoodsOnActionSpace {
+                source: id,
+                goods,
+                payment,
+                reward,
+            }
         }
         AbilityEffect::ScheduleReceive {
             goods,

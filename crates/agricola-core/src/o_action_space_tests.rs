@@ -329,7 +329,7 @@ fn normal_spielefest_with_foreman_food() -> Game {
         .find(|choice| choice.source_card == CardId::Foreman)
         .unwrap();
     assert!(
-        matches!(&foreman.effect, TimingEffect::PlaceGoodsOnActionSpace { goods: placed, spaces }
+        matches!(&foreman.effect, TimingEffect::PlaceGoodsOnActionSpace { goods: placed, spaces, .. }
         if placed == &goods(&[(Good::Food, 1)]) && spaces.iter().any(|space| space == "spielefest"))
     );
     let choose = Command::ChooseEffectOption {

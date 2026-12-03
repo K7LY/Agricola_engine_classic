@@ -407,6 +407,10 @@ pub enum TimingEffect {
     PlaceGoodsOnActionSpace {
         goods: Inventory,
         spaces: Vec<String>,
+        #[serde(default, skip_serializing_if = "Inventory::is_empty")]
+        payment: Inventory,
+        #[serde(default, skip_serializing_if = "Inventory::is_empty")]
+        reward: Inventory,
     },
     GrantAction {
         action: cards::GrantedAction,
@@ -3083,6 +3087,62 @@ impl Game {
             .filter(|lot| lot.source.owner == owner && lot.source.event_id == activation)
     }
 
+    fn action_space_goods_placement_ids(
+        &self,
+        card: CardId,
+        context: &TimingContext,
+    ) -> Vec<String> {
+        if card != CardId::Chemist {
+            return self.available_action_space_ids();
+        }
+        let Some(cause) = context.action_cause else {
+            return vec![];
+        };
+        let Some(pending) = self.state.pending.as_ref().filter(|pending| {
+            pending.player == cause.player
+                && pending.action_cause() == Some(cause)
+                && pending.take_event_id == Some(context.operation.event_id)
+                && matches!(pending.worker, WorkerRef::Family { .. })
+                && (pending.action_use.placement.is_some() || pending.action_use.movement.is_some())
+        }) else {
+            return vec![];
+        };
+        let building_pile = |space: &crate::ActionSpace| {
+            space.implementation.usable()
+                && space
+                    .refill
+                    .keys()
+                    .copied()
+                    .any(cards::is_building_resource)
+        };
+        // The five-player fixed resource action also qualifies with its printed Wood.
+        let wood = if pending.space == "p5_reed_stone_wood" {
+            context.taken.get(&Good::Wood)
+        } else if self
+            .state
+            .spaces
+            .iter()
+            .any(|space| space.id == pending.space && building_pile(space))
+        {
+            context.taken_from_action_space.get(&Good::Wood)
+        } else {
+            None
+        };
+        if wood.is_none_or(|&amount| amount == 0) {
+            return vec![];
+        }
+        self.state
+            .spaces
+            .iter()
+            .filter(|space| {
+                space.id != pending.space
+                    && building_pile(space)
+                    && space.accumulation.get(&Good::Clay).copied().unwrap_or(0) < u32::MAX
+            })
+            .map(|space| space.id.clone())
+            .collect()
+    }
+
     fn evenly_distributed_amount(
         &self,
         from: &str,
@@ -4797,6 +4857,13 @@ impl Game {
         context: &TimingContext,
         between_actions: bool,
     ) -> Result<Option<Effect>, RuleError> {
+        if card == CardId::Chemist
+            && self
+                .action_space_goods_placement_ids(card, context)
+                .is_empty()
+        {
+            return Ok(None);
+        }
         if card == CardId::GemHunter
             && !self.state.spaces.iter().any(|space| {
                 context.action_space.as_deref() == Some(space.id.as_str())
@@ -5436,8 +5503,10 @@ impl Game {
                 {
                     return Ok(None);
                 }
-                if matches!(effect, Some(Effect::PlaceGoodsOnActionSpace { .. }))
-                    && self.available_action_space_ids().is_empty()
+                if let Some(Effect::PlaceGoodsOnActionSpace { source, .. }) = &effect
+                    && self
+                        .action_space_goods_placement_ids(*source, &frame.context)
+                        .is_empty()
                 {
                     return Ok(None);
                 }
@@ -6840,12 +6909,17 @@ impl Game {
                         from,
                         destinations,
                     },
-                    Effect::PlaceGoodsOnActionSpace { goods, .. } => {
-                        TimingEffect::PlaceGoodsOnActionSpace {
-                            goods,
-                            spaces: self.available_action_space_ids(),
-                        }
-                    }
+                    Effect::PlaceGoodsOnActionSpace {
+                        source,
+                        goods,
+                        payment,
+                        reward,
+                    } => TimingEffect::PlaceGoodsOnActionSpace {
+                        goods,
+                        spaces: self.action_space_goods_placement_ids(source, &frame.context),
+                        payment,
+                        reward,
+                    },
                     Effect::GrowFamily { maximum, .. } => TimingEffect::GrowFamily {
                         maximum: self.wet_nurse_growth_maximum(candidate.owner, maximum),
                     },
@@ -9363,21 +9437,26 @@ impl Game {
                 )
             }
             (
-                Effect::PlaceGoodsOnActionSpace { goods, .. },
+                Effect::PlaceGoodsOnActionSpace {
+                    source,
+                    goods,
+                    payment,
+                    reward,
+                },
                 Some(EffectOption::ActionSpace { space }),
             ) => {
-                if self
-                    .available_action_space_ids()
-                    .iter()
-                    .filter(|candidate| *candidate == space)
-                    .count()
-                    != 1
+                if !self
+                    .action_space_goods_placement_ids(source, &frame.context)
+                    .contains(space)
                 {
-                    return Err(invalid("action space is not uniquely available"));
+                    return Err(invalid("action space is not available for the placement"));
                 }
                 (
-                    vec![],
-                    None,
+                    (!reward.is_empty())
+                        .then_some((player, reward))
+                        .into_iter()
+                        .collect(),
+                    (!payment.is_empty()).then_some(payment),
                     None,
                     Some(TimingChildEffect::Place {
                         goods,
@@ -9984,6 +10063,7 @@ impl Game {
                 Boundary::End,
             );
         }
+        let receipts_start = steps.len();
         for (recipient, goods) in receipts {
             let card_stock = match key {
                 BoundaryKey::Ability { ability_index, .. }
@@ -10172,6 +10252,9 @@ impl Game {
             self.offer_oven_bake(player, source, trigger, action_cause)?;
             return Ok(());
         }
+        // A placement has to finish before the player can use its reward.
+        let placement_rewards = matches!(&child_effect, Some(TimingChildEffect::Place { .. }))
+            .then(|| steps.split_off(receipts_start));
         if let Some(child_effect) = child_effect {
             let settlement_source =
                 if matches!(&child_effect, TimingChildEffect::SettleActionAdvance { .. }) {
@@ -11097,6 +11180,9 @@ impl Game {
                     }
                 });
             }
+        }
+        if let Some(rewards) = placement_rewards {
+            steps.extend(rewards);
         }
         if let BoundaryKey::SharedConversion { .. } = key {
             let quote = self
@@ -18566,6 +18652,104 @@ mod tests {
     }
 
     #[test]
+    fn chemist_moves_owned_clay_to_another_building_pile_before_receiving_food() {
+        let card = CardId::Chemist;
+        for source in ["forest", "p5_reed_stone_wood"] {
+            let mut game = take_retention_fixture(&[card], source, Inventory::new());
+            if source == "forest" {
+                game.state
+                    .spaces
+                    .iter_mut()
+                    .find(|space| space.id == source)
+                    .unwrap()
+                    .accumulation = goods(&[(Good::Wood, 2), (Good::Clay, 1)]);
+            } else {
+                game.state.players[0].inventory = goods(&[(Good::Clay, 1)]);
+            }
+            let pile = |g: &Game| {
+                g.state
+                    .spaces
+                    .iter()
+                    .find(|space| space.id == "clay_pit")
+                    .unwrap()
+                    .accumulation
+                    .get(&Good::Clay)
+                    .copied()
+                    .unwrap_or(0)
+            };
+            let before = pile(&game);
+            begin_retention_take(&mut game, source);
+            until(&mut game, |g| g.timing_observation().is_some());
+            let timing = game.timing_observation().unwrap();
+            assert_eq!(timing.boundary, Boundary::After);
+            let [choice] = timing.choices.as_slice() else {
+                panic!("one Chemist choice")
+            };
+            let TimingEffect::PlaceGoodsOnActionSpace {
+                goods: clay,
+                spaces,
+                payment,
+                reward,
+            } = &choice.effect
+            else {
+                panic!("expected the Clay payment");
+            };
+            assert_eq!(choice.source_card, card);
+            assert_eq!(*clay, goods(&[(Good::Clay, 1)]));
+            assert_eq!(payment, clay);
+            assert_eq!(*reward, goods(&[(Good::Food, 2)]));
+            assert!(
+                spaces
+                    .iter()
+                    .all(|space| space != source && space != "fishing")
+            );
+            let choose = |space: &str| Command::ChooseEffectOption {
+                player: 0,
+                key: choice.key,
+                option: EffectOption::ActionSpace {
+                    space: space.into(),
+                },
+            };
+            assert!(game.apply("invalid-food-pile", choose("fishing")).is_err());
+            apply(&mut game, choose("clay_pit"));
+            finish_retention_take(&mut game);
+            assert_eq!(pile(&game), before + 1);
+            assert_eq!(game.state.players[0].inventory.get(&Good::Food), Some(&2));
+            assert!(!game.state.players[0].inventory.contains_key(&Good::Clay));
+            let events = &game.state.lifecycle_trace;
+            let placed = events
+                .iter()
+                .position(|event| {
+                    matches!(
+                        event.result,
+                        Some(LifecycleResult::ActionSpaceGoodsPlacement { .. })
+                    )
+                })
+                .unwrap();
+            let received = events
+                .iter()
+                .position(|event| {
+                    matches!(&event.result,
+                Some(LifecycleResult::AbilityReceipt { source, .. }) if source.card() == card)
+                })
+                .unwrap();
+            assert!(placed < received);
+        }
+
+        let mut game = take_retention_fixture(
+            &[card],
+            "fishing",
+            goods(&[(Good::Wood, 1), (Good::Clay, 1)]),
+        );
+        begin_retention_take(&mut game, "fishing");
+        finish_retention_take(&mut game);
+        assert_eq!(
+            game.state.players[0].inventory,
+            goods(&[(Good::Wood, 1), (Good::Clay, 1)])
+        );
+    }
+
+    #[test]
     fn gem_hunter_leaves_clay_only_for_a_large_pile_through_round_nine() {
         let card = CardId::GemHunter;
         for (round, pile, retained) in [(9, 3, 1), (9, 2, 0), (10, 3, 0)] {
@@ -22536,6 +22720,7 @@ mod tests {
             TimingEffect::PlaceGoodsOnActionSpace {
                 goods: placed_goods,
                 spaces,
+                ..
             } => {
                 assert_eq!(*placed_goods, goods(&[(Good::Food, 1)]));
                 spaces
