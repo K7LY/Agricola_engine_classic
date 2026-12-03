@@ -8875,6 +8875,84 @@ mod tests {
     }
 
     #[test]
+    fn fr_cabbage_lover_counts_each_converted_vegetable_and_caps_score_at_five() {
+        let card = CardId::CabbageLover;
+        let mut game = fixture();
+        game.state.card_table =
+            CardTable::new([vec![card], vec![], vec![], vec![], vec![]]).unwrap();
+        game.state.players[0].inventory =
+            goods(&[(Good::Clay, 6), (Good::Vegetable, 5), (Good::Grain, 1)]);
+        acquire_at(&mut game, "occupation", card, CostChoice::Resources);
+        assert_eq!(game.state.players[0].inventory[&Good::Vegetable], 6);
+        game.state.current_player = Some(0);
+        apply(
+            &mut game,
+            Command::ConvertRaw {
+                player: 0,
+                good: Good::Grain,
+                amount: 1,
+            },
+        );
+        run_until(&mut game, |g| {
+            g.state.lifecycle.is_empty() || g.timing_observation().is_some()
+        });
+        assert!(game.timing_observation().is_none());
+        apply(
+            &mut game,
+            Command::ConvertRaw {
+                player: 0,
+                good: Good::Vegetable,
+                amount: 6,
+            },
+        );
+        run_until(&mut game, |g| {
+            g.timing_observation().is_some_and(|timing| {
+                timing
+                    .choices
+                    .iter()
+                    .any(|choice| choice.source_card == card)
+            })
+        });
+        let timing = game.timing_observation().unwrap();
+        let deposit = timing
+            .choices
+            .iter()
+            .find(|choice| choice.source_card == card)
+            .unwrap();
+        assert_eq!(
+            deposit.effect,
+            TimingEffect::StoreConversionGoods {
+                good: Good::Clay,
+                maximum: 6
+            }
+        );
+        apply(
+            &mut game,
+            Command::ChooseEffectOption {
+                player: 0,
+                key: deposit.key,
+                option: EffectOption::StoreConversionGoods { amount: 6 },
+            },
+        );
+        run_until(&mut game, |g| g.state.lifecycle.is_empty());
+        assert_eq!(game.state.players[0].inventory, goods(&[(Good::Food, 7)]));
+        let holding = &game
+            .state
+            .card_animal_states
+            .iter()
+            .find(|state| state.source.card() == card)
+            .unwrap()
+            .holding;
+        assert_eq!(
+            *holding,
+            crate::card_animals::CardAnimalHolding::StoredGoods {
+                goods: goods(&[(Good::Clay, 6)])
+            }
+        );
+        assert_eq!(game.calculate_outcome().scores[0].cards, 5);
+    }
+
+    #[test]
     fn fr_boatswain_plants_one_supply_grain_on_each_empty_physical_field_without_sowing() {
         let card = CardId::Boatswain;
         let mut game = fixture();

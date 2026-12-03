@@ -1131,11 +1131,13 @@ pub enum ConversionStoreRule {
     BasinWood,
     PeltFood,
     BirdcageFood,
+    CabbageClay,
 }
 impl ConversionStoreRule {
     pub fn good(self) -> Good {
         match self {
             Self::BasinWood => Good::Wood,
+            Self::CabbageClay => Good::Clay,
             Self::PeltFood | Self::BirdcageFood => Good::Food,
         }
     }
@@ -5103,7 +5105,7 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
         CardId::Priest => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::Recluse => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::Necklace => (CardKind::MinorImprovement, goods(&[(Stone, 1)]), 1, 0),
-        CardId::Boatswain | CardId::Musketeer | CardId::UnicycleDriver => {
+        CardId::Boatswain | CardId::CabbageLover | CardId::Musketeer | CardId::UnicycleDriver => {
             (CardKind::Occupation, Inventory::new(), 0, 0)
         }
         CardId::AnimalWelfarist => (CardKind::Occupation, Inventory::new(), 0, 0),
@@ -11224,6 +11226,20 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
             a.effect = AbilityEffect::StoreSheepConversionFood;
             d.abilities.push(a);
         }
+        CardId::CabbageLover => {
+            let rule = ConversionStoreRule::CabbageClay;
+            d.modifiers.push(Modifier::EndScore {
+                rule: EndScoreRule::StoredConversionGoods { rule },
+            });
+            let mut store = ability(
+                Target::GoodsConvert,
+                Selector::OwnerGoodToFoodConversion { good: Vegetable },
+                vec![],
+            );
+            store.execution = Execution::Optional;
+            store.effect = AbilityEffect::StoreConversionGoods { rule };
+            d.abilities.push(store);
+        }
         CardId::BasinMaker | CardId::Pelts => {
             let rule = if id == CardId::BasinMaker {
                 ConversionStoreRule::BasinWood
@@ -14885,6 +14901,7 @@ fn end_score_points(
                 .unwrap_or(0);
             match rule {
                 ConversionStoreRule::PeltFood | ConversionStoreRule::BirdcageFood => count,
+                ConversionStoreRule::CabbageClay => count.min(5),
                 ConversionStoreRule::BasinWood => {
                     count - [1, 4, 7, 10].into_iter().filter(|n| *n <= count).count() as u32
                 }
@@ -16436,6 +16453,12 @@ pub fn on_play_with_facts(
     }
     if id == CardId::Mailman {
         return Ok(vec![Effect::PlaceMail { source: id }]);
+    }
+    if id == CardId::CabbageLover {
+        return Ok(vec![Effect::Receive {
+            source: id,
+            goods: goods(&[(Good::Vegetable, 1)]),
+        }]);
     }
     if id == CardId::GlassesMaker {
         return Ok(vec![Effect::Receive {
@@ -20711,6 +20734,9 @@ pub fn trigger_effect(
             let good = rule.good();
             let credit = match rule {
                 ConversionStoreRule::BirdcageFood => 1,
+                ConversionStoreRule::CabbageClay => {
+                    ctx.food_conversion_input(Good::Vegetable, false)
+                }
                 ConversionStoreRule::BasinWood => ctx
                     .unallocated_converted_animals(id, Good::Boar)
                     .saturating_mul(2),
