@@ -2686,6 +2686,81 @@ impl Game {
         }
         Ok(())
     }
+    pub(crate) fn queue_owner_partial_field_phase(
+        &mut self,
+        queue: &mut VecDeque<LifecycleStep>,
+        field: &OperationRef,
+        owner: usize,
+    ) -> Result<(), RuleError> {
+        let phase = self.state.phase;
+        let round = self.state.round;
+        for boundary in [Boundary::Before, Boundary::Start, Boundary::During] {
+            queue.push_back(LifecycleStep::new(
+                phase,
+                round,
+                field,
+                Some(boundary),
+                Some(owner),
+                LifecycleEffect::None,
+            ));
+        }
+        if !self.state.deferred_conversion_outputs.is_empty() {
+            queue.push_back(LifecycleStep::new(
+                phase,
+                round,
+                field,
+                None,
+                Some(owner),
+                LifecycleEffect::DispatchDeferredConversionOutputs { owner: Some(owner) },
+            ));
+        }
+        self.queue_player_crop_harvest(queue, phase, round, field, owner, true)?;
+        queue.push_back(LifecycleStep::new(
+            phase,
+            round,
+            field,
+            None,
+            Some(owner),
+            LifecycleEffect::AwaitPartialHarvestConversion { player: owner },
+        ));
+        if self
+            .state
+            .card_table
+            .rule_source(owner, CardId::CubeCutter)
+            .is_some()
+            || self
+                .state
+                .card_table
+                .physical_rule_source(owner, CardId::JackOfAllTrades)
+                .is_some()
+                && (0..PLAYER_COUNT).any(|other| {
+                    other != owner
+                        && self
+                            .state
+                            .card_table
+                            .physical_rule_source(other, CardId::CubeCutter)
+                            .is_some()
+                })
+        {
+            queue.push_back(LifecycleStep::new(
+                phase,
+                round,
+                field,
+                Some(Boundary::During),
+                Some(owner),
+                LifecycleEffect::None,
+            ));
+        }
+        queue.push_back(LifecycleStep::new(
+            phase,
+            round,
+            field,
+            Some(Boundary::End),
+            Some(owner),
+            LifecycleEffect::None,
+        ));
+        Ok(())
+    }
     pub(crate) fn queue_owner_field_and_breeding_harvest(
         &mut self,
         source: crate::card_table::CardPlayHistory,
@@ -2705,75 +2780,7 @@ impl Game {
         let phase = self.state.phase;
         let round = self.state.round;
         let field = self.operation("harvest-field", Some(source.event_id))?;
-        for boundary in [Boundary::Before, Boundary::Start, Boundary::During] {
-            queue.push_back(LifecycleStep::new(
-                phase,
-                round,
-                &field,
-                Some(boundary),
-                Some(source.owner),
-                LifecycleEffect::None,
-            ));
-        }
-        if !self.state.deferred_conversion_outputs.is_empty() {
-            queue.push_back(LifecycleStep::new(
-                phase,
-                round,
-                &field,
-                None,
-                Some(source.owner),
-                LifecycleEffect::DispatchDeferredConversionOutputs {
-                    owner: Some(source.owner),
-                },
-            ));
-        }
-        self.queue_player_crop_harvest(&mut queue, phase, round, &field, source.owner, true)?;
-        queue.push_back(LifecycleStep::new(
-            phase,
-            round,
-            &field,
-            None,
-            Some(source.owner),
-            LifecycleEffect::AwaitPartialHarvestConversion {
-                player: source.owner,
-            },
-        ));
-        if self
-            .state
-            .card_table
-            .rule_source(source.owner, CardId::CubeCutter)
-            .is_some()
-            || self
-                .state
-                .card_table
-                .physical_rule_source(source.owner, CardId::JackOfAllTrades)
-                .is_some()
-                && (0..PLAYER_COUNT).any(|owner| {
-                    owner != source.owner
-                        && self
-                            .state
-                            .card_table
-                            .physical_rule_source(owner, CardId::CubeCutter)
-                            .is_some()
-                })
-        {
-            queue.push_back(LifecycleStep::new(
-                phase,
-                round,
-                &field,
-                Some(Boundary::During),
-                Some(source.owner),
-                LifecycleEffect::None,
-            ));
-        }
-        queue.push_back(LifecycleStep::new(
-            phase,
-            round,
-            &field,
-            Some(Boundary::End),
-            Some(source.owner),
-            LifecycleEffect::None,
-        ));
+        self.queue_owner_partial_field_phase(&mut queue, &field, source.owner)?;
         let early_source = self
             .state
             .card_table

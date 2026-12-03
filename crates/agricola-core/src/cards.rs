@@ -3922,7 +3922,7 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
         CardId::Swineherd => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::Stableman => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::Stockman => (CardKind::Occupation, Inventory::new(), 0, 0),
-        CardId::FieldWorker | CardId::Navvy | CardId::CheeseSeller => {
+        CardId::FieldWorker | CardId::Navvy | CardId::CheeseSeller | CardId::GrainReaper => {
             (CardKind::Occupation, Inventory::new(), 0, 0)
         }
         CardId::CornProfiteer => (CardKind::Occupation, Inventory::new(), 0, 0),
@@ -6354,6 +6354,19 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
                 other_player_food_fee: (id == CardId::Harrow).then_some(2),
             },
         }),
+        CardId::GrainReaper => {
+            let mut harvest = ability(
+                Target::ActionUse,
+                Selector::OwnerActionSpaceAny {
+                    spaces: vec!["plow_field", "plow_and_sow"],
+                },
+                vec![],
+            );
+            harvest.trigger.boundary = Boundary::Before;
+            harvest.execution = Execution::Optional;
+            harvest.effect = AbilityEffect::ExtraFieldHarvest;
+            d.abilities.push(harvest);
+        }
         CardId::Manure => {
             d.prerequisite = Prerequisite::TotalAnimals { minimum: 2 };
             let mut a = ability(Target::Round, Selector::Owner, vec![]);

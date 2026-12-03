@@ -8224,7 +8224,7 @@ impl Game {
                 frame.bindings.iter().any(|binding| {
                     binding.key == key
                         && binding.owner() == player
-                        && binding.card() == CardId::Manure
+                        && matches!(binding.card(), CardId::Manure | CardId::GrainReaper)
                 })
             })
         })
@@ -8233,6 +8233,7 @@ impl Game {
         &mut self,
         player: usize,
         key: BoundaryKey,
+        source: CardId,
     ) -> Result<(), RuleError> {
         let frame = self.active_timing_frame().expect("bound field harvest");
         let trigger = frame.context.operation.clone();
@@ -8240,8 +8241,9 @@ impl Game {
         let live = self.live_timing_keys(frame);
         let applicable = self.applicable_timing_keys(frame)?;
         self.close_foreign_timing_checkpoint(player);
-        // The whole extra field phase is one owner decision, separate from work.
-        self.begin_attempt(player);
+        if self.state.pending.is_none() {
+            self.begin_attempt(player);
+        }
         self.state
             .timing_frames
             .last_mut()
@@ -8253,29 +8255,33 @@ impl Game {
         let round = self.state.round;
         let mut steps = VecDeque::new();
         let field = self.operation("harvest-field", Some(trigger.event_id))?;
-        if !self.state.deferred_conversion_outputs.is_empty() {
+        if source == CardId::GrainReaper {
+            self.queue_owner_partial_field_phase(&mut steps, &field, player)?;
+        } else {
+            if !self.state.deferred_conversion_outputs.is_empty() {
+                steps.push_back(LifecycleStep::new(
+                    phase,
+                    round,
+                    &field,
+                    None,
+                    Some(player),
+                    LifecycleEffect::DispatchDeferredConversionOutputs {
+                        owner: Some(player),
+                    },
+                ));
+            }
+            self.queue_player_crop_harvest(&mut steps, phase, round, &field, player, false)?;
+            // Only the owner's field-phase completion is emitted. Ordinary harvest
+            // income, feeding and breeding are not part of this opportunity.
             steps.push_back(LifecycleStep::new(
                 phase,
                 round,
                 &field,
-                None,
+                Some(Boundary::End),
                 Some(player),
-                LifecycleEffect::DispatchDeferredConversionOutputs {
-                    owner: Some(player),
-                },
+                LifecycleEffect::None,
             ));
         }
-        self.queue_player_crop_harvest(&mut steps, phase, round, &field, player, false)?;
-        // Only the owner's field-phase completion is emitted. Ordinary harvest
-        // income, feeding and breeding are not part of this opportunity.
-        steps.push_back(LifecycleStep::new(
-            phase,
-            round,
-            &field,
-            Some(Boundary::End),
-            Some(player),
-            LifecycleEffect::None,
-        ));
         steps.push_back(LifecycleStep::new(
             phase,
             round,
@@ -8388,11 +8394,11 @@ impl Game {
             )?;
             return Ok(());
         }
-        if matches!(effect, Effect::ExtraFieldHarvest { .. }) {
+        if let Effect::ExtraFieldHarvest { source } = effect {
             if option.is_some() {
                 return Err(invalid("extra field harvest has no target option"));
             }
-            return self.choose_extra_field_harvest(player, key);
+            return self.choose_extra_field_harvest(player, key, source);
         }
         if matches!(effect, Effect::HarvestOtherGrainField { .. }) {
             let Some(EffectOption::HarvestOtherGrainField {
@@ -24261,6 +24267,85 @@ mod tests {
                     .as_ref()
                     .is_some_and(|operation| operation.target == "crop-sow")
         }));
+    }
+
+    #[test]
+    fn grain_reaper_harvests_only_the_owner_before_the_printed_plow() {
+        use crate::farm::{CellId, Crop, FarmPlan, Planting};
+        let card = CardId::GrainReaper;
+        let mut game = fixture(0, [vec![card], vec![], vec![], vec![], vec![]]);
+        activate(&mut game, 0, card);
+        let field = CellId::new(2, 0).unwrap();
+        let next_field = CellId::new(3, 0).unwrap();
+        for actor in &mut game.state.players[..2] {
+            actor.farm = actor
+                .farm
+                .plan(FarmPlan::Plow {
+                    cells: vec![field],
+                    source: crate::PlowSource::Ordinary,
+                })
+                .unwrap()
+                .0
+                .plan(FarmPlan::Sow {
+                    plantings: vec![Planting {
+                        site: field.into(),
+                        crop: Crop::Grain,
+                    }],
+                })
+                .unwrap()
+                .0;
+        }
+
+        apply(
+            &mut game,
+            Command::Place {
+                player: 0,
+                worker: 0,
+                space: "plow_field".into(),
+            },
+        );
+        until(&mut game, |game| game.timing_observation().is_some());
+        let window = game.timing_observation().unwrap();
+        assert_eq!(window.operation.target, "action-use");
+        assert_eq!(window.boundary, Boundary::Before);
+        let choice = &window.choices[0];
+        assert_eq!(choice.source_card, card);
+        assert_eq!(choice.effect, TimingEffect::ExtraFieldHarvest);
+        apply(
+            &mut game,
+            Command::ChooseEffect {
+                player: 0,
+                key: choice.key,
+            },
+        );
+        until(&mut game, |game| {
+            game.state.lifecycle.is_empty()
+                && game.timing_observation().is_none()
+                && game
+                    .state
+                    .pending
+                    .as_ref()
+                    .is_some_and(|p| p.stage == Stage::ActionChoice)
+        });
+        assert_eq!(game.state.players[0].inventory.get(&Good::Grain), Some(&1));
+        assert_eq!(game.state.players[0].farm.field_stacks(field)[0].count, 2);
+        assert_eq!(game.state.players[1].farm.field_stacks(field)[0].count, 3);
+        assert!(
+            game.state.players[0]
+                .farm
+                .field_stacks(next_field)
+                .is_empty()
+        );
+        assert!(!game.state.lifecycle_trace.iter().any(|event| matches!(
+            event.operation.target.as_str(),
+            "harvest" | "harvest-feeding" | "harvest-breeding"
+        )));
+        let plow = game.legal_actions().into_iter().find(|command| matches!(command,
+            Command::ChooseFarm { plan: FarmPlan::Plow { cells, .. }, .. } if cells == &[next_field]
+        )).unwrap();
+        apply(&mut game, plow);
+        finish_retention_take(&mut game);
+        assert!(game.state.players[0].farm.fields().contains(&next_field));
     }
 
     #[test]
