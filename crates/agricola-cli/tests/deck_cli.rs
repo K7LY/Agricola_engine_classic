@@ -59,7 +59,7 @@ impl Drop for GameFile {
 fn complete_catalog_has_the_exact_active_card_whitelist_without_touching_a_save() {
     let game = GameFile::empty();
     let defined = game.ok(&["catalog"]);
-    assert_eq!(defined.as_array().unwrap().len(), 1006);
+    assert_eq!(defined.as_array().unwrap().len(), 1013);
     let catalog = defined.as_array().unwrap();
     assert!(catalog.iter().all(|card| card.get("name").is_none()));
     for id in ["101081", "101125", "101132"] {
@@ -397,7 +397,7 @@ fn complete_catalog_has_the_exact_active_card_whitelist_without_touching_a_save(
         "spaces":["p5_occupation_or_family_growth"],"minimum_round":5}})
     );
     for (kind, count) in [
-        ("occupation", 507),
+        ("occupation", 514),
         ("minor_improvement", 489),
         ("major_improvement", 10),
     ] {
@@ -1804,7 +1804,7 @@ fn complete_catalog_has_the_exact_active_card_whitelist_without_touching_a_save(
             .iter()
             .filter(|card| card["kind"] != "major_improvement")
             .count(),
-        996
+        1003
     );
     for (deck, count) in [
         ("e", 126),
@@ -1819,7 +1819,7 @@ fn complete_catalog_has_the_exact_active_card_whitelist_without_touching_a_save(
         ("wa", 60),
         ("bi", 24),
         ("p", 24),
-        ("fr", 113),
+        ("fr", 120),
     ] {
         assert_eq!(
             cards
@@ -1831,6 +1831,19 @@ fn complete_catalog_has_the_exact_active_card_whitelist_without_touching_a_save(
             "active {deck} hand-card count"
         );
     }
+    let implemented_ids: BTreeSet<_> = catalog
+        .iter()
+        .map(|card| card["id"].as_str().unwrap())
+        .collect();
+    let unavailable = BTreeSet::from([
+        "110007", "110018", "110019", "110020", "110023", "110032", "110040", "110046", "110050",
+        "110056", "110057", "110058", "110072", "110074", "110075", "110078", "110083", "110107",
+        "110110", "110115",
+    ]);
+    assert_eq!(
+        implemented_ids,
+        ids.difference(&unavailable).copied().collect()
+    );
     let vagabond_metadata = cards.iter().find(|card| card["id"] == "105005").unwrap();
     assert_eq!(vagabond_metadata["deck"], "o");
     assert_eq!(vagabond_metadata["min_players"], 1);
@@ -1841,8 +1854,8 @@ fn complete_catalog_has_the_exact_active_card_whitelist_without_touching_a_save(
     assert!(!ids.contains("106001"));
     for (kind, count) in [
         ("major_improvement", 10),
-        ("minor_improvement", 489),
-        ("occupation", 507),
+        ("minor_improvement", 500),
+        ("occupation", 523),
     ] {
         assert_eq!(
             cards.iter().filter(|card| card["kind"] == kind).count(),
@@ -1947,6 +1960,7 @@ fn selected_decks_deal_unique_private_hands_and_survive_restart_and_replay() {
         ("", vec!["e", "i", "k"]),
         ("e", vec!["e"]),
         ("i,e", vec!["e", "i"]),
+        ("fr", vec!["fr"]),
     ] {
         let game = GameFile::empty();
         let initial = if requested.is_empty() {
@@ -1980,10 +1994,7 @@ fn selected_decks_deal_unique_private_hands_and_survive_restart_and_replay() {
                 assert!(canonical.contains(&card["deck"].as_str().unwrap()));
                 *kinds.entry(card["kind"].as_str().unwrap()).or_insert(0) += 1;
             }
-            assert_eq!(
-                kinds,
-                [("minor_improvement", 489), ("occupation", 7)].into()
-            );
+            assert_eq!(kinds, [("minor_improvement", 7), ("occupation", 7)].into());
             let same = repeated.ok(&["--viewer", &viewer, "show"]);
             assert_eq!(same["cards"]["hand"], observation["cards"]["hand"]);
             assert_eq!(same["spaces"], observation["spaces"]);

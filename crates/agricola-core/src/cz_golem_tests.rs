@@ -1699,13 +1699,12 @@ fn cz_golem_lasso_pair_waits_for_both_first_person_uses_then_places_the_second_p
     assert_eq!(game.state.current_player, Some(1));
 }
 
-// After Governor, the first three require more food than the player holds.
-// Farm School Graduate can only be played as the first occupation.
+// The first three need more food. The fixture has too much stone for Choir Boy.
 const UNPLAYABLE_AFTER_GOVERNOR: [CardId; 4] = [
     CardId::Chief,
     CardId::FreedomFighter,
     CardId::Lover,
-    CardId::FarmSchoolGraduate,
+    CardId::ChoirBoy,
 ];
 
 // The pile and opening stock are local fixtures. Golem's card body and the
@@ -1717,7 +1716,7 @@ fn governor_repeat_fixture(pile: Vec<CardId>, known_woodcutter: bool) -> Game {
     }
     let mut game = fixture_with_occupation_pile(1, &[], &hand, &[], CostChoice::Resources, pile);
     until(&mut game, |game| ready(game, 2, 0));
-    game.state.players[0].inventory = goods(&[(Good::Food, 1)]);
+    game.state.players[0].inventory = goods(&[(Good::Food, 1), (Good::Stone, 4)]);
     assert!(
         game.state
             .card_table
@@ -1796,7 +1795,7 @@ fn cz_golem_governor_known_second_occupation_remains_legal_when_optional_free_pl
         CardId::Cook,
         CardId::WellBuilder,
         CardId::Lover,
-        CardId::FarmSchoolGraduate,
+        CardId::ChoirBoy,
     ];
     let mut game = governor_repeat_fixture(pile, true);
     let worker = WorkerRef::Family { index: 0 };
@@ -1886,7 +1885,7 @@ fn cz_golem_governor_actually_revealed_kept_occupation_can_replace_the_known_sec
         CardId::Cook,
         CardId::FreedomFighter,
         CardId::Lover,
-        CardId::FarmSchoolGraduate,
+        CardId::ChoirBoy,
     ];
     let mut game = governor_repeat_fixture(pile, true);
     assert!(
