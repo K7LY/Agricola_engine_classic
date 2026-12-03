@@ -909,8 +909,9 @@ impl Quantity {
                 .filter(|&&owned_card| {
                     (metadata(owned_card).kind == CardKind::MajorImprovement
                         || owned_card == CardId::GlassblowersShop)
-                        && card(owned_card)
-                            .is_ok_and(|definition| definition.printed_points >= minimum)
+                        && card(owned_card).is_ok_and(|definition| {
+                            i64::from(definition.printed_points) >= i64::from(minimum)
+                        })
                 })
                 .count() as u32,
             Self::ByOtherPlayersSheepOwnersCeilingPlusCattleOwners => {
@@ -1707,6 +1708,7 @@ pub enum EndScoreRule {
         points_per_room: u32,
         suppressed_by: Option<CardId>,
     },
+    IdealLandscape,
     PastureAreaThresholds {
         thresholds: [u32; 4],
     },
@@ -3400,7 +3402,7 @@ pub struct CardDefinition {
     /// Printed receipt resolved while the chosen card is still in its own hand.
     pub self_before_payment_receipt: Inventory,
     pub prerequisite: Prerequisite,
-    pub printed_points: u32,
+    pub printed_points: i32,
     pub play_disposition: PlayDisposition,
     pub returned_reservations: ReturnedReservationPolicy,
     pub bonus_points: Option<BonusPoints>,
@@ -3753,6 +3755,7 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
         CardId::BeerParlor => (CardKind::MinorImprovement, goods(&[(Clay, 2)]), 0, 0),
         CardId::IslandsOfPeace => (CardKind::MinorImprovement, goods(&[(Food, 1)]), 0, 0),
         CardId::CastIronOven => (CardKind::MinorImprovement, goods(&[(Clay, 3)]), 0, 2),
+        CardId::IdealLandscape => (CardKind::MinorImprovement, Inventory::new(), 0, -1),
         CardId::FrankiPile => (CardKind::MinorImprovement, Inventory::new(), 2, 0),
         CardId::BowlerHat => (CardKind::MinorImprovement, goods(&[(Reed, 1)]), 0, 0),
         CardId::SteamEngine => (CardKind::MinorImprovement, goods(&[(Wood, 2)]), 0, 1),
@@ -4632,6 +4635,7 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
             CardId::LiquidManure => Prerequisite::TotalAnimals { minimum: 4 },
             CardId::Hayrick => Prerequisite::Fields { minimum: 1 },
             CardId::IslandsOfPeace => Prerequisite::PhysicalFields { minimum: 2 },
+            CardId::IdealLandscape => Prerequisite::MinimumUnusedFarmCells { minimum: 8 },
             CardId::EdibleRoots => Prerequisite::Fields { minimum: 3 },
             CardId::Haystack => Prerequisite::TotalAnimals { minimum: 6 },
             CardId::StarMeal => Prerequisite::HouseMaterial {
@@ -6190,6 +6194,9 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
                 points_per_room: 1,
                 suppressed_by: Some(CardId::Mansion),
             },
+        }),
+        CardId::IdealLandscape => d.modifiers.push(Modifier::EndScore {
+            rule: EndScoreRule::IdealLandscape,
         }),
         CardId::Manger => d.modifiers.push(Modifier::EndScore {
             rule: EndScoreRule::PastureAreaThresholds {
@@ -11846,7 +11853,7 @@ pub(crate) fn quote_conversion_with_reserved_inputs(
     })
 }
 /// Printed points plus the remaining-resource bonus; no goods are consumed.
-pub fn score(id: CardId, inventory: &Inventory) -> Result<u32, CardError> {
+pub fn score(id: CardId, inventory: &Inventory) -> Result<i32, CardError> {
     let d = card(id)?;
     Ok(d.printed_points
         + d.bonus_points.map_or(0, |b| {
@@ -11854,7 +11861,7 @@ pub fn score(id: CardId, inventory: &Inventory) -> Result<u32, CardError> {
             b.thresholds
                 .iter()
                 .filter(|&&threshold| n >= threshold)
-                .count() as u32
+                .count() as i32
         }))
 }
 
@@ -12235,6 +12242,19 @@ fn end_score_points(
                 0
             } else {
                 owner.farm.room_count() as u32 * points_per_room
+            }
+        }
+        EndScoreRule::IdealLandscape => {
+            let pastures = owner.farm.pastures();
+            let area: usize = pastures.iter().map(|pasture| pasture.cells.len()).sum();
+            if pastures.len() == 4
+                && area == 6
+                && owner.farm.fields().len() == 5
+                && owner.farm.room_count() == 4
+            {
+                4
+            } else {
+                0
             }
         }
         EndScoreRule::PastureAreaThresholds { thresholds } => {
@@ -12717,7 +12737,7 @@ pub fn evaluate_end_score(
     });
     let cards = owner.owned_cards.iter().try_fold(0_i32, |sum, &id| {
         let definition = card(id)?;
-        let ordinary = i32::try_from({
+        let ordinary = {
             let mut bonus_stock = owner.inventory.clone();
             if let Some(bonus) = &definition.bonus_points
                 && let Some(amount) = storehouse_goods.and_then(|goods| goods.get(&bonus.good))
@@ -12739,8 +12759,7 @@ pub fn evaluate_end_score(
             } else {
                 score(id, &bonus_stock)?
             }
-        })
-        .map_err(|_| CardError::QuantityOverflow)?;
+        };
         definition.modifiers.iter().try_fold(
             sum.checked_add(ordinary)
                 .ok_or(CardError::QuantityOverflow)?,
@@ -18769,7 +18788,7 @@ mod tests {
             score.cards
                 - cards[player]
                     .iter()
-                    .map(|&id| i32::try_from(card(id).unwrap().printed_points).unwrap())
+                    .map(|&id| card(id).unwrap().printed_points)
                     .sum::<i32>()
         });
         assert_eq!(points, [0, 3, 3]);

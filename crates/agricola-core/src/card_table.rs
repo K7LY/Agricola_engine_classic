@@ -894,7 +894,8 @@ impl CardTable {
         (definition.kind != CardKind::Occupation
             && definition.play_disposition == PlayDisposition::Keep
             && definition.printed_points > 0)
-            .then_some(definition.printed_points * 3)
+            .then(|| u32::try_from(i64::from(definition.printed_points) * 3).ok())
+            .flatten()
     }
 
     pub(crate) fn pawnable_improvements(&self, player: usize) -> Vec<(CardId, u32)> {

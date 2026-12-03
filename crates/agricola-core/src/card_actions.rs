@@ -5544,6 +5544,65 @@ mod tests {
     }
 
     #[test]
+    fn wa_ideal_landscape_prints_a_penalty_and_scores_only_its_exact_farm() {
+        let mut game = fixture();
+        let card = CardId::IdealLandscape;
+        game.state.card_table =
+            CardTable::new([vec![card], vec![], vec![], vec![], vec![]]).unwrap();
+        acquire_at(&mut game, "starting_player", card, CostChoice::Resources);
+        assert_eq!(game.calculate_outcome().scores[0].cards, -1);
+        assert!(game.state.card_table.pawnable_improvements(0).is_empty());
+
+        let mut farm = game.state.players[0]
+            .farm
+            .plan(FarmPlan::Build {
+                rooms: vec![c(2, 0), c(3, 0)],
+                stables: vec![],
+            })
+            .unwrap()
+            .0;
+        for cell in [c(4, 0), c(4, 1), c(4, 2), c(3, 2), c(3, 1)] {
+            farm = farm
+                .plan(FarmPlan::Plow {
+                    source: PlowSource::Ordinary,
+                    cells: vec![cell],
+                })
+                .unwrap()
+                .0;
+        }
+        let mut edges: BTreeSet<_> = (0..3)
+            .flat_map(|x| {
+                let [first, second] = [c(x, 1).edges(), c(x, 2).edges()];
+                first
+                    .into_iter()
+                    .chain(second)
+                    .filter(move |edge| !first.contains(edge) || !second.contains(edge))
+            })
+            .collect();
+        game.state.players[0].farm = farm
+            .plan(FarmPlan::Fence {
+                edges: edges.iter().copied().collect(),
+            })
+            .unwrap()
+            .0;
+        assert_eq!(game.calculate_outcome().scores[0].cards, -1);
+
+        let separator = c(2, 1)
+            .edges()
+            .into_iter()
+            .find(|edge| c(2, 2).edges().contains(edge))
+            .unwrap();
+        edges.insert(separator);
+        game.state.players[0].farm = farm
+            .plan(FarmPlan::Fence {
+                edges: edges.into_iter().collect(),
+            })
+            .unwrap()
+            .0;
+        assert_eq!(game.calculate_outcome().scores[0].cards, 3);
+    }
+
+    #[test]
     fn wa_cast_iron_oven_converts_one_grain_after_an_occupation_and_during_a_bake() {
         let mut game = fixture();
         crate::set_current_round_space_for_test(&mut game, "sow_and_bake");
@@ -11827,7 +11886,7 @@ mod tests {
         setup_owned(&mut game, CardId::Joinery);
         setup_owned(&mut game, CardId::Pottery);
         setup_owned(&mut game, CardId::BasketmakersWorkshop);
-        let expected: [u32; 3] = [
+        let expected: [i32; 3] = [
             CardId::Joinery,
             CardId::Pottery,
             CardId::BasketmakersWorkshop,
@@ -11837,7 +11896,7 @@ mod tests {
         run_until(&mut game, |game| game.state.phase == Phase::GameComplete);
         let score = &game.state.outcome.as_ref().unwrap().scores[0];
         // Recommendation may convert at feeding, so score the final stock.
-        let final_expected: u32 = [
+        let final_expected: i32 = [
             CardId::Joinery,
             CardId::Pottery,
             CardId::BasketmakersWorkshop,
@@ -11845,7 +11904,7 @@ mod tests {
         .into_iter()
         .map(|card| cards::score(card, &game.state.players[0].inventory).unwrap())
         .sum();
-        assert!(expected.iter().sum::<u32>() >= final_expected);
+        assert!(expected.iter().sum::<i32>() >= final_expected);
         assert_eq!(score.cards, i64::from(final_expected));
         assert_eq!(
             score.total,
