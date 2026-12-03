@@ -1451,6 +1451,8 @@ pub enum AbilityEffect {
     StoreDistinctMarker {
         good: Good,
     },
+    SettleTurkeyBreeder,
+    ReserveFencePieces,
     HoldStablePiece,
     StorePersonalBuildingResource,
     StorehouseStock {
@@ -4566,7 +4568,9 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
         | CardId::MarriageCounselor
         | CardId::WoundedVeteran => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::ShelterInTheField => (CardKind::MinorImprovement, Inventory::new(), 0, 1),
-        CardId::CatLover | CardId::Miser => (CardKind::Occupation, Inventory::new(), 0, 0),
+        CardId::CatLover | CardId::Miser | CardId::FencingMaster | CardId::TurkeyBreeder => {
+            (CardKind::Occupation, Inventory::new(), 0, 0)
+        }
         CardId::WitchesDanceGround => (CardKind::MinorImprovement, Inventory::new(), 0, 0),
         CardId::TowerBuilder
         | CardId::Benefactor
@@ -12630,6 +12634,40 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
                 d.abilities.push(give_back);
             }
         }
+        CardId::TurkeyBreeder => {
+            for action in [
+                GrantedAction::FenceWithDiscount {
+                    minimum: 1,
+                    maximum: 4,
+                    wood_discount: 4,
+                },
+                GrantedAction::BuildStable {
+                    cost: Inventory::new(),
+                },
+            ] {
+                d.abilities.push(granted_action_ability(
+                    Target::CardPlay,
+                    Boundary::After,
+                    Selector::OwnerSourcePlay,
+                    Condition::Always,
+                    action,
+                ));
+            }
+            let mut dues = ability(Target::Harvest, Selector::Owner, vec![]);
+            dues.trigger.boundary = Boundary::End;
+            dues.condition = Condition::RoundIn { rounds: vec![14] };
+            dues.limit = Limit::OncePerFullHarvest;
+            dues.effect = AbilityEffect::SettleTurkeyBreeder;
+            d.abilities.push(dues);
+        }
+        CardId::FencingMaster => {
+            for selector in [Selector::OwnerSourcePlay, Selector::OwnerOccupationPlay] {
+                let mut hold = ability(Target::CardPlay, selector, vec![]);
+                hold.execution = Execution::Optional;
+                hold.effect = AbilityEffect::ReserveFencePieces;
+                d.abilities.push(hold);
+            }
+        }
         CardId::CatLover => d.modifiers.push(Modifier::CatLoverRoomDiscount),
         CardId::Miser => d.modifiers.push(Modifier::MiserRoomDiscount),
         CardId::WitchesDanceGround => {
@@ -17917,6 +17955,8 @@ pub enum Effect {
         source: CardId,
         good: Good,
     },
+    SettleTurkeyBreeder,
+    ReserveFencePieces,
     HoldStablePiece {
         source: CardId,
     },
@@ -23533,6 +23573,8 @@ pub fn trigger_effect(
                 resources,
             }
         }
+        AbilityEffect::SettleTurkeyBreeder => Effect::SettleTurkeyBreeder,
+        AbilityEffect::ReserveFencePieces => Effect::ReserveFencePieces,
         AbilityEffect::HoldStablePiece => Effect::HoldStablePiece { source: id },
         AbilityEffect::StoreDistinctMarker { good } => {
             if ctx
