@@ -1614,6 +1614,7 @@ pub struct ScheduledReceipt {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum EndScoreRule {
+    GovernorGeneral,
     UnusedRectangle,
     EmptyHomeRooms,
     OccupiedHouseAdjacentFields {
@@ -4180,6 +4181,7 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
         CardId::ParquetSetter => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::OldMaster => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::Grafter => (CardKind::Occupation, Inventory::new(), 0, 0),
+        CardId::GovernorGeneral => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::CheeseCarrier => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::MilkingShed => (
             CardKind::MinorImprovement,
@@ -8466,6 +8468,9 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
             a.execution = Execution::Mandatory;
             d.abilities.push(a);
         }
+        CardId::GovernorGeneral => d.modifiers.push(Modifier::EndScore {
+            rule: EndScoreRule::GovernorGeneral,
+        }),
         CardId::CheeseCarrier => {
             let mut a = ability(
                 Target::HarvestBreeding,
@@ -11590,6 +11595,13 @@ fn end_score_points(
                 .contains(&(source, state.source.activation_event_id()))
     });
     let points = match rule {
+        EndScoreRule::GovernorGeneral => {
+            if owner.farm.material() == HouseMaterial::Stone {
+                owner.farm.room_count() as u32 * 3 / 2
+            } else {
+                0
+            }
+        }
         EndScoreRule::UnusedRectangle => {
             let unused = owner.farm.unused_cells();
             let has_rectangle = unused.iter().any(|origin| {
@@ -12260,6 +12272,31 @@ pub fn evaluate_end_score(
             .checked_add(i32::try_from(missing_animals).map_err(|_| CardError::QuantityOverflow)?)
             .ok_or(CardError::QuantityOverflow)?;
     }
+    let double_negatives = has_rule(|rule| matches!(rule, EndScoreRule::GovernorGeneral))?;
+    let adjusted = |points: i32| -> Result<i32, CardError> {
+        if double_negatives {
+            points
+                .checked_add(points.min(0))
+                .ok_or(CardError::QuantityOverflow)
+        } else {
+            Ok(points)
+        }
+    };
+    if double_negatives {
+        for category in [
+            &mut base.farm.fields,
+            &mut base.farm.pastures,
+            &mut base.farm.grain,
+            &mut base.farm.vegetables,
+            &mut base.farm.unused_cells,
+            &mut base.begging,
+        ] {
+            *category = adjusted(*category)?;
+        }
+        if !ignore_standard_negative_categories {
+            base.animals -= missing_animals as i32;
+        }
+    }
     let storehouse_goods = ctx.card_animal_states.iter().find_map(|state| {
         let source = state.source;
         if source.card() != CardId::StorehouseMinder
@@ -12381,7 +12418,7 @@ pub fn evaluate_end_score(
                 | Modifier::AdditionalActionSpace { .. }
                 | Modifier::ActionSpaceFoodFee { .. } => Ok(sum),
                 Modifier::EndScore { rule } => sum
-                    .checked_add(end_score_points(id, rule, ctx, player)?)
+                    .checked_add(adjusted(end_score_points(id, rule, ctx, player)?)?)
                     .ok_or(CardError::QuantityOverflow),
                 Modifier::SkipNextFullHarvest
                 | Modifier::SharedFieldConversion { .. }
@@ -17876,6 +17913,58 @@ mod tests {
         };
         let score = evaluate_end_score(&context, 0, base_score(&farm, &inventory)).unwrap();
         assert_eq!(score.cards, 4);
+    }
+
+    #[test]
+    fn nl_governor_general_doubles_each_actual_penalty_and_rounds_down_stone_rooms() {
+        use crate::farm::{CellId, FarmPlan, RenovationRoute};
+
+        let (farm, _) = Farm::new()
+            .plan(FarmPlan::Build {
+                rooms: vec![CellId::new(2, 0).unwrap()],
+                stables: vec![],
+            })
+            .unwrap();
+        let renovate = FarmPlan::Renovate {
+            route: RenovationRoute::NextMaterial,
+        };
+        let (farm, _) = farm.plan(renovate.clone()).unwrap();
+        let (farm, _) = farm.plan(renovate).unwrap();
+        let inventory = goods(&[(Good::Sheep, 1)]);
+        let active = [
+            CardId::GovernorGeneral,
+            CardId::TenantFarmer,
+            CardId::YeomanFarmer,
+        ];
+        for keep_yeoman in [false, true] {
+            let owned = if keep_yeoman {
+                &active[..]
+            } else {
+                &active[..2]
+            };
+            let context = ScoreContext {
+                players: &[ScorePlayerContext {
+                    family_members: 2,
+                    worked_people_in_round14: 0,
+                    external_crops: Inventory::new(),
+                    farm: &farm,
+                    inventory: &inventory,
+                    housing: &[],
+                    owned_cards: owned,
+                    played_cards: &[(CardId::GovernorGeneral, 1), (CardId::TenantFarmer, 2)],
+                }],
+                card_animal_states: &[],
+            };
+            let mut base = base_score(&farm, &inventory);
+            base.begging = -3;
+            let score = evaluate_end_score(&context, 0, base).unwrap();
+            assert_eq!(score.farm.rooms, 6);
+            assert_eq!(score.farm.unused_cells, -24);
+            assert_eq!(score.begging, -6);
+            assert_eq!(score.farm.fields, if keep_yeoman { 0 } else { -2 });
+            assert_eq!(score.animals, if keep_yeoman { 1 } else { -3 });
+            assert_eq!(score.cards, if keep_yeoman { 4 } else { 4 - 6 });
+        }
     }
 
     #[test]
