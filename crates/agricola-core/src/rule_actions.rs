@@ -57,6 +57,9 @@ pub enum EffectOption {
     MoveAfterFamilyGrowth {
         space: String,
     },
+    UseSpaceAfterHarvest {
+        space: String,
+    },
     ArchiveHandCard {
         position: usize,
     },
@@ -185,6 +188,10 @@ pub enum TimingEffect {
     },
     MoveAfterFamilyGrowth {
         spaces: Vec<String>,
+    },
+    UseSpaceAfterHarvest {
+        spaces: Vec<String>,
+        cost: Inventory,
     },
     ClaimMinerStone {
         spaces: Vec<String>,
@@ -5169,6 +5176,9 @@ impl Game {
                             .is_some()
                         })
                     }
+                    Effect::UseSpaceAfterHarvest { cost, .. } => {
+                        !self.ice_skate_spaces(owner, cost).is_empty()
+                    }
                     Effect::MoveAfterFamilyGrowth { .. } => source.is_some_and(|source| {
                         !self
                             .flying_housewife_destinations(source, operation_event_id)
@@ -6607,6 +6617,12 @@ impl Game {
                             .fishing_claim_food(candidate.owner, source, source_activation_event_id)
                             .expect("applicable Fishing claim"),
                     },
+                    Effect::UseSpaceAfterHarvest { cost, .. } => {
+                        TimingEffect::UseSpaceAfterHarvest {
+                            spaces: self.ice_skate_spaces(candidate.owner, &cost),
+                            cost,
+                        }
+                    }
                     Effect::MoveAfterFamilyGrowth { .. } => {
                         let binding = frame
                             .bindings
@@ -8407,6 +8423,135 @@ impl Game {
         self.refresh_lifecycle_state();
         Ok(())
     }
+    fn ice_skate_spaces(&self, player: usize, cost: &Inventory) -> Vec<String> {
+        if self.state.pending.is_some() || !self.action_food_ability_payment_available(player, cost)
+        {
+            return vec![];
+        }
+        let mut projected = self.clone();
+        if farm_actions::pay_inventory(&mut projected.state.players[player].inventory, cost)
+            .is_err()
+        {
+            return vec![];
+        }
+        projected
+            .state
+            .spaces
+            .iter()
+            .filter(|space| {
+                let representative = WorkerRef::Family { index: 0 };
+                space.implementation.usable()
+                    && projected
+                        .scheduled_space_round(&space.id)
+                        .is_none_or(|round| round <= projected.state.round)
+                    && projected.space_occupants(&space.id).is_empty()
+                    && projected
+                        .placement_permission(player, representative, &space.id)
+                        .is_ok()
+                    && projected.action_space_fee(player, &space.id).is_ok()
+                    && (projected.printed_space_action_available(player, representative, &space.id)
+                        || projected.marked_space_bake_available(player, &space.id))
+            })
+            .map(|space| space.id.clone())
+            .collect()
+    }
+
+    fn choose_ice_skate_destination(
+        &mut self,
+        player: usize,
+        key: BoundaryKey,
+        destination: &str,
+        cost: Inventory,
+    ) -> Result<(), RuleError> {
+        let frame = self
+            .active_timing_frame()
+            .expect("harvest action timing frame");
+        let source = frame
+            .bindings
+            .iter()
+            .find(|binding| binding.key == key)
+            .ok_or_else(|| invalid("harvest action source is unavailable"))?
+            .source;
+        let trigger_event_id = frame.context.operation.event_id;
+        let frame_id = frame.id;
+        if !self
+            .ice_skate_spaces(player, &cost)
+            .iter()
+            .any(|space| space == destination)
+        {
+            return Err(RuleError::NoLegalAction(destination.into()));
+        }
+        let space = self
+            .state
+            .spaces
+            .iter()
+            .find(|space| space.id == destination)
+            .expect("qualified harvest action space")
+            .clone();
+        let fee = self.action_space_fee(player, destination)?;
+        let live = self.live_timing_keys(frame);
+        let applicable = self.applicable_timing_keys(frame)?;
+        self.close_foreign_timing_checkpoint(player);
+        self.begin_attempt(player);
+        self.state.lifecycle.pop_front();
+        let frame = self
+            .state
+            .timing_frames
+            .last_mut()
+            .expect("qualified harvest action frame");
+        frame
+            .window
+            .choose(key, &live, |candidate| applicable.contains(&candidate.key))
+            .map_err(invalid)?;
+        frame.suspended_lifecycle = std::mem::take(&mut self.state.lifecycle);
+        let payment = self.operation("goods-pay", Some(trigger_event_id))?;
+        let receipt_source = AbilityReceiptSource {
+            key,
+            source,
+            trigger_event_id,
+        };
+        Self::queue_operation(
+            &mut self.state.lifecycle,
+            self.state.phase,
+            self.state.round,
+            &payment,
+            Some(player),
+            LifecycleEffect::PayAbility {
+                player,
+                source: receipt_source.clone(),
+                goods: cost.clone(),
+            },
+        );
+        for step in &mut self.state.lifecycle {
+            step.event.subject = Some(LifecycleSubject::AbilityPayment {
+                source: receipt_source.clone(),
+                goods: cost.clone(),
+            });
+        }
+        let turn = self.allocate_id()?;
+        let event = self.allocate_id()?;
+        self.begin_action_resolution(
+            WorkerPlacement {
+                player,
+                worker: WorkerRef::Family { index: 0 },
+            },
+            space,
+            None,
+            fee,
+            PendingCompletion::WorkerlessAction { frame_id, key },
+            None,
+            Some((turn, event)),
+        )?;
+        self.state
+            .pending
+            .as_mut()
+            .expect("supported harvest action")
+            .action_use
+            .card_space_visit = None;
+        self.refresh_lifecycle_state();
+        Ok(())
+    }
+
     fn choose_flying_housewife_destination(
         &mut self,
         player: usize,
@@ -8581,6 +8726,12 @@ impl Game {
                 cause,
             )?;
             return Ok(());
+        }
+        if let Effect::UseSpaceAfterHarvest { cost, .. } = effect {
+            let Some(EffectOption::UseSpaceAfterHarvest { space }) = option else {
+                return Err(invalid("select an action space after the harvest"));
+            };
+            return self.choose_ice_skate_destination(player, key, space, cost);
         }
         if matches!(effect, Effect::MoveAfterFamilyGrowth { .. }) {
             let Some(EffectOption::MoveAfterFamilyGrowth { space }) = option else {
@@ -11590,6 +11741,15 @@ impl Game {
                         option: EffectOption::StoreSupplyGood {
                             amount: std::num::NonZeroU32::new(amount).unwrap(),
                         },
+                    }));
+                }
+                TimingEffect::UseSpaceAfterHarvest { spaces, .. } => {
+                    actions.extend(spaces.iter().cloned().map(|space| {
+                        Command::ChooseEffectOption {
+                            player: timing.player,
+                            key: choice.key,
+                            option: EffectOption::UseSpaceAfterHarvest { space },
+                        }
                     }));
                 }
                 TimingEffect::MoveAfterFamilyGrowth { spaces } => {
@@ -24502,6 +24662,83 @@ mod tests {
                     .as_ref()
                     .is_some_and(|operation| operation.target == "crop-sow")
         }));
+    }
+
+    #[test]
+    fn ice_skate_sharpener_pays_after_full_harvest_and_uses_a_space_without_a_person() {
+        let card = CardId::IceSkateSharpener;
+        let mut game = fixture(0, [vec![card], vec![], vec![], vec![], vec![]]);
+        activate(&mut game, 0, card);
+        game.state.round = 4;
+        game.state.phase = Phase::WorkPhaseComplete;
+        game.state.current_player = None;
+        for player in &mut game.state.players {
+            player.workers.fill(Some("forest".into()));
+        }
+        for _ in 0..300 {
+            if game.timing_observation().is_some_and(|timing| {
+                timing
+                    .choices
+                    .iter()
+                    .any(|choice| choice.source_card == card)
+            }) {
+                break;
+            }
+            let command = game.recommend().unwrap_or(Command::Advance);
+            apply(&mut game, command);
+        }
+        let window = game.timing_observation().expect("completed harvest action");
+        assert_eq!(window.operation.target, "harvest");
+        assert_eq!(window.boundary, Boundary::End);
+        let choice = &window.choices[0];
+        assert_eq!(choice.source_card, card);
+        let TimingEffect::UseSpaceAfterHarvest { spaces, cost } = &choice.effect else {
+            panic!("after-harvest action space choice");
+        };
+        assert_eq!(*cost, goods(&[(Good::Wood, 1), (Good::Food, 1)]));
+        assert!(spaces.iter().any(|space| space == "forest"));
+        let choose = Command::ChooseEffectOption {
+            player: 0,
+            key: choice.key,
+            option: EffectOption::UseSpaceAfterHarvest {
+                space: "forest".into(),
+            },
+        };
+        let mut unfunded = game.clone();
+        unfunded.state.players[0].inventory.remove(&Good::Wood);
+        assert!(!unfunded.legal_actions().contains(&choose));
+        let forest = game
+            .state
+            .spaces
+            .iter()
+            .find(|space| space.id == "forest")
+            .unwrap()
+            .accumulation[&Good::Wood];
+        let before = game.state.players[0].inventory.clone();
+        let workers = game.state.players[0].workers.clone();
+        apply(&mut game, choose);
+        until(&mut game, |game| {
+            game.state.pending.is_none() && game.state.timing_frames.is_empty()
+        });
+        assert_eq!(game.state.players[0].workers, workers);
+        assert_eq!(
+            game.state.players[0].inventory[&Good::Wood],
+            before[&Good::Wood] + forest - 1
+        );
+        assert_eq!(
+            game.state.players[0].inventory[&Good::Food],
+            before[&Good::Food] - 1
+        );
+        assert!(game.state.trace.iter().any(|entry| entry.actor == 0
+            && entry.stage == Stage::ActionUseAfter
+            && entry.space == "forest"));
+        assert!(
+            !game
+                .state
+                .trace
+                .iter()
+                .any(|entry| entry.actor == 0 && entry.stage == Stage::WorkerPlaceBody)
+        );
     }
 
     #[test]

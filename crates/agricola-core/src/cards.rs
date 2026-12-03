@@ -1029,6 +1029,9 @@ pub enum AbilityEffect {
     RewardRoundCardPlayer,
     CollectDistinctGoods,
     MoveAfterFamilyGrowth,
+    UseSpaceAfterHarvest {
+        cost: Inventory,
+    },
     ClaimMinerStone,
     SeekOccupation,
     ChooseNewActionResource,
@@ -3557,7 +3560,8 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
         | CardId::CanalBoatman
         | CardId::Collector
         | CardId::Suffragette
-        | CardId::FlyingHousewife => (CardKind::Occupation, Inventory::new(), 0, 0),
+        | CardId::FlyingHousewife
+        | CardId::IceSkateSharpener => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::ClearCutting => (CardKind::MinorImprovement, goods(&[(Wood, 1)]), 1, 0),
         CardId::DebrisDealer => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::HillFarmer
@@ -7533,6 +7537,15 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
             );
             reward.effect = AbilityEffect::CollectDistinctGoods;
             d.abilities.push(reward);
+        }
+        CardId::IceSkateSharpener => {
+            let mut activity = ability(Target::Harvest, Selector::Owner, vec![]);
+            activity.trigger.boundary = Boundary::End;
+            activity.execution = Execution::Optional;
+            activity.effect = AbilityEffect::UseSpaceAfterHarvest {
+                cost: goods(&[(Wood, 1), (Food, 1)]),
+            };
+            d.abilities.push(activity);
         }
         CardId::FlyingHousewife => {
             let mut movement = ability(
@@ -12640,6 +12653,10 @@ pub enum Effect {
     MoveAfterFamilyGrowth {
         source: CardId,
     },
+    UseSpaceAfterHarvest {
+        source: CardId,
+        cost: Inventory,
+    },
     ClaimMinerStone {
         source: CardId,
     },
@@ -16968,6 +16985,9 @@ pub fn trigger_effect(
         }
         AbilityEffect::ChooseMoochPeer => Effect::ChooseMoochPeer { source: id },
         AbilityEffect::MoveAfterFamilyGrowth => Effect::MoveAfterFamilyGrowth { source: id },
+        AbilityEffect::UseSpaceAfterHarvest { cost } => {
+            Effect::UseSpaceAfterHarvest { source: id, cost }
+        }
         AbilityEffect::CollectDistinctGoods => {
             let visits = ctx.card_facts.source_uses;
             if !(1..=4).contains(&visits) {
