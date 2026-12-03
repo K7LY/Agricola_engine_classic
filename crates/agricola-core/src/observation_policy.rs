@@ -19,6 +19,7 @@ pub fn command_player(command: &Command) -> Option<usize> {
         | Command::ReturnPersonalGood { player, .. }
         | Command::ReturnChoirBoyResource { player, .. }
         | Command::UseStoredGood { player, .. }
+        | Command::VegetableSellerLoan { player, .. }
         | Command::SkipOysterTurn { player }
         | Command::SkipWorkTurn { player, .. }
         | Command::PlacePersonOnCard { player, .. }

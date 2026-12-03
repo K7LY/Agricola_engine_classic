@@ -183,6 +183,11 @@ pub enum RecordDecision {
         action: crate::stored_goods::StoredGoodAction,
         progress: ReplayProgress,
     },
+    VegetableSellerLoan {
+        player: usize,
+        action: crate::vegetable_loans::VegetableLoanAction,
+        progress: ReplayProgress,
+    },
     SkipOysterTurn {
         player: usize,
     },
@@ -502,6 +507,11 @@ impl<'de> Deserialize<'de> for RecordDecision {
                 player: usize,
                 source_card: CardId,
                 action: crate::stored_goods::StoredGoodAction,
+                progress: ReplayProgress,
+            },
+            VegetableSellerLoan {
+                player: usize,
+                action: crate::vegetable_loans::VegetableLoanAction,
                 progress: ReplayProgress,
             },
             SkipOysterTurn {
@@ -834,6 +844,15 @@ impl<'de> Deserialize<'de> for RecordDecision {
                 source_card,
                 good,
                 amount,
+            },
+            Input::VegetableSellerLoan {
+                player,
+                action,
+                progress,
+            } => Self::VegetableSellerLoan {
+                player,
+                action,
+                progress,
             },
             Input::UseStoredGood {
                 player,
@@ -1607,6 +1626,13 @@ impl Game {
                 good: *good,
                 amount: *amount,
             },
+            Command::VegetableSellerLoan { player, action } => {
+                RecordDecision::VegetableSellerLoan {
+                    player: *player,
+                    action: *action,
+                    progress: self.replay_progress(),
+                }
+            }
             Command::UseStoredGood {
                 player,
                 source,
@@ -2171,6 +2197,22 @@ impl RecordDecision {
                 good: *good,
                 amount: *amount,
             },
+            Self::VegetableSellerLoan {
+                player,
+                action,
+                progress,
+            } => {
+                let command = Command::VegetableSellerLoan {
+                    player: *player,
+                    action: *action,
+                };
+                if game.replay_progress() != *progress
+                    || !game.vegetable_loan_choices(*player).contains(&command)
+                {
+                    return Err(invalid_record("vegetable loan choice is unavailable"));
+                }
+                command
+            }
             Self::UseStoredGood {
                 player,
                 source_card,
@@ -3211,6 +3253,7 @@ fn advance_automatically(
         // Anytime decisions preserve their actual boundary without recording runtime IDs.
         if let Some(
             RecordDecision::UseStoredGood { progress, .. }
+            | RecordDecision::VegetableSellerLoan { progress, .. }
             | RecordDecision::InspectFutureRounds { progress, .. }
             | RecordDecision::ReorderFutureRounds { progress, .. },
         ) = next_decision

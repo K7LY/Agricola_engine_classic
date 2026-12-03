@@ -211,6 +211,7 @@ mod cut_willows;
 mod setup;
 pub mod stored_goods;
 mod temporary_guests;
+pub mod vegetable_loans;
 mod village_school;
 mod wine_closet;
 mod work_turn_skips;
@@ -336,6 +337,10 @@ pub enum Command {
         player: usize,
         source: card_table::CardPlayHistory,
         action: stored_goods::StoredGoodAction,
+    },
+    VegetableSellerLoan {
+        player: usize,
+        action: vegetable_loans::VegetableLoanAction,
     },
     SkipOysterTurn {
         player: usize,
@@ -624,6 +629,10 @@ impl<'de> Deserialize<'de> for Command {
                 source: card_table::CardPlayHistory,
                 action: stored_goods::StoredGoodAction,
             },
+            VegetableSellerLoan {
+                player: usize,
+                action: vegetable_loans::VegetableLoanAction,
+            },
             SkipOysterTurn {
                 player: usize,
             },
@@ -887,6 +896,9 @@ impl<'de> Deserialize<'de> for Command {
                 source,
                 backyard_corner,
             },
+            Input::VegetableSellerLoan { player, action } => {
+                Self::VegetableSellerLoan { player, action }
+            }
             Input::UseStoredGood {
                 player,
                 source,
@@ -2465,6 +2477,10 @@ impl Game {
                 self.grow_adult_family(*player, *source, *backyard_corner)?;
                 Vec::new()
             }
+            Command::VegetableSellerLoan { player, action } => {
+                self.choose_vegetable_loan(*player, *action)?;
+                Vec::new()
+            }
             Command::UseStoredGood {
                 player,
                 source,
@@ -3841,6 +3857,7 @@ impl Game {
             actions.extend(self.personal_return_choices(player, return_window));
             actions.extend(self.choir_boy_return_choices(player, return_window));
             actions.extend(self.adult_family_growth_choices(player));
+            actions.extend(self.vegetable_loan_choices(player));
         }
         if let Some(player) = self.state.current_player {
             actions.extend(self.stored_good_choices(player));

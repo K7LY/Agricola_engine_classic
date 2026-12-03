@@ -131,6 +131,9 @@ pub enum LifecycleResult {
     ExchangedHandOccupation {
         source: RuleSource,
     },
+    VegetableLoan {
+        change: crate::vegetable_loans::VegetableLoanChange,
+    },
     RoomMarkerPlacement {
         source: AbilityReceiptSource,
         room: crate::farm::CellId,
@@ -1518,6 +1521,10 @@ pub(crate) enum LifecycleEffect {
         player: usize,
         source: AbilityReceiptSource,
         minor: CardId,
+    },
+    ChangeVegetableLoan {
+        player: usize,
+        change: crate::vegetable_loans::VegetableLoanChange,
     },
     VillageSchoolDiscount {
         player: usize,
@@ -6317,7 +6324,17 @@ impl Game {
                     &candidates,
                 )?);
             }
-            LifecycleEffect::None => {}
+            LifecycleEffect::None => {
+                if step.event.operation.target == "final-scoring"
+                    && step.event.boundary == Some(Boundary::Before)
+                {
+                    self.queue_overdue_vegetable_loans(&step.event.operation)?;
+                }
+            }
+            LifecycleEffect::ChangeVegetableLoan { player, change } => {
+                self.change_vegetable_loan(player, change, &step.event.operation)?;
+                step.event.result = Some(LifecycleResult::VegetableLoan { change });
+            }
             LifecycleEffect::OfferMatchmakerRetirement { source } => {
                 if source.card != CardId::Matchmaker
                     || source.round != self.state.round

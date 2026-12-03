@@ -1058,6 +1058,13 @@ impl TimingContext {
                     };
                     (applied_input, output.clone(), Some(source.card()))
                 }
+                Some(LifecycleResult::VegetableLoan {
+                    change: crate::vegetable_loans::VegetableLoanChange::Borrow { .. },
+                }) => (
+                    goods(&[(Good::Vegetable, 1)]),
+                    goods(&[(Good::Food, 2)]),
+                    Some(CardId::VegetableSeller),
+                ),
                 Some(LifecycleResult::Conversion { input, output, .. }) => {
                     (input.clone(), output.clone(), None)
                 }
@@ -29154,6 +29161,59 @@ mod tests {
                 (4, ReservationStatus::Cancelled),
             ]
         );
+    }
+
+    #[test]
+    fn fl_vegetable_seller_grants_actual_food_and_penalizes_only_outstanding_loans() {
+        use crate::vegetable_loans::{VegetableLoanAction, VegetableLoanChange};
+
+        let card = CardId::VegetableSeller;
+        let mut game = fixture(0, [vec![card], vec![], vec![], vec![], vec![]]);
+        activate(&mut game, 0, card);
+        game.state.players[0].inventory.clear();
+        let borrow = Command::VegetableSellerLoan {
+            player: 0,
+            action: VegetableLoanAction::Borrow,
+        };
+        for _ in 0..2 {
+            assert!(game.legal_actions().contains(&borrow));
+            apply(&mut game, borrow.clone());
+            finish_retention_take(&mut game);
+        }
+        assert_eq!(game.state.players[0].inventory, goods(&[(Good::Food, 4)]));
+        assert_eq!(game.state.players[0].begging, 0);
+
+        game.state.players[0].inventory.insert(Good::Vegetable, 1);
+        game.state.round = 14;
+        game.state.phase = Phase::RoundEnd;
+        game.state.current_player = None;
+        let scoring = game.operation("final-scoring", None).unwrap();
+        let mut scoring_steps = VecDeque::new();
+        Game::queue_boundary(
+            &mut scoring_steps,
+            Phase::RoundEnd,
+            14,
+            &scoring,
+            Boundary::Before,
+        );
+        game.state.lifecycle = scoring_steps;
+        let repay = Command::VegetableSellerLoan {
+            player: 0,
+            action: VegetableLoanAction::Repay {
+                amount: std::num::NonZeroU32::MIN,
+            },
+        };
+        assert!(game.legal_actions().contains(&repay));
+        apply(&mut game, repay);
+        finish_retention_take(&mut game);
+        assert_eq!(game.state.players[0].inventory, goods(&[(Good::Food, 4)]));
+        assert_eq!(game.state.players[0].begging, 1);
+        assert!(game.state.lifecycle_trace.iter().any(|event| {
+            matches!(event.result, Some(LifecycleResult::VegetableLoan {
+                change: VegetableLoanChange::Overdue { amount },
+            }) if amount.get() == 1)
+        }));
+        assert!(!game.legal_actions().contains(&borrow));
     }
 
     #[test]

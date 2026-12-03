@@ -3938,9 +3938,11 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
             1,
         ),
         CardId::Returnee => (CardKind::Occupation, Inventory::new(), 0, 0),
-        CardId::Accountant | CardId::Scribbler | CardId::FranciscanMonk | CardId::Elder => {
-            (CardKind::Occupation, Inventory::new(), 0, 0)
-        }
+        CardId::Accountant
+        | CardId::Scribbler
+        | CardId::FranciscanMonk
+        | CardId::Elder
+        | CardId::VegetableSeller => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::FlemishPatriot => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::GoldWeigher => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::Anatomist => (CardKind::Occupation, Inventory::new(), 0, 0),
@@ -7735,6 +7737,7 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
             reward.effect = AbilityEffect::ExtraAccumulationOnPlacement { ordinal: 2 };
             d.abilities.push(reward);
         }
+        CardId::VegetableSeller => d.conversions.push(recipe(Vegetable, 2, Target::Game, None)),
         CardId::Elder => {
             let mut extra = ability(Target::ReturnHome, Selector::Owner, vec![]);
             extra.trigger.boundary = Boundary::End;
