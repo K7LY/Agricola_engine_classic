@@ -2379,6 +2379,7 @@ pub enum Modifier {
 pub enum ResourceReductionEligibility {
     Cards { cards: &'static [CardId] },
     PrintedResourceTotal { minimum: u32 },
+    FewerImprovementsThanOpponents,
 }
 
 /// An animal in the house occupies one room; House Goat excludes all livestock.
@@ -5179,7 +5180,8 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
         | CardId::GardeningEnthusiast
         | CardId::Mastermind
         | CardId::Prefect
-        | CardId::SculptorsSon => (CardKind::Occupation, Inventory::new(), 0, 0),
+        | CardId::SculptorsSon
+        | CardId::Prosecutor => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::DoveHunter
         | CardId::HeadOfTheRevolution
         | CardId::ParquetSetter
@@ -8623,6 +8625,11 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
         CardId::PotatoDibber => d
             .modifiers
             .push(Modifier::ExtraVegetableOnSow { amount: 1 }),
+        CardId::Prosecutor => d.modifiers.push(Modifier::ChooseResourceReduction {
+            eligibility: ResourceReductionEligibility::FewerImprovementsThanOpponents,
+            amount: 3,
+            house_materials: None,
+        }),
         CardId::Inventor => d.modifiers.push(Modifier::ChooseResourceReduction {
             eligibility: ResourceReductionEligibility::PrintedResourceTotal { minimum: 4 },
             amount: 1,
@@ -13285,12 +13292,18 @@ pub fn is_minor_improvement_for(id: CardId, owned_cards: &[CardId], farm: FarmFa
             })
         })
 }
+struct ResourceReduction {
+    source: CardId,
+    required: u32,
+    available: u32,
+}
+
 fn selected_resource_reductions(
     id: CardId,
     owned_cards: &[CardId],
     farm: FarmFacts,
     printed_branch: &Inventory,
-) -> Result<Vec<(CardId, u32)>, CardError> {
+) -> Result<Vec<ResourceReduction>, CardError> {
     let printed_total = printed_branch
         .iter()
         .filter(|(good, _)| is_building_resource(**good))
@@ -13305,32 +13318,55 @@ fn selected_resource_reductions(
                 house_materials,
             } = modifier
             {
-                let eligible = match eligibility {
-                    ResourceReductionEligibility::Cards { cards } => cards.contains(&id),
-                    ResourceReductionEligibility::PrintedResourceTotal { minimum } => {
-                        printed_total >= minimum
+                if house_materials.is_some_and(|allowed| !allowed.contains(&farm.house_material)) {
+                    continue;
+                }
+                let (required, available) = match eligibility {
+                    ResourceReductionEligibility::Cards { cards } if cards.contains(&id) => {
+                        (amount, amount)
                     }
+                    ResourceReductionEligibility::PrintedResourceTotal { minimum }
+                        if printed_total >= minimum =>
+                    {
+                        (amount, amount)
+                    }
+                    ResourceReductionEligibility::FewerImprovementsThanOpponents => (
+                        0,
+                        farm.opponents_with_more_improvements
+                            .saturating_sub(1)
+                            .min(amount),
+                    ),
+                    _ => continue,
                 };
-                if eligible
-                    && house_materials.is_none_or(|allowed| allowed.contains(&farm.house_material))
-                {
-                    reductions.push((owned, amount));
+                if available > 0 {
+                    reductions.push(ResourceReduction {
+                        source: owned,
+                        required,
+                        available,
+                    });
                 }
             }
         }
     }
     Ok(reductions)
 }
-fn selected_resource_reduction(
+fn selected_resource_reduction_limits(
     id: CardId,
     owned_cards: &[CardId],
     farm: FarmFacts,
     printed_branch: &Inventory,
-) -> Result<u32, CardError> {
+) -> Result<(u32, u32), CardError> {
     selected_resource_reductions(id, owned_cards, farm, printed_branch)?
         .into_iter()
-        .try_fold(0_u32, |sum, (_, amount)| {
-            sum.checked_add(amount).ok_or(CardError::QuantityOverflow)
+        .try_fold((0_u32, 0_u32), |(required, available), reduction| {
+            Ok((
+                required
+                    .checked_add(reduction.required)
+                    .ok_or(CardError::QuantityOverflow)?,
+                available
+                    .checked_add(reduction.available)
+                    .ok_or(CardError::QuantityOverflow)?,
+            ))
         })
 }
 fn branch_resources(cost: &CardCost, choice: &CostChoice) -> Result<Inventory, CardError> {
@@ -13376,14 +13412,19 @@ pub(crate) fn resource_reduction_sources(
                 definition.cost = substitute_resource(definition.cost, *from, *to, fee)?;
                 choice = base;
             }
-            CostChoice::ResourceReduction { base, .. } => {
+            CostChoice::ResourceReduction { goods, base } => {
                 let branch = branch_resources(&definition.cost, base)?;
-                return Ok(
-                    selected_resource_reductions(id, owned_cards, farm, &branch)?
-                        .into_iter()
-                        .map(|(source, _)| source)
-                        .collect(),
-                );
+                let reductions = selected_resource_reductions(id, owned_cards, farm, &branch)?;
+                let required: u64 = reductions
+                    .iter()
+                    .map(|reduction| u64::from(reduction.required))
+                    .sum();
+                let chosen: u64 = goods.values().copied().map(u64::from).sum();
+                return Ok(reductions
+                    .into_iter()
+                    .filter(|reduction| reduction.required > 0 || chosen > required)
+                    .map(|reduction| reduction.source)
+                    .collect());
             }
             _ => return Ok(vec![]),
         }
@@ -13587,13 +13628,21 @@ fn cost_choices_for_definition(
     let mut choices = vec![];
     for base in ordinary {
         let branch = branch_resources(&d.cost, &base)?;
-        let maximum = selected_resource_reduction(id, owned_cards, farm, &branch)?;
-        let reductions = resource_reduction_choices(&branch, maximum)?;
-        if reductions.is_empty() {
-            choices.push(base);
-        } else {
+        let (minimum, maximum) =
+            selected_resource_reduction_limits(id, owned_cards, farm, &branch)?;
+        let available = branch
+            .iter()
+            .filter(|(good, _)| is_building_resource(**good))
+            .try_fold(0_u32, |sum, (_, amount)| sum.checked_add(*amount))
+            .ok_or(CardError::QuantityOverflow)?;
+        let minimum = minimum.min(available);
+        let maximum = maximum.min(available);
+        if minimum == 0 {
+            choices.push(base.clone());
+        }
+        for amount in minimum.max(1)..=maximum {
             choices.extend(
-                reductions
+                resource_reduction_choices(&branch, amount)?
                     .into_iter()
                     .map(|goods| CostChoice::ResourceReduction {
                         goods,
@@ -13638,6 +13687,8 @@ pub struct FarmFacts {
     pub owned_sheep: u32,
     #[serde(default)]
     pub opponent_owns_well: bool,
+    #[serde(default)]
+    pub opponents_with_more_improvements: u32,
     #[serde(default)]
     pub back_door_possible: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -13701,6 +13752,7 @@ impl Default for FarmFacts {
             begging_cards: 0,
             owned_sheep: 0,
             opponent_owns_well: false,
+            opponents_with_more_improvements: 0,
             back_door_possible: false,
             saxophone_possible: false,
             pig_wallow_possible: false,
@@ -14420,17 +14472,18 @@ pub fn plan_play(
         return Err(CardError::InvalidCostChoice);
     }
     let branch = branch_resources(&d.cost, &choice)?;
-    let reduction = if d.kind == CardKind::Occupation || is_free_improvement(id, ctx.owned_cards)? {
-        0
-    } else {
-        selected_resource_reduction(id, ctx.owned_cards, ctx.farm, &branch)?
-    };
+    let (minimum_reduction, maximum_reduction) =
+        if d.kind == CardKind::Occupation || is_free_improvement(id, ctx.owned_cards)? {
+            (0, 0)
+        } else {
+            selected_resource_reduction_limits(id, ctx.owned_cards, ctx.farm, &branch)?
+        };
     let available = branch
         .iter()
         .filter(|(good, _)| is_building_resource(**good))
         .try_fold(0_u32, |sum, (_, amount)| sum.checked_add(*amount))
         .ok_or(CardError::QuantityOverflow)?;
-    if (reduction.min(available) > 0) != selected.is_some() {
+    if minimum_reduction.min(available) > 0 && selected.is_none() {
         return Err(CardError::InvalidCostChoice);
     }
     let (mut pay, return_cards) = match (d.cost, choice, required_return) {
@@ -14514,7 +14567,7 @@ pub fn plan_play(
             .values()
             .try_fold(0_u32, |sum, amount| sum.checked_add(*amount))
             .ok_or(CardError::InvalidCostChoice)?;
-        if total != reduction.min(available) {
+        if !(minimum_reduction.min(available)..=maximum_reduction.min(available)).contains(&total) {
             return Err(CardError::InvalidCostChoice);
         }
         for (good, amount) in selected {

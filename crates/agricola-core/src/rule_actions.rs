@@ -30963,6 +30963,67 @@ mod tests {
     }
 
     #[test]
+    fn fr_prosecutor_changes_optional_discounts_when_strictly_outnumbered() {
+        let card = CardId::Prosecutor;
+        let well = CardId::Well;
+        let mut game = fixture(0, [vec![card], vec![], vec![], vec![], vec![]]);
+        activate(&mut game, 0, card);
+        activate(&mut game, 1, CardId::Fireplace2);
+        let offers =
+            |game: &Game| cards::play_cost_choices(well, &[card], game.card_farm_facts(0)).unwrap();
+        let discount = |material, amount| CostChoice::ResourceReduction {
+            goods: goods(&[(material, amount)]),
+            base: Box::new(CostChoice::Resources),
+        };
+        assert_eq!(offers(&game), [CostChoice::Resources]);
+
+        activate(&mut game, 2, CardId::Fireplace3);
+        assert!(offers(&game).contains(&CostChoice::Resources));
+        assert!(offers(&game).contains(&discount(Good::Wood, 1)));
+        assert!(!offers(&game).contains(&discount(Good::Stone, 2)));
+        let mut three = game.clone();
+        activate(&mut three, 3, CardId::Pottery);
+        assert!(offers(&three).contains(&discount(Good::Stone, 2)));
+        activate(&mut three, 0, CardId::ClayOven);
+        assert_eq!(offers(&three), [CostChoice::Resources]);
+
+        let space = "major_or_minor";
+        game.state.round = game.scheduled_space_round(space).unwrap();
+        crate::set_current_round_space_for_test(&mut game, space);
+        let before = game.state.players[0].inventory.clone();
+        apply(
+            &mut game,
+            Command::Place {
+                player: 0,
+                worker: 0,
+                space: space.into(),
+            },
+        );
+        until(&mut game, |game| {
+            game.state
+                .pending
+                .as_ref()
+                .is_some_and(|p| p.stage == Stage::ActionChoice)
+        });
+        let play = Command::ChooseCard {
+            player: 0,
+            card: well,
+            cost: discount(Good::Wood, 1),
+        };
+        assert!(game.legal_actions().contains(&play));
+        apply(&mut game, play);
+        finish_retention_take(&mut game);
+        assert_eq!(
+            game.state.players[0].inventory[&Good::Wood],
+            before[&Good::Wood]
+        );
+        assert_eq!(
+            game.state.players[0].inventory[&Good::Stone],
+            before[&Good::Stone] - 3
+        );
+    }
+
+    #[test]
     fn fr_sculptors_son_counts_workshop_upgrades_and_only_the_base_family_take() {
         let card = CardId::SculptorsSon;
         let upgrade = CardId::Sawmill;
