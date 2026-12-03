@@ -231,6 +231,11 @@ pub enum Prerequisite {
     HouseMaterial {
         material: HouseMaterial,
     },
+    HouseRooms {
+        minimum: u32,
+        maximum: Option<u32>,
+        material: Option<HouseMaterial>,
+    },
     HouseMaterialAtLeast {
         material: HouseMaterial,
     },
@@ -4571,6 +4576,12 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
         CardId::Goblet => (CardKind::MinorImprovement, goods(&[(Wood, 1)]), 0, 0),
         CardId::GoldenRose => (CardKind::MinorImprovement, Inventory::new(), 0, 1),
         CardId::Grotto => (CardKind::MinorImprovement, Inventory::new(), 2, 0),
+        CardId::Hammock => (
+            CardKind::MinorImprovement,
+            goods(&[(Wood, 2), (Sheep, 1)]),
+            0,
+            1,
+        ),
         CardId::GrainMillOven => (
             CardKind::MinorImprovement,
             goods(&[(Clay, 1), (Stone, 1)]),
@@ -5751,14 +5762,23 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
             reward.condition = Condition::FamilyGrowthAction;
             d.abilities.push(reward);
         }
-        CardId::Caravan => d.modifiers.push(Modifier::FamilyRoomCapacity {
-            materials: &[
-                HouseMaterial::Wood,
-                HouseMaterial::Clay,
-                HouseMaterial::Stone,
-            ],
-            additional: 1,
-        }),
+        CardId::Hammock | CardId::Caravan => {
+            if id == CardId::Hammock {
+                d.prerequisite = Prerequisite::HouseRooms {
+                    minimum: 4,
+                    maximum: None,
+                    material: None,
+                };
+            }
+            d.modifiers.push(Modifier::FamilyRoomCapacity {
+                materials: &[
+                    HouseMaterial::Wood,
+                    HouseMaterial::Clay,
+                    HouseMaterial::Stone,
+                ],
+                additional: 1,
+            });
+        }
         CardId::TreeHouse => d.modifiers.push(Modifier::FamilyRoomCapacity {
             materials: &[HouseMaterial::Clay, HouseMaterial::Stone],
             additional: 1,
@@ -13424,6 +13444,16 @@ pub fn plan_play(
         Prerequisite::TotalAnimals { minimum } if ctx.farm.total_animals < minimum => {
             return Err(CardError::PrerequisiteNotMet);
         }
+        Prerequisite::HouseRooms {
+            minimum,
+            maximum,
+            material,
+        } if ctx.farm.rooms < minimum
+            || maximum.is_some_and(|limit| ctx.farm.rooms > limit)
+            || material.is_some_and(|kind| ctx.farm.house_material != kind) =>
+        {
+            return Err(CardError::PrerequisiteNotMet);
+        }
         Prerequisite::HouseMaterial { material } if ctx.farm.house_material != material => {
             return Err(CardError::PrerequisiteNotMet);
         }
@@ -13481,6 +13511,7 @@ pub fn plan_play(
         | Prerequisite::AnimalSpecies { .. }
         | Prerequisite::TotalAnimals { .. }
         | Prerequisite::HouseMaterial { .. }
+        | Prerequisite::HouseRooms { .. }
         | Prerequisite::NonHarvestRound
         | Prerequisite::HouseMaterialAtLeast { .. }
         | Prerequisite::RoundAtMost { .. }

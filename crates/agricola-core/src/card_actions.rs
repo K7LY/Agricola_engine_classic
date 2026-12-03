@@ -7985,6 +7985,31 @@ mod tests {
     }
 
     #[test]
+    fn fr_hammock_needs_four_physical_rooms_and_adds_only_family_capacity() {
+        let mut game = fixture();
+        let card = CardId::Hammock;
+        game.state.card_table =
+            CardTable::new([vec![card], vec![], vec![], vec![], vec![]]).unwrap();
+        game.state.players[0].inventory = goods(&[(Good::Wood, 2), (Good::Sheep, 1)]);
+        assert!(
+            game.card_choices_for_card_at(0, "starting_player", card)
+                .is_empty()
+        );
+        game.state.players[0].farm = game.state.players[0]
+            .farm
+            .plan(FarmPlan::Build {
+                rooms: vec![CellId::new(2, 0).unwrap(), CellId::new(3, 0).unwrap()],
+                stables: vec![],
+            })
+            .unwrap()
+            .0;
+        acquire_at(&mut game, "starting_player", card, CostChoice::Resources);
+        assert!(game.state.players[0].inventory.is_empty());
+        assert_eq!(game.state.players[0].farm.room_count(), 4);
+        assert_eq!(game.family_room_capacity_in_home(0), 5);
+    }
+
+    #[test]
     fn fr_grotto_sells_one_piece_each_round_and_houses_only_after_the_final_receipt() {
         let mut game = fixture();
         let card = CardId::Grotto;
