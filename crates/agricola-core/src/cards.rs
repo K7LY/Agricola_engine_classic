@@ -4482,7 +4482,7 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
         CardId::WoodenGable => (CardKind::MinorImprovement, goods(&[(Wood, 2)]), 0, 0),
         CardId::GoldenEarring => (CardKind::MinorImprovement, goods(&[(Grain, 1)]), 0, 0),
         CardId::OxCart => (CardKind::MinorImprovement, goods(&[(Wood, 2)]), 0, 0),
-        CardId::TulipField | CardId::CarriageTrip | CardId::PoppyField => {
+        CardId::TulipField | CardId::CarriageTrip | CardId::PoppyField | CardId::HashWithFries => {
             (CardKind::MinorImprovement, Inventory::new(), 0, 0)
         }
         CardId::SingleSidedPlow => (CardKind::MinorImprovement, goods(&[(Wood, 2)]), 2, 0),
@@ -5011,6 +5011,7 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
                 | CardId::TulipField
                 | CardId::CarriageTrip
                 | CardId::PoppyField
+                | CardId::HashWithFries
         ) {
             PlayDisposition::PassLeft
         } else {
@@ -5269,6 +5270,7 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
             d.abilities.push(extra);
         }
         CardId::Parlor | CardId::ParkBench | CardId::PoppyField => {}
+        CardId::HashWithFries => d.additional_play_cost = crate::hash_with_fries::ingredients(),
         CardId::CheeseMarket => {
             let mut award = ability(Target::Round, Selector::Owner, vec![]);
             award.trigger.boundary = Boundary::End;
@@ -14465,6 +14467,7 @@ pub enum Effect {
         source: CardId,
     },
     ChooseTulipField,
+    ServeHashWithFries,
     ChooseImmediate {
         source: CardId,
         options: Vec<crate::ImmediateCardOption>,
@@ -14616,6 +14619,7 @@ pub(crate) fn play_bonus_points(id: CardId, round: u8) -> Result<u32, CardError>
     check_round(round)?;
     Ok(match id {
         CardId::Portrait => 4,
+        CardId::HashWithFries => 3,
         CardId::Ranch => u32::from(14 - round),
         _ => 0,
     })
@@ -14784,6 +14788,9 @@ pub fn on_play_with_facts(
     }
     if id == CardId::Spittoon {
         return Ok(vec![Effect::ChooseSpittoonNeighbor]);
+    }
+    if id == CardId::HashWithFries {
+        return Ok(vec![Effect::ServeHashWithFries]);
     }
     if id == CardId::PoppyField {
         return Ok(vec![

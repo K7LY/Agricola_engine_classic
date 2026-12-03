@@ -1788,6 +1788,13 @@ impl Game {
         pending: Option<&Pending>,
     ) -> Result<(), RuleError> {
         let player = plan.player();
+        if plan.card() == CardId::HashWithFries {
+            self.require_permitted_conversion(
+                player,
+                &crate::hash_with_fries::ingredients(),
+                &crate::hash_with_fries::meal(),
+            )?;
+        }
         let mut error = RuleError::InsufficientGoods;
         for plan in self.village_school_card_quotes(plan, pending) {
             let willow = self.willow_stock(player, pending);
@@ -2528,6 +2535,16 @@ impl Game {
                         return Ok(Stage::ActionChoice);
                     }
                 };
+                if prepared.card() == CardId::HashWithFries
+                    && !self.conversion_permitted(
+                        pending.player,
+                        &crate::hash_with_fries::ingredients(),
+                        &crate::hash_with_fries::meal(),
+                    )
+                {
+                    Self::return_to_card_choice(pending);
+                    return Ok(Stage::ActionChoice);
+                }
                 if let Some(payment) = prepared.quote().card_food {
                     self.pay_card_food(pending.player, payment)?;
                 }
@@ -3202,6 +3219,9 @@ impl Game {
                                 self.queue_immediate_card_choice(pending.player, CardId::WildBreeding,
                                     source_activation_event_id, options, pending.action_event_id, pending.action_cause());
                             }
+                        }
+                        cards::Effect::ServeHashWithFries => {
+                            self.queue_hash_with_fries(pending, source_activation_event_id)?;
                         }
                         cards::Effect::ChooseTulipField => {
                             let options = self.state.players[pending.player].farm.empty_fields()

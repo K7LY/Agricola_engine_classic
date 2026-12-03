@@ -563,6 +563,11 @@ pub enum LifecycleResult {
         source: crate::action_spaces::CardActionSpaceRef,
         bonus_points: u32,
     },
+    SettledCardPlayConversion {
+        source: crate::card_table::CardPlayHistory,
+        input: Inventory,
+        output: Inventory,
+    },
     FarmFieldStockReceipt {
         from: GoodsSource,
         goods: Inventory,
@@ -1032,6 +1037,9 @@ pub(crate) struct PastureReceiptPlacement {
 }
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) enum LifecycleEffect {
+    ServeHashWithFries {
+        source: crate::card_table::CardPlayHistory,
+    },
     RevealNextRoundForOwner {
         source: AbilityReceiptSource,
     },
@@ -6369,6 +6377,9 @@ impl Game {
                     opportunity_id,
                     step.event.operation.clone(),
                 )?);
+            }
+            LifecycleEffect::ServeHashWithFries { source } => {
+                step.event.result = Some(self.serve_hash_with_fries(source, &step.event)?);
             }
             LifecycleEffect::HarvestTulipFood { player, cell } => {
                 let owner = &mut self.state.players[player];

@@ -971,6 +971,11 @@ impl TimingContext {
         }
         let (actual_conversion_input, actual_conversion_output, conversion_source_card) =
             match &event.result {
+                Some(LifecycleResult::SettledCardPlayConversion {
+                    source,
+                    input,
+                    output,
+                }) => (input.clone(), output.clone(), Some(source.card)),
                 Some(LifecycleResult::TableConversion {
                     source,
                     input,
@@ -28602,6 +28607,49 @@ mod tests {
                 (4, ReservationStatus::Cancelled),
             ]
         );
+    }
+
+    #[test]
+    fn fl_hash_with_fries_spends_ingredients_once_and_keeps_points_after_passing() {
+        let card = CardId::HashWithFries;
+        let mut game = fixture(
+            0,
+            [
+                vec![card, CardId::Vegetarian],
+                vec![],
+                vec![],
+                vec![],
+                vec![],
+            ],
+        );
+        assert!(
+            game.card_choices_for_card_at(0, "starting_player", card)
+                .is_empty()
+        );
+        game.state.players[0].inventory = crate::hash_with_fries::ingredients();
+        let mut vegetarian = game.clone();
+        activate(&mut vegetarian, 0, CardId::Vegetarian);
+        assert!(
+            vegetarian
+                .card_choices_for_card_at(0, "starting_player", card)
+                .is_empty()
+        );
+        apply(
+            &mut game,
+            Command::Place {
+                player: 0,
+                worker: 0,
+                space: "starting_player".into(),
+            },
+        );
+        extra_card_play_select(&mut game, card);
+        finish_retention_take(&mut game);
+        assert_eq!(game.state.players[0].inventory, goods(&[(Good::Food, 5)]));
+        assert_eq!(game.calculate_outcome().scores[0].cards, 3);
+        assert!(game.state.card_table.hand(1).unwrap().contains(&card));
+        assert_eq!(game.state.lifecycle_trace.iter().filter(|event| event.boundary.is_none() && matches!(&event.result,
+            Some(LifecycleResult::SettledCardPlayConversion { source, input, output })
+                if source.card == card && *input == crate::hash_with_fries::ingredients() && *output == goods(&[(Good::Food, 5)]))).count(),1);
     }
 
     #[test]
