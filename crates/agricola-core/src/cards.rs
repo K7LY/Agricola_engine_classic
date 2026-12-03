@@ -1091,6 +1091,10 @@ pub enum AbilityEffect {
     AwardPoints {
         points: u32,
     },
+    PayActorFoodForPoints {
+        food: u32,
+        points: u32,
+    },
     PayForPoints {
         good: Good,
         cost_per_point: std::num::NonZeroU32,
@@ -3822,6 +3826,7 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
         CardId::NlCornSheaf => (CardKind::MinorImprovement, goods(&[(Food, 1)]), 0, 0),
         CardId::ClothMerchant => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::General => (CardKind::Occupation, Inventory::new(), 0, 0),
+        CardId::WomanWeighingPearls => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::Harlequin => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::WashWoman => (CardKind::Occupation, Inventory::new(), 0, 0),
         CardId::WoodGleaner => (CardKind::Occupation, Inventory::new(), 0, 0),
@@ -8371,6 +8376,16 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
             },
             vec![gain(Grain, 1)],
         )),
+        CardId::WomanWeighingPearls => {
+            let mut trade = ability(
+                Target::ActionUse,
+                Selector::OtherPlayerActionSpace { space: "fishing" },
+                vec![],
+            );
+            trade.execution = Execution::Optional;
+            trade.effect = AbilityEffect::PayActorFoodForPoints { food: 1, points: 1 };
+            d.abilities.push(trade);
+        }
         CardId::Harlequin => {
             for (position, good) in [
                 (1, Some(Vegetable)),
@@ -12673,6 +12688,12 @@ pub enum Effect {
         source: CardId,
         bonus_points: u32,
     },
+    PayActorFoodForPoints {
+        source: CardId,
+        recipient: usize,
+        food: u32,
+        bonus_points: u32,
+    },
     PlaceRoomMarker {
         source: CardId,
         material: Good,
@@ -14433,6 +14454,7 @@ pub struct TriggerFacts<'a> {
     pub glutton_points_used: u32,
     pub round_starting_player: Option<usize>,
     pub actor_round_position: Option<u8>,
+    pub action_actor: Option<usize>,
     pub occupied_fishing_neighborhood: u32,
     pub owner_has_available_family: bool,
     /// Evidence only for the current regular action-use operation.
@@ -16406,6 +16428,21 @@ pub fn trigger_effect(
             source: id,
             bonus_points: points,
         },
+        AbilityEffect::PayActorFoodForPoints { food, points } => {
+            let Some(recipient) = ctx.card_facts.action_actor else {
+                return Ok(None);
+            };
+            if ctx.owner_inventory.get(&Good::Food).copied().unwrap_or(0) < food {
+                return Ok(None);
+            }
+            Effect::PayActorFoodForPoints {
+                source: id,
+                recipient,
+                food,
+                bonus_points: points,
+            }
+        }
+
         AbilityEffect::PlaceRoomMarker { material } => {
             if ctx.card_facts.room_marker_choices.is_empty() {
                 return Ok(None);

@@ -258,6 +258,12 @@ pub enum LifecycleResult {
         source: AbilityReceiptSource,
         bonus_points: u32,
     },
+    ActorFoodForPoints {
+        source: AbilityReceiptSource,
+        recipient: usize,
+        food: u32,
+        bonus_points: u32,
+    },
     VillageSchoolDiscount {
         source: AbilityReceiptSource,
         resource: Good,
@@ -1087,6 +1093,12 @@ pub(crate) enum LifecycleEffect {
     },
     AwardAbilityPoints {
         source: AbilityReceiptSource,
+        bonus_points: u32,
+    },
+    PayActorFoodForPoints {
+        source: AbilityReceiptSource,
+        recipient: usize,
+        food: u32,
         bonus_points: u32,
     },
     ExchangeNurseryReed {
@@ -3558,6 +3570,34 @@ impl Game {
             }
             LifecycleEffect::ExchangeNurseryReed { source, payment } => {
                 step.event.result = Some(self.exchange_nursery_reed(source, payment)?);
+            }
+            LifecycleEffect::PayActorFoodForPoints {
+                source,
+                recipient,
+                food,
+                bonus_points,
+            } => {
+                if self.active_actor_food_for_points(&source)
+                    != Some((recipient, food, bonus_points))
+                {
+                    return Err(RuleError::InvalidDecision(
+                        "actor payment lost its active offer".into(),
+                    ));
+                }
+                let payer = source.source.user();
+                let payment = goods(&[(Good::Food, food)]);
+                let mut payer_stock = self.state.players[payer].inventory.clone();
+                let mut recipient_stock = self.state.players[recipient].inventory.clone();
+                farm_actions::pay_inventory(&mut payer_stock, &payment)?;
+                crate::shared_conversions::checked_receive(&mut recipient_stock, &payment)?;
+                self.state.players[payer].inventory = payer_stock;
+                self.state.players[recipient].inventory = recipient_stock;
+                step.event.result = Some(LifecycleResult::ActorFoodForPoints {
+                    source,
+                    recipient,
+                    food,
+                    bonus_points,
+                });
             }
             LifecycleEffect::AwardAbilityPoints {
                 source,
