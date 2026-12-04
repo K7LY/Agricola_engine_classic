@@ -1,14 +1,48 @@
-use crate::{Game, PLAYER_COUNT, RuleError, cards};
+use crate::z_animal_fences::FarmCardMovement;
+use crate::{Command, EffectOption, Game, PLAYER_COUNT, RuleError, cards};
 use cards::{CardId, Modifier};
 
 pub const LEGACY_RULES_REVISION: &str = "card-batch-272-v1";
-pub const CURRENT_RULES_REVISION: &str = "card-batch-272-v2";
+const STANDING_MAYPOLE_REVISION: &str = "card-batch-272-v2";
+pub const CURRENT_RULES_REVISION: &str = "card-batch-272-v3";
 
-pub(crate) fn is_legacy_revision(revision: Option<&str>) -> Result<bool, RuleError> {
-    match revision {
-        None | Some(LEGACY_RULES_REVISION) => Ok(true),
-        Some(CURRENT_RULES_REVISION) => Ok(false),
-        Some(unknown) => Err(RuleError::UnsupportedRulesRevision(unknown.into())),
+/// Identifies the compatibility checks needed before replaying a history.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum RulesRevision {
+    V1,
+    V2,
+    V3,
+}
+
+impl RulesRevision {
+    pub fn parse(revision: Option<&str>) -> Result<Self, RuleError> {
+        match revision {
+            None | Some(LEGACY_RULES_REVISION) => Ok(Self::V1),
+            Some(STANDING_MAYPOLE_REVISION) => Ok(Self::V2),
+            Some(CURRENT_RULES_REVISION) => Ok(Self::V3),
+            Some(unknown) => Err(RuleError::UnsupportedRulesRevision(unknown.into())),
+        }
+    }
+
+    /// Reject a historical decision whose original behavior cannot be replayed.
+    pub fn check_recovery_command(self, command: &Command) -> Result<(), RuleError> {
+        if let Command::ChooseEffectOption { option, .. } = command {
+            self.check_effect_option(option)?;
+        }
+        Ok(())
+    }
+
+    pub(crate) fn check_effect_option(self, option: &EffectOption) -> Result<(), RuleError> {
+        match (self, option) {
+            (
+                Self::V1 | Self::V2,
+                EffectOption::FarmCardMovement {
+                    movement:
+                        FarmCardMovement::PlaceMaypole { .. } | FarmCardMovement::TipMaypole {},
+                },
+            ) => Err(RuleError::IncompatibleLegacyMaypole),
+            _ => Ok(()),
+        }
     }
 }
 

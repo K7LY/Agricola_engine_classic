@@ -85,6 +85,7 @@ pub enum FarmCardMovement {
     PlaceMaypole {
         cell: CellId,
     },
+    /// Kept on the wire so old histories receive the rules-revision error.
     TipMaypole {},
     RearrangeFences {
         edges: Vec<EdgeId>,
@@ -415,11 +416,6 @@ impl Game {
                     .map(|cell| FarmCardMovement::PlaceMaypole { cell })
                     .collect()
             }
-            FarmCardAction::TipMaypole
-                if actor.farm.maypole().is_some_and(|(_, standing)| standing) =>
-            {
-                vec![FarmCardMovement::TipMaypole {}]
-            }
             FarmCardAction::RearrangeFences
                 if actor.inventory.get(&Good::Cattle).copied().unwrap_or(0) > 0 =>
             {
@@ -574,7 +570,7 @@ impl Game {
                 }
                 before.place_maypole(*cell).map_err(|_| invalid())?
             }
-            FarmCardMovement::TipMaypole {} => before.tip_maypole().map_err(|_| invalid())?,
+            FarmCardMovement::TipMaypole {} => return Err(invalid()),
             FarmCardMovement::RearrangeFences { edges, placements } => {
                 let actor = &self.state.players[player];
                 if actor.inventory.get(&Good::Cattle).copied().unwrap_or(0) == 0 {
@@ -635,7 +631,9 @@ impl Game {
             FarmCardMovement::PlaceHopsField { .. } => CardId::HopsField,
             FarmCardMovement::ConvertStableToFamilyRoom { .. } => CardId::EmergencyHousing,
             FarmCardMovement::RearrangeFences { .. } => CardId::DozingBull,
-            _ => CardId::Maypole,
+            FarmCardMovement::PlaceMaypole { .. } | FarmCardMovement::TipMaypole {} => {
+                CardId::Maypole
+            }
         };
         if source.source.user() != player
             || !self.state.card_table.rule_source_live(source.source)
@@ -1100,7 +1098,7 @@ mod tests {
     }
 
     #[test]
-    fn z_maypole_printed_play_chooses_cell_and_owner_tip_keeps_piece() {
+    fn z_maypole_play_occupies_the_chosen_cell_with_a_fallen_fence_piece() {
         let mut game = play_fixture(CardId::Maypole, Farm::new());
         until(&mut game, |g| {
             g.timing_observation()
@@ -1127,73 +1125,18 @@ mod tests {
         until(&mut game, |g| {
             g.state.pending.is_none() && g.state.lifecycle.is_empty()
         });
-        assert_eq!(game.state.players[0].farm.maypole(), Some((cell, true)));
+        assert!(!game.state.players[0].farm.unused_cells().contains(&cell));
         assert_eq!(game.state.players[0].farm.used_fence_pieces(), 1);
-        assert_eq!(game.calculate_outcome().scores[0].cards, 2);
+        assert_eq!(game.calculate_outcome().scores[0].cards, 0);
         assert!(game.state.trace.iter().all(|e| {
             e.operation
                 .as_ref()
                 .is_none_or(|op| op.target != "fence-build")
         }));
-        let activation = game
-            .state
-            .card_table
-            .activation(CardId::Maypole)
-            .unwrap()
-            .event_id;
-        let key = BoundaryKey::Ability {
-            instance_id: activation,
-            ability_index: 1,
-        };
-        game.state.current_player = Some(0);
-        let before = game.clone();
-        assert!(
-            game.apply(
-                "foreign-tip",
-                Command::ChooseEffectOption {
-                    player: 1,
-                    key,
-                    option: EffectOption::FarmCardMovement {
-                        movement: FarmCardMovement::TipMaypole {}
-                    }
-                }
-            )
-            .is_err()
-        );
-        assert_eq!(game, before);
-        apply(
-            &mut game,
-            Command::ChooseEffectOption {
-                player: 0,
-                key,
-                option: EffectOption::FarmCardMovement {
-                    movement: FarmCardMovement::TipMaypole {},
-                },
-            },
-        );
-        until(&mut game, |g| g.state.lifecycle.is_empty());
-        assert_eq!(game.state.players[0].farm.maypole(), Some((cell, false)));
-        assert_eq!(game.state.players[0].farm.used_fence_pieces(), 1);
-        assert_eq!(game.calculate_outcome().scores[0].cards, 0);
-        apply(&mut game, Command::Undo { player: 0 });
-        assert_eq!(game.state.players[0].farm.maypole(), Some((cell, true)));
     }
+
     #[test]
-    fn z_farm_movement_rejects_unrecognized_tip_fields() {
-        assert!(
-            serde_json::from_value::<FarmCardMovement>(
-                serde_json::json!({"kind":"tip_maypole", "cell":2})
-            )
-            .is_err()
-        );
-        assert_eq!(
-            serde_json::from_value::<FarmCardMovement>(serde_json::json!({"kind":"tip_maypole"}))
-                .unwrap(),
-            FarmCardMovement::TipMaypole {}
-        );
-    }
-    #[test]
-    fn z_maypole_round_and_piece_limits_survive_tipping() {
+    fn z_maypole_round_limit_and_reserved_fence_piece() {
         let mut game = Game::new(7, 0).unwrap();
         game.state.card_table = crate::card_table::CardTable::new([
             vec![CardId::Maypole],
@@ -1229,19 +1172,16 @@ mod tests {
                 })
                 .is_ok()
         );
-        let pole = Farm::new()
+        game.state.players[0].farm = Farm::new()
             .place_maypole(CellId::new(2, 0).unwrap())
             .unwrap();
-        for farm in [pole.clone(), pole.tip_maypole().unwrap()] {
-            assert!(
-                farm.plan(FarmPlan::Fence {
-                    edges: edges.clone()
-                })
+        assert!(
+            game.state.players[0]
+                .farm
+                .plan(FarmPlan::Fence { edges })
                 .is_err()
-            );
-            game.state.players[0].farm = farm;
-            assert_eq!(game.available_fence_pieces(0, None), 14);
-        }
+        );
+        assert_eq!(game.available_fence_pieces(0, None), 14);
     }
     #[test]
     fn z_dozing_bull_conserves_fences_and_all_live_animals_without_build_rewards() {

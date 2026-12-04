@@ -189,7 +189,7 @@ fn cz_purpose_markers_share_pieces_with_pastures_maypole_and_card_reservations()
         .place_fence_marker(0, CardId::FencePlacer, "day_laborer".into())
         .unwrap();
     game.state.players[0].inventory = goods(&[(Good::Wood, 20)]);
-    let farm = Farm::new()
+    game.state.players[0].farm = Farm::new()
         .plan(FarmPlan::Plow {
             source: PlowSource::Ordinary,
             cells: vec![cell(2)],
@@ -203,53 +203,50 @@ fn cz_purpose_markers_share_pieces_with_pastures_maypole_and_card_reservations()
         .0
         .place_maypole(cell(3))
         .unwrap();
-    for farm in [farm.clone(), farm.tip_maypole().unwrap()] {
-        game.state.players[0].farm = farm;
-        assert_eq!(game.state.players[0].farm.used_fence_pieces(), 5);
-        assert_eq!(game.available_fence_pieces(0, None), 1);
-        assert!(
-            game.preview_card_farm_movement(
-                0,
-                &FarmCardMovement::PlaceWagonFort {
-                    cells: vec![cell(4), cell(5)],
-                },
-            )
-            .is_err()
-        );
-        assert!(
-            game.preview_card_farm_movement(
-                0,
-                &FarmCardMovement::PlaceHopsField {
-                    cell: cell(2),
-                    fences: 2,
-                },
-            )
-            .is_err()
-        );
-        game.state.players[0].farm = game
-            .preview_card_farm_movement(
-                0,
-                &FarmCardMovement::PlaceHopsField {
-                    cell: cell(2),
-                    fences: 1,
-                },
-            )
-            .unwrap();
-        assert_eq!(game.available_fence_pieces(0, None), 0);
-        for action in [
-            FarmCardAction::PlaceWagonFort,
-            FarmCardAction::PlaceHopsField,
-            FarmCardAction::PlaceMaypole,
-        ] {
-            assert!(game.farm_card_movements(0, action).is_empty());
-        }
-        assert!(
-            game.state.players[0]
-                .farm
-                .return_wagon_fort(&[cell(2)])
-                .is_err()
-        );
+    assert_eq!(game.state.players[0].farm.used_fence_pieces(), 5);
+    assert_eq!(game.available_fence_pieces(0, None), 1);
+    assert!(
+        game.preview_card_farm_movement(
+            0,
+            &FarmCardMovement::PlaceWagonFort {
+                cells: vec![cell(4), cell(5)],
+            },
+        )
+        .is_err()
+    );
+    assert!(
+        game.preview_card_farm_movement(
+            0,
+            &FarmCardMovement::PlaceHopsField {
+                cell: cell(2),
+                fences: 2,
+            },
+        )
+        .is_err()
+    );
+    game.state.players[0].farm = game
+        .preview_card_farm_movement(
+            0,
+            &FarmCardMovement::PlaceHopsField {
+                cell: cell(2),
+                fences: 1,
+            },
+        )
+        .unwrap();
+    assert_eq!(game.available_fence_pieces(0, None), 0);
+    for action in [
+        FarmCardAction::PlaceWagonFort,
+        FarmCardAction::PlaceHopsField,
+        FarmCardAction::PlaceMaypole,
+    ] {
+        assert!(game.farm_card_movements(0, action).is_empty());
     }
+    assert!(
+        game.state.players[0]
+            .farm
+            .return_wagon_fort(&[cell(2)])
+            .is_err()
+    );
 }
 
 fn apply(game: &mut Game, command: Command) {
@@ -1437,7 +1434,7 @@ fn cz_wine_cellar_madonna_return_keeps_piece_like_maypole_but_ends_income() {
         .place_maypole(cell(2))
         .unwrap();
     let farm_before = game.state.players[0].farm.clone();
-    assert_eq!(game.calculate_outcome().scores[0].cards, 3);
+    assert_eq!(game.calculate_outcome().scores[0].cards, 1);
     apply(
         &mut game,
         Command::Place {

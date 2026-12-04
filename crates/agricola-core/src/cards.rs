@@ -2165,9 +2165,6 @@ pub enum EndScoreRule {
         points: u32,
     },
     FamilyMemberCount,
-    StandingMaypole {
-        points: u32,
-    },
     CropLoanPenalty,
     BonusPointIconPlaysAfterSource,
     AnimalLoanPenalty {
@@ -13143,21 +13140,11 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
             d.abilities.push(change);
         }
         CardId::Maypole => {
-            d.modifiers.push(Modifier::EndScore {
-                rule: EndScoreRule::StandingMaypole { points: 2 },
-            });
             let mut place = ability(Target::CardPlay, Selector::OwnerSourcePlay, vec![]);
             place.effect = AbilityEffect::FarmCardAction {
                 action: crate::z_animal_fences::FarmCardAction::PlaceMaypole,
             };
             d.abilities.push(place);
-            let mut tip = ability(Target::Game, Selector::Owner, vec![]);
-            tip.trigger.boundary = Boundary::During;
-            tip.execution = Execution::Optional;
-            tip.effect = AbilityEffect::FarmCardAction {
-                action: crate::z_animal_fences::FarmCardAction::TipMaypole,
-            };
-            d.abilities.push(tip);
         }
         CardId::DozingBull => {
             let mut move_fences = ability(Target::Game, Selector::Owner, vec![]);
@@ -17571,9 +17558,6 @@ fn end_score_points(
                 .count() as u32
         }
         EndScoreRule::HopsFencePieces => owner.farm.hops_fence_count(),
-        EndScoreRule::StandingMaypole { points } => {
-            u32::from(owner.farm.maypole().is_some_and(|(_, standing)| standing)) * points
-        }
         EndScoreRule::StoneRoomBonus {
             points_per_room,
             suppressed_by,
@@ -24284,8 +24268,7 @@ pub fn trigger_effect(
         AbilityEffect::FarmCardAction { action } => {
             if matches!(
                 action,
-                crate::z_animal_fences::FarmCardAction::TipMaypole
-                    | crate::z_animal_fences::FarmCardAction::ReturnWagonFort
+                crate::z_animal_fences::FarmCardAction::ReturnWagonFort
                     | crate::z_animal_fences::FarmCardAction::RearrangeFences
             ) && !ctx.card_facts.between_actions
             {

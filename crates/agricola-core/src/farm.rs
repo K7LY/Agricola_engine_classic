@@ -1358,16 +1358,8 @@ impl Farm {
             ));
         }
         let mut next = self.clone();
-        *next.cell_mut(cell) = Cell::Maypole { standing: true };
-        self.validate_poppy_transition(&mut next)?;
-        Ok(next)
-    }
-    pub fn tip_maypole(&self) -> Result<Self, FarmError> {
-        let Some((cell, true)) = self.maypole() else {
-            return Err(invalid("Maypole must be standing"));
-        };
-        let mut next = self.clone();
         *next.cell_mut(cell) = Cell::Maypole { standing: false };
+        self.validate_poppy_transition(&mut next)?;
         Ok(next)
     }
     /// Rearrangement conserves real fences and validates the final geometry atomically.

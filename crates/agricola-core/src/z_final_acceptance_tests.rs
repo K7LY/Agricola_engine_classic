@@ -373,7 +373,7 @@ fn z_joint_fallen_maypole_keeps_ranch_full_farm_and_earned_points() {
         .unwrap()
         .0;
     assert!(game.state.players[0].farm.unused_cells().is_empty());
-    assert_eq!(game.calculate_outcome().scores[0].cards, 2);
+    assert_eq!(game.calculate_outcome().scores[0].cards, 0);
     until(&mut game, |game| {
         game.state.current_player == Some(0)
             && game.state.pending.is_none()
@@ -418,13 +418,9 @@ fn z_joint_fallen_maypole_keeps_ranch_full_farm_and_earned_points() {
         ranch.operation.as_ref().unwrap().parent_event_id,
         Some(action.event_id)
     );
-    let standing = game.calculate_outcome();
-    assert_eq!(standing.scores[0].cards, 15);
-    assert_eq!(standing.scores[0].farm.unused_cells, 0);
-    game.state.players[0].farm = game.state.players[0].farm.tip_maypole().unwrap();
-    let fallen = game.calculate_outcome();
-    assert_eq!(fallen.scores[0].cards, 13);
-    assert_eq!(fallen.scores[0].farm.unused_cells, 0);
+    let outcome = game.calculate_outcome();
+    assert_eq!(outcome.scores[0].cards, 13);
+    assert_eq!(outcome.scores[0].farm.unused_cells, 0);
     assert_eq!(game.state.players[0].farm.used_fence_pieces(), 1);
     assert_eq!(
         crate::earned_points::earned_card_points(&game.state.trace, &game.state.lifecycle_trace, 0),

@@ -433,7 +433,10 @@ fn legacy_card_animal_compatibility_cli_rejects_overlap_without_writing() {
     game.settle();
     assert!(game.owned("101058") && !game.owned("101059"));
     let mut legacy: Value = serde_json::from_slice(&fs::read(&game.save).unwrap()).unwrap();
-    assert_eq!(legacy["engine_revision"], "card-batch-272-v2");
+    assert_eq!(
+        legacy["engine_revision"],
+        agricola_core::CURRENT_RULES_REVISION
+    );
     legacy["engine_revision"] = json!("card-batch-272-v1");
     let bytes = serde_json::to_vec(&legacy).unwrap();
     fs::write(&game.save, &bytes).unwrap();
@@ -458,7 +461,10 @@ fn legacy_card_animal_compatibility_cli_rejects_overlap_without_writing() {
     game.restart();
     assert!(game.owned("101058") && game.owned("101059"));
     let mut affected: Value = serde_json::from_slice(&fs::read(&game.save).unwrap()).unwrap();
-    assert_eq!(affected["engine_revision"], "card-batch-272-v2");
+    assert_eq!(
+        affected["engine_revision"],
+        agricola_core::CURRENT_RULES_REVISION
+    );
     affected["engine_revision"] = json!("card-batch-272-v1");
     let affected_path = game.save.with_file_name("affected-legacy.json");
     let affected_bytes = serde_json::to_vec(&affected).unwrap();
@@ -467,7 +473,10 @@ fn legacy_card_animal_compatibility_cli_rejects_overlap_without_writing() {
     assert!(failure["error"].as_str().unwrap().contains("RUL-037"));
     assert_eq!(fs::read(&affected_path).unwrap(), affected_bytes);
     let mut record = game.cli(&["record"]);
-    assert_eq!(record["rules_revision"], "card-batch-272-v2");
+    assert_eq!(
+        record["rules_revision"],
+        agricola_core::CURRENT_RULES_REVISION
+    );
     record.as_object_mut().unwrap().remove("rules_revision");
     let record_path = game.save.with_file_name("affected-record.json");
     let record_bytes = serde_json::to_vec(&record).unwrap();
@@ -2505,7 +2514,7 @@ fn z_village_beauty_normal_deal_builds_room_then_grows_without_placement_and_rep
 }
 
 #[test]
-fn z_maypole_normal_deal_places_and_tips_with_save_retry_undo_and_public_replay() {
+fn z_maypole_normal_deal_places_a_fallen_pole_with_save_retry_undo_and_public_replay() {
     use agricola_core::{Deck, cards::CardId};
     let decks = vec![Deck::E, Deck::Z];
     let seed = (0..300)
@@ -2525,21 +2534,33 @@ fn z_maypole_normal_deal_places_and_tips_with_save_retry_undo_and_public_replay(
     ];
     let mut game = Game::new_with_decks(seed, "e,z");
     game.drive_until(&plan, |view| second_turn(view, 1));
-    let wood = inventory(&game.observation, "wood");
-    game.place("starting_player");
-    game.choose_card("103320");
-    game.settle();
-    let place = game.observation["legal_actions"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|action| {
-            action["type"] == "choose_effect_option"
-                && action["option"]["movement"]["kind"] == "place_maypole"
-                && action["option"]["movement"]["cell"] == 2
-        })
-        .expect("Maypole offers an actual unused cell")
-        .clone();
+    let before = game.observation.clone();
+    let before_record = game.cli(&["record"]);
+    let play_maypole = |game: &mut Game| {
+        game.place("starting_player");
+        game.choose_card("103320");
+        game.settle();
+        game.observation["legal_actions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|action| {
+                action["type"] == "choose_effect_option"
+                    && action["option"]["movement"]["kind"] == "place_maypole"
+                    && action["option"]["movement"]["cell"] == 2
+            })
+            .expect("Maypole offers an actual unused cell")
+            .clone()
+    };
+    let place = play_maypole(&mut game);
+    let v2_bytes = |mut value: Value, revision_field: &str| {
+        assert_eq!(value[revision_field], agricola_core::CURRENT_RULES_REVISION);
+        value[revision_field] = json!("card-batch-272-v2");
+        serde_json::to_vec(&value).unwrap()
+    };
+    let pending = serde_json::from_slice(&fs::read(&game.save).unwrap()).unwrap();
+    fs::write(&game.save, v2_bytes(pending, "engine_revision")).unwrap();
+    game.restart();
     let key = serde_json::to_string(&place["key"]).unwrap();
     let option = serde_json::to_string(&place["option"]).unwrap();
     let choose = [
@@ -2555,77 +2576,61 @@ fn z_maypole_normal_deal_places_and_tips_with_save_retry_undo_and_public_replay(
     ];
     game.cli_apply_for(0, &choose);
     let once = fs::read(&game.save).unwrap();
+    game.restart();
     game.cli_apply_for(0, &choose);
     assert_eq!(fs::read(&game.save).unwrap(), once);
-    game.restart();
     game.drive_until(&plan, |view| {
-        view["round"] == 2
-            && view["current_player"] == 0
-            && view["pending"].is_null()
-            && view["lifecycle"].is_null()
+        view["players"][0]["farm"]["cells"][2]["kind"] == "maypole"
     });
+    let farm = &game.observation["players"][0]["farm"];
+    assert_eq!(farm["cells"][2], json!({"kind":"maypole","standing":false}));
+    assert_eq!(farm["fences"], json!([]));
+    let farm: agricola_core::farm::Farm = serde_json::from_value(farm.clone()).unwrap();
+    assert_eq!(farm.used_fence_pieces(), 1);
     assert!(game.owned("103320"));
-    assert_eq!(inventory(&game.observation, "wood"), wood - 1);
     assert_eq!(
-        game.observation["players"][0]["farm"]["cells"][2],
-        json!({"kind":"maypole","standing":true})
+        inventory(&game.observation, "wood"),
+        inventory(&before, "wood") - 1
     );
-    assert_eq!(game.observation["players"][0]["farm"]["fences"], json!([]));
-    let before = game.observation.clone();
-    let before_record = game.cli(&["record"]);
-    let tip = game.observation["legal_actions"]
+    game.settle();
+    let record = game.cli(&["record"]);
+    let movements: Vec<_> = record["commands"]
         .as_array()
         .unwrap()
         .iter()
-        .find(|action| {
-            action["type"] == "choose_effect_option"
-                && action["option"]["movement"]["kind"] == "tip_maypole"
-        })
-        .expect("standing Maypole offers its owner the typed tip choice")
-        .clone();
-    let key = serde_json::to_string(&tip["key"]).unwrap();
-    let option = serde_json::to_string(&tip["option"]).unwrap();
-    let choose = [
-        "choose-effect-option",
-        "--player",
-        "0",
-        "--key",
-        &key,
-        "--option",
-        &option,
-        "--id",
-        "maypole-cli-tip",
-    ];
-    game.cli_apply_for(0, &choose);
-    let once = fs::read(&game.save).unwrap();
-    game.cli_apply_for(0, &choose);
-    assert_eq!(fs::read(&game.save).unwrap(), once);
-    game.restart();
-    game.settle();
-    assert_eq!(
-        game.observation["players"][0]["farm"]["cells"][2],
-        json!({"kind":"maypole","standing":false})
-    );
-    assert_eq!(game.observation["players"][0]["farm"]["fences"], json!([]));
-    assert_eq!(
-        game.observation["players"][0]["workers"],
-        before["players"][0]["workers"]
-    );
-    assert_eq!(game.observation["spaces"], before["spaces"]);
-    let record = game.cli(&["record"]);
-    for kind in ["place_maypole", "tip_maypole"] {
-        assert_eq!(
-            record["commands"]
-                .as_array()
+        .filter(|entry| entry["command"]["effect"]["source_card"] == "103320")
+        .filter_map(|entry| entry["command"]["option"]["movement"]["kind"].as_str())
+        .collect();
+    assert_eq!(movements, ["place_maypole"]);
+    let historical_path = game.save.with_file_name("v2-maypole.json");
+    let historical = historical_path.to_str().unwrap();
+    let saved = serde_json::from_slice(&fs::read(&game.save).unwrap()).unwrap();
+    for (bytes, args) in [
+        (
+            v2_bytes(saved, "engine_revision"),
+            ["--save", historical, "show"],
+        ),
+        (
+            v2_bytes(record, "rules_revision"),
+            ["replay", "--record", historical],
+        ),
+    ] {
+        fs::write(&historical_path, &bytes).unwrap();
+        let output = std::process::Command::new(env!("CARGO_BIN_EXE_agricola"))
+            .args(args)
+            .output()
+            .unwrap();
+        let response: Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert!(!output.status.success(), "{response}");
+        assert_eq!(response["ok"], false);
+        assert!(
+            response["error"]
+                .as_str()
                 .unwrap()
-                .iter()
-                .filter(|entry| {
-                    entry["command"]["type"] == "choose_effect_option"
-                        && entry["command"]["option"]["movement"]["kind"] == kind
-                })
-                .count(),
-            1
+                .contains("contains a Maypole decision under the previous rules"),
+            "{response}"
         );
+        assert_eq!(fs::read(&historical_path).unwrap(), bytes);
     }
     assert!(
         game.observation["trace"]
@@ -2643,6 +2648,21 @@ fn z_maypole_normal_deal_places_and_tips_with_save_retry_undo_and_public_replay(
     assert_eq!(game.observation["cards"], before["cards"]);
     assert_eq!(game.observation["trace"], before["trace"]);
     assert_eq!(game.cli(&["record"]), before_record);
+    let place = play_maypole(&mut game);
+    game.apply(place);
+    game.drive_until(&plan, |view| {
+        view["round"] == 2
+            && view["current_player"] == 0
+            && view["pending"].is_null()
+            && view["lifecycle"].is_null()
+    });
+    assert!(
+        game.observation["legal_actions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|action| action["option"]["movement"]["kind"] != "tip_maypole")
+    );
     game.restart();
     assert_eq!(
         canonical_replay_observation(game.cli(&["replay"])["observation"].clone()),

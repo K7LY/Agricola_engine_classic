@@ -4,7 +4,7 @@ mod auction_recovery_tests;
 use agricola_core::cards::{CardId, Deck};
 use agricola_core::{
     Command, CommandSource, Game, GameRecord, Good, Observation, PLAYER_COUNT, Phase, RuleError,
-    Transition,
+    RulesRevision, Transition,
 };
 use clap::{ArgGroup, Parser, Subcommand};
 use serde::{Deserialize, Serialize};
@@ -695,9 +695,14 @@ struct Save {
 
 impl Save {
     fn reconstruct(&self) -> Result<Game> {
-        let legacy = self.engine_revision == agricola_core::LEGACY_RULES_REVISION;
-        if self.format != SAVE_FORMAT || (!legacy && self.engine_revision != ENGINE_REVISION) {
+        if self.format != SAVE_FORMAT {
             return Err("unsupported save format or engine revision".into());
+        }
+        let revision = RulesRevision::parse(Some(&self.engine_revision))?;
+        if revision != RulesRevision::V3 {
+            for record in &self.recovery_commands {
+                revision.check_recovery_command(&record.command)?;
+            }
         }
         let mut game = Game::with_decks(self.seed, self.starting_player, self.decks.clone())?;
         for record in &self.recovery_commands {
@@ -705,7 +710,7 @@ impl Save {
                 CommandSource::Human => game.apply(&record.id, record.command.clone())?,
                 CommandSource::Bot => game.apply_bot(&record.id, record.command.clone())?,
             };
-            if legacy {
+            if revision == RulesRevision::V1 {
                 game.ensure_legacy_card_animal_compatibility()?;
             }
         }
@@ -2922,12 +2927,18 @@ mod tests {
         let current = empty_save();
         assert_eq!(current.format, "agricola-cli-v239");
         current.reconstruct().unwrap();
-        let mut legacy = empty_save();
-        legacy.engine_revision = agricola_core::LEGACY_RULES_REVISION.into();
-        legacy.reconstruct().unwrap();
+        for revision in [agricola_core::LEGACY_RULES_REVISION, "card-batch-272-v2"] {
+            let mut legacy = empty_save();
+            legacy.engine_revision = revision.into();
+            legacy.reconstruct().unwrap();
+        }
         let mut unknown = empty_save();
         unknown.engine_revision = "future-rules".into();
-        assert!(unknown.reconstruct().is_err());
+        let error = unknown.reconstruct().unwrap_err();
+        assert_eq!(
+            error.downcast_ref::<RuleError>(),
+            Some(&RuleError::UnsupportedRulesRevision("future-rules".into()))
+        );
         for version in [0_u32, 237, 238, 240, u32::MAX] {
             let mut old = empty_save();
             old.format = format!("agricola-cli-v{version}");

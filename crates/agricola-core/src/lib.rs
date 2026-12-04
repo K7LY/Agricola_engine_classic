@@ -269,7 +269,7 @@ pub use rounds::{
     LifecycleObservation, LifecycleResult, LifecycleSubject, PlayerScore, ReedHutAdmissionFact,
 };
 use rounds::{LifecycleStep, RoundContext};
-pub use rules_revision::{CURRENT_RULES_REVISION, LEGACY_RULES_REVISION};
+pub use rules_revision::{CURRENT_RULES_REVISION, LEGACY_RULES_REVISION, RulesRevision};
 
 pub const PLAYER_COUNT: usize = 5;
 pub const WORKERS_PER_PLAYER: usize = 2;
@@ -1385,6 +1385,7 @@ pub enum RuleError {
         player: usize,
         container: CardId,
     },
+    IncompatibleLegacyMaypole,
 }
 impl fmt::Display for RuleError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -1431,6 +1432,10 @@ impl fmt::Display for RuleError {
             Self::IncompatibleLegacyCardAnimals { player, container } => write!(
                 f,
                 "legacy save or record cannot be loaded: player {player} owned Drinking Trough and card animal container {container} together; RUL-037 removed Trough capacity on cards"
+            ),
+            Self::IncompatibleLegacyMaypole => write!(
+                f,
+                "legacy save or record contains a Maypole decision under the previous rules. Open it with its original engine version"
             ),
         }
     }
@@ -2511,8 +2516,8 @@ impl Game {
         if command_id.trim().is_empty() {
             return Err(RuleError::CommandIdEmpty);
         }
-        let legacy = rules_revision::is_legacy_revision(self.rules_revision.as_deref())?;
-        if legacy {
+        let revision = RulesRevision::parse(self.rules_revision.as_deref())?;
+        if revision != RulesRevision::V3 {
             self.validate()?;
         }
         if let Some(old) = self.ledger.iter().find(|entry| entry.id == command_id) {
@@ -2532,7 +2537,7 @@ impl Game {
         let transition = draft.execute(command_id, &command, source)?;
         // Only a newly accepted mutation promotes admitted legacy data. Failed
         // commands and ID retries preserve the old header and command history.
-        if legacy {
+        if revision != RulesRevision::V3 {
             draft.rules_revision = Some(CURRENT_RULES_REVISION.into());
         }
         let decision = self.record_decision(&command)?;
@@ -4675,7 +4680,12 @@ impl Game {
     /// routine. It also detects modified pending amounts, hidden deck, trace,
     /// checkpoint, replay results, and command-ID reuse.
     pub fn validate(&self) -> Result<(), RuleError> {
-        let legacy = rules_revision::is_legacy_revision(self.rules_revision.as_deref())?;
+        let revision = RulesRevision::parse(self.rules_revision.as_deref())?;
+        if revision != RulesRevision::V3 {
+            for entry in &self.ledger {
+                revision.check_recovery_command(&entry.command)?;
+            }
+        }
         for (player, actor) in self.state.players.iter().enumerate() {
             if actor
                 .fruitcake_harvest
@@ -4751,7 +4761,7 @@ impl Game {
             Self::with_decks(self.seed, self.initial_starting_player, self.decks.clone())
                 .map_err(|e| RuleError::InvalidSnapshot(e.to_string()))?;
         reconstructed.rules_revision = self.rules_revision.clone();
-        if legacy {
+        if revision == RulesRevision::V1 {
             reconstructed.ensure_legacy_card_animal_compatibility()?;
         }
         let mut ids = BTreeSet::new();
@@ -4786,7 +4796,7 @@ impl Game {
             let transition = reconstructed
                 .execute(&entry.id, &entry.command, entry.source)
                 .map_err(|e| RuleError::InvalidSnapshot(format!("command {}: {e}", entry.id)))?;
-            if legacy {
+            if revision == RulesRevision::V1 {
                 reconstructed.ensure_legacy_card_animal_compatibility()?;
             }
             if transition != entry.transition {

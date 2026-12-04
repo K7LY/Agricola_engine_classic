@@ -54832,65 +54832,64 @@ mod record_regression_tests {
         );
     }
 
+    fn dozing_bull_farm_fixture(cards: &[CardId]) -> Game {
+        use crate::farm::{Animal, AnimalPen, AnimalPlacement};
+
+        let mut game = fixture(0, [cards.to_vec(), vec![], vec![], vec![], vec![]]);
+        for &card in cards {
+            activate(&mut game, 0, card);
+        }
+        let actor = &mut game.state.players[0];
+        let cell = CellId::new(2, 0).unwrap();
+        actor.farm = actor
+            .farm
+            .plan(FarmPlan::Fence {
+                edges: cell.edges().to_vec(),
+            })
+            .unwrap()
+            .0;
+        actor.inventory.insert(Good::Cattle, 1);
+        actor.housing = vec![AnimalPlacement {
+            pen: AnimalPen::Pasture { anchor: cell },
+            animal: Animal::Cattle,
+            count: 1,
+        }];
+        game
+    }
+
+    fn legal_fence_rearrangement(game: &Game) -> Command {
+        game.legal_actions_for(0)
+            .unwrap()
+            .into_iter()
+            .find(|command| {
+                matches!(
+                    command,
+                    Command::ChooseEffectOption {
+                        option: EffectOption::FarmCardMovement {
+                            movement: FarmCardMovement::RearrangeFences { .. },
+                        },
+                        ..
+                    }
+                )
+            })
+            .expect("Dozing Bull must expose a legal fence rearrangement")
+    }
+
     #[test]
     fn z_farm_movement_standalone_legal_actions_execute_their_printed_choice() {
-        for card in [CardId::Maypole, CardId::DozingBull] {
-            let mut game = fixture(0, [vec![card], vec![], vec![], vec![], vec![]]);
-            activate(&mut game, 0, card);
-            let cell = CellId::new(2, 0).unwrap();
-            game.state.players[0].farm = if card == CardId::Maypole {
-                game.state.players[0].farm.place_maypole(cell).unwrap()
-            } else {
-                game.state.players[0].inventory.insert(Good::Cattle, 1);
-                game.state.players[0]
-                    .farm
-                    .plan(FarmPlan::Fence {
-                        edges: cell.edges().to_vec(),
-                    })
-                    .unwrap()
-                    .0
-            };
-            let before = game.state.players[0].farm.clone();
-            let command = game
-                .legal_actions_for(0)
-                .unwrap()
-                .into_iter()
-                .find(|command| {
-                    matches!(
-                        command,
-                        Command::ChooseEffectOption {
-                            option: EffectOption::FarmCardMovement { .. },
-                            ..
-                        }
-                    )
-                })
-                .expect("ongoing farm action must expose an executable movement");
-            let decision = game.record_decision(&command).unwrap().unwrap();
-            assert_eq!(decision.resolve(&game).unwrap(), command);
-            apply(&mut game, command);
-            until(&mut game, |g| g.state.lifecycle.is_empty());
-            assert_ne!(game.state.players[0].farm, before);
-        }
+        let mut game = dozing_bull_farm_fixture(&[CardId::DozingBull]);
+        let before = game.state.players[0].farm.clone();
+        let command = legal_fence_rearrangement(&game);
+        let decision = game.record_decision(&command).unwrap().unwrap();
+        assert_eq!(decision.resolve(&game).unwrap(), command);
+        apply(&mut game, command);
+        until(&mut game, |g| g.state.lifecycle.is_empty());
+        assert_ne!(game.state.players[0].farm, before);
     }
 
     #[test]
     fn z_farm_movement_reusing_a_grocer_window_gets_an_independent_undo() {
-        let mut game = fixture(
-            0,
-            [
-                vec![CardId::Grocer, CardId::Maypole],
-                vec![],
-                vec![],
-                vec![],
-                vec![],
-            ],
-        );
-        activate(&mut game, 0, CardId::Grocer);
-        activate(&mut game, 0, CardId::Maypole);
-        game.state.players[0].farm = game.state.players[0]
-            .farm
-            .place_maypole(crate::farm::CellId::new(2, 0).unwrap())
-            .unwrap();
+        let mut game = dozing_bull_farm_fixture(&[CardId::Grocer, CardId::DozingBull]);
         let grocer = game
             .state
             .card_table
@@ -54911,29 +54910,10 @@ mod record_regression_tests {
                 && g.timing_observation().is_some()
         });
         let before = game.state.clone();
-        let key = game
-            .timing_observation()
-            .unwrap()
-            .choices
-            .into_iter()
-            .find(|choice| choice.source_card == CardId::Maypole)
-            .unwrap()
-            .key;
-        apply(
-            &mut game,
-            Command::ChooseEffectOption {
-                player: 0,
-                key,
-                option: EffectOption::FarmCardMovement {
-                    movement: FarmCardMovement::TipMaypole {},
-                },
-            },
-        );
+        let command = legal_fence_rearrangement(&game);
+        apply(&mut game, command);
         until(&mut game, |g| {
-            g.state.players[0]
-                .farm
-                .maypole()
-                .is_some_and(|(_, standing)| !standing)
+            g.state.players[0].farm != before.players[0].farm
                 && g.state.pending.is_none()
                 && g.state.lifecycle.is_empty()
         });
