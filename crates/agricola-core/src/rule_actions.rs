@@ -41739,8 +41739,18 @@ mod tests {
         use crate::vegetable_loans::{VegetableLoanAction, VegetableLoanChange};
 
         let card = CardId::VegetableSeller;
-        let mut game = fixture(0, [vec![card], vec![], vec![], vec![], vec![]]);
+        let mut game = fixture(
+            0,
+            [
+                vec![card, CardId::Mendicant],
+                vec![],
+                vec![],
+                vec![],
+                vec![],
+            ],
+        );
         activate(&mut game, 0, card);
+        activate(&mut game, 0, CardId::Mendicant);
         game.state.players[0].inventory.clear();
         let borrow = Command::VegetableSellerLoan {
             player: 0,
@@ -41756,18 +41766,19 @@ mod tests {
 
         game.state.players[0].inventory.insert(Good::Vegetable, 1);
         game.state.round = 14;
-        game.state.phase = Phase::RoundEnd;
+        game.state.phase = Phase::WorkPhaseComplete;
         game.state.current_player = None;
-        let scoring = game.operation("final-scoring", None).unwrap();
-        let mut scoring_steps = VecDeque::new();
-        Game::queue_boundary(
-            &mut scoring_steps,
-            Phase::RoundEnd,
-            14,
-            &scoring,
-            Boundary::Before,
-        );
-        game.state.lifecycle = scoring_steps;
+        for _ in 0..400 {
+            if game.state.lifecycle.front().is_some_and(|step| {
+                step.event.operation.target == "final-scoring"
+                    && step.event.boundary == Some(Boundary::Before)
+            }) {
+                break;
+            }
+            let command = game.recommend().expect("round 14 reaches final scoring");
+            apply(&mut game, command);
+        }
+        let food_before_repayment = game.state.players[0].inventory.get(&Good::Food).copied();
         let repay = Command::VegetableSellerLoan {
             player: 0,
             action: VegetableLoanAction::Repay {
@@ -41776,8 +41787,16 @@ mod tests {
         };
         assert!(game.legal_actions().contains(&repay));
         apply(&mut game, repay);
-        finish_retention_take(&mut game);
-        assert_eq!(game.state.players[0].inventory, goods(&[(Good::Food, 4)]));
+        until(&mut game, |g| g.timing_observation().is_some());
+        assert_eq!(
+            game.state.players[0].inventory.get(&Good::Food).copied(),
+            food_before_repayment
+        );
+        assert!(
+            !game.state.players[0]
+                .inventory
+                .contains_key(&Good::Vegetable)
+        );
         assert_eq!(game.state.players[0].begging, 1);
         assert!(game.state.lifecycle_trace.iter().any(|event| {
             matches!(event.result, Some(LifecycleResult::VegetableLoan {
@@ -41786,6 +41805,24 @@ mod tests {
             }) if amount.get() == 1)
         }));
         assert!(!game.legal_actions().contains(&borrow));
+
+        let mendicant = game
+            .legal_actions_for(0)
+            .unwrap()
+            .into_iter()
+            .find(|command| {
+                matches!(
+                    command,
+                    Command::ChooseEffectOption {
+                        option: EffectOption::DiscardBegging { amount: 1 },
+                        ..
+                    }
+                )
+            })
+            .expect("Mendicant can discard the overdue loan's begging card");
+        apply(&mut game, mendicant);
+        finish_retention_take(&mut game);
+        assert_eq!(game.state.players[0].begging, 0);
 
         let mut no_potato = fixture(
             0,
