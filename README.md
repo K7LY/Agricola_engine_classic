@@ -22,6 +22,7 @@ cargo test --workspace --locked
 
 - [CLI の使い方](docs/19-cli-usage.md)
 - [エンジンの設計と状態の境界](docs/18-rust-cli-engine.md)
+- [カードの組み合わせに関する裁定](docs/card-interaction-rulings.md)
 
 ## ライセンス
 
