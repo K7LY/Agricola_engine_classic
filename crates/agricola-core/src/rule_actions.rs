@@ -37231,7 +37231,7 @@ mod tests {
         };
         next_round(&mut game, 5);
         assert!(game.state.spaces.iter().any(|s| s.id == original[5]));
-        assert!(!game.normal_growth_space_in_play());
+        assert!(!game.round_card_is_revealed(space));
         let visit = |player| Command::Place {
             player,
             worker: 0,
@@ -37254,7 +37254,7 @@ mod tests {
         assert_eq!(game.state.players[0].family_count(), 3);
         next_round(&mut game, 6);
         game.state.current_player = Some(1);
-        assert!(game.normal_growth_space_in_play());
+        assert!(game.round_card_is_revealed(space));
         assert!(game.legal_actions().contains(&visit(1)));
         assert_eq!(
             game.state.spaces.iter().filter(|s| s.id == space).count(),

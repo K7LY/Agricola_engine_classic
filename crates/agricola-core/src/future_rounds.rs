@@ -98,12 +98,11 @@ impl Game {
         }
     }
 
-    pub(crate) fn normal_growth_space_in_play(&self) -> bool {
-        self.state
-            .spaces
-            .iter()
-            .any(|space| space.id == NORMAL_GROWTH_SPACE)
-            && (!self.towhead_reserved() || self.wooden_shoes_access(NORMAL_GROWTH_SPACE).is_some())
+    pub(crate) fn round_card_is_revealed(&self, space: &str) -> bool {
+        self.state.spaces.iter().any(|action| action.id == space)
+            && (space != NORMAL_GROWTH_SPACE
+                || !self.towhead_reserved()
+                || self.wooden_shoes_access(space).is_some())
     }
 
     pub(crate) fn scheduled_space_round(&self, space: &str) -> Option<u8> {
@@ -115,7 +114,7 @@ impl Game {
 
     pub(crate) fn next_unexposed_round_space(&self) -> Option<&str> {
         let id = self.round_order.get(usize::from(self.state.round))?;
-        (!self.state.spaces.iter().any(|s| s.id == *id)).then_some(id.as_str())
+        (!self.round_card_is_revealed(id)).then_some(id.as_str())
     }
 
     pub(crate) fn reveal_next_round_for_owner(
@@ -134,9 +133,12 @@ impl Game {
             .ok_or_else(|| RuleError::InvalidDecision("next round card is already exposed".into()))?
             .to_owned();
         self.undo = None;
-        let mut action = round_space(&space);
-        action.accumulation.clear();
-        self.state.spaces.push(action);
+        // Towhead may already have placed the face-down growth space on the board.
+        if !self.state.spaces.iter().any(|action| action.id == space) {
+            let mut action = round_space(&space);
+            action.accumulation.clear();
+            self.state.spaces.push(action);
+        }
         Ok(RoundCardSchedule {
             round: self.state.round + 1,
             space,

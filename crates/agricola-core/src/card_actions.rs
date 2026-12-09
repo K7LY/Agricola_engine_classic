@@ -633,7 +633,8 @@ impl Game {
         pending: Option<&Pending>,
     ) {
         if card == CardId::LoveGarden {
-            farm.normal_growth_space_in_play = self.normal_growth_space_in_play();
+            farm.normal_growth_space_in_play =
+                self.round_card_is_revealed(crate::future_rounds::NORMAL_GROWTH_SPACE);
         }
         if card == CardId::LionsMound {
             farm.remaining_harvests_at_most_players =
@@ -7896,6 +7897,92 @@ mod tests {
                 .count(),
             1
         );
+    }
+
+    #[test]
+    fn wooden_shoes_reveal_towheads_reserved_growth_and_both_owners_can_use_it() {
+        let shoes = CardId::WoodenShoes;
+        let towhead = CardId::Towhead;
+        let growth = crate::future_rounds::NORMAL_GROWTH_SPACE;
+        let mut game = fixture();
+        game.state.card_table =
+            CardTable::new([vec![shoes], vec![towhead], vec![], vec![], vec![]]).unwrap();
+        game.state.players[1].inventory.insert(Good::Food, 1);
+        direct_play(&mut game, 1, towhead, CostChoice::Resources);
+        game.schedule_towhead_growth();
+        game.state.round = 5;
+        game.offer_towhead_growth();
+        for player in game.state.players.iter_mut().take(3) {
+            player.farm = player
+                .farm
+                .plan(FarmPlan::Build {
+                    rooms: vec![CellId::new(2, 0).unwrap()],
+                    stables: vec![],
+                })
+                .unwrap()
+                .0;
+        }
+
+        assert!(!game.round_card_is_revealed(growth));
+        let play = Command::ChooseCard {
+            player: 0,
+            card: shoes,
+            cost: CostChoice::Resources,
+        };
+        apply(
+            &mut game,
+            Command::Place {
+                player: 0,
+                worker: 0,
+                space: "major_or_minor".into(),
+            },
+        );
+        run_until(&mut game, |g| g.legal_actions().contains(&play));
+        apply(&mut game, play);
+        run_until(&mut game, |g| {
+            g.timing_observation()
+                .is_some_and(|obs| obs.choices.iter().any(|c| c.source_card == shoes))
+        });
+        let key = game
+            .timing_observation()
+            .unwrap()
+            .choices
+            .iter()
+            .find(|choice| choice.source_card == shoes)
+            .unwrap()
+            .key;
+        apply(&mut game, Command::ChooseEffect { player: 0, key });
+        run_until(&mut game, |g| {
+            g.state.pending.is_none() && g.state.lifecycle.is_empty()
+        });
+
+        let saved = serde_json::to_vec(&game).unwrap();
+        assert!(game.round_card_is_revealed(growth));
+        assert_eq!(game.next_unexposed_round_space(), None);
+        assert_eq!(
+            game.state.spaces.iter().filter(|s| s.id == growth).count(),
+            1
+        );
+        for (player, worker, source) in [(0, 1, Some(shoes)), (1, 0, Some(towhead)), (2, 0, None)] {
+            let mut resumed: Game = serde_json::from_slice(&saved).unwrap();
+            resumed.state.current_player = Some(player);
+            let visit = Command::Place {
+                player,
+                worker,
+                space: growth.into(),
+            };
+            assert_eq!(resumed.legal_actions().contains(&visit), source.is_some());
+            if let Some(source) = source {
+                apply(&mut resumed, visit);
+                let permission = resumed
+                    .state
+                    .pending
+                    .as_ref()
+                    .unwrap()
+                    .early_round_permission;
+                assert_eq!(permission.map(|source| source.card()), Some(source));
+            }
+        }
     }
 
     #[test]
