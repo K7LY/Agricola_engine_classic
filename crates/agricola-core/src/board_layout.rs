@@ -381,15 +381,16 @@ impl Game {
             .collect()
     }
 
-    pub(crate) fn musketeer_occupied_spaces(&self, owner: usize) -> Option<u8> {
+    pub(crate) fn musketeer_occupied_spaces(&self, player: usize) -> Option<u8> {
         let source = self
             .state
             .card_table
-            .physical_rule_source(owner, CardId::Musketeer)?;
+            .rule_source(player, CardId::Musketeer)?
+            .physical();
         let intersection = self.state.lifecycle_trace.iter().rev().find_map(|event| {
             if event.boundary.is_some()
                 || event.operation.event_id != source.activation_event_id
-                || event.actor != Some(owner)
+                || event.actor != Some(source.owner)
             {
                 return None;
             }
@@ -404,17 +405,17 @@ impl Game {
         let default = GREEN_ACTIONS.map(str::to_owned);
         let green = self.green_action_layout().unwrap_or(&default);
         let spaces = intersection_spaces(intersection, &self.round_order, green)?;
-        let workers = &self.state.players[owner].workers;
-        Some(
-            spaces
-                .iter()
-                .filter(|&&space| {
-                    workers
-                        .iter()
-                        .any(|location| location.as_deref() == Some(space))
-                })
-                .count() as u8,
-        )
+        let workers = &self.state.players[player].workers;
+        let count = spaces
+            .iter()
+            .filter(|&&space| {
+                workers
+                    .iter()
+                    .any(|location| location.as_deref() == Some(space))
+            })
+            .count() as u8;
+        // Older saves omit this fact for borrowers. It only affects a reward at two or more.
+        (player == source.owner || count >= 2).then_some(count)
     }
 
     pub(crate) fn green_action_layout(&self) -> Option<&[String; 6]> {

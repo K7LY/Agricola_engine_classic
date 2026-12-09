@@ -10818,8 +10818,14 @@ mod tests {
     fn fr_musketeer_counts_distinct_family_occupied_spaces_at_the_marked_intersection() {
         let card = CardId::Musketeer;
         let mut game = fixture();
-        game.state.card_table =
-            CardTable::new([vec![card], vec![], vec![], vec![], vec![]]).unwrap();
+        game.state.card_table = CardTable::new([
+            vec![card],
+            vec![CardId::JackOfAllTrades],
+            vec![],
+            vec![],
+            vec![],
+        ])
+        .unwrap();
         apply(
             &mut game,
             Command::Place {
@@ -10858,8 +10864,6 @@ mod tests {
         run_until(&mut game, |g| {
             g.state.pending.is_none() && g.state.lifecycle.is_empty()
         });
-        game.state.phase = Phase::WorkPhaseComplete;
-        game.state.current_player = None;
         for (additional_spaces, expected) in [
             (vec!["grain_seeds"], None),
             (vec!["reed_bank", "reed_bank"], Some(Good::Sheep)),
@@ -10870,6 +10874,8 @@ mod tests {
             ),
         ] {
             let mut branch = game.clone();
+            branch.state.phase = Phase::WorkPhaseComplete;
+            branch.state.current_player = None;
             branch.state.players[0].workers.truncate(1);
             branch.state.players[0].workers.extend(
                 additional_spaces
@@ -10910,6 +10916,89 @@ mod tests {
                     .collect::<Vec<_>>()
             );
         }
+
+        for (player, worker, space) in [
+            (1, 0, "reed_bank"),
+            (2, 0, "forest"),
+            (3, 0, "fishing"),
+            (4, 0, "clay_pit"),
+            (0, 1, "grain_seeds"),
+            (1, 1, "plow_field"),
+            (2, 1, "p5_wood_4"),
+            (3, 1, "p5_clay_3"),
+            (4, 1, "day_laborer"),
+        ] {
+            apply(
+                &mut game,
+                Command::Place {
+                    player,
+                    worker,
+                    space: space.into(),
+                },
+            );
+            run_until(&mut game, |g| {
+                g.state.pending.is_none() && g.state.lifecycle.is_empty()
+            });
+        }
+        assert_eq!(game.state.phase, Phase::WorkPhaseComplete);
+        let jack = CardId::JackOfAllTrades;
+        let plan = game
+            .state
+            .card_table
+            .prepare_play(
+                1,
+                jack,
+                &game.state.players[1].inventory,
+                CostChoice::Resources,
+                Some(0),
+                1,
+            )
+            .unwrap();
+        let event = game.allocate_id().unwrap();
+        game.state.card_table.commit_play(plan, event).unwrap();
+        game.state.players[1].inventory = goods(&[(Good::Food, 1)]);
+        let borrow = game
+            .legal_actions_for(1)
+            .unwrap()
+            .into_iter()
+            .find(|command| {
+                matches!(
+                    command,
+                    Command::ChooseEffectOption {
+                        option: EffectOption::BorrowOccupation {
+                            owner: 0,
+                            card: CardId::Musketeer
+                        },
+                        ..
+                    }
+                )
+            })
+            .expect("Musketeer is available to borrow at the end of work");
+        apply(&mut game, borrow);
+        run_until(&mut game, |g| {
+            g.timing_observation().is_some_and(|timing| {
+                timing.player == 1
+                    && timing
+                        .choices
+                        .iter()
+                        .any(|choice| choice.source_card == card)
+            })
+        });
+        run_until(&mut game, |g| g.state.round == 2);
+        let rewards: Vec<_> = game
+            .state
+            .lifecycle_trace
+            .iter()
+            .filter_map(|event| match &event.result {
+                Some(LifecycleResult::AbilityReceipt { source, goods, .. })
+                    if event.boundary.is_none() && source.card() == card =>
+                {
+                    Some((source.source.user(), goods.clone()))
+                }
+                _ => None,
+            })
+            .collect();
+        assert_eq!(rewards, [(1, goods(&[(Good::Sheep, 1)]))]);
     }
 
     #[test]
