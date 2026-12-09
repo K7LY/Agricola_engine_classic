@@ -14000,23 +14000,11 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
             Selector::OwnerTakeOrRetainedFromAction { good: Wood },
             vec![gain(Food, 1)],
         )),
-        CardId::Woodcutter => {
-            let output = Wood;
-            let mut a = ability(
-                Target::GoodsTake,
-                Selector::OwnerTakeFromAction { good: Wood },
-                vec![gain(output, 1)],
-            );
-            a.condition = Condition::ActualTakenAtLeast {
-                good: Wood,
-                amount: 1,
-            };
-            d.abilities.push(a);
-            if id == CardId::Woodcutter {
-                d.unresolved_clauses
-                    .push("Leaving all wood is rejected when the action requires taking wood.");
-            }
-        }
+        CardId::Woodcutter => d.abilities.push(ability(
+            Target::GoodsTake,
+            Selector::OwnerTakeOrRetainedFromAction { good: Wood },
+            vec![gain(Wood, 1)],
+        )),
         CardId::LandingNet => {
             let mut a = ability(
                 Target::GoodsTake,
@@ -15899,7 +15887,6 @@ pub enum CardError {
     QuantityOverflow,
     InvalidEffectOptions,
     InvalidRound,
-    UnresolvedZeroWoodTake,
     InvalidScoreContext,
 }
 impl fmt::Display for CardError {
@@ -22262,11 +22249,7 @@ pub fn trigger_effect(
         Condition::ActualTakenAtLeast { good, amount }
             if ctx.taken.get(good).copied().unwrap_or(0) < *amount =>
         {
-            return if id == CardId::Woodcutter {
-                Err(CardError::UnresolvedZeroWoodTake)
-            } else {
-                Ok(None)
-            };
+            return Ok(None);
         }
         Condition::ActualTakenAtLeastEach { goods, amount }
             if goods

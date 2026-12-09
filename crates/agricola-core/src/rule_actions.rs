@@ -27676,13 +27676,21 @@ mod tests {
             [CardId::PigCatcher, CardId::MushroomCollector],
             [CardId::MushroomCollector, CardId::PigCatcher],
         ] {
-            let mut game = take_retention_fixture(&order, "forest", goods(&[(Good::Wood, 3)]));
+            let mut game = take_retention_fixture(
+                &[
+                    CardId::PigCatcher,
+                    CardId::MushroomCollector,
+                    CardId::Woodcutter,
+                ],
+                "forest",
+                goods(&[(Good::Wood, 3)]),
+            );
             begin_retention_take(&mut game, "forest");
             for card in order {
                 select_take_retention(&mut game, card);
             }
             finish_retention_take(&mut game);
-            assert_eq!(game.state.players[0].inventory.get(&Good::Wood), None);
+            assert_eq!(game.state.players[0].inventory.get(&Good::Wood), Some(&1));
             assert_eq!(game.state.players[0].inventory[&Good::Boar], 1);
             assert_eq!(game.state.players[0].inventory[&Good::Food], 2);
         }
@@ -27793,6 +27801,14 @@ mod tests {
                 );
                 assert_eq!(game, unchanged);
             }
+            until(&mut game, |g| {
+                g.timing_observation().is_some_and(|timing| {
+                    timing
+                        .choices
+                        .iter()
+                        .any(|choice| choice.source_card == CardId::Woodcutter)
+                })
+            });
             finish_retention_take(&mut game);
             let take_body = game
                 .ledger
@@ -27840,7 +27856,7 @@ mod tests {
                     .get(&Good::Wood)
                     .copied()
                     .unwrap_or(0),
-                taken_wood + u32::from(taken_wood > 0)
+                taken_wood + 1
             );
             assert_eq!(
                 game.state
@@ -27871,7 +27887,7 @@ mod tests {
                     .filter(|event| event.boundary.is_none()
                         && matches!(event.result, Some(LifecycleResult::AbilityReceipt { .. })))
                     .count(),
-                order.len() + usize::from(taken_wood > 0)
+                order.len() + 1
             );
             if taken_wood == 0 {
                 assert!(
@@ -27886,7 +27902,7 @@ mod tests {
     }
 
     #[test]
-    fn take_retention_keeps_wood_cart_berry_picker_and_truffle_bonuses_when_all_wood_is_left() {
+    fn take_retention_preserves_action_bonuses_when_all_wood_is_left() {
         for (wood, order, food) in [
             (2, vec![CardId::Basket], 4),
             (1, vec![CardId::MushroomCollector], 3),
@@ -27911,7 +27927,7 @@ mod tests {
                 select_take_retention(&mut game, card);
             }
             finish_retention_take(&mut game);
-            assert_eq!(game.state.players[0].inventory.get(&Good::Wood), Some(&2));
+            assert_eq!(game.state.players[0].inventory.get(&Good::Wood), Some(&3));
             assert_eq!(
                 game.state.players[0].inventory.get(&Good::Food),
                 Some(&(food + 1))
@@ -27927,7 +27943,7 @@ mod tests {
                     .iter()
                     .all(|bundle| !bundle.goods.contains_key(&Good::Wood))
             );
-            assert!(!game.state.lifecycle_trace.iter().any(|event| matches!(
+            assert!(game.state.lifecycle_trace.iter().any(|event| matches!(
                 &event.result, Some(LifecycleResult::AbilityReceipt { source, .. })
                     if source.card() == CardId::Woodcutter)));
         }
