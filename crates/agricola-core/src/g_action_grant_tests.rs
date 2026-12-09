@@ -3090,6 +3090,19 @@ fn g_astronomer_actual_end_work_recognizes_distinct_equal_size_global_lines() {
         }
         game.state.phase = Phase::WorkPhaseComplete;
         game.state.current_player = None;
+        if expected > 0 {
+            until(&mut game, |game| game.timing_observation().is_some());
+            let legacy = RulesRevision::V3.check_reconstructed_state(&mut game);
+            assert_eq!(
+                legacy,
+                if expected == 2 {
+                    Err(RuleError::IncompatibleLegacyCardRuling(astronomer))
+                } else {
+                    Ok(())
+                },
+                "{spaces:?}"
+            );
+        }
         until(&mut game, |game| game.feeding_observation().is_some());
         assert_eq!(
             crate::earned_points::earned_card_points(
@@ -5381,6 +5394,32 @@ fn g_alternative_designer_room_quotas_allow_a_frame_exchange_for_each_material()
     assert_eq!(costs.len(), costs.iter().collect::<BTreeSet<_>>().len());
     assert!(costs.contains(&goods(&[(Good::Wood, 3), (Good::Reed, 2)])));
     assert!(!costs.contains(&goods(&[(Good::Wood, 2), (Good::Reed, 2)])));
+
+    let mut roofs = vec![
+        designer,
+        CardId::FrameBuilder,
+        CardId::BrushwoodCollector,
+        CardId::BrushwoodRoof,
+    ];
+    for modifiers in [&[][..], &[CardId::Contractor, CardId::Spars][..]] {
+        roofs.extend_from_slice(modifiers);
+        let material = farm::HouseMaterial::Wood;
+        let previous = cards::room_cost_choices_with_discount(
+            material,
+            &roofs,
+            cards::RoomDiscount::default(),
+            cards::FrameExchange::Single,
+        )
+        .unwrap();
+        let current = cards::room_cost_choices(material, &roofs).unwrap();
+        assert!(current.starts_with(&previous));
+        assert!(previous.iter().any(|&choice| matches!(choice,
+            cards::RoomCostChoice::Modified { substitutions, .. }
+                if substitutions.reed == cards::ReedCostPlan::Collector
+                    && substitutions.frame == Some(cards::FrameMaterial::Clay)
+                    && cards::quote_room_cost(material, choice, &roofs).unwrap() == goods(&[(Good::Wood, 5)])
+        )));
+    }
 
     let mut game = fixture(
         [frame.to_vec(), vec![], vec![], vec![], vec![]],

@@ -1170,7 +1170,9 @@ impl Game {
             grant.map(cards::GrantedAction::base_action)
         {
             cards::weekend_room_base(*from, *to)
-                .and_then(|base| cards::room_cost_choices_with_base(*to, &base, &owned))
+                .and_then(|base| {
+                    cards::room_cost_choices_with_base(*to, &base, &owned, self.frame_exchange)
+                })
                 .unwrap_or_default()
         } else {
             cards::room_cost_choices_with_discount(
@@ -1180,6 +1182,7 @@ impl Game {
                     cards::RoomDiscount::default,
                     cards::GrantedAction::room_discount,
                 ),
+                self.frame_exchange,
             )
             .expect("supported house costs")
         };
@@ -1255,6 +1258,7 @@ impl Game {
                     farm.material(),
                     &owned,
                     cards::RoomDiscount::default().with_miser(),
+                    self.frame_exchange,
                 )
                 .expect("supported Miser house costs")
                 .into_iter()

@@ -3853,13 +3853,26 @@ pub fn house_cost_plans(
     operation: CostOperation,
     owned: &[CardId],
 ) -> Result<Vec<Option<HouseCostPlan>>, CardError> {
-    house_cost_plans_with_room_discount(base, operation, owned, RoomDiscount::default())
+    house_cost_plans_with_room_discount(
+        base,
+        operation,
+        owned,
+        RoomDiscount::default(),
+        FrameExchange::PerMaterial,
+    )
+}
+#[derive(Default, Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum FrameExchange {
+    Single,
+    #[default]
+    PerMaterial,
 }
 fn house_cost_plans_with_room_discount(
     base: &Inventory,
     operation: CostOperation,
     owned: &[CardId],
     room_discount: RoomDiscount,
+    frame_exchange: FrameExchange,
 ) -> Result<Vec<Option<HouseCostPlan>>, CardError> {
     if matches!(operation, CostOperation::Improvement { .. }) {
         return Err(CardError::InvalidCostChoice);
@@ -3941,99 +3954,101 @@ fn house_cost_plans_with_room_discount(
             }
         }
     }
-    let mut plans = vec![None];
-    let mut costs = std::collections::BTreeSet::from([(
-        quote_house_cost(base.clone(), operation, None, owned, room_discount)?,
-        0,
-        0,
-    )]);
-    let mut frames = vec![None];
-    if owned.contains(&CardId::FrameBuilder) {
-        frames.extend([Some(FrameMaterial::Clay), Some(FrameMaterial::Stone)]);
-        if designers.len() > 1 {
-            frames.push(Some(FrameMaterial::ClayAndStone));
+    let has_frame = owned.contains(&CardId::FrameBuilder);
+    let ordinary: &[Option<FrameMaterial>] = if has_frame {
+        &[None, Some(FrameMaterial::Clay), Some(FrameMaterial::Stone)]
+    } else {
+        &[None]
+    };
+    let generate = |frames: &[Option<FrameMaterial>], mut plans: Vec<Option<HouseCostPlan>>| {
+        let mut costs = std::collections::BTreeSet::new();
+        if !plans.is_empty() {
+            costs.insert((
+                quote_house_cost(base.clone(), operation, None, owned, room_discount)?,
+                0,
+                0,
+            ));
         }
-    }
-    for reed in reeds {
-        for &frame in &frames {
-            for &designer in &designers {
-                let plan = HouseCostPlan {
-                    miser: false,
-                    cat_lover: None,
-                    spars: None,
-                    reed,
-                    frame,
-                    designer,
-                    construction_discount: None,
-                    contractor_resource: None,
-                    expert_builder: Default::default(),
-                };
-                if !plan.is_ordinary()
-                    && let Ok(cost) =
-                        quote_house_cost(base.clone(), operation, Some(plan), owned, room_discount)
-                    && costs.insert((cost, reed.stored_reed(), reed.fresco_replacements()))
-                {
-                    plans.push(Some(plan));
-                }
-            }
-        }
-    }
-    if owned.contains(&CardId::Contractor) {
-        let choices = plans.clone();
-        for choice in choices {
-            let cost = quote_house_cost(base.clone(), operation, choice, owned, room_discount)?;
-            let mut plan = choice.unwrap_or(HouseCostPlan {
-                miser: false,
-                cat_lover: None,
-                spars: None,
-                reed: ReedCostPlan::Ordinary,
-                frame: None,
-                construction_discount: None,
-                contractor_resource: None,
-                expert_builder: Default::default(),
-                designer: None,
-            });
-            for resource in cost
-                .keys()
-                .copied()
-                .filter(|good| is_building_resource(*good))
-            {
-                plan.contractor_resource = Some(resource);
-                if let Ok(cost) =
-                    quote_house_cost(base.clone(), operation, Some(plan), owned, room_discount)
-                    && costs.insert((
-                        cost,
-                        plan.reed.stored_reed(),
-                        plan.reed.fresco_replacements(),
-                    ))
-                {
-                    plans.push(Some(plan));
-                }
-            }
-        }
-    }
-    if owned.contains(&CardId::Spars) {
         let mut waived_costs = std::collections::BTreeSet::new();
-        for ordinary in plans.clone() {
-            let mut plan = ordinary.unwrap_or(HouseCostPlan {
-                expert_builder: Default::default(),
-                miser: false,
-                cat_lover: None,
-                spars: None,
-                reed: ReedCostPlan::Ordinary,
-                frame: None,
-                designer: None,
-                contractor_resource: None,
-                construction_discount: None,
-            });
-            for waiver in [SparsReed::One, SparsReed::Two] {
-                plan.spars = Some(waiver);
-                if let Ok(cost) =
-                    quote_house_cost(base.clone(), operation, Some(plan), owned, room_discount)
-                    && waived_costs.insert((cost, plan.reed.stored_reed()))
-                {
-                    plans.push(Some(plan));
+        for &reed in &reeds {
+            for &frame in frames {
+                for &designer in &designers {
+                    let plan = HouseCostPlan {
+                        reed,
+                        frame,
+                        designer,
+                        ..HouseCostPlan::ordinary()
+                    };
+                    if !plan.is_ordinary()
+                        && let Ok(cost) = quote_house_cost(
+                            base.clone(),
+                            operation,
+                            Some(plan),
+                            owned,
+                            room_discount,
+                        )
+                        && costs.insert((cost, reed.stored_reed(), reed.fresco_replacements()))
+                    {
+                        plans.push(Some(plan));
+                    }
                 }
+            }
+        }
+        if owned.contains(&CardId::Contractor) {
+            let choices = plans.clone();
+            for choice in choices {
+                let cost = quote_house_cost(base.clone(), operation, choice, owned, room_discount)?;
+                let mut plan = choice.unwrap_or_else(HouseCostPlan::ordinary);
+                for resource in cost
+                    .keys()
+                    .copied()
+                    .filter(|good| is_building_resource(*good))
+                {
+                    plan.contractor_resource = Some(resource);
+                    if let Ok(cost) =
+                        quote_house_cost(base.clone(), operation, Some(plan), owned, room_discount)
+                        && costs.insert((
+                            cost,
+                            plan.reed.stored_reed(),
+                            plan.reed.fresco_replacements(),
+                        ))
+                    {
+                        plans.push(Some(plan));
+                    }
+                }
+            }
+        }
+        if owned.contains(&CardId::Spars) {
+            for ordinary in plans.clone() {
+                let mut plan = ordinary.unwrap_or_else(HouseCostPlan::ordinary);
+                for waiver in [SparsReed::One, SparsReed::Two] {
+                    plan.spars = Some(waiver);
+                    if let Ok(cost) =
+                        quote_house_cost(base.clone(), operation, Some(plan), owned, room_discount)
+                        && waived_costs.insert((cost, plan.reed.stored_reed()))
+                    {
+                        plans.push(Some(plan));
+                    }
+                }
+            }
+        }
+        Ok::<_, CardError>((plans, costs, waived_costs))
+    };
+
+    // Original plans keep priority when a later two-material exchange has the same price.
+    let (mut plans, mut costs, mut waived) = generate(ordinary, vec![None])?;
+    if has_frame && designers.len() > 1 && frame_exchange == FrameExchange::PerMaterial {
+        let (additional, _, _) = generate(&[Some(FrameMaterial::ClayAndStone)], vec![])?;
+        for plan in additional.into_iter().flatten() {
+            let cost = quote_house_cost(base.clone(), operation, Some(plan), owned, room_discount)?;
+            let stored = plan.reed.stored_reed();
+            let unique = if plan.spars.is_some() {
+                waived.insert((cost, stored))
+            } else {
+                costs.insert((cost, stored, plan.reed.fresco_replacements()))
+            };
+            if unique {
+                plans.push(Some(plan));
             }
         }
     }
@@ -4044,12 +4059,18 @@ pub fn room_cost_choices(
     material: HouseMaterial,
     owned: &[CardId],
 ) -> Result<Vec<RoomCostChoice>, CardError> {
-    room_cost_choices_with_discount(material, owned, RoomDiscount::default())
+    room_cost_choices_with_discount(
+        material,
+        owned,
+        RoomDiscount::default(),
+        FrameExchange::PerMaterial,
+    )
 }
 pub(crate) fn room_cost_choices_with_discount(
     material: HouseMaterial,
     owned: &[CardId],
     room_discount: RoomDiscount,
+    frame_exchange: FrameExchange,
 ) -> Result<Vec<RoomCostChoice>, CardError> {
     let mut bases = vec![None];
     for &id in owned {
@@ -4063,6 +4084,7 @@ pub(crate) fn room_cost_choices_with_discount(
             CostOperation::Room { material },
             owned,
             room_discount,
+            frame_exchange,
         )? {
             choices.push(match substitutions {
                 Some(substitutions) => RoomCostChoice::Modified {
@@ -4092,8 +4114,16 @@ pub(crate) fn room_cost_choices_with_base(
     material: HouseMaterial,
     base: &Inventory,
     owned: &[CardId],
+    frame_exchange: FrameExchange,
 ) -> Result<Vec<RoomCostChoice>, CardError> {
-    house_cost_plans(base, CostOperation::Room { material }, owned).map(|plans| {
+    house_cost_plans_with_room_discount(
+        base,
+        CostOperation::Room { material },
+        owned,
+        RoomDiscount::default(),
+        frame_exchange,
+    )
+    .map(|plans| {
         plans
             .into_iter()
             .map(|plan| match plan {

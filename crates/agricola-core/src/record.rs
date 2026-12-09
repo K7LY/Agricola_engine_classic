@@ -2899,14 +2899,19 @@ impl RecordDecision {
 impl GameRecord {
     pub fn replay(&self) -> Result<ReplayResult, RuleError> {
         let revision = RulesRevision::parse(self.rules_revision.as_deref())?;
-        if revision != RulesRevision::V3 {
+        if revision != RulesRevision::CURRENT {
             for entry in &self.commands {
-                if let RecordDecision::ChooseEffectOption { option, .. } = &entry.command {
-                    revision.check_effect_option(option)?;
+                match &entry.command {
+                    RecordDecision::ChooseEffectOption { option, .. } => {
+                        revision.check_effect_option(option)?
+                    }
+                    RecordDecision::ChooseFarm { room_costs, .. } => {
+                        revision.check_room_costs(room_costs)?
+                    }
+                    _ => {}
                 }
             }
         }
-        let legacy_card_animals = revision == RulesRevision::V1;
         let mut game = Game::with_decks(self.seed, self.starting_player, self.decks.clone())
             .map_err(|error| invalid_record(format!("invalid setup: {error}")))?;
         let mut internal_id = 0_u64;
@@ -2914,7 +2919,7 @@ impl GameRecord {
             &mut game,
             &mut internal_id,
             "initial setup",
-            legacy_card_animals,
+            revision,
             self.commands.first().map(|entry| &entry.command),
         )?;
         for (index, entry) in self.commands.iter().enumerate() {
@@ -2925,14 +2930,12 @@ impl GameRecord {
             game.apply_bot(&id, command).map_err(|error| {
                 invalid_record(format!("decision {index} is not accepted: {error}"))
             })?;
-            if legacy_card_animals {
-                game.ensure_legacy_card_animal_compatibility()?;
-            }
+            revision.check_reconstructed_state(&mut game)?;
             advance_automatically(
                 &mut game,
                 &mut internal_id,
                 &format!("after decision {index}"),
-                legacy_card_animals,
+                revision,
                 self.commands.get(index + 1).map(|entry| &entry.command),
             )?;
         }
@@ -3371,7 +3374,7 @@ fn advance_automatically(
     game: &mut Game,
     next_id: &mut u64,
     context: &str,
-    legacy_card_animals: bool,
+    revision: RulesRevision,
     next_decision: Option<&RecordDecision>,
 ) -> Result<(), RuleError> {
     for _ in 0..MAX_AUTOMATIC_ADVANCES_PER_GAP {
@@ -3394,9 +3397,7 @@ fn advance_automatically(
         game.apply_bot(&id, Command::Advance).map_err(|error| {
             invalid_record(format!("automatic advance {context} failed: {error}"))
         })?;
-        if legacy_card_animals {
-            game.ensure_legacy_card_animal_compatibility()?;
-        }
+        revision.check_reconstructed_state(game)?;
         if game.state == before {
             return Err(invalid_record(format!(
                 "automatic advance {context} did not change engine progress"

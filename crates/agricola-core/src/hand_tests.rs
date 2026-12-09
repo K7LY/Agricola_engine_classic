@@ -12207,10 +12207,12 @@ fn classic_card_animal_legacy_rejects_overlap_but_accepts_unaffected_data() {
     play(&mut game, "starting_player", CardId::DrinkingTrough);
     game.validate().unwrap();
     game.record().replay().unwrap().validate().unwrap();
-    let mut previous = game.clone();
-    previous.rules_revision = Some("card-batch-272-v2".into());
-    previous.validate().unwrap();
-    previous.record().replay().unwrap().validate().unwrap();
+    for revision in ["card-batch-272-v2", "card-batch-272-v3"] {
+        let mut previous = game.clone();
+        previous.rules_revision = Some(revision.into());
+        previous.validate().unwrap();
+        previous.record().replay().unwrap().validate().unwrap();
+    }
     let legacy = legacy_record(&game);
     let result = legacy.replay();
     assert!(

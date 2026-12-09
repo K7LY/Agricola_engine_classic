@@ -72,9 +72,14 @@ fn cz_weekend_worker_room_base_keeps_both_materials_and_normal_cost_budgets() {
         },
     };
     assert!(
-        cards::room_cost_choices_with_base(HouseMaterial::Clay, &base, &owned)
-            .unwrap()
-            .contains(&choice)
+        cards::room_cost_choices_with_base(
+            HouseMaterial::Clay,
+            &base,
+            &owned,
+            cards::FrameExchange::PerMaterial
+        )
+        .unwrap()
+        .contains(&choice)
     );
     assert_eq!(
         cards::quote_room_cost_with_base(HouseMaterial::Clay, base.clone(), choice, &owned)

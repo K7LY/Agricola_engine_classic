@@ -7842,6 +7842,9 @@ mod tests {
                 .is_some_and(|obs| obs.choices.iter().any(|c| c.source_card == card))
         });
         assert!(!game.state.spaces.iter().any(|space| space.id == "fences"));
+        RulesRevision::V3
+            .check_reconstructed_state(&mut game)
+            .unwrap();
         let key = game
             .timing_observation()
             .unwrap()
@@ -7943,6 +7946,10 @@ mod tests {
             g.timing_observation()
                 .is_some_and(|obs| obs.choices.iter().any(|c| c.source_card == shoes))
         });
+        assert_eq!(
+            RulesRevision::V3.check_reconstructed_state(&mut game),
+            Err(RuleError::IncompatibleLegacyCardRuling(shoes))
+        );
         let key = game
             .timing_observation()
             .unwrap()
@@ -10984,6 +10991,10 @@ mod tests {
                         .any(|choice| choice.source_card == card)
             })
         });
+        assert_eq!(
+            RulesRevision::V3.check_reconstructed_state(&mut game),
+            Err(RuleError::IncompatibleLegacyCardRuling(card))
+        );
         run_until(&mut game, |g| g.state.round == 2);
         let rewards: Vec<_> = game
             .state

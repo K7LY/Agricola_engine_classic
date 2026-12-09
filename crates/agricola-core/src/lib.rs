@@ -1386,6 +1386,7 @@ pub enum RuleError {
         container: CardId,
     },
     IncompatibleLegacyMaypole,
+    IncompatibleLegacyCardRuling(CardId),
 }
 impl fmt::Display for RuleError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -1432,6 +1433,10 @@ impl fmt::Display for RuleError {
             Self::IncompatibleLegacyCardAnimals { player, container } => write!(
                 f,
                 "legacy save or record cannot be loaded: player {player} owned Drinking Trough and card animal container {container} together; RUL-037 removed Trough capacity on cards"
+            ),
+            Self::IncompatibleLegacyCardRuling(card) => write!(
+                f,
+                "legacy save or record reaches a changed ruling for {card}. Open it with its original engine version"
             ),
             Self::IncompatibleLegacyMaypole => write!(
                 f,
@@ -2220,6 +2225,8 @@ struct AcceptedCommand {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Game {
     #[serde(skip)]
+    frame_exchange: cards::FrameExchange,
+    #[serde(skip)]
     repeat_projection: Option<golem::RepeatProjection>,
     schema_version: u32,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -2436,6 +2443,7 @@ impl Game {
             })
             .collect();
         let mut game = Self {
+            frame_exchange: cards::FrameExchange::PerMaterial,
             repeat_projection: None,
             schema_version: 239,
             rules_revision: Some(CURRENT_RULES_REVISION.into()),
@@ -2517,7 +2525,7 @@ impl Game {
             return Err(RuleError::CommandIdEmpty);
         }
         let revision = RulesRevision::parse(self.rules_revision.as_deref())?;
-        if revision != RulesRevision::V3 {
+        if revision != RulesRevision::CURRENT {
             self.validate()?;
         }
         if let Some(old) = self.ledger.iter().find(|entry| entry.id == command_id) {
@@ -2537,7 +2545,7 @@ impl Game {
         let transition = draft.execute(command_id, &command, source)?;
         // Only a newly accepted mutation promotes admitted legacy data. Failed
         // commands and ID retries preserve the old header and command history.
-        if revision != RulesRevision::V3 {
+        if revision != RulesRevision::CURRENT {
             draft.rules_revision = Some(CURRENT_RULES_REVISION.into());
         }
         let decision = self.record_decision(&command)?;
@@ -4681,7 +4689,7 @@ impl Game {
     /// checkpoint, replay results, and command-ID reuse.
     pub fn validate(&self) -> Result<(), RuleError> {
         let revision = RulesRevision::parse(self.rules_revision.as_deref())?;
-        if revision != RulesRevision::V3 {
+        if revision != RulesRevision::CURRENT {
             for entry in &self.ledger {
                 revision.check_recovery_command(&entry.command)?;
             }
@@ -4761,9 +4769,7 @@ impl Game {
             Self::with_decks(self.seed, self.initial_starting_player, self.decks.clone())
                 .map_err(|e| RuleError::InvalidSnapshot(e.to_string()))?;
         reconstructed.rules_revision = self.rules_revision.clone();
-        if revision == RulesRevision::V1 {
-            reconstructed.ensure_legacy_card_animal_compatibility()?;
-        }
+        revision.check_reconstructed_state(&mut reconstructed)?;
         let mut ids = BTreeSet::new();
         for entry in &self.ledger {
             if entry.id.trim().is_empty() || !ids.insert(&entry.id) {
@@ -4796,9 +4802,7 @@ impl Game {
             let transition = reconstructed
                 .execute(&entry.id, &entry.command, entry.source)
                 .map_err(|e| RuleError::InvalidSnapshot(format!("command {}: {e}", entry.id)))?;
-            if revision == RulesRevision::V1 {
-                reconstructed.ensure_legacy_card_animal_compatibility()?;
-            }
+            revision.check_reconstructed_state(&mut reconstructed)?;
             if transition != entry.transition {
                 return Err(RuleError::InvalidSnapshot(format!(
                     "command {} result differs",

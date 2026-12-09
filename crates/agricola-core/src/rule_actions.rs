@@ -9210,6 +9210,43 @@ impl Game {
             .last()
             .filter(|frame| frame.id == frame_id)
     }
+    pub(crate) fn changed_legacy_timing_choice(&self) -> Option<CardId> {
+        let frame = self.active_timing_frame()?;
+        if !frame.bindings.iter().any(|binding| {
+            matches!(
+                binding.card(),
+                CardId::WoodenShoes | CardId::Woodcutter | CardId::Musketeer | CardId::Astronomer
+            )
+        }) {
+            return None;
+        }
+        let timing = self.timing_observation()?;
+        timing.choices.iter().find_map(|choice| {
+            let changed = match (choice.source_card, &choice.effect) {
+                (CardId::WoodenShoes, TimingEffect::RevealNextRoundForOwner) => self
+                    .next_unexposed_round_space()
+                    .is_some_and(|id| self.state.spaces.iter().any(|space| space.id == id)),
+                (CardId::Woodcutter, _) => {
+                    frame.context.taken.get(&Good::Wood).copied().unwrap_or(0) == 0
+                }
+                (CardId::Musketeer, _) => matches!(choice.key, BoundaryKey::BorrowedAbility { .. }),
+                (CardId::Astronomer, TimingEffect::AwardPoints { bonus_points }) => self
+                    .work_phase_facts_for_context(&frame.context)
+                    .and_then(|facts| facts.players.get(timing.player))
+                    .is_some_and(|facts| {
+                        *bonus_points
+                            != crate::board_layout::equal_size_line_scores(
+                                &facts.spaces,
+                                &self.round_order,
+                                self.green_action_layout(),
+                            )
+                            .single
+                    }),
+                _ => false,
+            };
+            changed.then_some(choice.source_card)
+        })
+    }
     pub(crate) fn timing_observation(&self) -> Option<TimingObservation> {
         let frame = self.active_timing_frame()?;
         let live = self.live_timing_keys(frame);
@@ -27809,6 +27846,14 @@ mod tests {
                         .any(|choice| choice.source_card == CardId::Woodcutter)
                 })
             });
+            assert_eq!(
+                RulesRevision::V3.check_reconstructed_state(&mut game),
+                if taken_wood == 0 {
+                    Err(RuleError::IncompatibleLegacyCardRuling(CardId::Woodcutter))
+                } else {
+                    Ok(())
+                }
+            );
             finish_retention_take(&mut game);
             let take_body = game
                 .ledger
@@ -44340,8 +44385,16 @@ mod tests {
 
     #[test]
     fn pulley_uses_the_normal_one_room_cost_after_day_laborer() {
-        let mut game = fixture(0, [vec![CardId::Pulley], vec![], vec![], vec![], vec![]]);
-        activate(&mut game, 0, CardId::Pulley);
+        let cards = [
+            CardId::Pulley,
+            CardId::AlternativeDesigner,
+            CardId::FrameBuilder,
+        ];
+        let mut game = fixture(0, [cards.to_vec(), vec![], vec![], vec![], vec![]]);
+        for card in cards {
+            activate(&mut game, 0, card);
+        }
+        game.state.players[0].inventory = goods(&[(Good::Wood, 3), (Good::Reed, 2)]);
         let rooms_before = game.state.players[0].farm.room_count();
 
         apply(
@@ -44353,6 +44406,16 @@ mod tests {
             },
         );
         until(&mut game, |game| game.timing_observation().is_some());
+        assert_eq!(
+            RulesRevision::V3.check_reconstructed_state(&mut game),
+            Err(RuleError::IncompatibleLegacyCardRuling(
+                CardId::FrameBuilder
+            ))
+        );
+        game.state.players[0].inventory.insert(Good::Wood, 5);
+        RulesRevision::V3
+            .check_reconstructed_state(&mut game)
+            .unwrap();
         let timing = game.timing_observation().unwrap();
         assert_eq!(timing.choices.len(), 1);
         assert_eq!(timing.choices[0].source_card, CardId::Pulley);

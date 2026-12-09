@@ -699,7 +699,7 @@ impl Save {
             return Err("unsupported save format or engine revision".into());
         }
         let revision = RulesRevision::parse(Some(&self.engine_revision))?;
-        if revision != RulesRevision::V3 {
+        if revision != RulesRevision::CURRENT {
             for record in &self.recovery_commands {
                 revision.check_recovery_command(&record.command)?;
             }
@@ -710,9 +710,7 @@ impl Save {
                 CommandSource::Human => game.apply(&record.id, record.command.clone())?,
                 CommandSource::Bot => game.apply_bot(&record.id, record.command.clone())?,
             };
-            if revision == RulesRevision::V1 {
-                game.ensure_legacy_card_animal_compatibility()?;
-            }
+            revision.check_reconstructed_state(&mut game)?;
         }
         game.validate()?;
         Ok(game)
@@ -2927,9 +2925,22 @@ mod tests {
         let current = empty_save();
         assert_eq!(current.format, "agricola-cli-v239");
         current.reconstruct().unwrap();
-        for revision in [agricola_core::LEGACY_RULES_REVISION, "card-batch-272-v2"] {
+        for revision in [
+            agricola_core::LEGACY_RULES_REVISION,
+            "card-batch-272-v2",
+            "card-batch-272-v3",
+        ] {
             let mut legacy = empty_save();
             legacy.engine_revision = revision.into();
+            legacy.recovery_commands.push(RecoveryCommand {
+                id: "first-placement".into(),
+                source: CommandSource::Human,
+                command: Command::Place {
+                    player: 0,
+                    worker: 0,
+                    space: "forest".into(),
+                },
+            });
             legacy.reconstruct().unwrap();
         }
         let mut unknown = empty_save();
