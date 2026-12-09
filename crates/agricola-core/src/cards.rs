@@ -3182,12 +3182,14 @@ pub enum ReedCostPlan {
 pub enum FrameMaterial {
     Clay,
     Stone,
+    ClayAndStone,
 }
 impl FrameMaterial {
-    fn good(self) -> Good {
+    fn goods(self) -> &'static [Good] {
         match self {
-            Self::Clay => Good::Clay,
-            Self::Stone => Good::Stone,
+            Self::Clay => &[Good::Clay],
+            Self::Stone => &[Good::Stone],
+            Self::ClayAndStone => &[Good::Clay, Good::Stone],
         }
     }
 }
@@ -3794,18 +3796,21 @@ fn quote_house_cost(
             apply_cost_reductions(&mut cost, &mut budgets);
         }
     }
-    if let Some(material) = plan.and_then(|p| p.frame) {
+    if let Some(frame) = plan.and_then(|p| p.frame) {
+        if frame == FrameMaterial::ClayAndStone && designer.is_none() {
+            return Err(CardError::InvalidCostChoice);
+        }
         let (quantity, wood_quantity) = frame_terms(operation, owned)?;
-        let amount = cost
-            .get_mut(&material.good())
-            .ok_or(CardError::InvalidCostChoice)?;
-        *amount = amount
-            .checked_sub(quantity)
-            .ok_or(CardError::InvalidCostChoice)?;
-        let wood = cost.entry(Good::Wood).or_default();
-        *wood = wood
-            .checked_add(wood_quantity)
-            .ok_or(CardError::QuantityOverflow)?;
+        for material in frame.goods() {
+            let amount = cost.get_mut(material).ok_or(CardError::InvalidCostChoice)?;
+            *amount = amount
+                .checked_sub(quantity)
+                .ok_or(CardError::InvalidCostChoice)?;
+            let wood = cost.entry(Good::Wood).or_default();
+            *wood = wood
+                .checked_add(wood_quantity)
+                .ok_or(CardError::QuantityOverflow)?;
+        }
         apply_cost_reductions(&mut cost, &mut budgets);
     }
     if let Some(designer) = designer
@@ -3942,8 +3947,15 @@ fn house_cost_plans_with_room_discount(
         0,
         0,
     )]);
+    let mut frames = vec![None];
+    if owned.contains(&CardId::FrameBuilder) {
+        frames.extend([Some(FrameMaterial::Clay), Some(FrameMaterial::Stone)]);
+        if designers.len() > 1 {
+            frames.push(Some(FrameMaterial::ClayAndStone));
+        }
+    }
     for reed in reeds {
-        for frame in [None, Some(FrameMaterial::Clay), Some(FrameMaterial::Stone)] {
+        for &frame in &frames {
             for &designer in &designers {
                 let plan = HouseCostPlan {
                     miser: false,
@@ -12219,10 +12231,7 @@ pub fn card(id: CardId) -> Result<CardDefinition, CardError> {
             a.effect = AbilityEffect::BuyFishingItems;
             d.abilities.push(a);
         }
-        CardId::AlternativeDesigner => {
-            d.modifiers.push(Modifier::WoodConstructionSubstitution);
-            d.unresolved_clauses.push("For room construction, the engine allows one Frame Builder exchange per room and limits the alternative resource to two clay or stone.");
-        }
+        CardId::AlternativeDesigner => d.modifiers.push(Modifier::WoodConstructionSubstitution),
         CardId::EarlyRiser => d.modifiers.push(Modifier::BreedingBeforeField),
         CardId::GrainLover => d.modifiers.push(Modifier::EndScoreProvider {
             rule: EndScoreProviderRule::Most {

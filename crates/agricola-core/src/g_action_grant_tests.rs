@@ -5266,7 +5266,7 @@ fn designer_room(
     }
 }
 #[test]
-fn g_alternative_designer_room_quotas_compose_without_resetting_or_repeating_frame_builder() {
+fn g_alternative_designer_room_quotas_allow_a_frame_exchange_for_each_material() {
     let designer = card(108001);
     let none = cards::WoodReplacement::default();
     let full = cards::WoodReplacement { clay: 2, stone: 2 };
@@ -5279,17 +5279,6 @@ fn g_alternative_designer_room_quotas_compose_without_resetting_or_repeating_fra
             (Good::Reed, 2),
             (Good::Clay, 2),
             (Good::Stone, 2)
-        ])
-    );
-    let mut two = unit.clone();
-    add_goods(&mut two, &unit);
-    assert_eq!(
-        two,
-        goods(&[
-            (Good::Wood, 2),
-            (Good::Reed, 4),
-            (Good::Clay, 4),
-            (Good::Stone, 4)
         ])
     );
     assert!(
@@ -5369,7 +5358,42 @@ fn g_alternative_designer_room_quotas_compose_without_resetting_or_repeating_fra
         .map(|choice| cards::quote_room_cost(farm::HouseMaterial::Wood, choice, &frame).unwrap())
         .collect::<Vec<_>>();
     assert_eq!(costs.len(), costs.iter().collect::<BTreeSet<_>>().len());
-    assert!(!costs.contains(&goods(&[(Good::Wood, 3), (Good::Reed, 2)])));
+    assert!(costs.contains(&goods(&[(Good::Wood, 3), (Good::Reed, 2)])));
+    assert!(!costs.contains(&goods(&[(Good::Wood, 2), (Good::Reed, 2)])));
+
+    let mut game = fixture(
+        [frame.to_vec(), vec![], vec![], vec![], vec![]],
+        &[(0, designer), (0, CardId::FrameBuilder)],
+    );
+    game.state.players[0].inventory = goods(&[(Good::Wood, 3), (Good::Reed, 2)]);
+    place(&mut game, 0, "build_rooms_or_stables");
+    until(&mut game, |game| {
+        game.state
+            .pending
+            .as_ref()
+            .is_some_and(|pending| pending.stage == Stage::ActionChoice)
+    });
+    assert!(game.legal_actions().iter().any(|command| matches!(command,
+        Command::ChooseFarm { plan: FarmPlan::Build { rooms, stables }, .. }
+            if rooms.len() == 1 && stables.is_empty()
+    )));
+    game.state.players[0].inventory = goods(&[(Good::Wood, 6), (Good::Reed, 4)]);
+    let build = game
+        .legal_actions()
+        .into_iter()
+        .find(|command| {
+            matches!(command,
+                Command::ChooseFarm { plan: FarmPlan::Build { rooms, stables }, .. }
+                    if rooms.len() == 2 && stables.is_empty()
+            )
+        })
+        .expect("both wooden rooms are affordable in one action");
+    apply(&mut game, build);
+    until(&mut game, |game| {
+        game.state.pending.is_none() && game.state.lifecycle.is_empty()
+    });
+    assert_eq!(game.state.players[0].farm.room_count(), 4);
+    assert!(game.state.players[0].inventory.is_empty());
 }
 #[test]
 fn g_alternative_designer_stable_fence_replacements_are_exact_unbounded_and_live() {
