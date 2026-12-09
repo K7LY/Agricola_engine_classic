@@ -3044,6 +3044,18 @@ fn g_astronomer_actual_end_work_recognizes_distinct_equal_size_global_lines() {
         ),
         (&["forest", "clay_pit", "reed_bank"], 1),
         (&["forest", "clay_pit", "reed_bank", "fishing"], 3),
+        (
+            &[
+                "build_rooms_or_stables",
+                "starting_player",
+                "grain_seeds",
+                "forest",
+                "clay_pit",
+                "reed_bank",
+            ],
+            2,
+        ),
+        (&["round2", "round3", "round4", "round6", "round9"], 1),
         (&["round1", "forest", "clay_pit"], 0),
         (&["round1", "round2", "round5", "round8", "round10"], 5),
         (&["round8", "round10", "round12", "round14"], 3),
@@ -3067,6 +3079,15 @@ fn g_astronomer_actual_end_work_recognizes_distinct_equal_size_global_lines() {
                 Some(space.into())
             })
             .collect();
+        if spaces.len() == 6 {
+            let player = &mut game.state.players[0];
+            player.guest_workers.push(GuestWorker {
+                timing: worker_availability::GuestPlacementTiming::Ordinary,
+                use_decision: worker_availability::GuestUseDecision::Accepted,
+                round: game.state.round,
+                space: player.workers.pop().unwrap(),
+            });
+        }
         game.state.phase = Phase::WorkPhaseComplete;
         game.state.current_player = None;
         until(&mut game, |game| game.feeding_observation().is_some());

@@ -186,34 +186,57 @@ pub fn equal_size_line_points(
     rounds: &[String],
     green: Option<&[String; 6]>,
 ) -> u32 {
+    equal_size_line_scores(spaces, rounds, green).disjoint
+}
+
+#[derive(Default)]
+pub(crate) struct LineScores {
+    pub(crate) single: u32,
+    disjoint: u32,
+}
+
+pub(crate) fn equal_size_line_scores(
+    spaces: &[String],
+    rounds: &[String],
+    green: Option<&[String; 6]>,
+) -> LineScores {
     let default = GREEN_ACTIONS.map(str::to_owned);
     let occupied: BTreeSet<_> = spaces
         .iter()
         .filter_map(|space| line_rectangle(space, rounds, green.unwrap_or(&default)))
         .collect();
-    let longest = occupied
-        .iter()
-        .flat_map(|&start| {
-            [false, true].map(|vertical| {
-                (0..5)
-                    .take_while(|&offset| {
-                        occupied.contains(&ActionRectangle {
-                            left: start.left + if vertical { 0 } else { offset },
-                            top: start.top + if vertical { offset * start.height } else { 0 },
-                            height: start.height,
-                        })
-                    })
-                    .count()
-            })
-        })
-        .max()
-        .unwrap_or(0);
-    match longest {
-        3 => 1,
-        4 => 3,
-        5 => 5,
-        _ => 0,
+    best_line_scores(occupied)
+}
+
+fn best_line_scores(mut remaining: BTreeSet<ActionRectangle>) -> LineScores {
+    if remaining.len() < 3 {
+        return LineScores::default();
     }
+    // The first remaining space can only start a line, so skipping it also covers
+    // layouts where using it would block a more valuable crossing line.
+    let start = remaining.pop_first().expect("at least three spaces");
+    let mut best = best_line_scores(remaining.clone());
+    for (dx, dy) in [(1, 0), (0, start.height)] {
+        let mut outside = remaining.clone();
+        for offset in 1..=4 {
+            let next = ActionRectangle {
+                left: start.left + offset * dx,
+                top: start.top + offset * dy,
+                height: start.height,
+            };
+            if !outside.remove(&next) {
+                break;
+            }
+            if offset >= 2 {
+                let points = [1, 3, 5][usize::from(offset - 2)];
+                best.single = best.single.max(points);
+                best.disjoint = best
+                    .disjoint
+                    .max(points + best_line_scores(outside.clone()).disjoint);
+            }
+        }
+    }
+    best
 }
 impl Game {
     fn board_road(&self, first: &str, second: &str, green: &[String; 6]) -> Option<ActionRoad> {
